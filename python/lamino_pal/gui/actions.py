@@ -31,6 +31,8 @@ ACTIONS = {
     "align.center_sweep": "Align",
     "align.tilt_scan": "Align",
     "align.center_compare": "Align",
+    "align.curve_measure": "Align",
+    "align.curve_apply": "Align",
     "group.decide": "Align",
     "recon.preview": "Preview",
     "recon.compare": "Preview",

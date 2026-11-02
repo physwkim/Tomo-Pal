@@ -1,12 +1,15 @@
+import json
 import re
 
 import h5py
 import numpy as np
 import pytest
 from conftest import DATA
+from scipy import ndimage
 
 from lamino_pal import Refused, _core, dispatch, scans
-from lamino_pal.artifacts import load_h5
+from lamino_pal.artifacts import load_h5, save_h5
+from lamino_pal.ops import curve
 from lamino_pal.project import Project, ZBand
 
 
@@ -153,3 +156,75 @@ def test_center_compare_keeps_each_centers_band_middle_slice(mount, run_job):
     assert arrays["layer"].shape == (2, 1024, 1024) and meta["tilt_deg"] == 20.0
     assert arrays["focus_by_z"].shape == (2, 1090)
     assert all("focus_by_z" not in c for c in meta["centers"])
+
+
+def _blobs(shape, n=120):
+    """Round particles at random places."""
+    rng = np.random.default_rng(1)
+    zz, yy, xx = np.indices(shape, dtype="f4")
+    v = np.zeros(shape, "f4")
+    for z, y, x, r in zip(*(rng.uniform(0, s, n) for s in shape), rng.uniform(3, 7, n)):
+        v += np.exp(-((zz - z) ** 2 + (yy - y) ** 2 + (xx - x) ** 2) / r**2)
+    return v
+
+
+def _curve_scan(project, n=90, size=128, center_b=66.0, tilt=20.0):
+    """A bin-2 scan whose frames are projections of a known volume, each moved
+    by a known curve in full-resolution px."""
+    vol = _blobs((80, size, size))
+    theta = np.arange(n) * 360.0 / n
+    dy = 6 * np.sin(np.radians(2 * theta))
+    dx = 8 * np.cos(np.radians(3 * theta))
+    band = curve._halved(vol)
+    band -= band.mean(axis=(1, 2), keepdims=True)
+    half = (center_b + 0.5) / 2 - 0.5
+    frames = []
+    for t, y, x in zip(theta, dy / 2, dx / 2):
+        f = np.kron(curve.project(band, 0, 80, t, tilt, half, (size // 2, size // 2)), np.ones((2, 2)))
+        frames.append(ndimage.shift(f, (y, x), order=3, mode="nearest"))
+    frames = np.array(frames)
+    path = project.work_dir / "m.h5"
+    with h5py.File(path, "w") as f:
+        f["exchange/data"] = np.rint(np.exp(-0.5 * (frames - frames.min()) / np.ptp(frames)) * 60000).astype("u2")
+        f["exchange/data_white"] = np.full((1, size, size), 60000, "u2")
+        f["exchange/data_dark"] = np.zeros((1, size, size), "u2")
+        f["exchange/theta"] = theta.astype("f4")
+    run(project, "scan.adopt", tag="m", h5=str(path), bin=2, kind="step")
+    with h5py.File(project.work_dir / "vol.h5", "w") as f:
+        f["exchange/data"] = vol
+    return band, 2 * center_b + 0.5, half, tilt, dy, dx
+
+
+def test_curve_measure_recovers_a_known_curve_and_apply_removes_it(project, run_job):
+    band, c, half, tilt, dy, dx = _curve_scan(project)
+    params = {"tag": "m", "volume": "vol.h5", "center_px": c, "tilt_deg": tilt, "z": [0, 80]}
+    r = run_job(project, "align.curve_measure", params | {"step_deg": 4.0, "smooth_deg": 0.0})
+    _, a = load_h5(project.work_dir / r.artifacts[0])
+    assert r.cc_median > 0.8
+    assert np.sqrt(np.mean((a["dy_px"] - (dy - dy.mean())) ** 2)) < 0.5
+    assert np.sqrt(np.mean((a["dx_px"] - (dx - dx.mean())) ** 2)) < 0.5
+    assert r.next_center_px == pytest.approx(c + r.mean_dx_px)
+
+    run(project, "scan.assign_group", tags=["m"], group="g")
+    run_job(project, "align.curve_apply", {"tag": "m", "curve": r.artifacts[0], "new_tag": "m2"})
+    s = project.reload().find_scan("m2")
+    assert s.group == "g" and s.bin == 2
+    path = project.work_dir / s.h5
+    with h5py.File(path) as f:
+        assert json.loads(f["lamino_pal"].attrs["curve"])["source"] == "m"
+    theta = scans.theta_deg(path)
+    for i, g in zip([0, 22, 45], np.asarray(_core.prep_frames(path, [0, 22, 45]))):
+        g = curve._halved(g)
+        y, x, cc = curve.register(curve.project(band, 0, 80, float(theta[i]), tilt, half, g.shape), g)
+        assert abs(y + dy.mean() / 4) * 4 < 1.0 and abs(x + dx.mean() / 4) * 4 < 1.0 and cc > 0.8
+    with pytest.raises(Refused, match="already moved by a curve"):
+        run_job(project, "align.curve_measure", params | {"tag": "m2"})
+
+
+def test_curve_apply_refuses_another_scans_curve(project, run_job):
+    _scan(project, "a", [0, 90, 180, 270])
+    _scan(project, "b", [0, 90, 180, 270])
+    theta = np.array([0.0, 90, 180, 270])
+    save_h5(project.work_dir / "c.h5", {"tag": "a"}, theta_deg=theta, dy_px=np.zeros(4), dx_px=np.zeros(4))
+    with pytest.raises(Refused, match="measured on scan a, not b"):
+        run_job(project, "align.curve_apply", {"tag": "b", "curve": "c.h5", "new_tag": "n"})

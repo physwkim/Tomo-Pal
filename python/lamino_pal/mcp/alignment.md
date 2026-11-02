@@ -93,7 +93,33 @@ citing the figure.
 - An angular-range check is meaningful only at an established center; a
   range curve at a wrong center means nothing.
 
-## 6. Methods that failed validation: do not retry
+## 6. Motion the steps above cannot see: the shift curve
+
+Use it when a sweep's peak disagrees with the rings by more than a pixel or
+two and particles stay smeared at every center and tilt. Even/odd FRC misses
+this motion, as neighbouring frames share it; a half-turn split
+(0-180 against 180-360) shows it.
+
+1. `recon_run` the scan with the original frames at its center and tilt.
+2. `align_curve_measure(tag, volume)`. Read the figure: `cc_median` near 0.1
+   means the geometry or volume is wrong, and the curve means nothing.
+3. `align_curve_apply(tag, curve, new_tag)` writes the moved frames as a new
+   scan, always from the original frames. Curves do not accumulate: each is
+   the whole shift against the newest volume.
+4. `recon_run(new_tag, center_px=next_center_px)`, then measure with the same
+   original `tag` against that volume. Stop when one round raises the peak of
+   `volume_focus_by_z` by under 0.5% and |`mean_dx_px`| is under 0.3 px.
+
+Check the result before deciding from it: a curve measured on the odd frames
+should sharpen the even frames and reversed should blur them, and 0.8× and
+1.2× should fall below 1×. On the 261031 Quartz scan (center 1055.44 to
+1046.99, rings 1047.76, focus +74%) those gave +73%, -16%, +51%, +74%, +55%.
+Fit tilt and roll last, on the corrected scan. Decide the group's center only
+for scans the curve moved: original frames keep focusing at their old peak.
+Another scan's curve does not transfer: Quartz's gave Tape +6-12%, Tape's own
++85%, though the two correlate 0.94 and 0.89.
+
+## 7. Methods that failed validation: do not retry
 
 Each was tried on a scan with a known center (396) and did not reproduce it.
 
