@@ -276,7 +276,7 @@ def test_a_failed_run_says_why_and_leaves_nothing(project, run_job, tmp_path, mo
     assert [p.name for p in project.work_dir.iterdir() if "final_s" in p.name] == []
 
 
-def test_the_cli_is_built_only_from_the_cores_own_commit_and_kept(tmp_path, monkeypatch):
+def test_the_cli_is_built_only_from_the_cores_own_commit_and_arches_and_kept(tmp_path, monkeypatch):
     monkeypatch.setattr(recon, "SOURCE", tmp_path)
     monkeypatch.setattr(recon, "CLI_CACHE", tmp_path / "cache")
     with pytest.raises(Refused, match="which is missing"):
@@ -313,14 +313,32 @@ def test_the_cli_is_built_only_from_the_cores_own_commit_and_kept(tmp_path, monk
         (bin_ / "cargo").write_text(f"#!/bin/sh\necho '{json.dumps(msg)}'\n")
         (bin_ / "cargo").chmod(0o755)
     monkeypatch.setenv("PATH", f"{bin_}{os.pathsep}{os.environ['PATH']}")
-    exe = recon.tomoxide_cli()
+    # The arches cargo builds with are the core's, whatever this process has.
+    monkeypatch.setenv("TOMOXIDE_CUDA_ARCH", "75")
+    seen = []
+    run = subprocess.run
+
+    def recording(argv, **kw):
+        if argv[1:2] == ["build"]:
+            seen.append(kw.get("env", os.environ).get("TOMOXIDE_CUDA_ARCH"))
+        return run(argv, **kw)
+
+    monkeypatch.setattr(subprocess, "run", recording)
     name = "tomoxide.exe" if os.name == "nt" else "tomoxide"
-    assert exe == tmp_path / "cache" / rev / name and os.access(exe, os.X_OK)
+    monkeypatch.setattr(recon._core, "cuda_arch", lambda: "")
+    exe = recon.tomoxide_cli()
+    assert exe == tmp_path / "cache" / rev / "sm_default" / name and os.access(exe, os.X_OK)
     assert sorted(p.name for p in exe.parent.iterdir()) == [".build.lock", name]
+    monkeypatch.setattr(recon._core, "cuda_arch", lambda: "86;120")
+    exe_120 = recon.tomoxide_cli()
+    assert exe_120 == tmp_path / "cache" / rev / "sm_86_120" / name
+    assert seen == [None, "86;120"]
     # Kept: neither the source nor cargo is needed again.
     shutil.rmtree(bin_)
     # Moved, not removed: Windows's git leaves its objects read-only.
     tox.rename(tox.with_name("moved"))
+    assert recon.tomoxide_cli() == exe_120
+    monkeypatch.setattr(recon._core, "cuda_arch", lambda: "")
     assert recon.tomoxide_cli() == exe
 
 

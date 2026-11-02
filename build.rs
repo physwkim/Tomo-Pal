@@ -1,4 +1,6 @@
-//! Embeds the tomoxide submodule commit as `TOMOXIDE_REV` for the op log.
+//! Embeds the tomoxide submodule commit as `TOMOXIDE_REV` for the op log, and
+//! the `TOMOXIDE_CUDA_ARCH` tomoxide's kernels were built for, empty for its
+//! default, so the CLI `recon.run` builds carries the same ones.
 
 use std::process::Command;
 
@@ -34,4 +36,7 @@ fn main() {
     let rev = git(&["describe", "--tags", "--always", "--dirty", "--abbrev=12"])
         .unwrap_or_else(|| "unknown".into());
     println!("cargo:rustc-env=TOMOXIDE_REV={rev}");
+    println!("cargo:rerun-if-env-changed=TOMOXIDE_CUDA_ARCH");
+    let arch = std::env::var("TOMOXIDE_CUDA_ARCH").unwrap_or_default();
+    println!("cargo:rustc-env=TOMOXIDE_CUDA_ARCH={arch}");
 }

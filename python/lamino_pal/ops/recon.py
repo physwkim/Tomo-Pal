@@ -380,16 +380,18 @@ def _final_out(p: RunParams, project: Project) -> dict[str, str]:
 
 # python/lamino_pal/__init__.py -> the source tree with the tomoxide submodule.
 SOURCE = Path(lamino_pal.__file__).resolve().parents[2]
-# The CLI by tomoxide commit: a job runs this copy, which no cargo build in
-# whatever CARGO_TARGET_DIR it inherits can replace or leave cold.
+# The CLI by tomoxide commit and CUDA arches: a job runs this copy, which no
+# cargo build in whatever CARGO_TARGET_DIR it inherits can replace or leave cold.
 CLI_CACHE = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "lamino-pal"
 
 
 def tomoxide_cli() -> Path:
-    """The tomoxide CLI of the core's own tomoxide commit, built by cargo from
-    the submodule once and kept in `CLI_CACHE`."""
+    """The tomoxide CLI of the core's own tomoxide commit and CUDA arches,
+    built by cargo from the submodule once and kept in `CLI_CACHE`."""
+    arch = _core.cuda_arch()
+    exe = CLI_CACHE / _core.tomoxide_rev() / f"sm_{arch.replace(';', '_') or 'default'}"
     # Windows runs only what its name says is a program.
-    exe = CLI_CACHE / _core.tomoxide_rev() / ("tomoxide.exe" if os.name == "nt" else "tomoxide")
+    exe /= "tomoxide.exe" if os.name == "nt" else "tomoxide"
     if exe.is_file():
         # Only a build that passed the checks below is kept.
         return exe
@@ -411,16 +413,20 @@ def tomoxide_cli() -> Path:
     with locks.locked(exe.parent / ".build.lock"):
         if not exe.is_file():
             with written(exe) as part:
-                shutil.copy2(_cargo_build(tox), part)
+                shutil.copy2(_cargo_build(tox, arch), part)
     return exe
 
 
-def _cargo_build(tox: Path) -> Path:
+def _cargo_build(tox: Path, arch: str) -> Path:
     cargo = shutil.which("cargo") or str(Path.home() / ".cargo" / "bin" / "cargo")
     argv = [cargo, "build", "--release", "--features", "cuda", "-p", "tomoxide-cli"]
     argv += ["--manifest-path", str(tox / "Cargo.toml"), "--message-format=json-render-diagnostics"]
+    # The core's arches, not this process's; unset is tomoxide's default.
+    env = {k: v for k, v in os.environ.items() if k != "TOMOXIDE_CUDA_ARCH"}
+    if arch:
+        env["TOMOXIDE_CUDA_ARCH"] = arch
     try:
-        r = subprocess.run(argv, capture_output=True, encoding="utf-8", stdin=subprocess.DEVNULL)
+        r = subprocess.run(argv, capture_output=True, encoding="utf-8", stdin=subprocess.DEVNULL, env=env)
     except FileNotFoundError:
         raise Refused(f"recon.run builds the tomoxide CLI with cargo, which is not at {cargo}") from None
     if r.returncode != 0:

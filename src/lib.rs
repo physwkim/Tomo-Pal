@@ -3,6 +3,10 @@
 /// tomoxide submodule commit this core was built from.
 pub const TOMOXIDE_REV: &str = env!("TOMOXIDE_REV");
 
+/// `TOMOXIDE_CUDA_ARCH` this core's kernels were built for, empty for
+/// tomoxide's default.
+pub const TOMOXIDE_CUDA_ARCH: &str = env!("TOMOXIDE_CUDA_ARCH");
+
 pub mod bl7c;
 pub mod prep;
 
@@ -32,6 +36,11 @@ mod python {
     #[pyfunction]
     fn tomoxide_rev() -> &'static str {
         super::TOMOXIDE_REV
+    }
+
+    #[pyfunction]
+    fn cuda_arch() -> &'static str {
+        super::TOMOXIDE_CUDA_ARCH
     }
 
     #[pyfunction]
@@ -102,6 +111,7 @@ mod python {
         m.add("Refused", py.get_type::<Refused>())?;
         m.add_function(wrap_pyfunction!(version, m)?)?;
         m.add_function(wrap_pyfunction!(tomoxide_rev, m)?)?;
+        m.add_function(wrap_pyfunction!(cuda_arch, m)?)?;
         m.add_function(wrap_pyfunction!(cuda_enabled, m)?)?;
         m.add_function(wrap_pyfunction!(cuda_devices, m)?)?;
         m.add_function(wrap_pyfunction!(bl7c_discover, m)?)?;
