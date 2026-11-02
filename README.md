@@ -31,16 +31,12 @@ other op runs, and the GPU ops are refused:
 micromamba run -n lamino-pal maturin develop --release -F pyo3/extension-module
 ```
 
-On Windows, Rust comes from `rustup-init.exe` at <https://rustup.rs>, and
-micromamba from PowerShell; the rest is as above:
-
-```powershell
-Invoke-Expression ((Invoke-WebRequest -Uri https://micro.mamba.pm/install.ps1 -UseBasicParsing).Content)
-```
-
-With CUDA, nvcc compiles through Visual Studio's `cl.exe`, which is on `PATH`
-only in the "x64 Native Tools Command Prompt for VS 2022": build there, and
-start the GUI there for the first `recon.run`, which builds the tomoxide CLI.
+The CUDA kernels are built for compute capability 7.5 to 9.0
+(`TOMOXIDE_CUDA_ARCH`, default `75;80;86;89;90`). For another GPU, set it to
+the GPU's own before building, `120` for the RTX 50 series (on Windows
+`setx TOMOXIDE_CUDA_ARCH 120`, then a new prompt). This shows it:
+`nvidia-smi --query-gpu=name,compute_cap --format=csv`. CUDA 13's cuFFT
+supports no GPU below 7.5.
 
 `maturin develop` installs the package editable into the `lamino-pal`
 environment with the commands `lamino-pal-gui`, `lamino-pal-mcp` and
@@ -49,6 +45,42 @@ environment with the commands `lamino-pal-gui`, `lamino-pal-mcp` and
 it was installed from. After a pull that moves `lib/tomoxide`, run
 `git submodule update` and `maturin develop --release` again: `recon.run`
 refuses a core built from another tomoxide commit.
+
+### Windows
+
+Install in this order:
+
+1. NVIDIA driver R580 or newer: `nvidia-smi` reports CUDA Version 13.0 or
+   above.
+2. [Git for Windows](https://git-scm.com/download/win), keeping the PATH
+   choice "Git from the command line and also from 3rd-party software".
+   "Use Git and optional Unix tools" puts coreutils' `link.exe` ahead of
+   MSVC's, and Rust fails to link with it. The build and `recon.run` call git
+   to embed and check the tomoxide commit, so it stays on `PATH`.
+3. Rust from `rustup-init.exe` at <https://rustup.rs>. With no Visual Studio
+   installed it offers Visual Studio Community 2022 with the C++ build tools;
+   take it, or install the VS 2022 Build Tools with "Desktop development with
+   C++". Stay on 2022: nvcc refuses an MSVC newer than its release knows.
+4. CUDA Toolkit 13.0 (CI builds with 13.0.2). Leave its driver out in a
+   custom install when the installed one is newer.
+5. micromamba from PowerShell, then open a new prompt:
+
+   ```powershell
+   Invoke-Expression ((Invoke-WebRequest -Uri https://micro.mamba.pm/install.ps1 -UseBasicParsing).Content)
+   ```
+
+nvcc compiles through Visual Studio's `cl.exe`, which is on `PATH` only in
+the "x64 Native Tools Command Prompt for VS 2022" (or after its
+`VC\Auxiliary\Build\vcvars64.bat`). Build there, and start the GUI there for
+the first `recon.run`, which builds the tomoxide CLI:
+
+```bat
+git clone --recurse-submodules https://github.com/physwkim/Lamino-Pal.git
+cd Lamino-Pal
+micromamba create -f env.yaml
+micromamba run -n lamino-pal maturin develop --release
+micromamba run -n lamino-pal lamino-pal-gui --project C:\path\to\project.toml
+```
 
 ## Run
 
