@@ -11,7 +11,9 @@ from __future__ import annotations
 
 import json
 import os
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
+from itertools import islice
 from pathlib import Path
 from typing import Callable, Literal
 
@@ -34,6 +36,9 @@ CORRECTED = "curve"
 # Rows kept either side of the focus peak when no band is given.
 BAND_HALF = 100
 WORKERS = min(16, os.cpu_count() or 1)
+# 40-frame chunks curve_measure reprojects and reads ahead of the one it
+# registers; each holds both arrays, 335 MB at 1024 px.
+AHEAD = 2
 
 
 def _halved(a: np.ndarray) -> np.ndarray:
@@ -155,12 +160,19 @@ def curve_measure(ctx: Context, p: MeasureParams) -> MeasureResult:
         return register(_halved(q[0]), _halved(q[1]))
 
     rp = _core.LaminoReprojector(band, z0, depth, tilt, center_b, rows)
+    todo = (index[s : s + 40] for s in range(0, len(index), 40))
     res: list[tuple[float, float, float]] = []
-    with ThreadPoolExecutor(WORKERS) as pool:
-        for s in range(0, len(index), 40):
-            chunk = index[s : s + 40]
-            ref = rp.project(theta[chunk].tolist())
-            res += pool.map(one, zip(ref, np.asarray(_core.prep_frames(path, chunk))))
+    # The GPU reprojects and the file is read while earlier chunks register.
+    with ThreadPoolExecutor(1) as gpu, ThreadPoolExecutor(1) as io, ThreadPoolExecutor(WORKERS) as pool:
+
+        def submit(chunk: list[int]):
+            return gpu.submit(rp.project, theta[chunk].tolist()), io.submit(_core.prep_frames, path, chunk)
+
+        ahead = deque(submit(c) for c in islice(todo, AHEAD))
+        while ahead:
+            ref, frames = ahead.popleft()
+            ahead.extend(submit(c) for c in islice(todo, 1))
+            res += pool.map(one, zip(ref.result(), np.asarray(frames.result())))
             ctx.progress(len(res) / len(index), f"{len(res)}/{len(index)} frames")
     m = np.array(res)
     m[:, :2] *= 2 * scan.bin
