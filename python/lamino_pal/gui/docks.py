@@ -7,7 +7,7 @@ import math
 
 from silx.gui import qt
 
-from lamino_pal import LaminoPalError, dispatch, jobs
+from lamino_pal import LaminoPalError, calls, dispatch, jobs
 from lamino_pal.jobs import JobState
 from lamino_pal.project import Project
 from lamino_pal.gui.runner import message
@@ -25,7 +25,8 @@ def _eta(s: float | None) -> str:
 
 
 class JobsWidget(qt.QWidget):
-    """Every job of the project, newest first, polled; `ended` carries each
+    """Every job of the project, newest first, polled, under the calls the
+    MCP server and `lamino-pal run` have in progress; `ended` carries each
     job answering this window's submits once it ends, `polled` every job's
     state at each poll."""
 
@@ -36,6 +37,7 @@ class JobsWidget(qt.QWidget):
         super().__init__(parent)
         self.project = project
         self._mine: set[str] = set()
+        self._calls: set[str] = set()  # the ids of the call rows shown
         self.table = qt.QTableWidget(0, len(COLUMNS))
         self.table.setHorizontalHeaderLabels(COLUMNS)
         self.table.setSelectionBehavior(qt.QAbstractItemView.SelectRows)
@@ -67,8 +69,14 @@ class JobsWidget(qt.QWidget):
         qt.QTimer.singleShot(0, self.poll)
 
     def poll(self) -> None:
-        states = jobs.list_(self.project)[::-1]
+        live = calls.list_(self.project)[::-1]
+        self._calls = {c.id for c in live}
         rows = []
+        for c in live:
+            gpu = "" if c.gpu is None else str(c.gpu)
+            cells = (c.id, "running", f"{c.progress:.0%}", _eta(c.eta_s), gpu, c.message)
+            rows.append([qt.QTableWidgetItem(text) for text in cells])
+        states = jobs.list_(self.project)[::-1]
         for st in states:
             cells = (
                 f"{st.id}",
@@ -89,7 +97,10 @@ class JobsWidget(qt.QWidget):
         for idx in self.table.selectionModel().selectedRows():
             jid = self.table.item(idx.row(), 0).text()
             try:
-                jobs.cancel(self.project, jid)
+                if jid in self._calls:
+                    calls.cancel_call(self.project, jid)
+                else:
+                    jobs.cancel(self.project, jid)
             except LaminoPalError as e:  # it ended meanwhile
                 self.window().statusBar().showMessage(message(e), 10000)
         self.poll()

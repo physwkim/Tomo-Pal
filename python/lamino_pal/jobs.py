@@ -29,7 +29,7 @@ from typing import Any, Iterator, Literal
 import psutil
 from pydantic import BaseModel, ValidationError
 
-from lamino_pal import LaminoPalError, Refused, _core, artifacts, dispatch, locks
+from lamino_pal import LaminoPalError, Refused, _core, artifacts, calls, dispatch, locks
 from lamino_pal.dispatch import Caller
 from lamino_pal.ops.registry import REGISTRY, _In, _Out
 from lamino_pal.project import Project
@@ -250,23 +250,10 @@ def run(d: Path) -> int:
     project = Project(st.project)
     cancel_ = _core.CancelToken()
     signal.signal(signal.SIGTERM, lambda *_: cancel_.cancel())
-    # (time, fraction) the rate is measured from: a phase's first report, as
-    # the share it opens with (a stack load, a reserved step) took no time
-    # in proportion.
-    since: tuple[float, float] | None = None
+    eta = calls.Eta()
 
     def progress(frac: float, msg: str) -> None:
-        nonlocal since
-        now = time.monotonic()
-        # Each restart from 0 (after a GPU wait, a stack load) restarts the ETA.
-        if frac <= 0:
-            since = None
-        elif since is None:
-            since = (now, frac)
-        eta = None
-        if since is not None and frac > since[1]:
-            eta = (now - since[0]) * (1 - frac) / (frac - since[1])
-        _update(d, progress=frac, message=msg, eta_s=eta)
+        _update(d, progress=frac, message=msg, eta_s=eta(frac))
 
     end: dict[str, Any] = {}
 

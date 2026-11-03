@@ -230,6 +230,12 @@ job 제출 뒤에 바뀌지 않았어야 한다. job은 group의 z_band 같은 �
   멈추고, tomoxide 호출 안에서 10초 넘게 못 멈추면 job 프로세스가 스스로 끝난다.
   그때 finally가 돌지 않으므로, 열려 있는 scratch 파일(`artifacts.scratch`: 모든
   `.part`와 recon.run의 config)은 `artifacts.discard`가 지운다.
+
+MCP 서버와 `lamino-pal run`의 interactive 호출은 도는 동안 `work_dir/calls/<id>.json`에
+진행률을 남기고(`calls.recording`), 그 기록을 쓰기 전부터 지운 뒤까지 `<id>.lock`을
+쥔다. GUI의 job dock은 그 기록을 job 위에 보이고, 잠금을 잡을 수 있는 기록은 사라진
+프로세스의 것이라 지운다. 취소는 `<id>.cancel`을 만들고, 호출 쪽 스레드가 0.25초마다
+보고 cancel token을 끊는다. GUI 자신의 호출은 상태 표시줄에 보인다.
 - 완료 시 출력 h5에 `/lamino_pal/provenance`(center_px, tilt, params, source,
   tomoxide 버전, 명령줄)를 쓴다.
 - 출력 이름 규칙은 기존 것을 따른다:
@@ -304,7 +310,7 @@ group·scan·volume을 클릭처럼 고르고, viewer camera와 graph 범위를 
 - 왼쪽: project tree (group → scan → 볼륨/artifact).
 - 가운데: workflow 탭 7개.
 - 오른쪽 dock: 현재 탭 parameter (project에 binding).
-- 아래 dock: job (진행, ETA, 취소)과 처리 로그.
+- 아래 dock: job과 MCP·CLI의 interactive 호출 (진행, ETA, 취소)과 처리 로그.
 
 상단 bar는 선택한 group 상태를 보여준다: center ✓(rings/sweep/eye/agent),
 tilt ✓, z-band ✓, 재구성 n/m. 상태는 project에서 계산하고 따로 저장하지 않는다.

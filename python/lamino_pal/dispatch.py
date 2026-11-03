@@ -18,7 +18,7 @@ from typing import Any, Callable, Iterator, Literal
 
 from pydantic import BaseModel, ValidationError
 
-from lamino_pal import LaminoPalError, Refused, _core, locks
+from lamino_pal import LaminoPalError, Refused, _core, calls, locks
 from lamino_pal.ops.registry import REGISTRY, Op, Params, Result, _In, _Out
 from lamino_pal.project import Project, is_under
 
@@ -104,10 +104,14 @@ def _run(
         op = lookup(name, job)
         p = validate(op, params, project)
         entry["params"] = p.model_dump(mode="json")
-        ctx = Context(project, caller, _heeding(cancel, progress), cancel)
-        if op.prepare is not None:
-            op.prepare(ctx, p)
         with ExitStack() as held:
+            # The GUI's own calls show on its status bar, a job in its state.
+            if op.cost == "interactive" and caller != "gui":
+                rec = calls.recording(project, name, caller, process_gpu() if op.gpu else None, cancel, progress)
+                progress = held.enter_context(rec)
+            ctx = Context(project, caller, _heeding(cancel, progress), cancel)
+            if op.prepare is not None:
+                op.prepare(ctx, p)
             if op.gpu:
                 gpu = process_gpu()
                 gpus = project.data.gpu.batch if job else [project.data.gpu.interactive]

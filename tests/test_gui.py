@@ -319,6 +319,24 @@ def test_an_instant_op_shows_its_figure_and_a_job_its_end(app, win):
     dialog.close()
 
 
+def test_the_jobs_dock_shows_an_mcp_call_while_it_runs_and_cancels_it(app, win, project, held):
+    h = held(project, "mcp")
+    t = win.jobs.table
+
+    def row():
+        cells = [[t.item(r, c).text() for c in range(t.columnCount())] for r in range(t.rowCount())]
+        return next((r for r in cells if "test.hold" in r[0]), None)
+
+    # Listed at 0% from its start, then at its first report.
+    assert pump(app, 10, lambda: row() is not None and row()[-1] == "holding")
+    assert row()[1:] == ["running", "50%", "", "", "holding"]
+    t.selectRow(next(r for r in range(t.rowCount()) if "test.hold" in t.item(r, 0).text()))
+    win.jobs.cancel.click()
+    h.join(10)
+    assert isinstance(h.raised, dispatch.Cancelled)
+    assert pump(app, 10, lambda: row() is None)
+
+
 def test_a_job_resubmitted_on_a_done_jobs_params_shows_that_job_until_its_input_changes(app, win):
     old = time.time() - 60
     for f in win.project.work_dir.rglob("*"):

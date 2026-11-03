@@ -1,10 +1,13 @@
 import json
+import subprocess
+import sys
 import threading
 
 import pytest
 from pydantic import ValidationError
+from test_jobs import until
 
-from lamino_pal import LaminoPalError, Refused, _core, dispatch
+from lamino_pal import LaminoPalError, Refused, _core, calls, dispatch
 from lamino_pal.ops.registry import (
     REGISTRY,
     OptOutPath,
@@ -226,3 +229,57 @@ def test_a_gpu_op_runs_only_on_the_gpu_this_process_is_pinned_to(project, monkey
     with pytest.raises(Refused, match="interactive GPU 2; this process's CUDA runs on GPU 0"):
         run()
     assert seen == ["0"]
+
+
+def test_an_mcp_or_cli_interactive_call_is_listed_while_it_runs(project, held, monkeypatch):
+    recorded, recording = [], calls.recording
+
+    def spy(p, op, caller, *rest):
+        recorded.append((op, caller))
+        return recording(p, op, caller, *rest)
+
+    monkeypatch.setattr(calls, "recording", spy)
+    gui = held(project, "gui")
+    h = held(project, "mcp")
+    assert until(lambda: [(c.op, c.caller, c.progress, c.message) for c in calls.list_(project)]
+                 == [("test.hold", "mcp", 0.5, "holding")])
+    h.release.set()
+    h.join(10)
+    assert h.raised is None and calls.list_(project) == []
+    assert list(calls.calls_dir(project).iterdir()) == []
+    # The GUI's own call is on its status bar, an instant op over at once.
+    dispatch.run("log.tail", {}, project=project, caller="mcp")
+    gui.release.set()
+    gui.join(10)
+    assert recorded == [("test.hold", "mcp")]
+
+
+def test_a_cancel_asked_through_its_record_stops_the_call(project, held):
+    h = held(project, "cli")
+    assert until(lambda: calls.list_(project))
+    calls.cancel_call(project, calls.list_(project)[0].id)
+    h.join(10)
+    assert isinstance(h.raised, dispatch.Cancelled)
+    assert _log(project)[-1]["status"] == "cancelled" and calls.list_(project) == []
+    with pytest.raises(Refused, match="no call x in progress"):
+        calls.cancel_call(project, "x")
+
+
+def test_the_record_of_a_call_whose_process_is_gone_is_removed(project):
+    script = (
+        "import sys, time\n"
+        "from lamino_pal import _core, calls\n"
+        "from lamino_pal.project import Project\n"
+        "with calls.recording(Project(sys.argv[1]), 'test.hold', 'mcp', None, _core.CancelToken(), None):\n"
+        "    print('in', flush=True)\n"
+        "    time.sleep(60)\n"
+    )
+    p = subprocess.Popen([sys.executable, "-c", script, str(project.path)], stdout=subprocess.PIPE, text=True)
+    try:
+        assert p.stdout.readline() == "in\n"
+        assert [c.op for c in calls.list_(project)] == ["test.hold"]
+    finally:
+        p.kill()
+        p.wait()
+    assert calls.list_(project) == []
+    assert list(calls.calls_dir(project).iterdir()) == []
