@@ -102,28 +102,38 @@ fn array3(a: &PyReadonlyArray3<f32>) -> Array3<f32> {
     Array3::from_shape_vec(v.dim(), v.iter().copied().collect()).expect("its own elements")
 }
 
-/// The frames a laminography reconstruction at `center` (detector column)
-/// and `tilt_deg` reads `band` from, `[len(theta_deg), rows, n]`: `band`
-/// `[nb, n, n]` is slices `z0..z0+nb` of a volume `depth` slices deep. CUDA.
-#[pyfunction]
-fn lamino_reproject<'py>(
-    band: PyReadonlyArray3<'py, f32>,
-    z0: usize,
-    depth: usize,
-    theta_deg: Vec<f32>,
-    tilt_deg: f32,
-    center: f32,
-    rows: usize,
-) -> PyResult<Bound<'py, PyAny>> {
-    let py = band.py();
-    let b = array3(&band);
-    let theta: Vec<f32> = theta_deg.iter().map(|t| t.to_radians()).collect();
-    let a = py
-        .detach(|| {
-            tomoxide::cuda::lamino_reproject(b.view(), z0, depth, &theta, tilt_deg, center, rows)
+/// `band` `[nb, n, n]`, slices `z0..z0+nb` of a volume `depth` slices deep,
+/// held on the GPU for `project`. CUDA.
+#[pyclass(frozen, module = "lamino_pal._core")]
+struct LaminoReprojector(tomoxide::cuda::LaminoReprojector);
+
+#[pymethods]
+impl LaminoReprojector {
+    #[new]
+    fn new(
+        py: Python<'_>,
+        band: PyReadonlyArray3<f32>,
+        z0: usize,
+        depth: usize,
+        tilt_deg: f32,
+        center: f32,
+        rows: usize,
+    ) -> PyResult<Self> {
+        let b = array3(&band);
+        py.detach(|| {
+            tomoxide::cuda::LaminoReprojector::new(b.view(), z0, depth, tilt_deg, center, rows)
         })
-        .map_err(tomoxide_err)?;
-    numpy(py, &a)
+        .map(LaminoReprojector)
+        .map_err(tomoxide_err)
+    }
+
+    /// The frames a laminography reconstruction at `center` (detector
+    /// column) and `tilt_deg` reads the band from, `[len(theta_deg), rows, n]`.
+    fn project<'py>(&self, py: Python<'py>, theta_deg: Vec<f32>) -> PyResult<Bound<'py, PyAny>> {
+        let theta: Vec<f32> = theta_deg.iter().map(|t| t.to_radians()).collect();
+        let a = py.detach(|| self.0.project(&theta)).map_err(tomoxide_err)?;
+        numpy(py, &a)
+    }
 }
 
 /// `frames` `[k, y, x]` each moved by its `(dy, dx)` and all by `roll_deg`,
@@ -512,6 +522,7 @@ impl Stack {
 pub(crate) fn add(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<CancelToken>()?;
     m.add_class::<Stack>()?;
+    m.add_class::<LaminoReprojector>()?;
     m.add_function(wrap_pyfunction!(prep_frames, m)?)?;
     m.add_function(wrap_pyfunction!(mean_projection, m)?)?;
     m.add_function(wrap_pyfunction!(rings_from_mean, m)?)?;
@@ -523,7 +534,6 @@ pub(crate) fn add(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(band_at, m)?)?;
     m.add_function(wrap_pyfunction!(valid_fov, m)?)?;
     m.add_function(wrap_pyfunction!(focus_by_z, m)?)?;
-    m.add_function(wrap_pyfunction!(lamino_reproject, m)?)?;
     m.add_function(wrap_pyfunction!(move_frames, m)?)?;
     Ok(())
 }

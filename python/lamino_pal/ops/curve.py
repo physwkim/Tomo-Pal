@@ -154,11 +154,12 @@ def curve_measure(ctx: Context, p: MeasureParams) -> MeasureResult:
     def one(q: tuple[np.ndarray, np.ndarray]) -> tuple[float, float, float]:
         return register(_halved(q[0]), _halved(q[1]))
 
+    rp = _core.LaminoReprojector(band, z0, depth, tilt, center_b, rows)
     res: list[tuple[float, float, float]] = []
     with ThreadPoolExecutor(WORKERS) as pool:
         for s in range(0, len(index), 40):
             chunk = index[s : s + 40]
-            ref = _core.lamino_reproject(band, z0, depth, theta[chunk].tolist(), tilt, center_b, rows)
+            ref = rp.project(theta[chunk].tolist())
             res += pool.map(one, zip(ref, np.asarray(_core.prep_frames(path, chunk))))
             ctx.progress(len(res) / len(index), f"{len(res)}/{len(index)} frames")
     m = np.array(res)

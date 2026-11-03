@@ -178,7 +178,7 @@ def _curve_scan(project, n=90, size=128, center_b=66.0, tilt=20.0, roll=0.0):
     dx = 8 * np.cos(np.radians(3 * theta))
     band = vol - vol.mean(axis=(1, 2), keepdims=True)
     frames = []
-    for f, y, x in zip(_core.lamino_reproject(band, 0, 80, theta.tolist(), tilt, center_b, size), dy / 2, dx / 2):
+    for f, y, x in zip(_core.LaminoReprojector(band, 0, 80, tilt, center_b, size).project(theta.tolist()), dy / 2, dx / 2):
         f = ndimage.shift(f, (y, x), order=3, mode="nearest")
         frames.append(ndimage.rotate(f, roll, reshape=False, order=3, mode="nearest") if roll else f)
     frames = np.array(frames)
@@ -213,7 +213,7 @@ def test_curve_measure_recovers_a_known_curve_and_apply_removes_it(project, run_
     with h5py.File(path) as f:
         assert json.loads(f["lamino_pal"].attrs["curve"])["source"] == "m"
     at = [0, 22, 45]
-    ref = _core.lamino_reproject(band, 0, 80, scans.theta_deg(path)[at].tolist(), tilt, center_b, 128)
+    ref = _core.LaminoReprojector(band, 0, 80, tilt, center_b, 128).project(scans.theta_deg(path)[at].tolist())
     for r, g in zip(ref, np.asarray(_core.prep_frames(path, at))):
         y, x, cc = curve.register(curve._halved(r), curve._halved(g))
         assert abs(y + dy.mean() / 4) * 4 < 1.0 and abs(x + dx.mean() / 4) * 4 < 1.0 and cc > 0.8
