@@ -6,6 +6,7 @@ import pytest
 import tifffile
 
 from lamino_pal import LaminoPalError, Refused, dispatch
+from lamino_pal.ops import REGISTRY
 from lamino_pal.project import Project, Scan
 
 STEP = unicodedata.normalize("NFD", "360도 step")
@@ -89,6 +90,21 @@ def test_reimport_needs_overwrite_and_keeps_the_group(project, raw, run_job):
     run_job(project, "scan.import", {"raw": FLY_RAW, "tag": "s", "bin": 1, "overwrite": True})
     (s,) = Project(project.path).data.scan
     assert (s.raw, s.bin, s.h5, s.group) == (FLY_RAW, 1, "h5/s_bin1.h5", "m1")
+
+
+def test_only_the_op_writing_a_scan_replaces_its_file(project, raw, run_job):
+    run_job(project, "scan.import", {"raw": STEP_RAW, "tag": "a"})
+    before = (project.work_dir / "h5/a_bin2.h5").read_bytes()
+    with pytest.raises(Refused, match="out: .*a_bin2.h5 is scan a's file"):
+        run_job(project, "scan.import", {"raw": FLY_RAW, "tag": "b", "out": "h5/a_bin2.h5", "overwrite": True})
+    with pytest.raises(Refused, match="out: .*a_bin2.h5 is scan a's file"):
+        dispatch.validate(
+            REGISTRY["export.bin"], {"volume": "h5/a_bin2.h5", "out": "h5/a_bin2.h5", "overwrite": True}, project
+        )
+    assert (project.work_dir / "h5/a_bin2.h5").read_bytes() == before
+    run_job(project, "scan.import", {"raw": FLY_RAW, "tag": "a", "overwrite": True})
+    (s,) = Project(project.path).data.scan
+    assert (s.raw, s.h5) == (FLY_RAW, "h5/a_bin2.h5")
 
 
 def test_an_import_that_loses_its_tag_removes_its_file(project, raw, run_job, tmp_path):

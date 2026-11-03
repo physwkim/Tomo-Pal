@@ -210,12 +210,26 @@ def _close(path: Path, entry: dict[str, Any], params: Any, t0: float) -> None:
 
 def validate(op: Op, params: dict[str, Any] | Params, project: Project) -> Params:
     """`params` checked against `op`, with its paths resolved and checked: an
-    output that exists is refused without overwrite."""
+    output that exists is refused without overwrite, and one that is a scan's
+    file unless `op` writes that scan."""
     p = resolve(op, params, project)
+    mine = getattr(p, op.writes_scan) if op.writes_scan else None
     for k in op.path_fields(_Out):
-        if Path(getattr(p, k)).exists() and not getattr(p, "overwrite"):
-            raise Refused(f"{k}: {getattr(p, k)} exists; pass overwrite to replace it")
+        path = Path(getattr(p, k))
+        if path.exists() and not getattr(p, "overwrite"):
+            raise Refused(f"{k}: {path} exists; pass overwrite to replace it")
+        refuse_scan_file(project, k, path, mine)
     return p
+
+
+def refuse_scan_file(project: Project, field: str, path: Path, mine: str | None) -> None:
+    """Refused when output `path` is the file of a scan other than `mine`: a
+    scan's frames are what everything else is made from."""
+    if not path.exists():
+        return
+    for s in project.reload().scan:
+        if s.tag != mine and (project.work_dir / s.h5).resolve() == path:
+            raise Refused(f"{field}: {path} is scan {s.tag}'s file")
 
 
 def resolve(op: Op, params: dict[str, Any] | Params, project: Project) -> Params:

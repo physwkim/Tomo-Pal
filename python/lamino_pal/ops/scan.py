@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 
 from lamino_pal import Refused, _core, locks
 from lamino_pal.artifacts import written
-from lamino_pal.dispatch import Context
+from lamino_pal.dispatch import Context, refuse_scan_file
 from lamino_pal.ops.registry import InPath, OptOutPath, OutputParams, Params, Result, op
 from lamino_pal.project import Group, ProjectFile, Scan, Tag, is_under
 
@@ -109,6 +109,7 @@ class ImportResult(Result):
     params=ImportParams,
     result=ImportResult,
     default_out=lambda p, _: {"out": f"h5/{p.tag}_bin{p.bin}.h5"},
+    writes_scan="tag",
 )
 def import_(ctx: Context, p: ImportParams) -> ImportResult:
     """Import raw scan folder `raw` as DXchange h5 `out`, bin×bin mean binned,
@@ -122,6 +123,7 @@ def import_(ctx: Context, p: ImportParams) -> ImportResult:
         existed = out.exists()
         if existed and not p.overwrite:
             raise Refused(f"out: {out} exists; pass overwrite to replace it")
+        refuse_scan_file(ctx.project, "out", out, p.tag)
         with written(out) as part:
             r = json.loads(
                 _core.bl7c_import(

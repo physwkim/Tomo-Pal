@@ -163,6 +163,22 @@ def _tilts(r: dict[str, Any], a: Arrays) -> tuple[np.ndarray, str]:
     )
 
 
+@_figure("align.roll_scan")
+def _rolls(r: dict[str, Any], a: Arrays) -> tuple[np.ndarray, str]:
+    labels = [
+        f"roll {x['roll_deg']:g} deg, slice {x['slice']} (focus {x['focus']:.4g}, peak z {x['z_peak']})"
+        for x in r["rolls"]
+    ]
+    img, zoom, lines = _tiles(a["layer"], labels, list(a["xz"]))
+    v = r["verdict"]
+    found = f"roll {r['roll_deg']:.3g} deg" if r["roll_deg"] is not None else "no roll"
+    return img, (
+        f"Each roll's slice through the band middle at center {r['center_px']:.2f} px, tilt {r['tilt_deg']:g},"
+        f" left to right, {zoom}, and the xz plane through y={a['layer'].shape[1] // 2} [z, x] below it,"
+        f" shrunk alike. Verdict {v['kind']}, {found}:\n{lines}"
+    )
+
+
 @_figure("align.center_compare")
 def _centers(r: dict[str, Any], a: Arrays) -> tuple[np.ndarray, str]:
     labels = [
@@ -172,6 +188,29 @@ def _centers(r: dict[str, Any], a: Arrays) -> tuple[np.ndarray, str]:
     img, zoom, lines = _tiles(a["layer"], labels)
     head = f"Each center's slice through the band middle at tilt {r['tilt_deg']:g}, left to right"
     return img, f"{head}, {zoom}:\n{lines}"
+
+
+@_figure("align.curve_measure")
+def _curve(r: dict[str, Any], a: Arrays) -> tuple[np.ndarray, str]:
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+    from matplotlib.figure import Figure
+
+    m = a["measured"]
+    fig = Figure(figsize=(10, 5), dpi=100, layout="constrained")
+    canvas = FigureCanvasAgg(fig)
+    axes = fig.subplots(3, 1, sharex=True)
+    for ax, u, col, name in ((axes[0], a["dy_px"], 1, "dy (px)"), (axes[1], a["dx_px"], 2, "dx (px)")):
+        ax.plot(m[:, 0], m[:, col] - m[:, col].mean(), ".", color="0.7", ms=2)
+        ax.plot(a["theta_deg"], u, color="black", lw=1)
+        ax.set(ylabel=name)
+    axes[2].plot(m[:, 0], m[:, 3], color="black", lw=1)
+    axes[2].set(xlabel="angle (deg)", ylabel="correlation")
+    canvas.draw()
+    return np.asarray(canvas.buffer_rgba())[..., :3].copy(), (
+        f"Frame shift against the reprojection at center {r['center_px']:g}, tilt {r['tilt_deg']:g}, "
+        f"slices {r['z'][0]}-{r['z'][1]}: measured (gray, mean removed), curve (black), correlation. "
+        f"Median correlation {r['cc_median']:.2f}; next center {r['next_center_px']:.2f}."
+    )
 
 
 @_figure("recon.preview", "volume.ortho")

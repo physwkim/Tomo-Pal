@@ -1,12 +1,16 @@
+import json
 import re
+from pathlib import Path
 
 import h5py
 import numpy as np
 import pytest
 from conftest import DATA
+from scipy import ndimage
 
 from lamino_pal import Refused, _core, dispatch, scans
-from lamino_pal.artifacts import load_h5
+from lamino_pal.artifacts import load_h5, save_h5
+from lamino_pal.ops import curve
 from lamino_pal.project import Project, ZBand
 
 
@@ -153,3 +157,161 @@ def test_center_compare_keeps_each_centers_band_middle_slice(mount, run_job):
     assert arrays["layer"].shape == (2, 1024, 1024) and meta["tilt_deg"] == 20.0
     assert arrays["focus_by_z"].shape == (2, 1090)
     assert all("focus_by_z" not in c for c in meta["centers"])
+
+
+def _blobs(shape, n=120):
+    """Round particles at random places."""
+    rng = np.random.default_rng(1)
+    zz, yy, xx = np.indices(shape, dtype="f4")
+    v = np.zeros(shape, "f4")
+    for z, y, x, r in zip(*(rng.uniform(0, s, n) for s in shape), rng.uniform(3, 7, n)):
+        v += np.exp(-((zz - z) ** 2 + (yy - y) ** 2 + (xx - x) ** 2) / r**2)
+    return v
+
+
+def _curve_scan(project, n=90, size=128, center_b=66.0, tilt=20.0, roll=0.0):
+    """A bin-2 scan whose frames are projections of a known volume, each moved
+    by a known curve in full-resolution px, then turned by `roll` degrees."""
+    vol = _blobs((80, size, size))
+    theta = np.arange(n) * 360.0 / n
+    dy = 6 * np.sin(np.radians(2 * theta))
+    dx = 8 * np.cos(np.radians(3 * theta))
+    band = vol - vol.mean(axis=(1, 2), keepdims=True)
+    frames = []
+    for f, y, x in zip(_core.LaminoReprojector(band, 0, 80, tilt, center_b, size).project(theta.tolist()), dy / 2, dx / 2):
+        f = ndimage.shift(f, (y, x), order=3, mode="nearest")
+        frames.append(ndimage.rotate(f, roll, reshape=False, order=3, mode="nearest") if roll else f)
+    frames = np.array(frames)
+    path = project.work_dir / "m.h5"
+    with h5py.File(path, "w") as f:
+        f["exchange/data"] = np.rint(np.exp(-0.5 * (frames - frames.min()) / np.ptp(frames)) * 60000).astype("u2")
+        f["exchange/data_white"] = np.full((1, size, size), 60000, "u2")
+        f["exchange/data_dark"] = np.zeros((1, size, size), "u2")
+        f["exchange/theta"] = theta.astype("f4")
+    run(project, "scan.adopt", tag="m", h5=str(path), bin=2, kind="step")
+    with h5py.File(project.work_dir / "vol.h5", "w") as f:
+        f["exchange/data"] = vol
+    return band, 2 * center_b + 0.5, center_b, tilt, dy, dx
+
+
+@pytest.mark.gpu
+def test_curve_measure_recovers_a_known_curve_and_apply_removes_it(project, run_job):
+    band, c, center_b, tilt, dy, dx = _curve_scan(project)
+    params = {"tag": "m", "volume": "vol.h5", "center_px": c, "tilt_deg": tilt, "z": [0, 80]}
+    r = run_job(project, "align.curve_measure", params | {"step_deg": 4.0, "smooth_deg": 0.0})
+    _, a = load_h5(project.work_dir / r.artifacts[0])
+    assert r.cc_median > 0.8
+    assert np.sqrt(np.mean((a["dy_px"] - (dy - dy.mean())) ** 2)) < 0.5
+    assert np.sqrt(np.mean((a["dx_px"] - (dx - dx.mean())) ** 2)) < 0.5
+    assert r.next_center_px == pytest.approx(c + r.mean_dx_px)
+
+    run(project, "scan.assign_group", tags=["m"], group="g")
+    run_job(project, "align.curve_apply", {"tag": "m", "curve": r.artifacts[0], "new_tag": "m2"})
+    s = project.reload().find_scan("m2")
+    assert s.group == "g" and s.bin == 2
+    path = project.work_dir / s.h5
+    with h5py.File(path) as f:
+        assert json.loads(f["lamino_pal"].attrs["curve"])["source"] == "m"
+    at = [0, 22, 45]
+    ref = _core.LaminoReprojector(band, 0, 80, tilt, center_b, 128).project(scans.theta_deg(path)[at].tolist())
+    for r, g in zip(ref, np.asarray(_core.prep_frames(path, at))):
+        y, x, cc = curve.register(curve._halved(r), curve._halved(g))
+        assert abs(y + dy.mean() / 4) * 4 < 1.0 and abs(x + dx.mean() / 4) * 4 < 1.0 and cc > 0.8
+    with pytest.raises(Refused, match="already moved by a curve"):
+        run_job(project, "align.curve_measure", params | {"tag": "m2"})
+
+
+def test_move_frames_is_scipys_shift_of_rotate():
+    f = ndimage.gaussian_filter(np.random.default_rng(2).uniform(0, 1, (3, 40, 56)), (0, 2, 2)).astype("f4")
+    dy, dx = [0.3, -1.7, 2.25], [-0.6, 0.0, 3.4]
+
+    def scipy(a, y, x, roll):
+        a = ndimage.rotate(a, roll, reshape=False, order=3, mode="nearest") if roll else a
+        return ndimage.shift(a, (-y, -x), order=3, mode="nearest") if y or x else a
+
+    # One scipy resampling: the same, edges included.
+    for y, x, roll in [(dy, dx, 0.0), ([0.0] * 3, [0.0] * 3, 1.5)]:
+        got = np.asarray(_core.move_frames(f, y, x, roll))
+        want = np.stack([scipy(a, *q, roll) for a, *q in zip(f, y, x)])
+        np.testing.assert_allclose(got, want, atol=1e-5 * np.ptp(f))
+    # Two, which smooth twice: the same where nothing is clamped.
+    got = np.asarray(_core.move_frames(f, dy, dx, 1.5))
+    want = np.stack([scipy(a, y, x, 1.5) for a, y, x in zip(f, dy, dx)])
+    np.testing.assert_allclose(got[:, 6:-6, 6:-6], want[:, 6:-6, 6:-6], atol=2e-3 * np.ptp(f))
+
+
+def test_curve_apply_refuses_another_scans_curve(project, run_job):
+    _scan(project, "a", [0, 90, 180, 270])
+    _scan(project, "b", [0, 90, 180, 270])
+    theta = np.array([0.0, 90, 180, 270])
+    save_h5(project.work_dir / "c.h5", {"tag": "a"}, theta_deg=theta, dy_px=np.zeros(4), dx_px=np.zeros(4))
+    with pytest.raises(Refused, match="measured on scan a, not b"):
+        run_job(project, "align.curve_apply", {"tag": "b", "curve": "c.h5", "new_tag": "n"})
+
+
+def test_curve_apply_writes_a_float_scan_unrounded(project, run_job):
+    theta = np.array([0.0, 90, 180, 270])
+    data = np.random.default_rng(0).uniform(400, 600, (4, 8, 16)).astype("f4")
+    with h5py.File(project.work_dir / "f.h5", "w") as f:
+        f["exchange/data"] = data
+        f["exchange/data_white"] = np.full((1, 8, 16), 1000, "f4")
+        f["exchange/data_dark"] = np.zeros((1, 8, 16), "f4")
+        f["exchange/theta"] = theta.astype("f4")
+    run(project, "scan.adopt", tag="f", h5="f.h5", bin=2, kind="step")
+    save_h5(project.work_dir / "c.h5", {"tag": "f"}, theta_deg=theta, dy_px=np.zeros(4), dx_px=np.zeros(4))
+    run_job(project, "align.curve_apply", {"tag": "f", "curve": "c.h5", "new_tag": "f2"})
+    with h5py.File(project.work_dir / project.reload().find_scan("f2").h5) as f:
+        assert f["exchange/data"].dtype == np.float32
+        np.testing.assert_allclose(f["exchange/data"][()], data, rtol=1e-6)
+
+
+def test_curve_apply_keeps_the_scans_it_does_not_write(project, run_job):
+    theta = np.array([0.0, 90, 180, 270])
+    _scan(project, "a", theta)
+    _scan(project, "b", theta)
+    save_h5(project.work_dir / "c.h5", {"tag": "a"}, theta_deg=theta, dy_px=np.zeros(4), dx_px=np.zeros(4))
+    before = (project.work_dir / "a.h5").read_bytes()
+    with pytest.raises(Refused, match="new_tag: scan a keeps the original frames"):
+        run_job(project, "align.curve_apply", {"tag": "a", "curve": "c.h5", "new_tag": "a", "out": "a.h5", "overwrite": True})
+    for t in "ab":
+        with pytest.raises(Refused, match=f"out: .*{t}.h5 is scan {t}'s file"):
+            run_job(project, "align.curve_apply", {"tag": "a", "curve": "c.h5", "new_tag": "n", "out": f"{t}.h5", "overwrite": True})
+    assert (project.work_dir / "a.h5").read_bytes() == before
+    assert [(s.tag, s.h5) for s in project.reload().scan] == [("a", "a.h5"), ("b", "b.h5")]
+
+
+def _roll_curve(project, tag, theta, c, tilt, dy, dx):
+    meta = {"tag": tag, "next_center_px": c, "tilt_deg": tilt}
+    save_h5(project.work_dir / "c.h5", meta, theta_deg=np.asarray(theta, "f4").astype("f8"), dy_px=dy, dx_px=dx)
+
+
+@pytest.mark.gpu
+def test_roll_scan_finds_the_roll_that_undoes_the_detectors(project, run_job):
+    _, c, _, tilt, dy, dx = _curve_scan(project, roll=2.0)
+    _roll_curve(project, "m", np.arange(90) * 4.0, c, tilt, dy, dx)
+    r = run_job(project, "align.roll_scan", {"tag": "m", "curve": "c.h5", "rolls_deg": [-4, -3, -2, -1, 0]})
+    assert r.verdict.kind == "resolved" and r.verdict.index == 2
+    assert r.roll_deg == pytest.approx(-2.0, abs=0.3)
+    assert (r.center_px, r.tilt_deg) == (c, tilt)
+    assert re.search(r"/artifacts/m_roll_rm4-0_[0-9a-f]{6}\.h5$", r.artifacts[0])
+    meta, a = load_h5(r.artifacts[0])
+    assert meta["tag"] == "m" and meta["roll_deg"] == r.roll_deg
+    assert a["layer"].shape == (5, 128, 128) and a["xz"].shape[0] == 5 and a["focus_by_z"].shape == (5, r.depth)
+    # Nothing but the artifact is written; the scan list is untouched.
+    assert [q.name for q in (project.work_dir / "artifacts").iterdir()] == [Path(r.artifacts[0]).name]
+    assert [s.tag for s in project.reload().scan] == ["m"]
+
+
+@pytest.mark.gpu
+def test_roll_scan_refuses_rolls_out_of_order_another_scans_curve_and_a_moved_scan(project, run_job):
+    theta = np.array([0.0, 90, 180, 270])
+    _scan(project, "a", theta)
+    _scan(project, "b", theta)
+    _roll_curve(project, "a", theta, 16.0, 20.0, np.zeros(4), np.zeros(4))
+    with pytest.raises(Refused, match="rolls_deg: list them increasing, each once"):
+        run_job(project, "align.roll_scan", {"tag": "a", "curve": "c.h5", "rolls_deg": [0, -1, 1]})
+    with pytest.raises(Refused, match="measured on scan a, not b"):
+        run_job(project, "align.roll_scan", {"tag": "b", "curve": "c.h5"})
+    run_job(project, "align.curve_apply", {"tag": "a", "curve": "c.h5", "new_tag": "a2"})
+    with pytest.raises(Refused, match="already moved by a curve"):
+        run_job(project, "align.roll_scan", {"tag": "a2", "curve": "c.h5"})

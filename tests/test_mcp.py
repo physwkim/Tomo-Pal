@@ -287,6 +287,25 @@ def test_a_tilt_scan_shows_each_tilts_xz_plane_over_its_depth_below_its_slice():
         assert (im[top + d :, col] == 255).all()
 
 
+def test_a_roll_scan_shows_each_rolls_slice_and_xz_plane_and_names_the_roll_found():
+    rng = np.random.default_rng(0)
+    layer = rng.random((3, 64, 64), dtype="f4")
+    xz = rng.random((3, 40, 64), dtype="f4")
+    rolls = [{"roll_deg": x, "slice": 6, "z_peak": 5, "focus": f} for x, f in ((-0.4, 1.0), (-0.2, 2.0), (0.0, 1.5))]
+    r = {"center_px": 504.0, "tilt_deg": 20.0, "rolls": rolls, "verdict": {"kind": "resolved"}, "roll_deg": -0.2213}
+    image, caption = figures.render("align.roll_scan", r, {"layer": layer, "xz": xz})
+    head, *lines = caption.splitlines()
+    assert head.startswith("Each roll's slice through the band middle at center 504.00 px, tilt 20, left to right")
+    assert head.endswith("Verdict resolved, roll -0.221 deg:")
+    assert [x.split(", zoom")[0] for x in lines] == [
+        "- roll -0.4 deg, slice 6 (focus 1, peak z 5)",
+        "- roll -0.2 deg, slice 6 (focus 2, peak z 5)",
+        "- roll 0 deg, slice 6 (focus 1.5, peak z 5)",
+    ]
+    assert np.asarray(Image.open(io.BytesIO(image))).shape == (2 * (64 + 4) + 40, 3 * 64 + 2 * 4)
+    _, caption = figures.render("align.roll_scan", r | {"verdict": {"kind": "railed"}, "roll_deg": None}, {"layer": layer, "xz": xz})
+    assert caption.splitlines()[0].endswith("Verdict railed, no roll:")
+
 def test_a_focus_curve_shades_its_band_air_and_z_wrap():
     f = [0.3] * 30 + [0.01] * 40 + [1.0] * 80
     r = {"step": 1, "shape": [150, 8, 8], "peak_z": 70}

@@ -26,7 +26,8 @@ class _In:
 
 
 # Resolved against the work directory; the dispatcher refuses one outside it,
-# under the raw root, or existing without `overwrite`.
+# under the raw root, existing without `overwrite`, or a scan's file the op
+# does not write (`writes_scan`).
 OutPath = Annotated[str, _Out]
 # An `OutPath` the caller may omit (`= None`); the op's `default_out` names it.
 # Not `OutPath | None`: pydantic drops a marker inside a Union arm, which
@@ -79,6 +80,9 @@ class Op:
     # (ctx, params) -> None: the op's work that needs no GPU, which the
     # dispatcher runs before waiting for one, so the GPU stays free through it.
     prepare: Callable[[Any, Any], None] | None = None
+    # The params field naming the scan this op writes: the one scan whose
+    # file its outputs may replace.
+    writes_scan: str | None = None
 
     @property
     def doc(self) -> str:
@@ -112,6 +116,7 @@ def build(
     default_out: Callable[[Any, Any], dict[str, str]] | None = None,
     bind: Callable[[Any, Any], Any] | None = None,
     prepare: Callable[[Any, Any], None] | None = None,
+    writes_scan: str | None = None,
 ) -> Op:
     if not _NAME.match(name):
         raise ValueError(f"op name {name!r} is not `area.verb`")
@@ -123,7 +128,7 @@ def build(
         for m in (_Out, _In):
             if m not in f.metadata and _buried(f.annotation, m):
                 raise TypeError(f"op {name}: {k} hides its path marker from the dispatcher")
-    o = Op(name, cost, params, result, fn, gpu, default_out, bind, prepare)
+    o = Op(name, cost, params, result, fn, gpu, default_out, bind, prepare, writes_scan)
     if o.path_fields(_Out) and not issubclass(params, OutputParams):
         raise TypeError(f"op {name} writes files; its params must derive OutputParams")
     optional = [k for k in o.path_fields(_Out) if not params.model_fields[k].is_required()]
@@ -142,6 +147,7 @@ def op(
     default_out: Callable[[Any, Any], dict[str, str]] | None = None,
     bind: Callable[[Any, Any], Any] | None = None,
     prepare: Callable[[Any, Any], None] | None = None,
+    writes_scan: str | None = None,
 ) -> Callable[[Callable[..., Result]], Callable[..., Result]]:
     def register(fn: Callable[..., Result]) -> Callable[..., Result]:
         if name in REGISTRY:
@@ -156,6 +162,7 @@ def op(
             default_out=default_out,
             bind=bind,
             prepare=prepare,
+            writes_scan=writes_scan,
         )
         return fn
 

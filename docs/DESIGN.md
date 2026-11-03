@@ -138,7 +138,7 @@ lamino_pal/
 
 **dispatcher.** 모든 op 호출은 `dispatch.run(op, params, caller)`를 지난다.
 여기서 params 검증, 출력 경로가 `work_dir` 아래인지 확인, 덮어쓰기는
-`overwrite=true`일 때만, op의 `prepare`(GPU가 필요 없는 준비, 예: recon.run의
+`overwrite=true`일 때만(scan의 h5는 그 scan을 쓰는 op만), op의 `prepare`(GPU가 필요 없는 준비, 예: recon.run의
 CLI 빌드), GPU lock, 실행, `log.jsonl` 기록(op, params, 결과
 요약, artifact, 소요 시간, caller=gui|mcp|cli, tomoxide 버전)을 한다. 기록이
 dispatcher 안에 있으므로 어떤 op도 로그를 건너뛸 수 없다. job 제출도 같은
@@ -434,7 +434,7 @@ job state를 돌려준다. Codex 기본 `tool_timeout_sec` 60보다 짧게 잡�
 **resource / prompt.**
 
 - resource: `lamino://project`(project.toml), `lamino://log`,
-  `lamino://guide/alignment`(정렬 절차와 실패 방법 §6, agent가 재시도하지 않게).
+  `lamino://guide/alignment`(정렬 절차와, agent가 재시도하지 않게 검증에 실패한 방법).
 - prompt: `align_mount(group)`(rings → sweep → tilt eye 확인 → decide),
   `reconstruct_group(group)`.
 

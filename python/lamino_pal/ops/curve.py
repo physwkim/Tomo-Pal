@@ -1,0 +1,401 @@
+"""Per-frame shift curve: the frames against the reprojection of their own
+volume, for motion that repeats with angle and that even/odd FRC cannot see.
+
+Measure the curve on a scan's original frames, write the frames moved by it as
+a new scan, reconstruct that at the center the measurement suggests, and measure
+again on the original frames (`mcp/alignment.md`, "the shift curve"). Shifts and centers
+in params, results and curves are full-resolution pixels.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import Callable, Literal
+
+import h5py
+import numpy as np
+from pydantic import BaseModel, Field
+from scipy import ndimage
+
+from lamino_pal import Refused, _core, scans, units
+from lamino_pal.artifacts import load_h5, save_h5, written
+from lamino_pal.dispatch import Context, refuse_scan_file
+from lamino_pal.ops.align import _band, _digest, _stem
+from lamino_pal.ops.registry import InPath, OptOutPath, OutputParams, Result, op
+from lamino_pal.ops.scan import _import_lock, _put, _relative
+from lamino_pal.ops.volume import FocusParams, focus_by_z, provenance
+from lamino_pal.project import Project, Scan, Tag
+
+# The attribute of a scan's /lamino_pal that says its frames were already moved.
+CORRECTED = "curve"
+# Rows kept either side of the focus peak when no band is given.
+BAND_HALF = 100
+WORKERS = min(16, os.cpu_count() or 1)
+
+
+def _halved(a: np.ndarray) -> np.ndarray:
+    """Means of 2-pixel blocks along every axis, an odd end dropped."""
+    for ax in range(a.ndim):
+        n = a.shape[ax] // 2
+        a = np.take(a, np.arange(2 * n), axis=ax)
+        a = a.reshape(*a.shape[:ax], n, 2, *a.shape[ax + 1 :]).mean(axis=ax + 1)
+    return a
+
+
+def _bandpassed(a: np.ndarray, lp: float = 0.2, hp: float = 0.015) -> np.ndarray:
+    a = a - a.mean()
+    w = np.outer(np.hanning(a.shape[0]), np.hanning(a.shape[1]))
+    f = np.hypot(*np.meshgrid(np.fft.fftfreq(a.shape[0]), np.fft.rfftfreq(a.shape[1]), indexing="ij"))
+    return np.fft.rfft2(a * w) * np.exp(-((f / lp) ** 2)) * (1 - np.exp(-((f / hp) ** 2)))
+
+
+def register(ref: np.ndarray, mov: np.ndarray) -> tuple[float, float, float]:
+    """The shift (rows, columns) of `mov` against `ref`, sub-pixel by a
+    parabola through the correlation peak, and the normalised peak."""
+    F, G = _bandpassed(ref), _bandpassed(mov)
+    cc = np.fft.irfft2(G * F.conj(), s=ref.shape)
+    norm = np.sqrt((np.abs(F) ** 2).sum() * (np.abs(G) ** 2).sum()) * 2 / np.prod(ref.shape)
+    i = np.unravel_index(cc.argmax(), cc.shape)
+    out = []
+    for ax, n in enumerate(cc.shape):
+        lo, hi = list(i), list(i)
+        lo[ax] = (i[ax] - 1) % n
+        hi[ax] = (i[ax] + 1) % n
+        a, b, c = cc[tuple(lo)], cc[i], cc[tuple(hi)]
+        den = a - 2 * b + c
+        v = i[ax] + ((a - c) / (2 * den) if den else 0.0)
+        out.append(v - n if v > n / 2 else v)
+    return float(out[0]), float(out[1]), float(cc[i] / norm)
+
+
+def _refuse_corrected(path: Path, tag: str) -> None:
+    with h5py.File(path, "r") as f:
+        if "lamino_pal" in f and CORRECTED in f["lamino_pal"].attrs:
+            raise Refused(f"scan {tag} is already moved by a curve: use the scan it was made from")
+
+
+class MeasureParams(OutputParams):
+    tag: str  # the scan with the original frames
+    volume: InPath  # a reconstruction of this scan or of one moved from it
+    center_px: float | None = None  # the volume's; default: its provenance
+    tilt_deg: float | None = None  # the volume's; default: its provenance
+    z: tuple[int, int] | None = None  # [z0, z1) of the volume; default: its focus peak ±100
+    step_deg: float = Field(0.5, gt=0)  # the spacing of the measured frames
+    smooth_deg: float = Field(1.0, ge=0)  # gaussian sigma of the curve
+    out: OptOutPath = None  # default artifacts/<tag>_curve_c<center>_<digest>.h5
+
+
+class MeasureResult(Result):
+    center_px: float
+    tilt_deg: float
+    z: tuple[int, int]
+    n_measured: int
+    cc_median: float
+    mean_dy_px: float
+    mean_dx_px: float
+    rms_dy_px: float  # of the measurements, mean removed
+    rms_dx_px: float
+    next_center_px: float  # center_px + mean_dx_px
+
+
+def _measure_out(p: MeasureParams, _: Project) -> dict[str, str]:
+    c = "volume" if p.center_px is None else _stem(p.center_px)
+    return {"out": f"artifacts/{p.tag}_curve_c{c}_{_digest(p)}.h5"}
+
+
+@op("align.curve_measure", cost="job", params=MeasureParams, result=MeasureResult, gpu=True, default_out=_measure_out)
+def curve_measure(ctx: Context, p: MeasureParams) -> MeasureResult:
+    """Reproject the sample band of `volume` at the angles of scan `tag` and
+    register each frame to it: the shift of every frame from where the volume
+    says it should be. `next_center_px` is where the center goes for the next
+    round. Read `cc_median` first (0.72-0.84 on the 261031 scan; near 0.1 the
+    geometry or volume is wrong, and the curve means nothing). A shift that
+    follows one turn in dx, dy can be a harmless in-plane move of the object.
+    Arrays in `out`: `theta_deg`, `dy_px` and `dx_px` for every frame, mean
+    removed and smoothed, and `measured` [n, 4]: angle, dy, dx, correlation."""
+    scan, path = scans.find(ctx.project, p.tag)
+    _refuse_corrected(path, p.tag)
+    prov = provenance(p.volume)
+    if prov.get("bin", scan.bin) != scan.bin:
+        raise Refused(f"{p.volume} is bin {prov['bin']}; scan {p.tag} is bin {scan.bin}")
+    center = p.center_px if p.center_px is not None else prov.get("center_px")
+    tilt = p.tilt_deg if p.tilt_deg is not None else prov.get("tilt_deg")
+    if center is None or tilt is None:
+        raise Refused(f"{p.volume} has no provenance: pass center_px and tilt_deg")
+    center, tilt = float(center), float(tilt)
+    theta = scans.theta_deg(path)
+    if (np.diff(theta) <= 0).any():
+        raise Refused(f"scan {p.tag}: the angles do not increase")
+    with h5py.File(p.volume, "r") as f:
+        depth = f["exchange/data"].shape[0]
+    if p.z is not None:
+        z0, z1 = p.z
+    else:
+        peak = focus_by_z(ctx, FocusParams(volume=p.volume)).peak_z
+        z0, z1 = max(0, peak - BAND_HALF), min(depth, peak + BAND_HALF)
+    if not 0 <= z0 < z1 - 1 < depth:
+        raise Refused(f"z {(z0, z1)}: not inside the volume's {depth} rows")
+    with h5py.File(path, "r") as f:
+        rows, cols = f["exchange/data"].shape[1:]
+    with h5py.File(p.volume, "r") as f:
+        if f["exchange/data"].shape[1:] != (cols, cols):
+            raise Refused(f"{p.volume} is {f['exchange/data'].shape[1:]} across; scan {p.tag}'s frames are {cols} wide")
+        ctx.progress(0.0, f"loading slices {z0}-{z1}")
+        band = np.asarray(f["exchange/data"][z0:z1], np.float32)
+    band -= band.mean(axis=(1, 2), keepdims=True)
+    center_b = units.center_for_scan(scan, center)
+    step = float(np.median(np.diff(theta)))
+    stride = max(1, round(p.step_deg / step))
+    index = list(range(0, theta.size, stride))
+
+    def one(q: tuple[np.ndarray, np.ndarray]) -> tuple[float, float, float]:
+        return register(_halved(q[0]), _halved(q[1]))
+
+    rp = _core.LaminoReprojector(band, z0, depth, tilt, center_b, rows)
+    res: list[tuple[float, float, float]] = []
+    with ThreadPoolExecutor(WORKERS) as pool:
+        for s in range(0, len(index), 40):
+            chunk = index[s : s + 40]
+            ref = rp.project(theta[chunk].tolist())
+            res += pool.map(one, zip(ref, np.asarray(_core.prep_frames(path, chunk))))
+            ctx.progress(len(res) / len(index), f"{len(res)}/{len(index)} frames")
+    m = np.array(res)
+    m[:, :2] *= 2 * scan.bin
+    th = theta[index]
+
+    def curve(u: np.ndarray) -> np.ndarray:
+        sigma = p.smooth_deg / (stride * step)
+        s = ndimage.gaussian_filter1d(u, sigma, mode="nearest") if sigma else u
+        return np.interp(theta, th, s - s.mean())
+
+    mean_dx = float(m[:, 1].mean())
+    r = MeasureResult(
+        center_px=center,
+        tilt_deg=tilt,
+        z=(z0, z1),
+        n_measured=len(index),
+        cc_median=float(np.median(m[:, 2])),
+        mean_dy_px=float(m[:, 0].mean()),
+        mean_dx_px=mean_dx,
+        rms_dy_px=float(m[:, 0].std()),
+        rms_dx_px=float(m[:, 1].std()),
+        next_center_px=center + mean_dx,
+        artifacts=[p.out],
+    )
+    arrays = {
+        "theta_deg": theta,
+        "dy_px": curve(m[:, 0]),
+        "dx_px": curve(m[:, 1]),
+        "measured": np.column_stack([th, m]),
+    }
+    meta = r.model_dump(mode="json", exclude={"artifacts"}) | {"tag": p.tag}
+    save_h5(p.out, meta, **arrays)
+    return r.with_arrays(**arrays)
+
+
+class ApplyParams(OutputParams):
+    tag: str  # the scan the curve was measured on
+    curve: InPath  # an `align.curve_measure` artifact
+    new_tag: Tag
+    roll_deg: float = 0.0  # also turn each frame about its middle, scipy.ndimage.rotate's sign
+    out: OptOutPath = None  # default h5/<new_tag>_bin<bin>.h5
+
+
+class ApplyResult(Result):
+    tag: str
+    h5: str
+    shape: tuple[int, int, int]
+
+
+def _apply_out(p: ApplyParams, project: Project) -> dict[str, str]:
+    s = project.reload().find_scan(p.tag)
+    if s is None:
+        raise Refused(f"no scan {p.tag}")
+    return {"out": f"h5/{p.new_tag}_bin{s.bin}.h5"}
+
+
+def _shifts(scan: Scan, path: Path, curve: str) -> tuple[dict, np.ndarray, np.ndarray]:
+    """The `align.curve_measure` artifact `curve` of scan `scan` at `path`:
+    its meta and its dy, dx in the scan's own pixels."""
+    meta, arrays = load_h5(curve)
+    if meta.get("tag") != scan.tag:
+        raise Refused(f"{curve} was measured on scan {meta.get('tag')}, not {scan.tag}")
+    if not np.array_equal(scans.theta_deg(path), arrays["theta_deg"]):
+        raise Refused(f"{curve}: its angles are not those of scan {scan.tag}")
+    return meta, arrays["dy_px"] / scan.bin, arrays["dx_px"] / scan.bin
+
+
+def _write_moved(
+    path: Path, dst: Path, dy: np.ndarray, dx: np.ndarray, roll: float, mark: dict, on_frames: Callable[[int, int], None]
+) -> tuple[int, int, int]:
+    """Scan file `path` copied to `dst` with each frame's transmission turned
+    by `roll` and moved by -(dy, dx) scan pixels, `mark` as its /lamino_pal
+    curve attribute; the frames' shape."""
+    with h5py.File(path, "r") as f, h5py.File(dst, "w") as g:
+        src = f["exchange/data"]
+        for k, v in f.attrs.items():
+            g.attrs[k] = v
+        for n in f:
+            if n != "exchange":
+                f.copy(n, g)
+        ex = g.require_group("exchange")
+        for n in f["exchange"]:
+            if n != "data":
+                f.copy(f"exchange/{n}", ex)
+        g.require_group("lamino_pal").attrs[CORRECTED] = json.dumps(mark)
+        dark = f["exchange/data_dark"][()].astype(np.float32).mean(0)
+        span = np.maximum(f["exchange/data_white"][()].astype(np.float32).mean(0) - dark, 1)
+        d = ex.create_dataset("data", src.shape, dtype=src.dtype)
+        for s in range(0, src.shape[0], 64):
+            e = min(s + 64, src.shape[0])
+            t = (src[s:e].astype(np.float32) - dark) / span
+            t = np.asarray(_core.move_frames(t, dy[s:e].tolist(), dx[s:e].tolist(), roll)) * span + dark
+            if np.issubdtype(src.dtype, np.integer):
+                r = np.iinfo(src.dtype)
+                t = np.clip(np.rint(t), r.min, r.max)
+            d[s:e] = t.astype(src.dtype)
+            on_frames(e, src.shape[0])
+        return src.shape
+
+
+@op(
+    "align.curve_apply",
+    cost="job",
+    params=ApplyParams,
+    result=ApplyResult,
+    default_out=_apply_out,
+    writes_scan="new_tag",
+)
+def curve_apply(ctx: Context, p: ApplyParams) -> ApplyResult:
+    """Write the frames of scan `tag` moved by `curve` as new scan `new_tag`
+    in the same group, so each round interpolates the original frames once.
+    The new file is as large as the scan. An existing tag other than `tag` is
+    replaced only with `overwrite`. Its center is the curve's
+    `next_center_px`, not necessarily the group's: pass it to the
+    reconstruction."""
+    if p.new_tag == p.tag:
+        raise Refused(f"new_tag: scan {p.tag} keeps the original frames every round measures; name the moved ones")
+    scan, path = scans.find(ctx.project, p.tag)
+    _refuse_corrected(path, p.tag)
+    _, dy, dx = _shifts(scan, path, p.curve)
+    out = Path(p.out)
+    with _import_lock(ctx, p.new_tag):
+        if ctx.project.reload().find_scan(p.new_tag) and not p.overwrite:
+            raise Refused(f"scan {p.new_tag} exists; pass overwrite to replace it")
+        refuse_scan_file(ctx.project, "out", out, p.new_tag)
+        mark = {"source": p.tag, "curve": _relative(ctx, p.curve), "roll_deg": p.roll_deg}
+        with written(out) as part:
+            shape = _write_moved(path, part, dy, dx, p.roll_deg, mark, lambda e, n: ctx.progress(e / n, f"{e}/{n} frames"))
+        h5 = _relative(ctx, p.out)
+        entry = Scan(tag=p.new_tag, kind=scan.kind, raw=scan.raw, h5=h5, bin=scan.bin, group=scan.group)
+        ctx.project.commit(lambda f: _put(f, entry, p.overwrite))
+    return ApplyResult(tag=p.new_tag, h5=h5, shape=shape, artifacts=[p.out])
+
+
+class RollParams(OutputParams):
+    tag: str  # the scan with the original frames
+    curve: InPath  # an `align.curve_measure` artifact of it, applied with every roll
+    rolls_deg: list[float] = Field(default_factory=lambda: [-0.4, -0.2, 0.0, 0.2, 0.4], min_length=3)
+    center_px: float | None = None  # default: the curve's next_center_px
+    tilt_deg: float | None = None  # default: the curve's
+    out: OptOutPath = None  # default artifacts/<tag>_roll_r<lo>-<hi>_<digest>.h5
+
+
+class RollFocus(BaseModel):
+    roll_deg: float
+    focus: float
+    z_peak: int
+    slice: int  # the layer shown: the band middle, one plane at every roll
+
+
+class RollVerdict(BaseModel):
+    kind: Literal["resolved", "railed", "ambiguous", "flat"]
+    index: int
+    rivals: list[float]  # rolls close behind the best
+
+
+class RollScanResult(Result):
+    center_px: float
+    tilt_deg: float
+    band: tuple[int, int] | None
+    depth: int
+    rolls: list[RollFocus]
+    verdict: RollVerdict
+    roll_deg: float | None  # resolved only: the vertex through the best roll and its neighbours
+
+
+def _roll_out(p: RollParams, _: Project) -> dict[str, str]:
+    r = p.rolls_deg
+    return {"out": f"artifacts/{p.tag}_roll_r{_stem(min(r))}-{_stem(max(r))}_{_digest(p)}.h5"}
+
+
+@op("align.roll_scan", cost="job", params=RollParams, result=RollScanResult, gpu=True, default_out=_roll_out)
+def roll_scan(ctx: Context, p: RollParams) -> RollScanResult:
+    """Move the frames of scan `tag` by `curve`, turn them by each roll in
+    turn, reconstruct each fully and score it by its best slice in the group's
+    z band, as `align.tilt_scan` scores a tilt. Roll is the detector's turn
+    about the beam, in scipy.ndimage.rotate's sign: pass the found one to
+    `align_curve_apply(roll_deg=...)`. `roll_deg` is given only for a resolved
+    verdict; railed means move the range toward the edge it ran out at,
+    ambiguous to compare the rivals' slices by eye. On the 261031 Quartz scan
+    the focus over -0.4 to 0.2 peaked at -0.23. The scan is held in memory
+    twice, as loaded and as moved; each roll costs a resampling of its frames
+    and a full reconstruction, with the GPU held throughout.
+    Arrays in `out`: `layer` [roll, y, x], `xz` [roll, z, x] and `focus_by_z`
+    [roll, z]."""
+    if np.any(np.diff(p.rolls_deg) <= 0):
+        raise Refused("rolls_deg: list them increasing, each once")
+    scan, path = scans.find(ctx.project, p.tag)
+    _refuse_corrected(path, p.tag)
+    meta, dy, dx = _shifts(scan, path, p.curve)
+    center = p.center_px if p.center_px is not None else meta["next_center_px"]
+    tilt = p.tilt_deg if p.tilt_deg is not None else meta["tilt_deg"]
+    group = scans.group_of(ctx.project, scan)
+    n = len(p.rolls_deg)
+    foci: list[dict] = []
+    zs: list[int] = []
+    layers: list[np.ndarray] = []
+    xz: list[np.ndarray] = []
+
+    def on_tilt(_: str, z: int, layer: np.ndarray, plane: np.ndarray) -> None:
+        zs.append(z)
+        layers.append(layer)
+        xz.append(plane)
+
+    ctx.progress(0.0, f"loading scan {p.tag}")
+    stack = _core.Stack(path)
+    band = _band(stack, scan, group)
+    for i, roll in enumerate(p.rolls_deg):
+        ctx.progress(i / n, f"roll {roll:g}: moving the frames")
+        moved = stack.moved(dy.tolist(), dx.tolist(), roll)
+        (f,) = json.loads(moved.tilt_scan(units.center_for_scan(scan, center), [tilt], band, ctx.cancel, on_tilt))
+        del moved
+        foci.append(f)
+        ctx.progress((i + 1) / n, f"roll {roll:g}: focus {f['focus']:.4g}, peak z {f['z_peak']}")
+    curves = [f.pop("focus_by_z") for f in foci]
+    focus = [f["focus"] for f in foci]
+    v = json.loads(_core.judge_sweep(p.rolls_deg, focus))
+    roll_deg = None
+    if v["kind"] == "resolved":
+        k = v["index"]
+        a, b, _ = np.polyfit(p.rolls_deg[k - 1 : k + 2], focus[k - 1 : k + 2], 2)
+        roll_deg = float(-b / (2 * a))
+    r = RollScanResult(
+        center_px=center,
+        tilt_deg=tilt,
+        band=foci[0]["band"],
+        depth=foci[0]["depth"],
+        rolls=[
+            RollFocus(roll_deg=x, focus=f["focus"], z_peak=f["z_peak"], slice=z)
+            for x, f, z in zip(p.rolls_deg, foci, zs)
+        ],
+        verdict=RollVerdict(kind=v["kind"], index=v["index"], rivals=[p.rolls_deg[x["index"]] for x in v["rivals"]]),
+        roll_deg=roll_deg,
+        artifacts=[p.out],
+    )
+    arrays = {"layer": np.stack(layers), "xz": np.stack(xz), "focus_by_z": np.stack(curves)}
+    save_h5(p.out, r.model_dump(mode="json", exclude={"artifacts"}) | {"tag": p.tag}, **arrays)
+    return r.with_arrays(**arrays)
