@@ -369,7 +369,7 @@ def build(project: Project | None) -> MCPServer:
         """Find mount group `group`'s center, tilt and sample band."""
         return f"""\
 Align mount group {group} of the open project. Read lamino://guide/alignment
-first and do not retry the methods its section 6 lists.
+first and do not retry the methods it lists as failed validation.
 
 1. project_info: the group's scans and what is decided. Take a full-turn scan
    (raw_range_check).

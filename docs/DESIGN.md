@@ -434,7 +434,7 @@ job state를 돌려준다. Codex 기본 `tool_timeout_sec` 60보다 짧게 잡�
 **resource / prompt.**
 
 - resource: `lamino://project`(project.toml), `lamino://log`,
-  `lamino://guide/alignment`(정렬 절차와 실패 방법 §6, agent가 재시도하지 않게).
+  `lamino://guide/alignment`(정렬 절차와, agent가 재시도하지 않게 검증에 실패한 방법).
 - prompt: `align_mount(group)`(rings → sweep → tilt eye 확인 → decide),
   `reconstruct_group(group)`.
 

@@ -3,7 +3,7 @@ volume, for motion that repeats with angle and that even/odd FRC cannot see.
 
 Measure the curve on a scan's original frames, write the frames moved by it as
 a new scan, reconstruct that at the center the measurement suggests, and measure
-again on the original frames (`mcp/alignment.md`, step 6). Shifts and centers
+again on the original frames (`mcp/alignment.md`, "the shift curve"). Shifts and centers
 in params, results and curves are full-resolution pixels.
 """
 

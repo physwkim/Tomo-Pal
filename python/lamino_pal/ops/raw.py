@@ -82,8 +82,9 @@ def range_check(ctx: Context, p: TagParams) -> RangeResult:
     """What scan `tag`'s angles cover: a full turn (with or without the frame
     at first + 360), a half turn or neither, with the median step and how far
     any step strays from it. A half turn's rings are open arcs and cannot give
-    the center. The angles only: the reconstruction range sweep of the
-    alignment guide §5 needs a known center and is not run here."""
+    the center. The angles only: the reconstruction range sweep (the
+    alignment guide's "Band and checks") needs a known center and is not run
+    here."""
     _, path = scans.find(ctx.project, p.tag)
     return RangeResult(**scans.turn(path).__dict__)
 
