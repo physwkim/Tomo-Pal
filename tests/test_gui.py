@@ -836,6 +836,19 @@ def test_an_export_job_leaves_the_header_naming_the_volume(app, win):
     assert [p.getGraphTitle() for p in ex.mips.values()] == [f"MIP {t}" for _, t in MIPS]
 
 
+def test_a_job_another_process_submits_shows_its_end_in_its_tab(app, win, project):
+    ex = win.tabs["Export"]
+    ended = []
+    win.jobs.ended.connect(ended.append)
+    # Ended before a poll sees it running: told all the same.
+    st = jobs.wait(project, jobs.submit(project, "export.mip", {"volume": "v.h5", "z": [0, 4]}, "mcp").id, 60)
+    assert st.status == "done"
+    assert pump(app, 5, lambda: ended) and [s.id for s in ended] == [st.id]
+    assert ex.exported.text().startswith(f"job {st.id}: MIPs of slices [0, 4)")
+    pump(app, 1.5)
+    assert len(ended) == 1
+
+
 def test_the_volume_header_reads_its_provenance_in_units(win):
     win._select("volume", "v.h5")
     assert win.tabs["Volume"].info.text().endswith("; tag s, bin 2, center 64.50 px, tilt 20°")

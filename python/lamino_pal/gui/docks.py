@@ -27,8 +27,9 @@ def _eta(s: float | None) -> str:
 class JobsWidget(qt.QWidget):
     """Every job of the project, newest first, polled, under the calls the
     MCP server and `lamino-pal run` have in progress; `ended` carries each
-    job answering this window's submits once it ends, `polled` every job's
-    state at each poll."""
+    job not ended when the window opened, whoever submitted it, once it
+    ends, and each job answering this window's submits; `polled` every
+    job's state at each poll."""
 
     ended = qt.Signal(object)
     polled = qt.Signal(object)
@@ -36,7 +37,9 @@ class JobsWidget(qt.QWidget):
     def __init__(self, project: Project, parent: qt.QWidget | None = None):
         super().__init__(parent)
         self.project = project
-        self._mine: set[str] = set()
+        # The ended jobs whose end is told, or was before the window: one
+        # that runs between two polls is told too.
+        self._told = {st.id for st in jobs.list_(project) if not st.active}
         self._calls: set[str] = set()  # the ids of the call rows shown
         self.table = qt.QTableWidget(0, len(COLUMNS))
         self.table.setHorizontalHeaderLabels(COLUMNS)
@@ -64,7 +67,7 @@ class JobsWidget(qt.QWidget):
         return qt.QSize(super().sizeHint().width(), h)
 
     def track(self, st: JobState) -> None:
-        self._mine.add(st.id)
+        self._told.discard(st.id)
         # After the submitter has its id: a done job ends on this poll.
         qt.QTimer.singleShot(0, self.poll)
 
@@ -87,8 +90,8 @@ class JobsWidget(qt.QWidget):
                 st.error or st.message,
             )
             rows.append([qt.QTableWidgetItem(text) for text in cells])
-            if st.id in self._mine and not st.active:
-                self._mine.discard(st.id)
+            if not st.active and st.id not in self._told:
+                self._told.add(st.id)
                 self.ended.emit(st)
         fill(self.table, rows)
         self.polled.emit(states)

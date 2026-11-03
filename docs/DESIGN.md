@@ -302,7 +302,8 @@ group·scan·volume을 클릭처럼 고르고, viewer camera와 graph 범위를 
   그 크기가 기본값 800×600이다. 그래서 `_Canvas`는 fit 뒤 보이는 채로 처음
   그려질 때까지 크기가 바뀔 때마다 다시 fit한다; 그러지 않으면 숨은 탭에서 연
   볼륨의 xz/yz 단면이 잘린다.
-- job이 끝나면 모든 탭이 듣고, 탭은 자기가 보여 주는 op에만 반응한다. Volume은
+- job이 끝나면 모든 탭이 듣고, 탭은 자기가 보여 주는 op에만 반응한다. 창이 열릴 때
+  이미 끝나 있던 job 말고는 누가 냈든(GUI, MCP, CLI) 그렇다. Volume은
   Export의 op인 `export.bin`을 3D용으로 낸다.
 
 **레이아웃.**
