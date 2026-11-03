@@ -8,7 +8,7 @@ import pytest
 from conftest import DATA
 from scipy import ndimage
 
-from lamino_pal import Refused, _core, dispatch, scans
+from lamino_pal import Refused, _core, dispatch, jobs, scans
 from lamino_pal.artifacts import load_h5, save_h5
 from lamino_pal.ops import curve
 from lamino_pal.project import Project, ZBand
@@ -278,6 +278,17 @@ def test_curve_apply_keeps_the_scans_it_does_not_write(project, run_job):
             run_job(project, "align.curve_apply", {"tag": "a", "curve": "c.h5", "new_tag": "n", "out": f"{t}.h5", "overwrite": True})
     assert (project.work_dir / "a.h5").read_bytes() == before
     assert [(s.tag, s.h5) for s in project.reload().scan] == [("a", "a.h5"), ("b", "b.h5")]
+
+
+def test_a_curve_op_refuses_an_existing_new_tag_when_submitted(project):
+    theta = np.array([0.0, 90, 180, 270])
+    _scan(project, "a", theta)
+    _scan(project, "b", theta)
+    save_h5(project.work_dir / "c.h5", {"tag": "a"}, theta_deg=theta, dy_px=np.zeros(4), dx_px=np.zeros(4))
+    # b's file is not the default out, so no output of the job exists yet.
+    for name, more in [("align.curve_apply", {"curve": "c.h5"}), ("align.curve_loop", {"volume": "c.h5"})]:
+        with pytest.raises(Refused, match="new_tag: scan b exists; pass overwrite"):
+            jobs.submit(project, name, {"tag": "a", "new_tag": "b", **more}, "cli")
 
 
 @pytest.mark.gpu

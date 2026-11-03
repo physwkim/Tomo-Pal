@@ -285,6 +285,7 @@ def curve_apply(ctx: Context, p: ApplyParams) -> ApplyResult:
     _, dy, dx = _shifts(scan, path, p.curve)
     out = Path(p.out)
     with _import_lock(ctx, p.new_tag):
+        # Rechecked under the lock; the dispatcher checked the tag before it.
         if ctx.project.reload().find_scan(p.new_tag) and not p.overwrite:
             raise Refused(f"scan {p.new_tag} exists; pass overwrite to replace it")
         refuse_scan_file(ctx.project, "out", out, p.new_tag)

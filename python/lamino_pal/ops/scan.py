@@ -117,7 +117,7 @@ def import_(ctx: Context, p: ImportParams) -> ImportResult:
     `overwrite`, and keeps its group."""
     out = Path(p.out)
     with _import_lock(ctx, p.raw):
-        # Rechecked under the lock; the dispatcher checked `out` before it.
+        # Rechecked under the lock; the dispatcher checked both before it.
         if ctx.project.reload().find_scan(p.tag) and not p.overwrite:
             raise Refused(f"scan {p.tag} exists; pass overwrite to replace it")
         existed = out.exists()

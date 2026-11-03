@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 import tifffile
 
-from lamino_pal import LaminoPalError, Refused, dispatch
+from lamino_pal import LaminoPalError, Refused, _core, dispatch
 from lamino_pal.ops import REGISTRY
 from lamino_pal.project import Project, Scan
 
@@ -74,16 +74,17 @@ def test_import_writes_the_h5_and_commits_the_scan(project, raw, run_job):
 
 
 def test_reimport_needs_overwrite_and_keeps_the_group(project, raw, run_job):
+    again = {"raw": STEP_RAW, "tag": "s", "out": "b.h5"}
+    # Checked before the tag was taken, as two imports queued together are.
+    late = dispatch.validate(REGISTRY["scan.import"], again, project)
     run_job(project, "scan.import", {"raw": STEP_RAW, "tag": "s"})
     dispatch.run("scan.assign_group", {"tags": ["s"], "group": "m1"}, project=project, caller="cli")
     seen = []
+    with pytest.raises(Refused, match="tag: scan s exists"):
+        run_job(project, "scan.import", again, lambda frac, msg: seen.append(msg))
+    assert seen == []
     with pytest.raises(Refused, match="scan s exists"):
-        run_job(
-            project,
-            "scan.import",
-            {"raw": STEP_RAW, "tag": "s", "out": "b.h5"},
-            lambda frac, msg: seen.append(msg),
-        )
+        REGISTRY["scan.import"].fn(dispatch.Context(project, "cli", lambda f, m: seen.append(m), _core.CancelToken()), late)
     # Refused before reading a frame.
     assert seen == ["waiting for another import", f"importing {STEP_RAW}"]
     assert not (project.work_dir / "b.h5").exists()
