@@ -302,6 +302,7 @@ def test_roll_scan_finds_the_roll_that_undoes_the_detectors(project, run_job):
     assert [s.tag for s in project.reload().scan] == ["m"]
 
 
+@pytest.mark.gpu
 def test_roll_scan_refuses_rolls_out_of_order_another_scans_curve_and_a_moved_scan(project, run_job):
     theta = np.array([0.0, 90, 180, 270])
     _scan(project, "a", theta)
