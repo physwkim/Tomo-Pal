@@ -244,3 +244,18 @@ def test_curve_apply_writes_a_float_scan_unrounded(project, run_job):
     with h5py.File(project.work_dir / project.reload().find_scan("f2").h5) as f:
         assert f["exchange/data"].dtype == np.float32
         np.testing.assert_allclose(f["exchange/data"][()], data, rtol=1e-6)
+
+
+def test_curve_apply_keeps_the_scans_it_does_not_write(project, run_job):
+    theta = np.array([0.0, 90, 180, 270])
+    _scan(project, "a", theta)
+    _scan(project, "b", theta)
+    save_h5(project.work_dir / "c.h5", {"tag": "a"}, theta_deg=theta, dy_px=np.zeros(4), dx_px=np.zeros(4))
+    before = (project.work_dir / "a.h5").read_bytes()
+    with pytest.raises(Refused, match="new_tag: scan a keeps the original frames"):
+        run_job(project, "align.curve_apply", {"tag": "a", "curve": "c.h5", "new_tag": "a", "out": "a.h5", "overwrite": True})
+    for t in "ab":
+        with pytest.raises(Refused, match=f"out: .*{t}.h5 is scan {t}'s file"):
+            run_job(project, "align.curve_apply", {"tag": "a", "curve": "c.h5", "new_tag": "n", "out": f"{t}.h5", "overwrite": True})
+    assert (project.work_dir / "a.h5").read_bytes() == before
+    assert [(s.tag, s.h5) for s in project.reload().scan] == [("a", "a.h5"), ("b", "b.h5")]

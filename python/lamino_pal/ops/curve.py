@@ -21,7 +21,7 @@ from scipy import ndimage
 
 from lamino_pal import Refused, _core, scans, units
 from lamino_pal.artifacts import load_h5, save_h5, written
-from lamino_pal.dispatch import Context
+from lamino_pal.dispatch import Context, refuse_scan_file
 from lamino_pal.ops.align import _digest, _stem
 from lamino_pal.ops.registry import InPath, OptOutPath, OutputParams, Result, op
 from lamino_pal.ops.scan import _import_lock, _put, _relative
@@ -250,13 +250,23 @@ def _moved(frame: np.ndarray, dark: np.ndarray, span: np.ndarray, dy: float, dx:
     return t.astype(frame.dtype)
 
 
-@op("align.curve_apply", cost="job", params=ApplyParams, result=ApplyResult, default_out=_apply_out)
+@op(
+    "align.curve_apply",
+    cost="job",
+    params=ApplyParams,
+    result=ApplyResult,
+    default_out=_apply_out,
+    writes_scan="new_tag",
+)
 def curve_apply(ctx: Context, p: ApplyParams) -> ApplyResult:
     """Write the frames of scan `tag` moved by `curve` as new scan `new_tag`
     in the same group, so each round interpolates the original frames once.
-    The new file is as large as the scan. An existing tag is replaced only
-    with `overwrite`. Its center is the curve's `next_center_px`, not
-    necessarily the group's: pass it to the reconstruction."""
+    The new file is as large as the scan. An existing tag other than `tag` is
+    replaced only with `overwrite`. Its center is the curve's
+    `next_center_px`, not necessarily the group's: pass it to the
+    reconstruction."""
+    if p.new_tag == p.tag:
+        raise Refused(f"new_tag: scan {p.tag} keeps the original frames every round measures; name the moved ones")
     scan, path = scans.find(ctx.project, p.tag)
     _refuse_corrected(path, p.tag)
     meta, arrays = load_h5(p.curve)
@@ -267,6 +277,7 @@ def curve_apply(ctx: Context, p: ApplyParams) -> ApplyResult:
     with _import_lock(ctx, p.new_tag):
         if ctx.project.reload().find_scan(p.new_tag) and not p.overwrite:
             raise Refused(f"scan {p.new_tag} exists; pass overwrite to replace it")
+        refuse_scan_file(ctx.project, "out", out, p.new_tag)
         with written(out) as part, h5py.File(path, "r") as f, h5py.File(part, "w") as g:
             src = f["exchange/data"]
             if src.shape[0] != dy.size or not np.array_equal(f["exchange/theta"][()].astype("f8"), arrays["theta_deg"]):
