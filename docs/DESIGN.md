@@ -220,8 +220,10 @@ job 제출 뒤에 바뀌지 않았어야 한다. job은 group의 z_band 같은 �
   (`--config` = `[recon]`, `--center` = `units.center_for_scan`, `--lamino_angle`,
   `--progress_json`).
 - job 프로세스는 `python -m lamino_pal.cli job <dir>`이고 `dispatch.run_job`으로
-  op를 돌린다. `lamino-pal run --project P <op> [params.json]`은 같은 op를 셸에서
-  foreground로 돌린다.
+  op를 돌린다. `lamino-pal run --project P <op> [params.json]`은 job op를 caller
+  cli인 job으로 제출하고(셸이 `TOMOXIDE_CUDA_DEVICES`에 준 batch GPU, 없으면 고른
+  GPU), 끝날 때까지 진행률과 `out.log`를 stderr로 보이며 기다린다. Ctrl-C는 그
+  job을 취소한다. job은 `out.log`를 다 쓴 뒤에 끝을 적는다.
 - 취소는 state.json에 `cancel_sent`를 적는다. 실행 중인 job 프로세스는 0.2초마다
   그것을 읽어 cancel token을 끊고 자기 자식 프로세스를 끝낸다. 아직 op를 시작하지
   않은 job은 프로세스를 끝낸다. op는 다음 progress 호출에서

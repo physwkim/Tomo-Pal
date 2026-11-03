@@ -1,6 +1,7 @@
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import threading
@@ -312,13 +313,41 @@ def test_cli_runs_an_op_and_prints_its_result(project, tmp_path, capsys):
     assert main(["run", "--project", str(project.path), "test.steps", str(params)]) == 0
     out, err = capsys.readouterr()
     assert json.loads(out)["n"] == 2 and "tomoxide 0.12.0" in err
+    # Each a job the GUI lists; the refused one never started.
+    assert [(s.caller, s.status) for s in jobs.list_(project)] == [("cli", "done")] * 2
+
+
+def cli(project):
+    return [sys.executable, str(Path(__file__).with_name("job_main.py")), "run", "--project", str(project.path)]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="SIGINT as a terminal's Ctrl-C")
+def test_ctrl_c_cancels_the_job_the_cli_follows(project):
+    p = subprocess.Popen([*cli(project), "test.steps", "-"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                         stderr=subprocess.PIPE, text=True)
+    p.stdin.write('{"n": 2, "dt": 60}')
+    p.stdin.close()
+    line = p.stderr.readline()
+    assert line.startswith("job "), line
+    jid = line.split()[1]
+    until(lambda: jobs.get(project, jid).status == "running")
+    p.send_signal(signal.SIGINT)
+    assert p.wait(30) == 1
+    out, err = p.stdout.read(), p.stderr.read()
+    assert out == "", err
+    assert f"lamino-pal: job {jid} cancelled: stopped inside a call" in err
+    assert jobs.get(project, jid).status == "cancelled"
 
 
 @pytest.mark.gpu
-def test_cli_runs_a_gpu_job_op_on_the_gpu_a_job_would_get(project):
-    project.commit(lambda f: setattr(f.gpu, "batch", [3]))
+def test_cli_runs_a_gpu_job_on_the_shells_gpu_else_the_picked_one(project):
+    project.commit(lambda f: setattr(f.gpu, "batch", [2, 3]))
     env = {k: v for k, v in os.environ.items() if k != "TOMOXIDE_CUDA_DEVICES"}
-    argv = [sys.executable, str(Path(__file__).with_name("job_main.py")), "run", "--project", str(project.path)]
-    p = subprocess.run([*argv, "test.gpu_steps", "-"], input='{"n": 1}', env=env, capture_output=True, text=True)
-    assert p.returncode == 0, p.stderr
-    assert json.loads(p.stdout)["gpu"] == 3
+    for shell, gpu in [({}, 2), ({"TOMOXIDE_CUDA_DEVICES": "3"}, 3)]:
+        p = subprocess.run([*cli(project), "test.gpu_steps", "-"], input='{"n": 1, "overwrite": true}',
+                           env={**env, **shell}, capture_output=True, text=True)
+        assert p.returncode == 0, p.stderr
+        assert json.loads(p.stdout)["gpu"] == gpu
+    p = subprocess.run([*cli(project), "test.gpu_steps", "-"], input='{"n": 1, "overwrite": true}',
+                       env={**env, "TOMOXIDE_CUDA_DEVICES": "0"}, capture_output=True, text=True)
+    assert p.returncode == 2 and "runs on a batch GPU [2, 3]; GPU 0 is not one" in p.stderr

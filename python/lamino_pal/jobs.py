@@ -74,10 +74,13 @@ def jobs_dir(project: Project) -> Path:
     return project.work_dir / "jobs"
 
 
-def submit(project: Project, name: str, params: dict[str, Any], caller: Caller) -> JobState:
+def submit(
+    project: Project, name: str, params: dict[str, Any], caller: Caller, gpu: int | None = None
+) -> JobState:
     """Validate job op `name`'s params here, so a bad call is refused now and
-    not minutes later, and start its process. The submit is logged as a
-    call of `name` that ended queued."""
+    not minutes later, and start its process: a GPU op on batch GPU `gpu`,
+    else on the one picked here. The submit is logged as a call of `name`
+    that ended queued."""
     with ExitStack() as held:
         entry = held.enter_context(dispatch.logged(name, params, project, caller))
         op = dispatch.lookup(name, job=True)
@@ -94,7 +97,12 @@ def submit(project: Project, name: str, params: dict[str, Any], caller: Caller) 
             clash = outs & writing.keys()
             if clash:
                 raise Refused(f"job {writing[min(clash)].id} is writing {min(clash)}")
-            gpu = _pick_gpu(project) if op.gpu else None
+            if not op.gpu:
+                gpu = None
+            elif gpu is None:
+                gpu = _pick_gpu(project)
+            elif gpu not in project.data.gpu.batch:
+                raise Refused(f"{name} runs on a batch GPU {project.data.gpu.batch}; GPU {gpu} is not one")
             now = datetime.now().astimezone()
             jid = f"{now:%Y%m%d-%H%M%S}-{name}-{secrets.token_hex(2)}"
             d = jobs_dir(project) / jid
@@ -293,6 +301,9 @@ def run(d: Path) -> int:
             _update(d, status="cancelled", message="stopped inside a call", finished=_now())
             sys.stdout.flush()
             os._exit(128 + signal.SIGTERM)
+    # Into out.log before the end is told: a follower reads it to there.
+    sys.stdout.flush()
+    sys.stderr.flush()
     _update(d, **end, finished=_now())
     return {"done": 0, "cancelled": 128 + signal.SIGTERM}.get(end["status"], 1)
 
