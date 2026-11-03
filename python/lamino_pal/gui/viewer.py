@@ -20,11 +20,14 @@ from napari.resources._icons import _theme_path
 from napari.utils.events import disconnect_events
 from napari.utils.theme import available_themes
 from silx.gui import icons, qt
+from vispy.gloo import gl
 
 # silx's zoom mode: a press is a drag once 5 px from where it was, and a drag
 # zooms to its box if that covers 5 px².
 _DRAG = 5
 _AREA = 5
+# The generic vertex attributes GL guarantees and NVIDIA has.
+_ATTRIBS = 16
 
 
 @functools.cache
@@ -179,6 +182,10 @@ class _Canvas(VispyCanvas):
     def on_draw(self, event) -> None:
         if self._owed.isActive():
             self._rebuild()
+        # An array a closed layer left enabled has lost its buffer: the first
+        # draw reads it as an address, NVIDIA's driver faults, the canvas stays black.
+        for i in range(_ATTRIBS):
+            gl.glDisableVertexAttribArray(i)
         super().on_draw(event)
 
 
