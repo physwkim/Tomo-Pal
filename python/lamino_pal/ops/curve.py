@@ -21,7 +21,7 @@ from pydantic import BaseModel, Field
 from scipy import ndimage
 
 from lamino_pal import Refused, _core, scans, units
-from lamino_pal.artifacts import load_h5, save_h5, scratch, written
+from lamino_pal.artifacts import load_h5, save_h5, written
 from lamino_pal.dispatch import Context, refuse_scan_file
 from lamino_pal.ops.align import _band, _digest, _stem
 from lamino_pal.ops.registry import InPath, OptOutPath, OutputParams, Result, op
@@ -216,20 +216,6 @@ def _apply_out(p: ApplyParams, project: Project) -> dict[str, str]:
     return {"out": f"h5/{p.new_tag}_bin{s.bin}.h5"}
 
 
-def _moved(frame: np.ndarray, dark: np.ndarray, span: np.ndarray, dy: float, dx: float, roll: float) -> np.ndarray:
-    """`frame` moved by -(dy, dx) scan pixels, in transmission, cubic."""
-    t = (frame.astype(np.float32) - dark) / span
-    if roll:
-        t = ndimage.rotate(t, roll, reshape=False, order=3, mode="nearest")
-    if dy or dx:
-        t = ndimage.shift(t, (-dy, -dx), order=3, mode="nearest")
-    t = t * span + dark
-    if np.issubdtype(frame.dtype, np.integer):
-        r = np.iinfo(frame.dtype)
-        t = np.clip(np.rint(t), r.min, r.max)
-    return t.astype(frame.dtype)
-
-
 def _shifts(scan: Scan, path: Path, curve: str) -> tuple[dict, np.ndarray, np.ndarray]:
     """The `align.curve_measure` artifact `curve` of scan `scan` at `path`:
     its meta and its dy, dx in the scan's own pixels."""
@@ -244,9 +230,9 @@ def _shifts(scan: Scan, path: Path, curve: str) -> tuple[dict, np.ndarray, np.nd
 def _write_moved(
     path: Path, dst: Path, dy: np.ndarray, dx: np.ndarray, roll: float, mark: dict, on_frames: Callable[[int, int], None]
 ) -> tuple[int, int, int]:
-    """Scan file `path` copied to `dst` with each frame turned by `roll` and
-    moved by `_moved`, `mark` as its /lamino_pal curve attribute; the frames'
-    shape."""
+    """Scan file `path` copied to `dst` with each frame's transmission turned
+    by `roll` and moved by -(dy, dx) scan pixels, `mark` as its /lamino_pal
+    curve attribute; the frames' shape."""
     with h5py.File(path, "r") as f, h5py.File(dst, "w") as g:
         src = f["exchange/data"]
         for k, v in f.attrs.items():
@@ -262,12 +248,15 @@ def _write_moved(
         dark = f["exchange/data_dark"][()].astype(np.float32).mean(0)
         span = np.maximum(f["exchange/data_white"][()].astype(np.float32).mean(0) - dark, 1)
         d = ex.create_dataset("data", src.shape, dtype=src.dtype)
-        with ThreadPoolExecutor(WORKERS) as pool:
-            for s in range(0, src.shape[0], 64):
-                e = min(s + 64, src.shape[0])
-                moved = pool.map(lambda q: _moved(q[0], dark, span, q[1], q[2], roll), zip(src[s:e], dy[s:e], dx[s:e]))
-                d[s:e] = np.stack(list(moved))
-                on_frames(e, src.shape[0])
+        for s in range(0, src.shape[0], 64):
+            e = min(s + 64, src.shape[0])
+            t = (src[s:e].astype(np.float32) - dark) / span
+            t = np.asarray(_core.move_frames(t, dy[s:e].tolist(), dx[s:e].tolist(), roll)) * span + dark
+            if np.issubdtype(src.dtype, np.integer):
+                r = np.iinfo(src.dtype)
+                t = np.clip(np.rint(t), r.min, r.max)
+            d[s:e] = t.astype(src.dtype)
+            on_frames(e, src.shape[0])
         return src.shape
 
 
@@ -351,8 +340,9 @@ def roll_scan(ctx: Context, p: RollParams) -> RollScanResult:
     `align_curve_apply(roll_deg=...)`. `roll_deg` is given only for a resolved
     verdict; railed means move the range toward the edge it ran out at,
     ambiguous to compare the rivals' slices by eye. On the 261031 Quartz scan
-    the focus over -0.4 to 0.2 peaked at -0.23. Each roll costs a temporary
-    copy of the scan and a full reconstruction, with the GPU held throughout.
+    the focus over -0.4 to 0.2 peaked at -0.23. The scan is held in memory
+    twice, as loaded and as moved; each roll costs a resampling of its frames
+    and a full reconstruction, with the GPU held throughout.
     Arrays in `out`: `layer` [roll, y, x], `xz` [roll, z, x] and `focus_by_z`
     [roll, z]."""
     if np.any(np.diff(p.rolls_deg) <= 0):
@@ -363,8 +353,7 @@ def roll_scan(ctx: Context, p: RollParams) -> RollScanResult:
     center = p.center_px if p.center_px is not None else meta["next_center_px"]
     tilt = p.tilt_deg if p.tilt_deg is not None else meta["tilt_deg"]
     group = scans.group_of(ctx.project, scan)
-    out, n = Path(p.out), len(p.rolls_deg)
-    out.parent.mkdir(parents=True, exist_ok=True)
+    n = len(p.rolls_deg)
     foci: list[dict] = []
     zs: list[int] = []
     layers: list[np.ndarray] = []
@@ -375,18 +364,14 @@ def roll_scan(ctx: Context, p: RollParams) -> RollScanResult:
         layers.append(layer)
         xz.append(plane)
 
-    band = None
+    ctx.progress(0.0, f"loading scan {p.tag}")
+    stack = _core.Stack(path)
+    band = _band(stack, scan, group)
     for i, roll in enumerate(p.rolls_deg):
-        mark = {"source": p.tag, "curve": _relative(ctx, p.curve), "roll_deg": roll}
-        with scratch(out.with_name(f".{out.stem}.roll{out.suffix}")) as tmp:
-            _write_moved(
-                path, tmp, dy, dx, roll, mark, lambda e, t: ctx.progress((i + e / t / 2) / n, f"roll {roll:g}: {e}/{t} frames")
-            )
-            stack = _core.Stack(tmp)
-            if i == 0:
-                band = _band(stack, scan, group)
-            (f,) = json.loads(stack.tilt_scan(units.center_for_scan(scan, center), [tilt], band, ctx.cancel, on_tilt))
-            del stack
+        ctx.progress(i / n, f"roll {roll:g}: moving the frames")
+        moved = stack.moved(dy.tolist(), dx.tolist(), roll)
+        (f,) = json.loads(moved.tilt_scan(units.center_for_scan(scan, center), [tilt], band, ctx.cancel, on_tilt))
+        del moved
         foci.append(f)
         ctx.progress((i + 1) / n, f"roll {roll:g}: focus {f['focus']:.4g}, peak z {f['z_peak']}")
     curves = [f.pop("focus_by_z") for f in foci]

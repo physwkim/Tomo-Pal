@@ -13,7 +13,9 @@ use serde_json::{json, Value};
 use tomoxide::align::PreppedStack;
 use tomoxide::config::Config;
 use tomoxide::recon::center::{SampleBand, SweepVerdict, TiltFocus};
-use tomoxide::{Angles, Beam, Center, CpuBackend, CudaBackend, Detector, Error, Geometry};
+use tomoxide::{
+    Angles, Beam, Center, CpuBackend, CudaBackend, Detector, Error, Geometry, Layout, Tomo,
+};
 
 use crate::prep;
 use crate::python::{LaminoPalError, Refused};
@@ -122,6 +124,23 @@ fn lamino_reproject<'py>(
         })
         .map_err(tomoxide_err)?;
     numpy(py, &a)
+}
+
+/// `frames` `[k, y, x]` each moved by its `(dy, dx)` and all by `roll_deg`,
+/// as scipy's `shift(rotate(f, roll_deg, reshape=False), (-dy, -dx))` with
+/// order 3 and mode nearest, in one resampling.
+#[pyfunction]
+fn move_frames<'py>(
+    py: Python<'py>,
+    frames: PyReadonlyArray3<f32>,
+    dy: Vec<f32>,
+    dx: Vec<f32>,
+    roll_deg: f32,
+) -> PyResult<Bound<'py, PyAny>> {
+    let mut t = Tomo::new(array3(&frames), Layout::Projection);
+    py.detach(|| tomoxide::prep::alignment::move_frames(&mut t, &dy, &dx, roll_deg))
+        .map_err(tomoxide_err)?;
+    numpy(py, &t.array)
 }
 
 /// `recipe`, JSON of tomoxide `Config` fields, read as `tomoxide recon
@@ -363,6 +382,14 @@ impl Stack {
             .map_err(tomoxide_err)
     }
 
+    /// This stack with each projection moved by its `(dy, dx)` and all by
+    /// `roll_deg`, as `move_frames` moves the raw frames.
+    fn moved(&self, py: Python<'_>, dy: Vec<f32>, dx: Vec<f32>, roll_deg: f32) -> PyResult<Stack> {
+        py.detach(|| self.0.moved(&CpuBackend, &dy, &dx, roll_deg))
+            .map(Stack)
+            .map_err(tomoxide_err)
+    }
+
     /// Reconstruct with `recipe` (JSON of tomoxide `Config` fields) at
     /// `center` and `tilt_deg`, keeping the three planes through voxel `(z, y,
     /// x)`: `(slice z [n, n], xz at row y [rh, n], yz at column x [rh, n])`,
@@ -497,5 +524,6 @@ pub(crate) fn add(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(valid_fov, m)?)?;
     m.add_function(wrap_pyfunction!(focus_by_z, m)?)?;
     m.add_function(wrap_pyfunction!(lamino_reproject, m)?)?;
+    m.add_function(wrap_pyfunction!(move_frames, m)?)?;
     Ok(())
 }

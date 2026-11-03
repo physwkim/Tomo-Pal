@@ -221,6 +221,25 @@ def test_curve_measure_recovers_a_known_curve_and_apply_removes_it(project, run_
         run_job(project, "align.curve_measure", params | {"tag": "m2"})
 
 
+def test_move_frames_is_scipys_shift_of_rotate():
+    f = ndimage.gaussian_filter(np.random.default_rng(2).uniform(0, 1, (3, 40, 56)), (0, 2, 2)).astype("f4")
+    dy, dx = [0.3, -1.7, 2.25], [-0.6, 0.0, 3.4]
+
+    def scipy(a, y, x, roll):
+        a = ndimage.rotate(a, roll, reshape=False, order=3, mode="nearest") if roll else a
+        return ndimage.shift(a, (-y, -x), order=3, mode="nearest") if y or x else a
+
+    # One scipy resampling: the same, edges included.
+    for y, x, roll in [(dy, dx, 0.0), ([0.0] * 3, [0.0] * 3, 1.5)]:
+        got = np.asarray(_core.move_frames(f, y, x, roll))
+        want = np.stack([scipy(a, *q, roll) for a, *q in zip(f, y, x)])
+        np.testing.assert_allclose(got, want, atol=1e-5 * np.ptp(f))
+    # Two, which smooth twice: the same where nothing is clamped.
+    got = np.asarray(_core.move_frames(f, dy, dx, 1.5))
+    want = np.stack([scipy(a, y, x, 1.5) for a, y, x in zip(f, dy, dx)])
+    np.testing.assert_allclose(got[:, 6:-6, 6:-6], want[:, 6:-6, 6:-6], atol=2e-3 * np.ptp(f))
+
+
 def test_curve_apply_refuses_another_scans_curve(project, run_job):
     _scan(project, "a", [0, 90, 180, 270])
     _scan(project, "b", [0, 90, 180, 270])
@@ -278,7 +297,7 @@ def test_roll_scan_finds_the_roll_that_undoes_the_detectors(project, run_job):
     meta, a = load_h5(r.artifacts[0])
     assert meta["tag"] == "m" and meta["roll_deg"] == r.roll_deg
     assert a["layer"].shape == (5, 128, 128) and a["xz"].shape[0] == 5 and a["focus_by_z"].shape == (5, r.depth)
-    # The per-roll copies are gone; the scan list is untouched.
+    # Nothing but the artifact is written; the scan list is untouched.
     assert [q.name for q in (project.work_dir / "artifacts").iterdir()] == [Path(r.artifacts[0]).name]
     assert [s.tag for s in project.reload().scan] == ["m"]
 
