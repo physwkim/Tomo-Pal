@@ -114,7 +114,10 @@ Check the result before deciding from it: a curve measured on the odd frames
 should sharpen the even frames and reversed should blur them, and 0.8× and
 1.2× should fall below 1×. On the 261031 Quartz scan (center 1055.44 to
 1046.99, rings 1047.76, focus +74%) those gave +73%, -16%, +51%, +74%, +55%.
-Fit tilt and roll last, on the corrected scan. Decide the group's center only
+Fit tilt and roll last, on the corrected scan: `align_tilt_scan(new_tag)`,
+then `align_roll_scan(tag, curve)` with the last round's curve; a resolved
+verdict's `roll_deg` goes to `align_curve_apply(..., roll_deg=)`, and a
+railed one means moving the range. Decide the group's center only
 for scans the curve moved: original frames keep focusing at their old peak.
 Another scan's curve does not transfer: Quartz's gave Tape +6-12%, Tape's own
 +85%, though the two correlate 0.94 and 0.89.

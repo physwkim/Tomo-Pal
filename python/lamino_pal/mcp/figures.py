@@ -163,6 +163,22 @@ def _tilts(r: dict[str, Any], a: Arrays) -> tuple[np.ndarray, str]:
     )
 
 
+@_figure("align.roll_scan")
+def _rolls(r: dict[str, Any], a: Arrays) -> tuple[np.ndarray, str]:
+    labels = [
+        f"roll {x['roll_deg']:g} deg, slice {x['slice']} (focus {x['focus']:.4g}, peak z {x['z_peak']})"
+        for x in r["rolls"]
+    ]
+    img, zoom, lines = _tiles(a["layer"], labels, list(a["xz"]))
+    v = r["verdict"]
+    found = f"roll {r['roll_deg']:.3g} deg" if r["roll_deg"] is not None else "no roll"
+    return img, (
+        f"Each roll's slice through the band middle at center {r['center_px']:.2f} px, tilt {r['tilt_deg']:g},"
+        f" left to right, {zoom}, and the xz plane through y={a['layer'].shape[1] // 2} [z, x] below it,"
+        f" shrunk alike. Verdict {v['kind']}, {found}:\n{lines}"
+    )
+
+
 @_figure("align.center_compare")
 def _centers(r: dict[str, Any], a: Arrays) -> tuple[np.ndarray, str]:
     labels = [
