@@ -280,6 +280,36 @@ def test_curve_apply_keeps_the_scans_it_does_not_write(project, run_job):
     assert [(s.tag, s.h5) for s in project.reload().scan] == [("a", "a.h5"), ("b", "b.h5")]
 
 
+@pytest.mark.gpu
+def test_curve_loop_rounds_until_the_focus_stops_rising(project, run_job):
+    _, c, _, tilt, dy, dx = _curve_scan(project)
+    v = run_job(project, "recon.run", {"tag": "m", "center_px": c, "tilt_deg": tilt}).artifacts[0]
+    r = run_job(project, "align.curve_loop", {"tag": "m", "volume": v, "new_tag": "m2"})
+    assert r.converged and len(r.rounds) > 2 and r.curve == r.rounds[-1].curve
+    assert r.rounds[0].center_px == c and r.rounds[0].gain is None
+    for a, b in zip(r.rounds, r.rounds[1:]):
+        assert b.center_px == a.next_center_px and b.gain == b.peak_focus / a.peak_focus - 1
+    assert [b.gain < 0.005 and abs(b.mean_dx_px) < 0.3 for b in r.rounds[1:]] == [False] * (len(r.rounds) - 2) + [True]
+    assert r.rounds[-1].peak_focus > r.rounds[0].peak_focus
+    # Each round's curve is nearer the one the frames were moved by.
+    err = [np.sqrt(np.mean((load_h5(q.curve)[1]["dx_px"] - (dx - dx.mean())) ** 2)) for q in r.rounds]
+    assert err[-1] < err[0] / 2
+    # One moved scan, holding the curve of the round before the last.
+    assert [s.tag for s in project.reload().scan] == ["m", "m2"]
+    with h5py.File(r.artifacts[0]) as f:
+        assert json.loads(f["lamino_pal"].attrs["curve"])["curve"] == f"artifacts/m2_curve{len(r.rounds) - 2}.h5"
+    with h5py.File(r.artifacts[1]) as f:
+        assert (f["lamino_pal/provenance"].attrs["tag"], f["lamino_pal/provenance"].attrs["center_px"]) == (
+            "m2",
+            r.rounds[-1].center_px,
+        )
+    params = {"tag": "m", "volume": v, "new_tag": "m2", "max_rounds": 2, "max_dx_px": 1e-9}
+    with pytest.raises(Refused, match="out: .*m2_bin2.h5 exists"):
+        run_job(project, "align.curve_loop", params)
+    r = run_job(project, "align.curve_loop", params | {"overwrite": True})
+    assert len(r.rounds) == 3 and not r.converged
+
+
 def _roll_curve(project, tag, theta, c, tilt, dy, dx):
     meta = {"tag": tag, "next_center_px": c, "tilt_deg": tilt}
     save_h5(project.work_dir / "c.h5", meta, theta_deg=np.asarray(theta, "f4").astype("f8"), dy_px=dy, dx_px=dx)

@@ -12,8 +12,9 @@ from __future__ import annotations
 import json
 import os
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
-from typing import Callable, Literal
+from typing import Any, Callable, Literal
 
 import h5py
 import numpy as np
@@ -22,9 +23,10 @@ from scipy import ndimage
 
 from lamino_pal import Refused, _core, scans, units
 from lamino_pal.artifacts import load_h5, save_h5, written
-from lamino_pal.dispatch import Context, refuse_scan_file
+from lamino_pal.dispatch import Context, refuse_scan_file, validate
 from lamino_pal.ops.align import _band, _digest, _stem
-from lamino_pal.ops.registry import InPath, OptOutPath, OutputParams, Result, op
+from lamino_pal.ops.recon import _build_cli
+from lamino_pal.ops.registry import REGISTRY, InPath, OptOutPath, OutputParams, Result, op
 from lamino_pal.ops.scan import _import_lock, _put, _relative
 from lamino_pal.ops.volume import FocusParams, focus_by_z, provenance
 from lamino_pal.project import Project, Scan, Tag
@@ -293,6 +295,118 @@ def curve_apply(ctx: Context, p: ApplyParams) -> ApplyResult:
         entry = Scan(tag=p.new_tag, kind=scan.kind, raw=scan.raw, h5=h5, bin=scan.bin, group=scan.group)
         ctx.project.commit(lambda f: _put(f, entry, p.overwrite))
     return ApplyResult(tag=p.new_tag, h5=h5, shape=shape, artifacts=[p.out])
+
+
+class LoopParams(OutputParams):
+    tag: str  # the scan with the original frames
+    volume: InPath  # round 0: a reconstruction of it, or of a scan moved from it
+    new_tag: Tag  # the moved scan, rewritten every round
+    max_rounds: int = Field(12, ge=1)
+    min_gain: float = Field(0.005, ge=0)  # stop once a round raises the focus peak by less
+    max_dx_px: float = Field(0.3, gt=0)  # with |mean_dx_px| under this
+    out: OptOutPath = None  # default h5/<new_tag>_bin<bin>.h5
+    volume_out: OptOutPath = None  # default final_<new_tag>_bin<bin>.h5
+
+
+class LoopRound(BaseModel):
+    center_px: float  # the volume's
+    peak_focus: float
+    gain: float | None  # peak_focus over the round before's, less 1
+    cc_median: float
+    mean_dx_px: float
+    next_center_px: float
+    curve: str  # measured against this round's volume
+
+
+class LoopResult(Result):
+    rounds: list[LoopRound]  # round 0 measures `volume`
+    converged: bool  # a round met the stop rule within max_rounds
+    curve: str  # the last round's: for align.roll_scan
+
+
+def _loop_out(p: LoopParams, project: Project) -> dict[str, str]:
+    s = project.reload().find_scan(p.tag)
+    if s is None:
+        raise Refused(f"no scan {p.tag}")
+    return {"out": f"h5/{p.new_tag}_bin{s.bin}.h5", "volume_out": f"final_{p.new_tag}_bin{s.bin}.h5"}
+
+
+def _within(ctx: Context, name: str, params: dict[str, Any], span: tuple[float, float], what: str) -> Result:
+    """Op `name` run in this job on the GPU it holds, its params checked as a
+    call of its own would be, reporting progress over `span` of this op's."""
+    o = REGISTRY[name]
+    lo, hi = span
+    sub = replace(ctx, progress=lambda f, m: ctx.progress(lo + (hi - lo) * f, f"{what}, {name}: {m}"))
+    return o.fn(sub, validate(o, params, ctx.project))
+
+
+@op(
+    "align.curve_loop",
+    cost="job",
+    params=LoopParams,
+    result=LoopResult,
+    gpu=True,
+    default_out=_loop_out,
+    prepare=_build_cli,
+    writes_scan="new_tag",
+)
+def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
+    """The shift curve's rounds in one job: measure scan `tag` against
+    `volume`, then each round write its frames moved by the newest curve as
+    `new_tag`, reconstruct that at the curve's `next_center_px` and `volume`'s
+    tilt and recipe into `volume_out`, and measure `tag` against it again.
+    Stops once a round raises the focus peak by under `min_gain` with
+    |`mean_dx_px`| under `max_dx_px`, or after `max_rounds`. `new_tag` and
+    `volume_out` are left at the last round; each round's curve is kept as
+    artifacts/<new_tag>_curve<round>.h5, and `curve` is the one to pass to
+    `align.roll_scan`. Read each round's `cc_median` as `align.curve_measure`'s.
+    On the 261031 Quartz scan it stopped at round 9 (center 1055.44 to 1047.00,
+    focus +74%) after 24 minutes."""
+    prov = provenance(p.volume)
+    recipe = json.loads(prov["recipe"]) if "recipe" in prov else None
+    n = p.max_rounds + 1
+
+    def span(k: int, step: int) -> tuple[float, float]:
+        return ((k + step / 4) / n, (k + (step + 1) / 4) / n)
+
+    rounds: list[LoopRound] = []
+    volume = p.volume
+    for k in range(n):
+        if k:
+            mine = p.overwrite or k > 1
+            moved = {"tag": p.tag, "curve": m.artifacts[0], "new_tag": p.new_tag, "out": p.out, "overwrite": mine}
+            _within(ctx, "align.curve_apply", moved, span(k, 0), f"round {k}")
+            geometry = {"center_px": m.next_center_px, "tilt_deg": m.tilt_deg, "recipe": recipe}
+            run = {"tag": p.new_tag, **geometry, "out": p.volume_out, "overwrite": mine}
+            _within(ctx, "recon.run", run, span(k, 1), f"round {k}")
+            volume = p.volume_out
+        focus = _within(ctx, "volume.focus_by_z", {"volume": volume}, span(k, 2), f"round {k}").peak_focus
+        curve = f"artifacts/{p.new_tag}_curve{k}.h5"
+        measure = {"tag": p.tag, "volume": volume, "out": curve, "overwrite": p.overwrite}
+        m = _within(ctx, "align.curve_measure", measure, span(k, 3), f"round {k}")
+        gain = focus / rounds[-1].peak_focus - 1 if rounds else None
+        rounds.append(
+            LoopRound(
+                center_px=m.center_px,
+                peak_focus=focus,
+                gain=gain,
+                cc_median=m.cc_median,
+                mean_dx_px=m.mean_dx_px,
+                next_center_px=m.next_center_px,
+                curve=m.artifacts[0],
+            )
+        )
+        ctx.progress((k + 1) / n, f"round {k}: focus {focus:.4g}, mean dx {m.mean_dx_px:+.3f} px")
+        converged = gain is not None and gain < p.min_gain and abs(m.mean_dx_px) < p.max_dx_px
+        if converged:
+            break
+    curves = [r.curve for r in rounds]
+    return LoopResult(
+        rounds=rounds,
+        converged=converged,
+        curve=curves[-1],
+        artifacts=[p.out, p.volume_out, *curves],
+    )
 
 
 class RollParams(OutputParams):

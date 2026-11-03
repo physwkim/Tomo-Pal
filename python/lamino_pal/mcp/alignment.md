@@ -111,6 +111,9 @@ this motion, as neighbouring frames share it; a half-turn split
    `volume_focus_by_z`'s `peak_focus` by under 0.5% and |`mean_dx_px`| is
    under 0.3 px.
 
+`align_curve_loop(tag, volume, new_tag)` runs steps 2-4 to that rule in one
+job, from the step 1 volume; read its `rounds` as the steps' numbers.
+
 Check the result before deciding from it: a curve measured on the odd frames
 should sharpen the even frames and reversed should blur them, and 0.8× and
 1.2× should fall below 1×. On the 261031 Quartz scan (center 1055.44 to
