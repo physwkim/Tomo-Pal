@@ -203,6 +203,7 @@ class FocusResult(Result):
     shape: tuple[int, int, int]
     step: int
     peak_z: int
+    peak_focus: float  # the focus at peak_z: the number a curve round's gain compares
     band: tuple[int, int] | None  # suggested sample slices, inclusive
     air: list[tuple[int, int]]  # slices outside the band within twice the least focus, inclusive
     wrap: tuple[int, int] | None  # slices the sample cut by the other end wraps into, inclusive
@@ -224,10 +225,12 @@ def focus_by_z(ctx: Context, p: FocusParams) -> FocusResult:
         ctx.progress(z1 / nz, f"slice {z1}/{nz}")
     f = np.array(focus)
     band, air, wrap = z_regions(f, p.step)
+    k = int(np.argmax(f))
     return FocusResult(
         shape=d.shape,
         step=p.step,
-        peak_z=int(np.argmax(f)) * p.step,
+        peak_z=k * p.step,
+        peak_focus=float(f[k]),
         band=band,
         air=air,
         wrap=wrap,

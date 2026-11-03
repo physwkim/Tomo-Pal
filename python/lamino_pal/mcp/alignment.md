@@ -107,8 +107,9 @@ this motion, as neighbouring frames share it; a half-turn split
    scan, always from the original frames. Curves do not accumulate: each is
    the whole shift against the newest volume.
 4. `recon_run(new_tag, center_px=next_center_px)`, then measure with the same
-   original `tag` against that volume. Stop when one round raises the peak of
-   `volume_focus_by_z` by under 0.5% and |`mean_dx_px`| is under 0.3 px.
+   original `tag` against that volume. Stop when one round raises
+   `volume_focus_by_z`'s `peak_focus` by under 0.5% and |`mean_dx_px`| is
+   under 0.3 px.
 
 Check the result before deciding from it: a curve measured on the odd frames
 should sharpen the even frames and reversed should blur them, and 0.8× and

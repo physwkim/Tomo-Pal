@@ -126,6 +126,7 @@ def test_focus_by_z_scores_every_slice_and_finds_the_textured_band(project, step
     np.testing.assert_array_equal(r.arrays["focus"], _core.focus_by_z(vol[::step].copy()))
     assert "focus" not in r.model_dump()
     assert r.band == (40, 98 + (step == 1)) and 40 <= r.peak_z <= 99
+    assert r.model_dump()["peak_focus"] == r.arrays["focus"][r.peak_z // step] == r.arrays["focus"].max()
     assert (r.air, r.wrap) == ([(0, 38 + (step == 1)), (100, 148 + (step == 1))], None)
     assert seen[-1] == "slice 150/150"
 

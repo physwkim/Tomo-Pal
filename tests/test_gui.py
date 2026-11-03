@@ -501,7 +501,7 @@ def test_the_slider_or_a_click_on_the_plot_picks_a_sweep_candidate(app, win):
 def test_a_graphs_markers_are_named_in_its_title_not_on_the_plot_where_close_ones_overlap(app, win):
     at, _ = _ambiguous_sweep(app, win)
     vt = win.tabs["Volume"]
-    r = FocusResult(shape=(150, 8, 8), step=1, peak_z=70, band=(70, 149), air=[], wrap=None)
+    r = FocusResult(shape=(150, 8, 8), step=1, peak_z=70, peak_focus=1.0, band=(70, 149), air=[], wrap=None)
     vt._show_focus(r.with_arrays(focus=np.ones(150)))
     # best and picked both at 65, the peak and z0 both at 70.
     texts = {p: [m.getText() for m in p.getItems() if isinstance(m, MarkerBase)] for p in (at.plot, vt.plot)}
@@ -570,7 +570,9 @@ def test_a_graph_at_the_windows_least_size_draws_all_its_text_and_a_plot(app, wi
     at.plot.setGraphTitle(f"{TILT_FOCUS}; {PICKED}")
     vt = win.tabs["Volume"]
     f = rng.random(1090) * 1e-7
-    r = FocusResult(shape=(1090, 8, 8), step=1, peak_z=397, band=(372, 1089), air=[(116, 371)], wrap=(0, 115))
+    r = FocusResult(
+        shape=(1090, 8, 8), step=1, peak_z=397, peak_focus=1.0, band=(372, 1089), air=[(116, 371)], wrap=(0, 115)
+    )
     vt._show_focus(r.with_arrays(focus=f))
     et = win.tabs["Export"]
     hist = list((1e5 * np.exp(-np.linspace(-3, 3, 256) ** 2)).astype(int))
@@ -846,7 +848,7 @@ def test_the_volume_tab_shows_the_band_carried_to_the_volumes_tilt(app, win):
 def test_the_focus_curve_shades_the_band_air_and_z_wrap(app, win):
     vt = win.tabs["Volume"]
     f = [0.3] * 30 + [0.01] * 40 + [1.0] * 80
-    r = FocusResult(shape=(150, 8, 8), step=1, peak_z=70, band=(70, 149), air=[(30, 69)], wrap=(0, 29))
+    r = FocusResult(shape=(150, 8, 8), step=1, peak_z=70, peak_focus=1.0, band=(70, 149), air=[(30, 69)], wrap=(0, 29))
     r.with_arrays(focus=np.array(f))
     vt._show_focus(r)
     x = {s.getName(): s.getPoints()[:, 0] for s in vt.plot.getItems() if isinstance(s, Shape)}
@@ -864,7 +866,7 @@ def test_a_graph_shown_empty_names_the_button_that_draws_it(app, win):
     from lamino_pal.ops.export import WindowResult
 
     win._select("volume", "v.h5")
-    r = FocusResult(shape=(150, 8, 8), step=1, peak_z=70, band=(70, 149), air=[(30, 69)], wrap=(0, 29))
+    r = FocusResult(shape=(150, 8, 8), step=1, peak_z=70, peak_focus=1.0, band=(70, 149), air=[(30, 69)], wrap=(0, 29))
     win.tabs["Volume"]._show_focus(r.with_arrays(focus=np.ones(150)))
     win.tabs["Export"]._show_window(WindowResult(z=(0, 8), window=(0.1, 0.9), span=(0.0, 1.0), hist=[1, 2, 3]))
     win.set_context(volume=None)
@@ -885,7 +887,7 @@ def test_a_graph_cleared_shows_the_range_it_was_made_with(app, win):
 
     made = limits()
     win._select("volume", "v.h5")
-    r = FocusResult(shape=(150, 8, 8), step=1, peak_z=70, band=(70, 149), air=[(30, 69)], wrap=(0, 29))
+    r = FocusResult(shape=(150, 8, 8), step=1, peak_z=70, peak_focus=1.0, band=(70, 149), air=[(30, 69)], wrap=(0, 29))
     win.tabs["Volume"]._show_focus(r.with_arrays(focus=np.full(150, 1e-7)))
     win.tabs["Export"]._show_window(WindowResult(z=(0, 8), window=(0.1, 0.9), span=(0.0, 1.0), hist=[1, 2, 3]))
     assert limits() != made
