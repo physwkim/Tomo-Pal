@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from contextlib import redirect_stdout
 from pathlib import Path
 
 from pydantic import ValidationError
@@ -47,7 +48,10 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{frac:6.1%} {msg}", file=sys.stderr)
 
     try:
-        res = run(a.op, params, project=project, caller="cli", progress=progress)
+        # Stdout is the result's: what an op writes there for a job's out.log
+        # (recon.run, the tomoxide CLI's account) goes to stderr here.
+        with redirect_stdout(sys.stderr):
+            res = run(a.op, params, project=project, caller="cli", progress=progress)
     except (LaminoPalError, ValidationError) as e:
         print(f"lamino-pal: {e}", file=sys.stderr)
         return 2

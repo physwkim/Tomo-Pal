@@ -295,3 +295,8 @@ def test_cli_runs_an_op_and_prints_its_result(project, tmp_path, capsys):
     assert (out["n"], out["artifacts"]) == (2, [str(project.work_dir / "artifacts/steps2.txt")])
     assert main(["run", "--project", str(project.path), "test.steps", str(params)]) == 2
     assert "steps2.txt exists; pass overwrite" in capsys.readouterr().err
+    # What the op prints for a job's out.log stays off the result.
+    params.write_text('{"n": 2, "say": "tomoxide 0.12.0", "overwrite": true}')
+    assert main(["run", "--project", str(project.path), "test.steps", str(params)]) == 0
+    out, err = capsys.readouterr()
+    assert json.loads(out)["n"] == 2 and "tomoxide 0.12.0" in err
