@@ -45,30 +45,6 @@ def _halved(a: np.ndarray) -> np.ndarray:
     return a
 
 
-def project(
-    band: np.ndarray, z0: int, depth: int, theta_deg: float, tilt_deg: float, center: float, shape: tuple[int, int]
-) -> np.ndarray:
-    """The sum of `band`'s slices over a detector of `shape`. `band` [z, y, x]
-    and `center` (a column) are at half the volume's resolution, the band's
-    first slice is row `z0` of the `depth`-deep volume. The geometry is
-    tomoxide's lamino as found on the 261031 scans: the wrong signs correlate
-    near 0.09 against 0.72-0.83."""
-    th, a = np.radians(-theta_deg), np.radians(tilt_deg)
-    ny, nx = band.shape[1:]
-    w0 = (shape[0] - 1) / 2
-    m = np.array([[np.cos(th) / np.sin(a), -np.sin(th)], [np.sin(th) / np.sin(a), np.cos(th)]])
-    out = np.zeros(shape, np.float32)
-    for i, s in enumerate(band):
-        z = (2 * i + z0 + 0.5 - depth / 2) / 2
-        y0 = (-w0 - z * np.cos(a)) / np.sin(a)
-        offset = (
-            center * np.sin(th) + y0 * np.cos(th) + (ny - 1) / 2,
-            -center * np.cos(th) + y0 * np.sin(th) + (nx - 1) / 2,
-        )
-        out += ndimage.affine_transform(s, m, offset, output_shape=shape, order=1, mode="constant")
-    return out
-
-
 def _bandpassed(a: np.ndarray, lp: float = 0.2, hp: float = 0.015) -> np.ndarray:
     a = a - a.mean()
     w = np.outer(np.hanning(a.shape[0]), np.hanning(a.shape[1]))
@@ -130,7 +106,7 @@ def _measure_out(p: MeasureParams, _: Project) -> dict[str, str]:
     return {"out": f"artifacts/{p.tag}_curve_c{c}_{_digest(p)}.h5"}
 
 
-@op("align.curve_measure", cost="job", params=MeasureParams, result=MeasureResult, default_out=_measure_out)
+@op("align.curve_measure", cost="job", params=MeasureParams, result=MeasureResult, gpu=True, default_out=_measure_out)
 def curve_measure(ctx: Context, p: MeasureParams) -> MeasureResult:
     """Reproject the sample band of `volume` at the angles of scan `tag` and
     register each frame to it: the shift of every frame from where the volume
@@ -162,25 +138,28 @@ def curve_measure(ctx: Context, p: MeasureParams) -> MeasureResult:
         z0, z1 = max(0, peak - BAND_HALF), min(depth, peak + BAND_HALF)
     if not 0 <= z0 < z1 - 1 < depth:
         raise Refused(f"z {(z0, z1)}: not inside the volume's {depth} rows")
-    ctx.progress(0.0, f"loading slices {z0}-{z1}")
+    with h5py.File(path, "r") as f:
+        rows, cols = f["exchange/data"].shape[1:]
     with h5py.File(p.volume, "r") as f:
-        band = _halved(np.asarray(f["exchange/data"][z0:z1], np.float32)).astype(np.float32)
+        if f["exchange/data"].shape[1:] != (cols, cols):
+            raise Refused(f"{p.volume} is {f['exchange/data'].shape[1:]} across; scan {p.tag}'s frames are {cols} wide")
+        ctx.progress(0.0, f"loading slices {z0}-{z1}")
+        band = np.asarray(f["exchange/data"][z0:z1], np.float32)
     band -= band.mean(axis=(1, 2), keepdims=True)
-    half_center = (units.center_for_scan(scan, center) + 0.5) / 2 - 0.5
+    center_b = units.center_for_scan(scan, center)
     step = float(np.median(np.diff(theta)))
     stride = max(1, round(p.step_deg / step))
     index = list(range(0, theta.size, stride))
 
-    def one(q: tuple[int, np.ndarray]) -> tuple[float, float, float]:
-        i, frame = q
-        g = _halved(frame)
-        return register(project(band, z0, depth, float(theta[i]), tilt, half_center, g.shape), g)
+    def one(q: tuple[np.ndarray, np.ndarray]) -> tuple[float, float, float]:
+        return register(_halved(q[0]), _halved(q[1]))
 
     res: list[tuple[float, float, float]] = []
     with ThreadPoolExecutor(WORKERS) as pool:
         for s in range(0, len(index), 40):
             chunk = index[s : s + 40]
-            res += pool.map(one, zip(chunk, np.asarray(_core.prep_frames(path, chunk))))
+            ref = _core.lamino_reproject(band, z0, depth, theta[chunk].tolist(), tilt, center_b, rows)
+            res += pool.map(one, zip(ref, np.asarray(_core.prep_frames(path, chunk))))
             ctx.progress(len(res) / len(index), f"{len(res)}/{len(index)} frames")
     m = np.array(res)
     m[:, :2] *= 2 * scan.bin

@@ -176,12 +176,9 @@ def _curve_scan(project, n=90, size=128, center_b=66.0, tilt=20.0, roll=0.0):
     theta = np.arange(n) * 360.0 / n
     dy = 6 * np.sin(np.radians(2 * theta))
     dx = 8 * np.cos(np.radians(3 * theta))
-    band = curve._halved(vol)
-    band -= band.mean(axis=(1, 2), keepdims=True)
-    half = (center_b + 0.5) / 2 - 0.5
+    band = vol - vol.mean(axis=(1, 2), keepdims=True)
     frames = []
-    for t, y, x in zip(theta, dy / 2, dx / 2):
-        f = np.kron(curve.project(band, 0, 80, t, tilt, half, (size // 2, size // 2)), np.ones((2, 2)))
+    for f, y, x in zip(_core.lamino_reproject(band, 0, 80, theta.tolist(), tilt, center_b, size), dy / 2, dx / 2):
         f = ndimage.shift(f, (y, x), order=3, mode="nearest")
         frames.append(ndimage.rotate(f, roll, reshape=False, order=3, mode="nearest") if roll else f)
     frames = np.array(frames)
@@ -194,11 +191,12 @@ def _curve_scan(project, n=90, size=128, center_b=66.0, tilt=20.0, roll=0.0):
     run(project, "scan.adopt", tag="m", h5=str(path), bin=2, kind="step")
     with h5py.File(project.work_dir / "vol.h5", "w") as f:
         f["exchange/data"] = vol
-    return band, 2 * center_b + 0.5, half, tilt, dy, dx
+    return band, 2 * center_b + 0.5, center_b, tilt, dy, dx
 
 
+@pytest.mark.gpu
 def test_curve_measure_recovers_a_known_curve_and_apply_removes_it(project, run_job):
-    band, c, half, tilt, dy, dx = _curve_scan(project)
+    band, c, center_b, tilt, dy, dx = _curve_scan(project)
     params = {"tag": "m", "volume": "vol.h5", "center_px": c, "tilt_deg": tilt, "z": [0, 80]}
     r = run_job(project, "align.curve_measure", params | {"step_deg": 4.0, "smooth_deg": 0.0})
     _, a = load_h5(project.work_dir / r.artifacts[0])
@@ -214,10 +212,10 @@ def test_curve_measure_recovers_a_known_curve_and_apply_removes_it(project, run_
     path = project.work_dir / s.h5
     with h5py.File(path) as f:
         assert json.loads(f["lamino_pal"].attrs["curve"])["source"] == "m"
-    theta = scans.theta_deg(path)
-    for i, g in zip([0, 22, 45], np.asarray(_core.prep_frames(path, [0, 22, 45]))):
-        g = curve._halved(g)
-        y, x, cc = curve.register(curve.project(band, 0, 80, float(theta[i]), tilt, half, g.shape), g)
+    at = [0, 22, 45]
+    ref = _core.lamino_reproject(band, 0, 80, scans.theta_deg(path)[at].tolist(), tilt, center_b, 128)
+    for r, g in zip(ref, np.asarray(_core.prep_frames(path, at))):
+        y, x, cc = curve.register(curve._halved(r), curve._halved(g))
         assert abs(y + dy.mean() / 4) * 4 < 1.0 and abs(x + dx.mean() / 4) * 4 < 1.0 and cc > 0.8
     with pytest.raises(Refused, match="already moved by a curve"):
         run_job(project, "align.curve_measure", params | {"tag": "m2"})
@@ -270,7 +268,7 @@ def _roll_curve(project, tag, theta, c, tilt, dy, dx):
 
 @pytest.mark.gpu
 def test_roll_scan_finds_the_roll_that_undoes_the_detectors(project, run_job):
-    band, c, half, tilt, dy, dx = _curve_scan(project, roll=2.0)
+    _, c, _, tilt, dy, dx = _curve_scan(project, roll=2.0)
     _roll_curve(project, "m", np.arange(90) * 4.0, c, tilt, dy, dx)
     r = run_job(project, "align.roll_scan", {"tag": "m", "curve": "c.h5", "rolls_deg": [-4, -3, -2, -1, 0]})
     assert r.verdict.kind == "resolved" and r.verdict.index == 2
