@@ -228,3 +228,19 @@ def test_curve_apply_refuses_another_scans_curve(project, run_job):
     save_h5(project.work_dir / "c.h5", {"tag": "a"}, theta_deg=theta, dy_px=np.zeros(4), dx_px=np.zeros(4))
     with pytest.raises(Refused, match="measured on scan a, not b"):
         run_job(project, "align.curve_apply", {"tag": "b", "curve": "c.h5", "new_tag": "n"})
+
+
+def test_curve_apply_writes_a_float_scan_unrounded(project, run_job):
+    theta = np.array([0.0, 90, 180, 270])
+    data = np.random.default_rng(0).uniform(400, 600, (4, 8, 16)).astype("f4")
+    with h5py.File(project.work_dir / "f.h5", "w") as f:
+        f["exchange/data"] = data
+        f["exchange/data_white"] = np.full((1, 8, 16), 1000, "f4")
+        f["exchange/data_dark"] = np.zeros((1, 8, 16), "f4")
+        f["exchange/theta"] = theta.astype("f4")
+    run(project, "scan.adopt", tag="f", h5="f.h5", bin=2, kind="step")
+    save_h5(project.work_dir / "c.h5", {"tag": "f"}, theta_deg=theta, dy_px=np.zeros(4), dx_px=np.zeros(4))
+    run_job(project, "align.curve_apply", {"tag": "f", "curve": "c.h5", "new_tag": "f2"})
+    with h5py.File(project.work_dir / project.reload().find_scan("f2").h5) as f:
+        assert f["exchange/data"].dtype == np.float32
+        np.testing.assert_allclose(f["exchange/data"][()], data, rtol=1e-6)

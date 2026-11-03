@@ -243,7 +243,11 @@ def _moved(frame: np.ndarray, dark: np.ndarray, span: np.ndarray, dy: float, dx:
         t = ndimage.rotate(t, roll, reshape=False, order=3, mode="nearest")
     if dy or dx:
         t = ndimage.shift(t, (-dy, -dx), order=3, mode="nearest")
-    return np.clip(np.rint(t * span + dark), 0, np.iinfo(frame.dtype).max).astype(frame.dtype)
+    t = t * span + dark
+    if np.issubdtype(frame.dtype, np.integer):
+        r = np.iinfo(frame.dtype)
+        t = np.clip(np.rint(t), r.min, r.max)
+    return t.astype(frame.dtype)
 
 
 @op("align.curve_apply", cost="job", params=ApplyParams, result=ApplyResult, default_out=_apply_out)
