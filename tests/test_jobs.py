@@ -253,6 +253,18 @@ def test_a_job_process_that_dies_is_marked_failed(project):
     assert st.status == "failed" and st.error.startswith("the job process ended without a result")
 
 
+def test_a_job_of_another_host_is_left_to_that_host(project, sleeper):
+    project.commit(lambda f: setattr(f.gpu, "batch", [2, 3]))
+    st = jobs.wait(project, jobs.submit(project, "test.steps", {"n": 1}, "cli").id, 20)
+    # Queued there on its GPU 2, under a pid that here is the sleeper's.
+    there = st.model_copy(update={"status": "queued", "host": "elsewhere", "pid": sleeper.pid, "gpu": 2})
+    jobs._write(jobs.jobs_dir(project) / st.id, there)
+    assert jobs.get(project, st.id).status == "queued"
+    assert jobs.cancel(project, st.id).cancel_sent is not None
+    assert sleeper.poll() is None
+    assert jobs._pick_gpu(project) == 2
+
+
 @pytest.mark.gpu
 def test_a_gpu_job_takes_a_free_batch_gpu_and_waits_for_a_busy_one(project):
     project.commit(lambda f: setattr(f.gpu, "batch", [2, 3]))

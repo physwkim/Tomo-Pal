@@ -4,7 +4,8 @@ atomically under `state.lock`, and the process's output in `out.log`.
 
 The job process runs its op through `dispatch.run_job`, pinned to the batch
 GPU picked here: CUDA's device is fixed by TOMOXIDE_CUDA_DEVICES in the
-environment it starts with.
+environment it starts with. A job's pid and GPU are its host's: a work
+directory shared between hosts holds jobs another host checks and runs.
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ import json
 import os
 import secrets
 import signal
+import socket
 import subprocess
 import sys
 import threading
@@ -41,6 +43,7 @@ COMMAND = [sys.executable, "-m", "lamino_pal.cli", "job"]
 # exits from under the op. An op inside one long tomoxide call hears the
 # cancel only when the call returns.
 CANCEL_GRACE_S = 10.0
+HOST = socket.gethostname()
 
 
 class JobState(BaseModel):
@@ -50,6 +53,7 @@ class JobState(BaseModel):
     params: dict[str, Any]
     caller: Caller
     gpu: int | None
+    host: str = HOST  # where its process runs; a state written before hosts were is this host's
     status: Status = "queued"
     progress: float = 0.0
     message: str = ""  # the last progress line; empty once done, where it would read as the result
@@ -220,8 +224,9 @@ def cancel(project: Project, jid: str) -> JobState:
         st = _settle(d, _read(d))
         if not st.active:
             raise Refused(f"job {jid} is {st.status}")
-        if st.status == "queued":
+        if st.status == "queued" and st.host == HOST:
             # `run` marks it running under this lock: it has run nothing yet.
+            # On another host it hears the cancel once `run` starts.
             try:
                 psutil.Process(st.pid).terminate()
             except psutil.NoSuchProcess:
@@ -293,8 +298,9 @@ def run(d: Path) -> int:
 
 
 def _settle(d: Path, st: JobState) -> JobState:
-    """`st`, read under `d`'s lock, ended if its process is gone."""
-    if not st.active or _alive(st):
+    """`st`, read under `d`'s lock, ended if its process is gone. Only its
+    own host can tell."""
+    if not st.active or st.host != HOST or _alive(st):
         return st
     if st.pid is None:
         # `submit` holds the lock until the pid is written.
@@ -311,12 +317,12 @@ def _settle(d: Path, st: JobState) -> JobState:
 
 
 def _pick_gpu(project: Project) -> int:
-    """A batch GPU free now and with no job of this project waiting for it,
-    else the one with the fewest such jobs."""
+    """A batch GPU free now and with no job of this project on this host
+    waiting for it, else the one with the fewest such jobs."""
     batch = project.data.gpu.batch
     if not batch:
         raise Refused("the project has no batch GPU (gpu.batch)")
-    queued = Counter(s.gpu for s in list_(project) if s.active)
+    queued = Counter(s.gpu for s in list_(project) if s.active and s.host == HOST)
     return min(batch, key=lambda n: (queued[n] > 0 or dispatch.gpu_busy(n), queued[n], n))
 
 
