@@ -376,7 +376,11 @@ tilt ✓, z-band ✓, 재구성 n/m. 상태는 project에서 계산하고 따로
      그대로다. 결과는 Tilt처럼 roll별 slice와 xz montage와 focus curve로
      보이고, resolved이면 찾은 roll을 녹색 marker로 표시한다. "Decide roll"은
      고른 tile의 roll을 eye로, 고른 tile이 없고 resolved이면 찾은 roll을
-     focus로 프로젝트 roll로 정한다.
+     focus로 프로젝트 roll로 정한다. "Apply roll"은 마지막으로 보인 loop의
+     마지막 curve와 정한 roll로 `align.curve_apply` job(`<new tag>_roll`)을 내고,
+     끝나면 그 curve의 next center와 loop volume의 tilt·recipe로 `recon.run`을
+     낸다: loop의 다음 round에 roll을 더한 것이다. 이 연결은 GUI에만 있어,
+     그 사이에 GUI를 닫으면 재구성은 Batch에서 따로 낸다.
 4. **Preview**
    - algorithm/filter/stripe/phase로 단일 slice와 ortho를 미리 본다. algorithm은
      CUDA laminography가 받는 fourierrec, fbp, linerec 셋뿐이다.

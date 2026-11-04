@@ -194,6 +194,11 @@ tilt가 붙는다. 아래 그래프의 tilt별 focus는 회색의 참고값이�
    - `resolved`이면 찾은 roll이 그래프에 녹색 선으로 나온다.
 4. **Decide roll**은 고른 타일의 roll(`eye`)을, 고른 타일이 없고 `resolved`이면
    찾은 roll(`focus`)을 프로젝트의 roll로 정한다. 상태 줄의 `roll`에 나온다.
+5. **Apply roll**은 마지막으로 보인 Auto curve의 마지막 curve로 frame을 옮기고
+   정한 roll만큼 돌려 `<new tag>_roll` 새 scan을 쓰고(작업), 끝나면 그 curve의
+   다음 center와 같은 tilt·레시피로 재구성한다(두 번째 작업). 다른 group에서는
+   Auto curve를 돌린 뒤 Roll scan 없이 Apply roll만 누른다. 두 작업 사이에 GUI를
+   닫으면 재구성은 Batch 탭에서 따로 한다.
 
 ## 4. Preview: 레시피 확인과 품질 비교
 

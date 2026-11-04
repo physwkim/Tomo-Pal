@@ -832,6 +832,50 @@ def test_decide_roll_takes_the_picked_tile_else_the_found_one(app, win, monkeypa
     assert len(ran) == 2 and "found no roll: click a roll tile" in win.statusBar().currentMessage()
 
 
+def test_apply_roll_turns_the_loops_frames_by_the_decided_roll_and_reconstructs_them_after(win, monkeypatch):
+    at, submitted = win.tabs["Align"], []
+
+    def submit(op, p):
+        submitted.append((op, p))
+        return _job(op, p, None, f"j{len(submitted)}", "queued")
+
+    monkeypatch.setattr(win.runner, "submit", submit)
+    at.apply_roll()
+    assert not submitted and "run Auto curve first" in win.statusBar().currentMessage()
+    vol, recipe = win.project.work_dir / "loop.h5", {"algorithm": "fourierrec", "filter_name": "shepp"}
+    with h5py.File(vol, "w") as f:
+        f["exchange/data"] = np.zeros((2, 4, 4), "f4")
+        f.require_group("lamino_pal/provenance").attrs.update(
+            tag="s_curve", center_px=65.0, tilt_deg=20.0, bin=2, recipe=json.dumps(recipe)
+        )
+    rounds = [
+        {"center_px": c, "peak_focus": 1.0, "gain": None, "cc_median": 0.9, "mean_dx_px": 0.0, "next_center_px": n,
+         "curve": f"c{k}.h5"}
+        for k, (c, n) in enumerate([(66.0, 65.0), (65.0, 64.9)])
+    ]
+    loop = {"tag": "s", "max_rounds": 12, "new_tag": "s_curve", "volume_out": str(vol)}
+    at.on_job(_job("align.curve_loop", loop, {"rounds": rounds, "converged": True, "curve": "c1.h5", "artifacts": []}))
+    at.apply_roll()
+    assert not submitted and "decide a roll first" in win.statusBar().currentMessage()
+    win.project.commit(lambda f: setattr(f.geometry, "roll_deg", 0.1))
+    at.apply_roll()
+    applied = {"tag": "s", "curve": "c1.h5", "new_tag": "s_curve_roll", "roll_deg": 0.1}
+    assert submitted == [("align.curve_apply", applied)]
+    # Its frames reconstructed once it is done, as the loop's next round would be, and only once.
+    at.on_job(_job("align.curve_apply", {}, {}, "j1"))
+    run = {"tag": "s_curve_roll", "center_px": 64.9, "tilt_deg": 20.0, "recipe": recipe}
+    assert submitted[1:] == [("recon.run", run)]
+    at.on_job(_job("align.curve_apply", {}, {}, "j1"))
+    assert len(submitted) == 2
+    _scan(win.project, "s_curve_roll")
+    dispatch.validate(REGISTRY["recon.run"], run, win.project)
+    # The next free tag; a failed apply reconstructs nothing.
+    at.apply_roll()
+    assert submitted[-1][1]["new_tag"] == "s_curve_roll2"
+    at.on_job(_job("align.curve_apply", {}, None, "j3", "failed"))
+    assert len(submitted) == 3
+
+
 @pytest.mark.gpu
 def test_a_preview_is_made_again_only_as_its_inputs_change_and_a_compare_shown_stays(app, win, monkeypatch):
     pt = win.tabs["Preview"]
