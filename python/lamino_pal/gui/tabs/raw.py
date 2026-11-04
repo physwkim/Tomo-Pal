@@ -129,7 +129,7 @@ class RawTab(Tab):
             f"tilt {r.tilt_deg:z.2f}° ± {r.tilt_sigma_deg:.2f}, roll {r.roll_deg:z.2f}° ± {r.roll_sigma_deg:.2f}, "
             f"axis {r.axis_px:.1f} ± {r.axis_sigma_px:.1f} px over {len(r.pairs)} pairs"
         )
-        if r.group_tilt_deg is None:
-            self.flow_out.setText(text + "; the group's tilt is undecided")
+        if r.decided_tilt_deg is None:
+            self.flow_out.setText(text + "; the tilt is undecided")
             return
-        self.flow_out.setText(f"{text}; the group's decided tilt {r.group_tilt_deg:g}°")
+        self.flow_out.setText(f"{text}; the decided tilt {r.decided_tilt_deg:g}°")

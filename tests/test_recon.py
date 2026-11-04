@@ -37,10 +37,11 @@ def validate(project, name, **params):
     return dispatch.validate(REGISTRY[name], params, project)
 
 
-def _decide(project, tag, **fields):
+def _decide(project, tag, tilt_deg=None, **fields):
     run(project, "scan.assign_group", tags=[tag], group="m")
 
     def set_(f):
+        f.geometry.tilt_deg = tilt_deg
         for k, v in fields.items():
             setattr(f.group[0], k, v)
 
@@ -105,7 +106,7 @@ def test_reconstruction_needs_a_decided_center_and_a_final_one_a_decided_tilt(pr
         validate(project, "recon.preview", tag="s")
     _decide(project, "s", center_px=64.5)
     assert validate(project, "recon.preview", tag="s").tilt_deg == 20.0
-    with pytest.raises(Refused, match="s has no decided tilt"):
+    with pytest.raises(Refused, match="the project has no decided tilt"):
         validate(project, "recon.run", tag="s")
     assert validate(project, "recon.run", tag="s", tilt_deg=20.0).tilt_deg == 20.0
 

@@ -19,8 +19,10 @@ tomoxide `docs/LAMINOGRAPHY_ALIGNMENT.md`.
 - **일반 알고리즘은 tomoxide, BL7C 형식은 `lamino_pal_core`, 표시(window,
   montage, PNG)는 Python.** tomoxide CLI·tomoxide-gui와 공유할 수 있는 커널은
   앱에 두지 않는다.
-- **결정은 project 파일 한 곳.** center/tilt/z-band는 mount group의 속성이고,
-  GUI·MCP·job 모두 같은 `project.toml`을 읽고 쓴다.
+- **결정은 project 파일 한 곳.** center/z-band는 mount group의 속성이고, tilt와
+  roll은 stage와 detector의 것이라 프로젝트에 하나(`[geometry]`)다(261031: tilt는
+  Quartz, Tape 모두 20°, center는 1047.00과 1047.93 px). GUI·MCP·job 모두 같은
+  `project.toml`을 읽고 쓴다.
 - **단위는 하나.** center는 항상 full-res(bin 1) detector column `center_px`로
   저장한다. bin b 파일용 값 `c_b = (c_full − (b−1)/2)/b`는
   `units.center_for_scan(scan, c_full)` 한 함수만 계산하고, b는 project에 기록된
@@ -60,7 +62,7 @@ tomoxide `docs/LAMINOGRAPHY_ALIGNMENT.md`.
 | `export_bin.py` | `export.bin` | job | numpy, h5 → h5 float32, 16-bit TIFF → 16-bit TIFF |
 | `view3d.py` MIP | `export.mip` + GUI 3D 탭 | job | numpy |
 | PROCESSING.log 수기 기록 | dispatcher 자동 기록, `log.tail` | instant | Python |
-| 결정 기록 | `group.decide` | instant | Python |
+| 결정 기록 | `group.decide`, `geometry.decide` | instant | Python |
 
 op 비용 등급: **instant**(<0.2 s, 호출 스레드), **interactive**(수 초, 프로세스
 안 GPU; 취소는 다음 progress 호출에서 듣고, tomoxide 호출 안에서는 `CancelToken`을
@@ -168,10 +170,14 @@ provenance의 bin을 두 배로 적는다. 16-bit TIFF는 export_bin.py처럼 �
 raw_root = "/home/stevek/mnt/analysis/261003 Lamino test"
 revision = 17
 
-[[group]]                       # mount = geometry를 공유하는 scan 집합
+[geometry]                      # 모든 group에 하나: stage tilt, detector roll
+tilt_deg = 20.0
+roll_deg = -0.23                # align.curve_apply의 roll_deg; 없으면 돌리지 않는다
+decisions = [ { field = "tilt_deg", value = 20.0, by = "user", evidence = ["artifacts/…png"], method = "eye" } ]
+
+[[group]]                       # mount = center와 sample band를 공유하는 scan 집합
 name = "mountA"                 # step1000, step800, f180 *
 center_px = 1008.5              # full-res
-tilt_deg = 20.0
 z_band = { z = [390, 1089], bin = 2, tilt_deg = 20.0, depth = 1090 }   # 읽은 볼륨의 rows
 decisions = [ { field = "center_px", value = 1008.5, by = "user", evidence = ["artifacts/…png"], method = "rings", note = "…" } ]
 
@@ -199,7 +205,9 @@ fbp다). scan, geometry,
 
 쓰기는 `Project.commit(mutation)` 하나다: flock → 다시 읽기 → 적용 → revision
 증가 → atomic rename. GUI는 `QFileSystemWatcher`로 다시 읽으므로 MCP 쪽 결정이
-즉시 보인다. `group.decide`에는 evidence artifact가 필수이고, 값을 읽은 방법은
+즉시 보인다. 예전 파일의 group별 tilt는 읽을 때 `[geometry]`로 옮긴다(group마다
+다르면 거부한다). `group.decide`와 `geometry.decide`에는 evidence artifact가
+필수이고, 값을 읽은 방법은
 `method`(rings/sweep/eye/focus)에 따로 적는다(note는 사람이 읽는 글이다).
 `by = "agent"` 결정은 GUI에서 따로 표시되어 사람 확인을 받는다.
 
@@ -332,7 +340,7 @@ tilt ✓, z-band ✓, 재구성 n/m. 상태는 project에서 계산하고 따로
 2. **Raw**
    - napari: −log projection stack(θ 축 slider)과 θ readout.
    - 평균 projection.
-   - range check 배지, drift 버튼, tilt-flow 버튼(결과 수치와 group tilt 비교).
+   - range check 배지, drift 버튼, tilt-flow 버튼(결과 수치와 프로젝트 tilt 비교).
      drift와 tilt-flow 결과는 배지 없이 수치만 적는다.
 3. **Align**, 네 단계를 세로로:
    - **Rings.** ring center 선과 band별 marker를 그린다. prominence 배지는
@@ -366,9 +374,9 @@ tilt ✓, z-band ✓, 재구성 n/m. 상태는 project에서 계산하고 따로
      "Roll scan"은 마지막으로 보인 loop의 tag와 마지막 curve로
      `align.roll_scan` job을 낸다. 화면에 roll scan이 나와도 그 curve는
      그대로다. 결과는 Tilt처럼 roll별 slice와 xz montage와 focus curve로
-     보이고, resolved이면 찾은 roll을 녹색 marker로 표시한다. roll은 group
-     결정이 아니라 `align.curve_apply`의 `roll_deg`로 쓰므로 Decide 버튼은
-     없다.
+     보이고, resolved이면 찾은 roll을 녹색 marker로 표시한다. "Decide roll"은
+     고른 tile의 roll을 eye로, 고른 tile이 없고 resolved이면 찾은 roll을
+     focus로 프로젝트 roll로 정한다.
 4. **Preview**
    - algorithm/filter/stripe/phase로 단일 slice와 ortho를 미리 본다. algorithm은
      CUDA laminography가 받는 fourierrec, fbp, linerec 셋뿐이다.

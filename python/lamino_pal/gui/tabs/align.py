@@ -71,7 +71,7 @@ class AlignTab(Tab):
         self._tiles: list[tuple[int, int, int, int]] = []
         self._rings: Result | None = None
         self._sweep: Result | None = None
-        self._job: JobState | None = None  # the tilt scan or center compare shown
+        self._job: JobState | None = None  # the tilt scan, center compare or roll scan shown
         self._loop: JobState | None = None  # the curve loop shown last: Roll scan applies its curve
         self._tag: str | None = None
 
@@ -90,7 +90,7 @@ class AlignTab(Tab):
         self.center = qt.QLineEdit(placeholderText="group's, else rings")
         self.half = dspin(0, 2000, 24, 1)
         self.cstep = dspin(0.05, 100, 1, 2, 0.5)
-        self.tilt = qt.QLineEdit(placeholderText="group's, else 20")
+        self.tilt = qt.QLineEdit(placeholderText="project's, else 20")
         self.slice = qt.QLineEdit(placeholderText="z band middle")
         sweep.addRow("center px", self.center)
         sweep.addRow("± px", self.half)
@@ -121,10 +121,10 @@ class AlignTab(Tab):
             " the frames moved by it and reconstructed (job)"
         )
         curve.addRow(button("Auto curve", self.curve_loop, tip), self.rounds)
-        self.rolls = qt.QLineEdit("-0.4 -0.2 0 0.2 0.4")
-        curve.addRow("rolls °", self.rolls)
+        self.rolls = qt.QLineEdit("-0.4 -0.2 0 0.2 0.4", toolTip="rolls °")
         tip = "the shown loop's last curve applied, the frames turned by each roll and reconstructed (job)"
-        curve.addRow(button("Roll scan", self.roll_scan, tip))
+        curve.addRow(button("Roll scan", self.roll_scan, tip), self.rolls)
+        curve.addRow(button("Decide roll", self.decide_roll, "the picked roll tile, else the roll scan's found roll"))
         self.panel.addStretch(1)
 
     # Context ---------------------------------------------------------------
@@ -495,6 +495,7 @@ class AlignTab(Tab):
         self.submit("align.roll_scan", {"tag": st.params["tag"], "curve": st.result["curve"], "rolls_deg": rolls})
 
     def _show_rolls(self, st: JobState) -> None:
+        self._job = st
         r = st.result
         _, arrays = load_h5(r["artifacts"][0])
         self._show_mode("rolls")
@@ -515,10 +516,22 @@ class AlignTab(Tab):
         head = f"job {st.id}: {v['kind']}, each roll's band-middle slice at center {r['center_px']:.2f} px"
         if v["kind"] == "resolved":
             self.plot.addXMarker(r["roll_deg"], legend="found", color="green")
-            badge(self.verdict, f"{head}: roll {r['roll_deg']:.3g}°, for align.curve_apply's roll_deg", GOOD)
+            badge(self.verdict, f"{head}: roll {r['roll_deg']:.3g}°, Decide roll records it", GOOD)
         elif v["kind"] == "railed":
             badge(self.verdict, f"{head}; the peak is at the range's edge: move the rolls toward it", WARN)
         elif v["kind"] == "ambiguous":
             badge(self.verdict, f"{head}; rivals {', '.join(f'{x:g}°' for x in v['rivals'])}: compare by eye", WARN)
         else:
             badge(self.verdict, f"{head}; the focus does not change with roll", BAD)
+
+    def decide_roll(self) -> None:
+        st = self._job
+        if self.mode != "rolls" or st is None:
+            self.say("Align: run a roll scan, then click a roll tile or take the roll it found")
+            return
+        if self._pick is not None:
+            self.decide("roll_deg", self._pick, [self.job_figure(st)], "eye")
+        elif st.result["verdict"]["kind"] == "resolved":
+            self.decide("roll_deg", st.result["roll_deg"], [self.job_figure(st)], "focus")
+        else:
+            self.say("Align: the roll scan found no roll: click a roll tile")

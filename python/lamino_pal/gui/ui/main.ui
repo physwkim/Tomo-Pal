@@ -32,6 +32,9 @@
         <widget class="QLabel" name="labelTilt"/>
        </item>
        <item>
+        <widget class="QLabel" name="labelRoll"/>
+       </item>
+       <item>
         <widget class="QLabel" name="labelZBand"/>
        </item>
        <item>

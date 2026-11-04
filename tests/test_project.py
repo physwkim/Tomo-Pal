@@ -1,7 +1,9 @@
 import json
 import multiprocessing as mp
+import tomllib
 
 import pytest
+import tomli_w
 
 from lamino_pal import Refused, _core
 from lamino_pal.project import RECIPE, Group, Project, Scan
@@ -15,12 +17,13 @@ def test_a_new_project_starts_from_the_recipe_and_tomoxide_reads_it_so(project):
 
 def test_commit_roundtrips_and_bumps_revision(project):
     def add(f):
-        f.group.append(Group(name="mountA", center_px=1008.5, tilt_deg=20.0))
+        f.group.append(Group(name="mountA", center_px=1008.5))
+        f.geometry.tilt_deg = 20.0
 
     project.commit(add)
     again = Project(project.path)
     assert again.revision == 1
-    assert again.data.group[0].center_px == 1008.5
+    assert (again.data.group[0].center_px, again.data.geometry.tilt_deg) == (1008.5, 20.0)
     assert again.work_dir == project.path.parent
 
 
@@ -100,3 +103,29 @@ def test_concurrent_commits_never_repeat_or_lose_a_revision(project):
     final = Project(project.path).data
     assert final.project.revision == 2 * n
     assert len(final.group) == 2 * n
+
+
+
+def _old(path, *groups):
+    """A project file from when each group held a tilt."""
+    data = tomllib.loads(path.read_text())
+    del data["geometry"]
+    data["group"] = groups
+    path.write_text(tomli_w.dumps(data))
+
+
+def test_the_groups_one_tilt_moves_to_the_project_with_its_decisions(project):
+    tilt = {"field": "tilt_deg", "value": 20.0, "by": "user", "evidence": ["e.png"], "method": "eye"}
+    center = {"field": "center_px", "value": 1047.0, "by": "user", "evidence": ["e.png"]}
+    a = {"name": "a", "center_px": 1047.0, "tilt_deg": 20.0, "decisions": [tilt, center]}
+    _old(project.path, a, {"name": "b", "tilt_deg": 20.0}, {"name": "c"})
+    f = Project(project.path).data
+    assert f.geometry.tilt_deg == 20.0 and [d.method for d in f.geometry.decisions] == ["eye"]
+    assert [(g.name, [d.field for d in g.decisions]) for g in f.group] == [("a", ["center_px"]), ("b", []), ("c", [])]
+    assert f.group[0].center_px == 1047.0
+
+
+def test_groups_holding_different_tilts_are_refused(project):
+    _old(project.path, {"name": "a", "tilt_deg": 20.0}, {"name": "b", "tilt_deg": 19.5})
+    with pytest.raises(ValueError, match=r"groups \['a', 'b'\] each hold a tilt"):
+        Project(project.path)

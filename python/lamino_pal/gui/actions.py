@@ -36,6 +36,7 @@ ACTIONS = {
     "align.curve_loop": "Align",
     "align.roll_scan": "Align",
     "group.decide": "Align",
+    "geometry.decide": "Align",
     "recon.preview": "Preview",
     "recon.compare": "Preview",
     "recon.split": "Preview",

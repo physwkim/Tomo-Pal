@@ -22,7 +22,9 @@ project…로 바꾼다. GUI는 그 프로젝트의 GPU에 묶여 다시 실행�
   프로젝트 폴더의 volume(최종 volume, 3D용 축소판 `_binned.h5`), 그리고
   `Artifacts`(정렬·비교 결과 파일). 항목을 누르면 그 대상이 현재 문맥(context)이 된다. volume은 Volume
   탭에서, artifact는 그 파일을 만든 작업의 탭에서 열린다.
-- **상태 줄**(위): 현재 group과 결정값 `center`, `tilt`, `z band`. 괄호는 그
+- **상태 줄**(위): 현재 group과 결정값 `center`, `tilt`, `roll`, `z band`. tilt와
+  roll은 프로젝트에 하나라 모든 group이 같이 쓴다. roll은 정하지 않아도 되며
+  (frame을 돌리지 않는다) 그때는 회색 `undecided`로 나온다. 괄호는 그
   값을 정한 방법이다. `(rings)`·`(sweep)`·`(eye)`·`(focus)`·`(user)`는 사람이 정한
   것(초록), `(agent)`는 agent가 고른 것(주황), `undecided`는 미정(빨강)이다.
   agent가 고른 값이 있으면 **Confirm agent decisions** 버튼이 나타난다.
@@ -128,7 +130,7 @@ project…로 바꾼다. GUI는 그 프로젝트의 GPU에 묶여 다시 실행�
 ### 3.2 Center sweep
 
 1. **center px**(비우면 group 값, 없으면 rings 값), **± px**, **step px**,
-   **tilt °**(비우면 group 값, 없으면 20), **slice**(비우면 z band 가운데)를
+   **tilt °**(비우면 프로젝트 값, 없으면 20), **slice**(비우면 z band 가운데)를
    정하고 **Sweep**을 누른다. 위 글줄에 판정과 실제로 쓴 값이 나온다.
    `resolved`(초록)는 봉우리가 하나로 분명한 것, `ambiguous`(주황)는 경쟁
    후보가 가까운 것, `railed`(주황)는 봉우리가 범위 끝에 걸린 것이다. 예:
@@ -163,7 +165,8 @@ project…로 바꾼다. GUI는 그 프로젝트의 GPU에 묶여 다시 실행�
 tilt가 붙는다. 아래 그래프의 tilt별 focus는 회색의 참고값이다. 그 추세는
 실행마다 달라 tilt를 정할 근거가 되지 않으므로(그래프 제목에 적혀 있다) 타일을
 눈으로 비교한다. 타일이나 그래프를 눌러 고르면 그 타일에 파란 테두리가 생긴다.
-**Decide selected tilt**를 누른다.
+**Decide selected tilt**를 누른다. tilt는 프로젝트에 하나라 모든 group이 같이
+쓴다: 이미 정했으면 다른 group에서는 이 단계를 건너뛴다.
 
 ![tilt scan](13-tilt.png)
 
@@ -182,13 +185,15 @@ tilt가 붙는다. 아래 그래프의 tilt별 focus는 회색의 참고값이�
 2. 끝나면 아래 그래프에 round별 focus peak가 그려진다. 위 글줄에는 몇 round를
    돌았는지와 center 변화(`center 1055.76 → 1047.00 px`), focus 증가율, 수렴
    여부가 나온다.
-3. **rolls °**에 후보를 쓰고(`-0.4 -0.2 0 0.2 0.4`) **Roll scan**을 누른다(작업).
+3. **Roll scan** 옆 칸에 roll 후보를 쓰고(`-0.4 -0.2 0 0.2 0.4`) **Roll scan**을
+   누른다(작업).
    - 마지막으로 보인 Auto curve의 마지막 curve로 frame을 옮긴 뒤, roll마다
      돌려서 재구성한다. Auto curve 결과가 없으면 artifacts 아래의 그 curve
      파일을 트리에서 골라 불러온다.
    - 결과 화면은 Tilt scan과 같다. 위 줄은 roll별 slice, 아래 줄은 xz 단면이다.
-   - `resolved`이면 찾은 roll이 그래프에 녹색 선으로 나온다. 이 값은
-     `align.curve_apply`의 `roll_deg`로 쓴다.
+   - `resolved`이면 찾은 roll이 그래프에 녹색 선으로 나온다.
+4. **Decide roll**은 고른 타일의 roll(`eye`)을, 고른 타일이 없고 `resolved`이면
+   찾은 roll(`focus`)을 프로젝트의 roll로 정한다. 상태 줄의 `roll`에 나온다.
 
 ## 4. Preview: 레시피 확인과 품질 비교
 
@@ -201,7 +206,7 @@ tilt가 붙는다. 아래 그래프의 tilt별 focus는 회색의 참고값이�
 
 2. Parameters에서 **Recipe**(비우면 프로젝트 레시피: algorithm, filter_name,
    remove_stripe_method, retrieve_phase_method, more fields에 JSON),
-   **Geometry**(비우면 group의 center px, tilt °), **Planes**(z 슬라이더, y,
+   **Geometry**(비우면 group의 center px, 프로젝트의 tilt °), **Planes**(z 슬라이더, y,
    x)를 바꾸면 다시 계산한다. **Preview**는 입력이 같아도 다시 계산한다.
 3. CNR을 재려면 **Add ROI layer**를 누른다. `ROI` 레이어가 사각형 그리기
    상태로 골라지고, 아래 상태 막대에 "draw the signal rectangle first, the

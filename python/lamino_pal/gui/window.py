@@ -352,16 +352,22 @@ class MainWindow(qt.QMainWindow):
                 color = "#b60" if how == "agent" else "#070"
                 label.setText(f"{what}: {value} <span style='color:{color}'>({how})</span>")
 
+        geo = self.project.data.geometry
         if g is None:
-            for label in (self.labelCenter, self.labelTilt, self.labelZBand, self.labelRecon):
+            for label in (self.labelCenter, self.labelTilt, self.labelRoll, self.labelZBand, self.labelRecon):
                 label.clear()
         else:
             show(self.labelCenter, "center", None if g.center_px is None else f"{g.center_px:.2f} px", st.center)
-            show(self.labelTilt, "tilt", None if g.tilt_deg is None else f"{g.tilt_deg:g}°", st.tilt)
+            show(self.labelTilt, "tilt", None if geo.tilt_deg is None else f"{geo.tilt_deg:g}°", st.tilt)
+            if geo.roll_deg is None:
+                # Not needed: the frames are reconstructed unturned.
+                self.labelRoll.setText("roll: <span style='color:#777'>undecided</span>")
+            else:
+                show(self.labelRoll, "roll", f"{geo.roll_deg:.2f}°", st.roll)
             zb = g.z_band
             show(self.labelZBand, "z band", None if zb is None else f"{zb.z[0]}–{zb.z[1]} (bin {zb.bin})", st.z_band)
             self.labelRecon.setText(f"finals {st.finals[0]}/{st.finals[1]}")
-        self.pushButtonConfirm.setVisible(bool(g and status.unconfirmed(g)))
+        self.pushButtonConfirm.setVisible(bool(g and (status.unconfirmed(g) or status.unconfirmed(geo))))
         self.pushButtonNext.setText(f"Next: {st.next_tab}")
 
     def _next(self) -> None:
@@ -376,16 +382,18 @@ class MainWindow(qt.QMainWindow):
         g = self.find_group()
         if g is None:
             return
-        for d in status.unconfirmed(g):
-            params = {
-                "group": g.name,
-                "field": d.field,
-                "value": d.value if isinstance(d.value, float) else d.value.model_dump(),
-                "evidence": d.evidence,
-                "method": d.method,
-                "note": d.note,
-            }
-            self.runner.run("group.decide", params, lambda r: None, channel=f"confirm-{d.field}")
+        geo = self.project.data.geometry
+        for op, owner, whose in (("group.decide", g, {"group": g.name}), ("geometry.decide", geo, {})):
+            for d in status.unconfirmed(owner):
+                params = {
+                    **whose,
+                    "field": d.field,
+                    "value": d.value if isinstance(d.value, float) else d.value.model_dump(),
+                    "evidence": d.evidence,
+                    "method": d.method,
+                    "note": d.note,
+                }
+                self.runner.run(op, params, lambda r: None, channel=f"confirm-{d.field}")
 
     def _open(self) -> None:
         path, _ = qt.QFileDialog.getOpenFileName(self, "Open project", str(self.project.work_dir), "project.toml")

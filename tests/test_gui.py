@@ -81,7 +81,7 @@ def scene(project):
 
     def decide(f):
         f.gpu.batch = [0]
-        f.group[0].center_px, f.group[0].tilt_deg = 64.5, 20.0
+        f.group[0].center_px, f.geometry.tilt_deg = 64.5, 20.0
 
     project.commit(decide)
     depth = _core.lamino_depth(32, 20.0)
@@ -334,15 +334,36 @@ def test_status_names_how_each_field_was_decided_and_the_next_tab(scene):
     assert status.status(scene, None).next_tab == "Data"
     assert status.source(g, "center_px") == "file" and status.status(scene, g).next_tab == "Batch"
     (scene.work_dir / "fig.png").write_bytes(b"")
-    decide = {"group": "m", "field": "tilt_deg", "value": 21.0, "evidence": ["fig.png"], "method": "eye"}
-    dispatch.run("group.decide", decide, project=scene, caller="mcp")
-    g = scene.data.group[0]
-    assert status.source(g, "tilt_deg") == "agent" and [d.field for d in status.unconfirmed(g)] == ["tilt_deg"]
-    dispatch.run("group.decide", decide, project=scene, caller="gui")
-    g = scene.data.group[0]
-    assert status.source(g, "tilt_deg") == "eye" and not status.unconfirmed(g)
+    assert status.status(scene, g).roll is None
+    decide = {"field": "roll_deg", "value": -0.2, "evidence": ["fig.png"], "method": "focus"}
+    dispatch.run("geometry.decide", decide, project=scene, caller="mcp")
+    geo = scene.data.geometry
+    assert status.source(geo, "roll_deg") == "agent" and [d.field for d in status.unconfirmed(geo)] == ["roll_deg"]
+    assert status.source(geo, "tilt_deg") == "file" and status.status(scene, g).roll == "agent"
+    dispatch.run("geometry.decide", decide, project=scene, caller="gui")
+    geo = scene.data.geometry
+    assert status.source(geo, "roll_deg") == "focus" and not status.unconfirmed(geo)
+    scene.commit(lambda f: setattr(f.geometry, "tilt_deg", None))
+    assert status.status(scene, scene.data.group[0]).next_tab == "Align"
+    scene.commit(lambda f: setattr(f.geometry, "tilt_deg", 20.0))
     scene.commit(lambda f: setattr(f.group[0], "center_px", None))
     assert status.status(scene, scene.data.group[0]).next_tab == "Align"
+
+
+def test_the_status_bar_shows_the_projects_roll_and_confirm_decides_it_again(app, win, monkeypatch):
+    win.set_context(tag="s")
+    win._status()
+    assert win.labelRoll.text() == "roll: <span style='color:#777'>undecided</span>"
+    (win.project.work_dir / "fig.png").write_bytes(b"")
+    decide = {"field": "roll_deg", "value": -0.2325, "evidence": ["fig.png"], "method": "focus"}
+    dispatch.run("geometry.decide", decide, project=win.project, caller="mcp")
+    win._status()
+    assert win.labelRoll.text() == "roll: -0.23° <span style='color:#b60'>(agent)</span>"
+    assert not win.pushButtonConfirm.isHidden()
+    ran = []
+    monkeypatch.setattr(win.runner, "run", lambda op, p, done, channel=None, failed=None: ran.append((op, p)))
+    win._confirm()
+    assert ran == [("geometry.decide", {**decide, "note": ""})]
 
 
 def test_a_measured_angle_that_rounds_to_zero_reads_unsigned(win):
@@ -351,7 +372,7 @@ def test_a_measured_angle_that_rounds_to_zero_reads_unsigned(win):
     tab._range(RangeResult(first_deg=-0.001, warnings=[], **turn))
     tab._flow(TiltFlowResult(
         tilt_deg=19.999, tilt_sigma_deg=0.1, roll_deg=-0.001, roll_sigma_deg=0.1,
-        axis_px=1009.0, axis_sigma_px=1.0, pairs=[], group_tilt_deg=None,
+        axis_px=1009.0, axis_sigma_px=1.0, pairs=[], decided_tilt_deg=None,
     ))
     assert "0.00° to 360.00°" in tab.range.text() and "roll 0.00°" in tab.flow_out.text()
     assert "-0.00" not in tab.range.text() + tab.flow_out.text()
@@ -775,6 +796,40 @@ def test_a_curve_loop_shows_each_rounds_focus_and_its_last_curve_feeds_the_roll_
     # The loop's curve stays the one a roll scan applies.
     at.roll_scan()
     assert submitted[-1][1]["curve"] == "c2.h5"
+
+
+def _job(op, params, result, id=None, status="done"):
+    return JobState(
+        id=id or op, project="", op=op, params=params, caller="gui", gpu=None, status=status, created="", result=result
+    )
+
+
+def test_decide_roll_takes_the_picked_tile_else_the_found_one(app, win, monkeypatch):
+    at, ran = win.tabs["Align"], []
+    monkeypatch.setattr(win.runner, "run", lambda op, p, done, channel=None, failed=None: ran.append((op, p)))
+    monkeypatch.setattr(at, "job_figure", lambda st: "fig.png")
+    win.show_tab("Align")
+    at.decide_roll()
+    assert not ran and "run a roll scan" in win.statusBar().currentMessage()
+    rng = np.random.default_rng(0)
+    out = win.project.work_dir / "rolls.h5"
+    save_h5(out, {}, layer=rng.random((3, 8, 8), dtype="f4"), xz=rng.random((3, 9, 8), dtype="f4"))
+    rolls = [{"roll_deg": r, "focus": f, "z_peak": 4, "slice": 4} for r, f in ((-1, 1.0), (0, 1.2), (1, 1.1))]
+    result = {
+        "center_px": 64.9, "tilt_deg": 20.0, "band": None, "depth": 9, "rolls": rolls,
+        "verdict": {"kind": "resolved", "index": 1, "rivals": []}, "roll_deg": 0.1, "artifacts": [str(out)],
+    }
+    at.on_job(_job("align.roll_scan", {}, result))
+    pump(app, 0.1)
+    at.decide_roll()
+    decided = {"field": "roll_deg", "value": 0.1, "evidence": ["fig.png"], "method": "focus"}
+    assert ran == [("geometry.decide", decided)]
+    at._choose(-1)
+    at.decide_roll()
+    assert ran[-1] == ("geometry.decide", decided | {"value": -1, "method": "eye"})
+    at.on_job(_job("align.roll_scan", {}, result | {"verdict": {"kind": "railed", "index": 2, "rivals": []}}))
+    at.decide_roll()
+    assert len(ran) == 2 and "found no roll: click a roll tile" in win.statusBar().currentMessage()
 
 
 @pytest.mark.gpu

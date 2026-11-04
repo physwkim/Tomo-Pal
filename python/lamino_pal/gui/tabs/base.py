@@ -225,16 +225,20 @@ class Tab(qt.QWidget):
         return None if fig is None else fig[0]
 
     def decide(self, field: str, value: Any, evidence: list[str | None], method: Method) -> None:
-        """Decide `field` of the current group as the user."""
-        group = self.need("group")
-        evidence = [e for e in evidence if e]
-        if group is None:
-            return
-        if not evidence:
+        """Decide as the user `field` of the project's geometry (tilt_deg,
+        roll_deg) or of the current group."""
+        params = {"field": field, "value": value, "evidence": [e for e in evidence if e], "method": method}
+        if field in ("tilt_deg", "roll_deg"):
+            op, whose = "geometry.decide", "project"
+        else:
+            op, whose = "group.decide", self.need("group")
+            if whose is None:
+                return
+            params["group"] = whose
+        if not params["evidence"]:
             self.say(f"{field}: no figure to cite; run the op that shows it first")
             return
-        params = {"group": group, "field": field, "value": value, "evidence": evidence, "method": method}
-        self.run("group.decide", params, lambda r: self.say(f"{group}: {field} decided ({method})", 10))
+        self.run(op, params, lambda r: self.say(f"{whose}: {field} decided ({method})", 10))
 
     def on_context(self) -> None:
         """The group, scan or volume in view changed."""

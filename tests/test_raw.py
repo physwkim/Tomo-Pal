@@ -115,4 +115,4 @@ def test_step1000_tilt_flow(golden_project):
     r = _run(golden_project, "raw.tilt_flow", tag="step1000")
     assert (r.tilt_deg, r.tilt_sigma_deg) == pytest.approx((19.40, 1.46), abs=0.01)
     assert (r.axis_px, r.axis_sigma_px) == pytest.approx((958.18, 149.56), abs=0.05)
-    assert (len(r.pairs), r.group_tilt_deg) == (24, None)
+    assert (len(r.pairs), r.decided_tilt_deg) == (24, None)

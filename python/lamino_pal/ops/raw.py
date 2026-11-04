@@ -138,19 +138,18 @@ class TiltFlowResult(Result):
     axis_px: float  # full-resolution column
     axis_sigma_px: float
     pairs: list[FlowPair]
-    group_tilt_deg: float | None  # the scan's group's decided tilt
+    decided_tilt_deg: float | None  # the project's
 
 
 @op("raw.tilt_flow", cost="interactive", params=TagParams, result=TiltFlowResult)
 def tilt_flow(ctx: Context, p: TagParams) -> TiltFlowResult:
     """The axis tilt read off the optical flow between neighbouring
     projections of scan `tag`, with its spread over the projection pairs, and
-    the group's decided tilt to compare. A cross-check: the center sweep and
+    the project's decided tilt to compare. A cross-check: the center sweep and
     the tilt scan decide."""
     scan, path = scans.find(ctx.project, p.tag)
     f = json.loads(scans.stack(path).tilt_flow())
     b = scan.bin
-    group = scans.group_of(ctx.project, scan)
     return TiltFlowResult(
         tilt_deg=f["tilt_deg"],
         tilt_sigma_deg=f["tilt_sigma_deg"],
@@ -169,5 +168,5 @@ def tilt_flow(ctx: Context, p: TagParams) -> TiltFlowResult:
             )
             for q in f["pairs"]
         ],
-        group_tilt_deg=group.tilt_deg if group else None,
+        decided_tilt_deg=ctx.project.data.geometry.tilt_deg,
     )
