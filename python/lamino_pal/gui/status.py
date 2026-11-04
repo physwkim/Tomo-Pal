@@ -9,23 +9,23 @@ from pydantic import ValidationError
 
 from lamino_pal import LaminoPalError, dispatch
 from lamino_pal.ops.registry import REGISTRY
-from lamino_pal.project import Decision, Group, Project
+from lamino_pal.project import Decision, Geometry, Group, Project
 
-FIELDS = ("center_px", "tilt_deg", "z_band")
-
-
-def latest(group: Group, field: str) -> Decision | None:
-    return next((d for d in reversed(group.decisions) if d.field == field), None)
+FIELDS = ("center_px", "z_band")
 
 
-def source(group: Group, field: str) -> str | None:
-    """How `field` was decided: None while it is not, "file" when no decision
-    records its value, "agent" for an agent's still to be confirmed, else its
-    method or "user"."""
-    value = getattr(group, field)
+def latest(owner: Group | Geometry, field: str) -> Decision | None:
+    return next((d for d in reversed(owner.decisions) if d.field == field), None)
+
+
+def source(owner: Group | Geometry, field: str) -> str | None:
+    """How `field` of a group or of the project's geometry was decided: None
+    while it is not, "file" when no decision records its value, "agent" for an
+    agent's still to be confirmed, else its method or "user"."""
+    value = getattr(owner, field)
     if value is None:
         return None
-    d = latest(group, field)
+    d = latest(owner, field)
     if d is None or d.value != value:
         return "file"
     if d.by == "agent":
@@ -33,9 +33,10 @@ def source(group: Group, field: str) -> str | None:
     return d.method or "user"
 
 
-def unconfirmed(group: Group) -> list[Decision]:
+def unconfirmed(owner: Group | Geometry) -> list[Decision]:
     """The agent's decisions that still stand."""
-    return [d for f in FIELDS if source(group, f) == "agent" for d in [latest(group, f)]]
+    fields = dict.fromkeys(d.field for d in owner.decisions)
+    return [d for f in fields if source(owner, f) == "agent" for d in [latest(owner, f)]]
 
 
 def finals(project: Project, group: Group) -> tuple[int, int]:
@@ -56,6 +57,7 @@ def finals(project: Project, group: Group) -> tuple[int, int]:
 class GroupStatus:
     center: str | None
     tilt: str | None
+    roll: str | None
     z_band: str | None
     finals: tuple[int, int]
     next_tab: str
@@ -63,12 +65,14 @@ class GroupStatus:
 
 def status(project: Project, group: Group | None) -> GroupStatus:
     if group is None:
-        return GroupStatus(None, None, None, (0, 0), "Data")
+        return GroupStatus(None, None, None, None, (0, 0), "Data")
     s = {f: source(group, f) for f in FIELDS}
+    geo = project.data.geometry
+    tilt = source(geo, "tilt_deg")
     n, m = finals(project, group)
     if m == 0:
         nxt = "Data"
-    elif s["center_px"] is None or s["tilt_deg"] is None:
+    elif s["center_px"] is None or tilt is None:
         nxt = "Align"
     elif s["z_band"] is None:
         # The band is read off a volume at the decided geometry.
@@ -77,4 +81,4 @@ def status(project: Project, group: Group | None) -> GroupStatus:
         nxt = "Batch"
     else:
         nxt = "Export"
-    return GroupStatus(s["center_px"], s["tilt_deg"], s["z_band"], (n, m), nxt)
+    return GroupStatus(s["center_px"], tilt, source(geo, "roll_deg"), s["z_band"], (n, m), nxt)

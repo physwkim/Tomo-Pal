@@ -62,7 +62,7 @@ Rect = Annotated[
 class Setup(Params):
     tag: str
     center_px: float | None = None  # default: the group's decided center
-    tilt_deg: float | None = None  # default: the group's, else 20
+    tilt_deg: float | None = None  # default: the project's, else 20
     recipe: Recipe | None = None  # default: the project's [recon]
 
 
@@ -78,9 +78,9 @@ def _bind(p: Setup, project: Project, tilt_decided: bool = False) -> Setup:
     if p.center_px is None:
         upd["center_px"] = _decided_center(scan, group, None)
     if p.tilt_deg is None:
-        if tilt_decided and (group is None or group.tilt_deg is None):
-            raise Refused(f"scan {scan.tag} has no decided tilt: pass tilt_deg")
-        upd["tilt_deg"] = _tilt(group, None)
+        if tilt_decided and project.data.geometry.tilt_deg is None:
+            raise Refused("the project has no decided tilt: pass tilt_deg")
+        upd["tilt_deg"] = _tilt(project, None)
     if p.recipe is None:
         upd["recipe"] = _checked(dict(project.data.recon))
     return p.model_copy(update=upd)
@@ -354,7 +354,7 @@ def split(ctx: Context, p: SplitParams) -> SplitResult:
 
 
 class RunParams(Setup, OutputParams):
-    # tilt_deg defaults to the group's decided tilt only: a final volume is
+    # tilt_deg defaults to the project's decided tilt only: a final volume is
     # not made at a guessed one.
     out: OptOutPath = None  # default final_<tag>_bin<b>_c<center>_t<tilt>_<algorithm>_<filter>.h5
 

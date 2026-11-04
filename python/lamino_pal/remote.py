@@ -8,14 +8,19 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import secrets
 import threading
 from contextlib import ExitStack
 from multiprocessing.connection import Client, Connection, Listener
 from pathlib import Path
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
-from lamino_pal import LaminoPalError, locks
-from lamino_pal.dispatch import runtime_dir
+from lamino_pal import LaminoPalError, artifacts, locks
+from lamino_pal.calls import calls_dir
+
+if TYPE_CHECKING:
+    from lamino_pal.ops.registry import Result
+    from lamino_pal.project import Project
 
 # How long the GUI waits for its Qt thread; a caller waits a little longer, to
 # hear that the GUI's wait ran out.
@@ -29,7 +34,7 @@ class NoGui(LaminoPalError):
 def _paths(project: Path) -> tuple[Path, Path]:
     """The socket and lock of project.toml `project`."""
     key = hashlib.sha1(str(Path(project).resolve()).encode()).hexdigest()[:12]
-    d = runtime_dir()
+    d = locks.runtime_dir()
     return d / f"gui-{key}.sock", d / f"gui-{key}.lock"
 
 
@@ -100,19 +105,45 @@ class Server:
         self._listener = None
 
 
-def call(project: Path, cmd: str, args: dict[str, Any] | None = None) -> Any:
-    """Command `cmd` run with `args` by the GUI open on project.toml `project`:
-    its result, or its error raised as LaminoPalError; NoGui when none is."""
+def _connect(project: Path) -> Connection:
     sock, _ = _paths(project)
     try:
-        conn = Client(_address(sock))
+        return Client(_address(sock))
     except (FileNotFoundError, ConnectionRefusedError) as e:
         raise NoGui(f"no Lamino-Pal GUI is open on {project}") from e
-    with conn:
-        conn.send_bytes(json.dumps({"cmd": cmd, "args": args or {}}).encode())
-        if not conn.poll(TIMEOUT_S + 5):
-            raise TimeoutError(f"the GUI on {project} did not answer {cmd}")
-        reply = json.loads(conn.recv_bytes())
+
+
+def _ask(conn: Connection, project: Path, cmd: str, args: dict[str, Any] | None) -> Any:
+    conn.send_bytes(json.dumps({"cmd": cmd, "args": args or {}}).encode())
+    if not conn.poll(TIMEOUT_S + 5):
+        raise TimeoutError(f"the GUI on {project} did not answer {cmd}")
+    reply = json.loads(conn.recv_bytes())
     if not reply["ok"]:
         raise LaminoPalError(reply["error"])
     return reply["result"]
+
+
+def call(project: Path, cmd: str, args: dict[str, Any] | None = None) -> Any:
+    """Command `cmd` run with `args` by the GUI open on project.toml `project`:
+    its result, or its error raised as LaminoPalError; NoGui when none is."""
+    with _connect(project) as conn:
+        return _ask(conn, project, cmd, args)
+
+
+def show(project: Project, op: str, params: dict[str, Any], r: Result) -> None:
+    """Result `r` of this process's call of op `op` on `params` shown by the
+    GUI open on `project` as its own call's is, its arrays passed in a file;
+    with none open, nothing. The call stands whether or not it is shown."""
+    try:
+        conn = _connect(project.path)
+    except NoGui:
+        return
+    path = calls_dir(project) / f".shown-{os.getpid()}-{secrets.token_hex(4)}.h5"
+    with conn, artifacts.scratch(path):
+        try:
+            if r.arrays:
+                artifacts.save_h5(path, {}, **r.arrays)
+            args = {"op": op, "params": params, "result": r.model_dump(mode="json")}
+            _ask(conn, project.path, "show", args | {"arrays": str(path) if r.arrays else None})
+        except (LaminoPalError, OSError, EOFError):
+            pass

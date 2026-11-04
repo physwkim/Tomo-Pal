@@ -7,7 +7,7 @@ import math
 
 from silx.gui import qt
 
-from lamino_pal import LaminoPalError, dispatch, jobs
+from lamino_pal import LaminoPalError, calls, dispatch, jobs
 from lamino_pal.jobs import JobState
 from lamino_pal.project import Project
 from lamino_pal.gui.runner import message
@@ -25,9 +25,11 @@ def _eta(s: float | None) -> str:
 
 
 class JobsWidget(qt.QWidget):
-    """Every job of the project, newest first, polled; `ended` carries each
-    job answering this window's submits once it ends, `polled` every job's
-    state at each poll."""
+    """Every job of the project, newest first, polled, under the calls the
+    MCP server and `lamino-pal run` have in progress; `ended` carries each
+    job not ended when the window opened, whoever submitted it, once it
+    ends, and each job answering this window's submits; `polled` every
+    job's state at each poll."""
 
     ended = qt.Signal(object)
     polled = qt.Signal(object)
@@ -35,7 +37,10 @@ class JobsWidget(qt.QWidget):
     def __init__(self, project: Project, parent: qt.QWidget | None = None):
         super().__init__(parent)
         self.project = project
-        self._mine: set[str] = set()
+        # The ended jobs whose end is told, or was before the window: one
+        # that runs between two polls is told too.
+        self._told = {st.id for st in jobs.list_(project) if not st.active}
+        self._calls: set[str] = set()  # the ids of the call rows shown
         self.table = qt.QTableWidget(0, len(COLUMNS))
         self.table.setHorizontalHeaderLabels(COLUMNS)
         self.table.setSelectionBehavior(qt.QAbstractItemView.SelectRows)
@@ -62,13 +67,19 @@ class JobsWidget(qt.QWidget):
         return qt.QSize(super().sizeHint().width(), h)
 
     def track(self, st: JobState) -> None:
-        self._mine.add(st.id)
+        self._told.discard(st.id)
         # After the submitter has its id: a done job ends on this poll.
         qt.QTimer.singleShot(0, self.poll)
 
     def poll(self) -> None:
-        states = jobs.list_(self.project)[::-1]
+        live = calls.list_(self.project)[::-1]
+        self._calls = {c.id for c in live}
         rows = []
+        for c in live:
+            gpu = "" if c.gpu is None else str(c.gpu)
+            cells = (c.id, "running", f"{c.progress:.0%}", _eta(c.eta_s), gpu, c.message)
+            rows.append([qt.QTableWidgetItem(text) for text in cells])
+        states = jobs.list_(self.project)[::-1]
         for st in states:
             cells = (
                 f"{st.id}",
@@ -79,8 +90,8 @@ class JobsWidget(qt.QWidget):
                 st.error or st.message,
             )
             rows.append([qt.QTableWidgetItem(text) for text in cells])
-            if st.id in self._mine and not st.active:
-                self._mine.discard(st.id)
+            if not st.active and st.id not in self._told:
+                self._told.add(st.id)
                 self.ended.emit(st)
         fill(self.table, rows)
         self.polled.emit(states)
@@ -89,7 +100,10 @@ class JobsWidget(qt.QWidget):
         for idx in self.table.selectionModel().selectedRows():
             jid = self.table.item(idx.row(), 0).text()
             try:
-                jobs.cancel(self.project, jid)
+                if jid in self._calls:
+                    calls.cancel_call(self.project, jid)
+                else:
+                    jobs.cancel(self.project, jid)
             except LaminoPalError as e:  # it ended meanwhile
                 self.window().statusBar().showMessage(message(e), 10000)
         self.poll()

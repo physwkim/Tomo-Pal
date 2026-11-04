@@ -1,4 +1,5 @@
 import pytest
+from pydantic import ValidationError
 
 from lamino_pal import Refused, dispatch
 from lamino_pal.project import Group, ZBand
@@ -32,12 +33,12 @@ def test_decide_sets_the_field_and_records_who_and_why(project):
 @pytest.mark.parametrize(
     "params, why",
     [
-        ({"group": "x", "field": "tilt_deg", "value": 20.0}, "no group x"),
+        ({"group": "x", "field": "center_px", "value": 20.0}, "no group x"),
         ({"group": "m", "field": "z_band", "value": 20.0}, "z_band takes a z band"),
-        ({"group": "m", "field": "tilt_deg", "value": {"z": [1, 2], "bin": 2, "tilt_deg": 20.0, "depth": 9}},
-         "tilt_deg takes a number"),
-        ({"group": "m", "field": "tilt_deg", "value": 20.0, "evidence": ["none.png"]}, "evidence none.png"),
-        ({"group": "m", "field": "tilt_deg", "value": 20.0, "evidence": ["/etc/hostname"]},
+        ({"group": "m", "field": "center_px", "value": {"z": [1, 2], "bin": 2, "tilt_deg": 20.0, "depth": 9}},
+         "center_px takes a number"),
+        ({"group": "m", "field": "center_px", "value": 20.0, "evidence": ["none.png"]}, "evidence none.png"),
+        ({"group": "m", "field": "center_px", "value": 20.0, "evidence": ["/etc/hostname"]},
          "evidence /etc/hostname"),
     ],
 )
@@ -47,3 +48,30 @@ def test_decide_refuses(project, params, why):
     with pytest.raises(Refused, match=why):
         run(project, "group.decide", **{"evidence": ["e.png"], **params})
     assert project.reload().group[0].decisions == []
+
+
+def test_the_tilt_and_roll_are_the_projects_not_a_groups(project):
+    project.commit(lambda f: f.group.append(Group(name="m")))
+    (project.work_dir / "e.png").write_bytes(b"")
+    with pytest.raises(ValidationError, match="field"):
+        run(project, "group.decide", group="m", field="tilt_deg", value=20.0, evidence=["e.png"])
+    r = run(project, "geometry.decide", field="tilt_deg", value=20.0, evidence=["e.png"], method="eye")
+    assert (r.previous, r.by) == (None, "user")
+    r = run(project, "geometry.decide", "mcp", field="roll_deg", value=-0.23, evidence=["e.png"], method="focus")
+    assert (r.previous, r.by) == (None, "agent")
+    r = run(project, "geometry.decide", field="tilt_deg", value=19.5, evidence=["e.png"])
+    assert r.previous == 20.0
+    geo = project.reload().geometry
+    assert (geo.tilt_deg, geo.roll_deg) == (19.5, -0.23)
+    assert [(d.field, d.value, d.by, d.method) for d in geo.decisions] == [
+        ("tilt_deg", 20.0, "user", "eye"),
+        ("roll_deg", -0.23, "agent", "focus"),
+        ("tilt_deg", 19.5, "user", None),
+    ]
+    assert project.data.group[0].decisions == []
+
+
+def test_geometry_decide_refuses_missing_evidence(project):
+    with pytest.raises(Refused, match="evidence none.png"):
+        run(project, "geometry.decide", field="roll_deg", value=0.1, evidence=["none.png"])
+    assert project.reload().geometry.decisions == []

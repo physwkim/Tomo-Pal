@@ -209,7 +209,7 @@ class AssignResult(Result):
 @op("scan.assign_group", cost="instant", params=AssignParams, result=AssignResult)
 def assign_group(ctx: Context, p: AssignParams) -> AssignResult:
     """Put the scans `tags` in mount group `group`, creating it if new; scans
-    in one group share a center, tilt and sample band. `group` None takes them
+    in one group share a center and sample band. `group` None takes them
     out of any group."""
     created = False
 

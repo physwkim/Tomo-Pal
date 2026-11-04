@@ -23,11 +23,11 @@ from lamino_pal.project import Group, Project, Scan
 DEFAULT_TILT_DEG = 20.0
 
 
-def _tilt(group: Group | None, tilt_deg: float | None) -> float:
+def _tilt(project: Project, tilt_deg: float | None) -> float:
     if tilt_deg is not None:
         return tilt_deg
-    if group is not None and group.tilt_deg is not None:
-        return group.tilt_deg
+    if project.data.geometry.tilt_deg is not None:
+        return project.data.geometry.tilt_deg
     return DEFAULT_TILT_DEG
 
 
@@ -113,7 +113,7 @@ class SweepParams(Params):
     center_px: float | None = None  # default: the group's, else the rings estimate
     half_width_px: float = Field(24.0, ge=0)
     step_px: float = Field(1.0, gt=0)
-    tilt_deg: float | None = None  # default: the group's, else 20
+    tilt_deg: float | None = None  # default: the project's, else 20
     slice: int | None = Field(None, ge=0)  # default: the group's z_band middle
 
 
@@ -164,7 +164,7 @@ def center_sweep(ctx: Context, p: SweepParams) -> SweepResult:
     Array: `frames`, one slice per candidate."""
     scan, path = scans.find(ctx.project, p.tag)
     group = scans.group_of(ctx.project, scan)
-    tilt = _tilt(group, p.tilt_deg)
+    tilt = _tilt(ctx.project, p.tilt_deg)
     if p.center_px is not None:
         c, src = p.center_px, "params"
     elif group is not None and group.center_px is not None:
@@ -292,7 +292,7 @@ def _padded(rows: list[Any]) -> np.ndarray:
 class CompareParams(OutputParams):
     tag: str
     centers_px: list[float] = Field(min_length=2)
-    tilt_deg: float | None = None  # default: the group's, else 20
+    tilt_deg: float | None = None  # default: the project's, else 20
     out: OptOutPath = None  # default artifacts/<tag>_centers_<c0>-<c1>_t<tilt>_<digest>.h5
 
 
@@ -311,7 +311,7 @@ class CompareResult(Result):
 
 def _compare_out(p: CompareParams, _: Project) -> dict[str, str]:
     c = p.centers_px
-    t = "group" if p.tilt_deg is None else _stem(p.tilt_deg)
+    t = "project" if p.tilt_deg is None else _stem(p.tilt_deg)
     return {"out": f"artifacts/{p.tag}_centers_{_stem(min(c))}-{_stem(max(c))}_t{t}_{_digest(p)}.h5"}
 
 
@@ -331,7 +331,7 @@ def center_compare(ctx: Context, p: CompareParams) -> CompareResult:
     Arrays in `out`: `layer` [center, y, x] and `focus_by_z` [center, z]."""
     scan, path = scans.find(ctx.project, p.tag)
     group = scans.group_of(ctx.project, scan)
-    tilt = _tilt(group, p.tilt_deg)
+    tilt = _tilt(ctx.project, p.tilt_deg)
     ctx.progress(0.0, "loading the stack")
     stack = scans.stack(path)
     band = _band(stack, scan, group)

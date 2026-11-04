@@ -288,9 +288,15 @@ def test_a_curve_op_refuses_an_existing_new_tag_when_submitted(project, monkeypa
     _scan(project, "b", theta)
     save_h5(project.work_dir / "c.h5", {"tag": "a"}, theta_deg=theta, dy_px=np.zeros(4), dx_px=np.zeros(4))
     # b's file is not the default out, so no output of the job exists yet.
-    for name, more in [("align.curve_apply", {"curve": "c.h5"}), ("align.curve_loop", {"volume": "c.h5"})]:
+    for name, more in [
+        ("align.curve_apply", {"curve": "c.h5"}),
+        ("align.curve_loop", {"volume": "c.h5"}),
+        ("align.roll_apply", {"curve": "c.h5", "roll_deg": 0.0}),
+    ]:
         with pytest.raises(Refused, match="new_tag: scan b exists; pass overwrite"):
             jobs.submit(project, name, {"tag": "a", "new_tag": "b", **more}, "cli")
+    with pytest.raises(Refused, match="the project has no decided roll: pass roll_deg"):
+        jobs.submit(project, "align.roll_apply", {"tag": "a", "curve": "c.h5", "new_tag": "n"}, "cli")
 
 
 @pytest.mark.gpu
@@ -343,6 +349,27 @@ def test_roll_scan_finds_the_roll_that_undoes_the_detectors(project, run_job):
     # Nothing but the artifact is written; the scan list is untouched.
     assert [q.name for q in (project.work_dir / "artifacts").iterdir()] == [Path(r.artifacts[0]).name]
     assert [s.tag for s in project.reload().scan] == ["m"]
+
+
+@pytest.mark.gpu
+def test_roll_apply_moves_turns_and_reconstructs_by_the_projects_roll(project, run_job):
+    _, c, _, tilt, dy, dx = _curve_scan(project, roll=2.0)
+    _roll_curve(project, "m", np.arange(90) * 4.0, c, tilt, dy, dx)
+    project.commit(lambda f: setattr(f.geometry, "roll_deg", -2.0))
+    r = run_job(project, "align.roll_apply", {"tag": "m", "curve": "c.h5", "new_tag": "m2"})
+    assert (r.tag, r.center_px, r.tilt_deg, r.roll_deg) == ("m2", c, tilt, -2.0)
+    assert [Path(a).name for a in r.artifacts] == ["m2_bin2.h5", "final_m2_bin2.h5"]
+    assert [s.tag for s in project.reload().scan] == ["m", "m2"]
+    with h5py.File(r.artifacts[0]) as f:
+        assert json.loads(f["lamino_pal"].attrs["curve"])["roll_deg"] == -2.0
+    with h5py.File(r.artifacts[1]) as f:
+        prov = f["lamino_pal/provenance"].attrs
+        assert (prov["tag"], prov["center_px"], prov["tilt_deg"]) == ("m2", c, tilt)
+    # A roll passed wins over the project's; the project's undoes the detector's.
+    r0 = run_job(project, "align.roll_apply", {"tag": "m", "curve": "c.h5", "new_tag": "m3", "roll_deg": 0.0})
+    assert r0.roll_deg == 0.0
+    focus = [run(project, "volume.focus_by_z", volume=x.artifacts[1]).peak_focus for x in (r, r0)]
+    assert focus[0] > focus[1]
 
 
 @pytest.mark.gpu

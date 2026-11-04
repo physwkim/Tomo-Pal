@@ -3,9 +3,13 @@ call gets back."""
 
 import socket
 
+import numpy as np
 import pytest
 
 from lamino_pal import LaminoPalError, remote
+from lamino_pal.artifacts import load_h5
+from lamino_pal.calls import calls_dir
+from lamino_pal.ops.raw import MeanResult
 
 
 def test_one_gui_serves_a_project_until_it_closes(tmp_path):
@@ -61,3 +65,28 @@ def test_a_commands_error_reaches_the_caller(tmp_path):
             remote.call(p, "other")
     finally:
         server.close()
+
+
+def test_a_result_reaches_the_gui_with_its_arrays_and_leaves_no_file(project):
+    r = MeanResult(n=2, shape=(2, 3), window=(0.0, 5.0)).with_arrays(mean=np.arange(6.0).reshape(2, 3))
+    remote.show(project, "raw.mean_projection", {"tag": "s"}, r)
+    seen = []
+
+    def handle(cmd, args):
+        seen.append((cmd, args, load_h5(args["arrays"])[1]))
+        if len(seen) == 2:
+            raise LaminoPalError("drawing failed")
+        return True
+
+    server = remote.Server(project.path, handle)
+    try:
+        remote.show(project, "raw.mean_projection", {"tag": "s"}, r)
+        # The call stands whatever the GUI made of it.
+        remote.show(project, "raw.mean_projection", {"tag": "s"}, r)
+    finally:
+        server.close()
+    (cmd, args, arrays), _ = seen
+    assert cmd == "show" and args.pop("arrays")
+    assert args == {"op": "raw.mean_projection", "params": {"tag": "s"}, "result": r.model_dump(mode="json")}
+    np.testing.assert_array_equal(arrays["mean"], r.arrays["mean"])
+    assert list(calls_dir(project).iterdir()) == []

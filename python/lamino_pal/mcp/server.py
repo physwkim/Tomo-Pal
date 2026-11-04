@@ -229,8 +229,9 @@ def build(project: Project | None) -> MCPServer:
     @server.tool()
     def project_info() -> dict[str, Any]:
         """The open project as it is on disk now: its path, work directory,
-        GPUs, groups with their decisions, scans and reconstruction recipe,
-        and the GPU this server's CUDA runs on (process_gpu)."""
+        GPUs, the tilt and roll with their decisions (geometry), groups with
+        theirs, scans and reconstruction recipe, and the GPU this server's
+        CUDA runs on (process_gpu)."""
         with _errors():
             return _info(session.need())
 
@@ -366,12 +367,14 @@ def build(project: Project | None) -> MCPServer:
 
     @server.prompt()
     def align_mount(group: str) -> str:
-        """Find mount group `group`'s center, tilt and sample band."""
+        """Find mount group `group`'s center and sample band, and the project's
+        tilt if it is undecided."""
         return f"""\
 Align mount group {group} of the open project. Read lamino://guide/alignment
 first and do not retry the methods it lists as failed validation.
 
-1. project_info: the group's scans and what is decided. Take a full-turn scan
+1. project_info: the group's scans and what is decided; the tilt is the
+   project's (geometry), one for every group. Take a full-turn scan
    (raw_range_check).
 2. align_rings on it. Look at the image: closed rings or open arcs? Arcs mean
    the scan was misaligned at acquisition: report that and stop.
@@ -380,8 +383,8 @@ first and do not retry the methods it lists as failed validation.
    align_center_compare on the winner and rivals and judge by eye (round
    particles, not dashes in a swirl).
 4. group_decide center_px, citing the figure it was read from.
-5. align_tilt_scan at that center; decide tilt_deg by eye on the slices, not
-   by the focus values.
+5. If the project's tilt is undecided: align_tilt_scan at that center;
+   geometry_decide tilt_deg by eye on the slices, not by the focus values.
 6. Read the band (recon_preview, or volume_focus_by_z on a volume) and
    group_decide z_band.
 
@@ -394,8 +397,8 @@ confirm."""
         return f"""\
 Reconstruct every scan of mount group {group} of the open project.
 
-1. project_info: the group needs center_px, tilt_deg and z_band decided; if
-   one is missing, align it first (prompt align_mount).
+1. project_info: the group needs center_px and z_band decided, and the
+   project tilt_deg; if one is missing, align it first (prompt align_mount).
 2. recon_preview of one scan: check the slice and planes before the runs.
 3. recon_run for each scan; follow each job with job_wait and job_result.
 4. For each final volume: export_window, export_tiff16 of the band,

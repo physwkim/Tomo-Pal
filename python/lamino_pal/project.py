@@ -1,4 +1,4 @@
-"""project.toml: the one store of scans, mount groups and their decisions.
+"""project.toml: the one store of scans, the geometry and mount groups, and their decisions.
 
 The work directory is the directory holding project.toml; it is not stored.
 Every write goes through `Project.commit`.
@@ -51,7 +51,7 @@ Method = Literal["rings", "sweep", "eye", "focus"]
 
 
 class Decision(_Model):
-    field: Literal["center_px", "tilt_deg", "z_band"]
+    field: Literal["center_px", "z_band"]
     value: float | ZBand
     by: Literal["user", "agent"]
     evidence: list[str] = Field(min_length=1)
@@ -59,12 +59,25 @@ class Decision(_Model):
     note: str = ""
 
 
+class GeometryDecision(Decision):
+    field: Literal["tilt_deg", "roll_deg"]
+    value: float
+
+
+class Geometry(_Model):
+    """The stage's tilt and the detector's roll, one for every mount: the
+    center goes with the sample (261031: Quartz 1047.00 px, Tape 1047.93)."""
+
+    tilt_deg: float | None = None
+    roll_deg: float | None = None  # `align.roll_apply`'s default roll_deg
+    decisions: list[GeometryDecision] = []
+
+
 class Group(_Model):
-    """Scans sharing one mount, hence one center, tilt and sample band."""
+    """Scans sharing one mount, hence one center and sample band."""
 
     name: Tag
     center_px: float | None = None  # full-resolution detector column
-    tilt_deg: float | None = None
     z_band: ZBand | None = None
     decisions: list[Decision] = []
 
@@ -86,9 +99,41 @@ RECIPE: dict[str, Any] = {"algorithm": "fourierrec", "filter_name": "parzen", "d
 class ProjectFile(_Model):
     project: Meta
     gpu: Gpu = Gpu()
+    geometry: Geometry = Geometry()
     group: list[Group] = []
     scan: list[Scan] = []
     recon: dict[str, Any] = {}  # tomoxide Config fields
+
+    @model_validator(mode="before")
+    @classmethod
+    def _group_tilts(cls, data: Any) -> Any:
+        """A file from when each group held a tilt: their one tilt and its
+        decisions moved to [geometry]."""
+        groups = data.get("group", []) if isinstance(data, dict) else []
+        old = [
+            g
+            for g in groups
+            if isinstance(g, dict)
+            and ("tilt_deg" in g or any(d["field"] == "tilt_deg" for d in g.get("decisions", [])))
+        ]
+        if not old:
+            return data
+        tilts = {g["tilt_deg"] for g in old if "tilt_deg" in g}
+        if len(tilts) > 1 or "geometry" in data:
+            raise ValueError(f"groups {[g['name'] for g in old]} each hold a tilt; the project holds one, in [geometry]")
+        geometry: dict[str, Any] = {
+            "decisions": [d for g in old for d in g.get("decisions", []) if d["field"] == "tilt_deg"]
+        }
+        if tilts:
+            geometry["tilt_deg"] = tilts.pop()
+        moved = [
+            g
+            if g not in old
+            else {k: v for k, v in g.items() if k != "tilt_deg"}
+            | {"decisions": [d for d in g.get("decisions", []) if d["field"] != "tilt_deg"]}
+            for g in groups
+        ]
+        return {**data, "geometry": geometry, "group": moved}
 
     @model_validator(mode="after")
     def _references(self) -> ProjectFile:

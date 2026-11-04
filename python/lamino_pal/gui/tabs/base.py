@@ -113,6 +113,7 @@ class Tab(qt.QWidget):
         self.panel = qt.QVBoxLayout(self.controls)
         self.viewers: list[Viewer] = []
         self.graphs: dict[str, PlotWidget] = {}
+        self._shows: dict[str, tuple[Callable[[dict[str, Any], Result], None], str]] = {}
 
     def heightForWidth(self, w: int) -> int:
         # Read by the _Page scrolling the tab as its least height; a layout's
@@ -175,14 +176,34 @@ class Tab(qt.QWidget):
             self.say(f"{self.NAME}: pick {noun} in the project tree")
         return v
 
+    def on_result(self, op: str, show: Callable[[dict[str, Any], Result], None], channel: str | None = None) -> None:
+        """`show(params, r)` shows op `op`'s result `r` on `params`, of this
+        tab's calls on `channel` (default: the op) and another process's."""
+        self._shows[op] = (show, channel or op)
+
+    def shows(self, op: str) -> bool:
+        return op in self._shows
+
+    def show_result(self, op: str, params: dict[str, Any], r: Result) -> None:
+        """Another process's result `r` of op `op` on `params` shown, and the
+        call of this tab's on its channel dropped: it would replace it."""
+        show, channel = self._shows[op]
+        self.runner.supersede(channel)
+        show(params, r)
+
     def run(
         self,
         op: str,
         params: dict[str, Any],
-        done: Callable[[Result], None],
+        done: Callable[[Result], None] | None = None,
         channel: str | None = None,
         failed: Callable[[str], None] | None = None,
     ) -> None:
+        """Run op `op`, its result to `done` on `channel`; without `done`, to
+        its `on_result` show, on that one's channel."""
+        if done is None:
+            show, channel = self._shows[op]
+            done = partial(show, params)
         self.runner.run(op, params, done, channel=channel, failed=failed)
 
     def submit(self, op: str, params: dict[str, Any]) -> JobState | None:
@@ -204,16 +225,20 @@ class Tab(qt.QWidget):
         return None if fig is None else fig[0]
 
     def decide(self, field: str, value: Any, evidence: list[str | None], method: Method) -> None:
-        """Decide `field` of the current group as the user."""
-        group = self.need("group")
-        evidence = [e for e in evidence if e]
-        if group is None:
-            return
-        if not evidence:
+        """Decide as the user `field` of the project's geometry (tilt_deg,
+        roll_deg) or of the current group."""
+        params = {"field": field, "value": value, "evidence": [e for e in evidence if e], "method": method}
+        if field in ("tilt_deg", "roll_deg"):
+            op, whose = "geometry.decide", "project"
+        else:
+            op, whose = "group.decide", self.need("group")
+            if whose is None:
+                return
+            params["group"] = whose
+        if not params["evidence"]:
             self.say(f"{field}: no figure to cite; run the op that shows it first")
             return
-        params = {"group": group, "field": field, "value": value, "evidence": evidence, "method": method}
-        self.run("group.decide", params, lambda r: self.say(f"{group}: {field} decided ({method})", 10))
+        self.run(op, params, lambda r: self.say(f"{whose}: {field} decided ({method})", 10))
 
     def on_context(self) -> None:
         """The group, scan or volume in view changed."""

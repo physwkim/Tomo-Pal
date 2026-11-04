@@ -48,6 +48,7 @@ class PreviewTab(Tab):
 
     def __init__(self, win):
         super().__init__(win)
+        self.on_result("recon.preview", lambda p, r: self._show(r), channel="preview")
         self.view = self.viewer("preview")
         self.info = qt.QLabel(wordWrap=True)
         self.cnr = qt.QTableWidget(0, 6)
@@ -148,12 +149,13 @@ class PreviewTab(Tab):
         return p
 
     def _inputs(self, p: dict) -> str:
-        """Params `p` and what the op binds a blank one to: the group's center,
-        tilt and z band, and the scan's file."""
+        """Params `p` and what the op binds a blank one to: the group's center
+        and z band, the project's tilt, and the scan's file."""
         scan = self.project.data.find_scan(p["tag"])
         g = next((g for g in self.project.data.group if g.name == scan.group), None)
-        bound = None if g is None else (g.center_px, g.tilt_deg, g.z_band and g.z_band.model_dump())
-        return json.dumps([p, scan.model_dump(), bound], sort_keys=True)
+        bound = None if g is None else (g.center_px, g.z_band and g.z_band.model_dump())
+        tilt = self.project.data.geometry.tilt_deg
+        return json.dumps([p, scan.model_dump(), bound, tilt], sort_keys=True)
 
     def _z_moved(self, z: int) -> None:
         self._z_set = True
@@ -176,7 +178,7 @@ class PreviewTab(Tab):
             return
         self._filled = key
         self.info.setText("reconstructing …")
-        self.run("recon.preview", p, self._show, channel="preview", failed=self._failed)
+        self.run("recon.preview", p, failed=self._failed)
 
     def _failed(self, msg: str) -> None:
         self._filled = None
@@ -211,6 +213,16 @@ class PreviewTab(Tab):
             f"center {r.center_px:.2f} px, tilt {r.tilt_deg:g}°, z {z} y {y} x {x} of depth {r.depth}; {fields}"
         )
 
+    def show_result(self, op: str, params: dict, r: Result) -> None:
+        super().show_result(op, params, r)
+        self._hold()
+
+    def _hold(self) -> None:
+        """What is shown, another's result, held on the inputs as now set: a
+        preview replaces it as they change."""
+        p = self._params() if self.win.tag is not None else None
+        self._filled = None if p is None else self._inputs(p)
+
     def on_context(self) -> None:
         self._z_set = False
         self.on_project()
@@ -218,7 +230,8 @@ class PreviewTab(Tab):
     def on_project(self) -> None:
         g = self.win.find_group()
         self.center.setPlaceholderText("" if g is None or g.center_px is None else f"{g.center_px:.2f}")
-        self.tilt.setPlaceholderText("20" if g is None or g.tilt_deg is None else f"{g.tilt_deg:g}")
+        t = self.project.data.geometry.tilt_deg
+        self.tilt.setPlaceholderText("20" if t is None else f"{t:g}")
         self.preview()
 
     def showEvent(self, event: qt.QShowEvent) -> None:
@@ -269,9 +282,7 @@ class PreviewTab(Tab):
         r = st.result
         self._job = st
         self._arrays = a
-        # Shown on the inputs as now set: a preview replaces it as they change.
-        p = self._params() if self.win.tag is not None else None
-        self._filled = None if p is None else self._inputs(p)
+        self._hold()
         if st.op == "recon.compare":
             vs = r["variants"]
             self.cnr.setRowCount(len(vs))

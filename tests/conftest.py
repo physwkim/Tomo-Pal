@@ -2,6 +2,7 @@ import math
 import os
 import shutil
 import tempfile
+import threading
 import time
 
 # Before anything can start a thread: GPU ops run on this process's one GPU.
@@ -13,6 +14,7 @@ import pytest
 
 from lamino_pal import dispatch
 from lamino_pal.ops import load_all
+from lamino_pal.ops.registry import REGISTRY, Params, Result, build
 from lamino_pal.project import Project
 
 load_all()
@@ -36,6 +38,47 @@ def run_job():
         return dispatch.run_job(name, params, project=project, caller="cli", progress=progress, cancel=cancel)
 
     return run
+
+
+class Held(threading.Thread):
+    """A call of interactive op test.hold in a thread: it reports "holding"
+    at half done until `release` is set; what it raised in `raised`."""
+
+    def __init__(self, project, caller):
+        super().__init__()
+        self.project, self.caller = project, caller
+        self.release, self.raised = threading.Event(), None
+        self.start()
+
+    def run(self):
+        try:
+            dispatch.run("test.hold", {}, project=self.project, caller=self.caller)
+        except BaseException as e:
+            self.raised = e
+
+
+def _hold(ctx, p):
+    """Report half done until released."""
+    while not threading.current_thread().release.wait(0.02):
+        ctx.progress(0.5, "holding")
+    return Result()
+
+
+@pytest.fixture
+def held(monkeypatch):
+    """`Held`, with test.hold registered; each one released at teardown."""
+    o = build("test.hold", cost="interactive", params=Params, result=Result, fn=_hold)
+    monkeypatch.setitem(REGISTRY, o.name, o)
+    started = []
+
+    def start(project, caller):
+        started.append(Held(project, caller))
+        return started[-1]
+
+    yield start
+    for h in started:
+        h.release.set()
+        h.join(10)
 
 
 @pytest.fixture(autouse=True)

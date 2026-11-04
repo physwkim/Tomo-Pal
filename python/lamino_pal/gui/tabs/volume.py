@@ -70,6 +70,8 @@ class VolumeTab(Tab):
 
     def __init__(self, win):
         super().__init__(win)
+        self.on_result("volume.valid_fov", lambda p, r: self._show_fov(r), channel="volume-fov")
+        self.on_result("volume.focus_by_z", lambda p, r: self._show_focus(r), channel="volume-focus")
         self.views = {
             "z": self.viewer("z slice"),
             "y": self.viewer("xz", docked=False),
@@ -190,7 +192,7 @@ class VolumeTab(Tab):
         self.z0.setValue(z0)
         self.z1.setValue(z1)
         self._goto()
-        self.run("volume.valid_fov", {"volume": vol}, self._show_fov, channel="volume-fov", failed=self._no_fov)
+        self.run("volume.valid_fov", {"volume": vol}, failed=self._no_fov)
         if self.pages.currentIndex() == 1:
             self._load3d()
 
@@ -273,9 +275,7 @@ class VolumeTab(Tab):
         vol = self.need("volume")
         if vol:
             self.plot.setGraphTitle("focus by z …")
-            params = {"volume": vol, "step": self.step.value()}
-            fail = self.plot.setGraphTitle
-            self.run("volume.focus_by_z", params, self._show_focus, channel="volume-focus", failed=fail)
+            self.run("volume.focus_by_z", {"volume": vol, "step": self.step.value()}, failed=self.plot.setGraphTitle)
 
     def _show_focus(self, r: Result) -> None:
         self._focus = r

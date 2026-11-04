@@ -26,6 +26,14 @@ class RawTab(Tab):
 
     def __init__(self, win):
         super().__init__(win)
+        self.on_result("raw.frame", lambda p, r: self._stack(p["tag"], r), channel="raw-stack")
+        self.on_result("raw.range_check", lambda p, r: self._range(r), channel="raw-range")
+        self.on_result(
+            "raw.mean_projection",
+            lambda p, r: self.view.replace("mean", r.arrays["mean"], contrast_limits=r.window, colormap="gray"),
+        )
+        self.on_result("raw.drift", lambda p, r: self._drift(r))
+        self.on_result("raw.tilt_flow", lambda p, r: self._flow(r))
         self.view = self.viewer("raw")
         self.theta = np.zeros(0)
         self.angle = qt.QLabel()
@@ -62,9 +70,8 @@ class RawTab(Tab):
             label.clear()
         if self._tag is None:
             return
-        tag = self._tag
-        self.run("raw.frame", {"tag": tag}, lambda r: self._stack(tag, r), channel="raw-stack")
-        self.run("raw.range_check", {"tag": tag}, self._range, channel="raw-range")
+        self.run("raw.frame", {"tag": self._tag})
+        self.run("raw.range_check", {"tag": self._tag})
 
     def _stack(self, tag: str, r: Result) -> None:
         if tag != self._tag:
@@ -95,16 +102,12 @@ class RawTab(Tab):
     def mean(self) -> None:
         tag = self.need("tag")
         if tag:
-            self.run(
-                "raw.mean_projection",
-                {"tag": tag, "step": self.step.value()},
-                lambda r: self.view.replace("mean", r.arrays["mean"], contrast_limits=r.window, colormap="gray"),
-            )
+            self.run("raw.mean_projection", {"tag": tag, "step": self.step.value()})
 
     def drift(self) -> None:
         tag = self.need("tag")
         if tag:
-            self.run("raw.drift", {"tag": tag}, self._drift, failed=self.drift_out.setText)
+            self.run("raw.drift", {"tag": tag}, failed=self.drift_out.setText)
 
     def _drift(self, r: Result) -> None:
         a = r.arrays
@@ -119,14 +122,14 @@ class RawTab(Tab):
     def tilt_flow(self) -> None:
         tag = self.need("tag")
         if tag:
-            self.run("raw.tilt_flow", {"tag": tag}, self._flow, failed=self.flow_out.setText)
+            self.run("raw.tilt_flow", {"tag": tag}, failed=self.flow_out.setText)
 
     def _flow(self, r: Result) -> None:
         text = (
             f"tilt {r.tilt_deg:z.2f}° ± {r.tilt_sigma_deg:.2f}, roll {r.roll_deg:z.2f}° ± {r.roll_sigma_deg:.2f}, "
             f"axis {r.axis_px:.1f} ± {r.axis_sigma_px:.1f} px over {len(r.pairs)} pairs"
         )
-        if r.group_tilt_deg is None:
-            self.flow_out.setText(text + "; the group's tilt is undecided")
+        if r.decided_tilt_deg is None:
+            self.flow_out.setText(text + "; the tilt is undecided")
             return
-        self.flow_out.setText(f"{text}; the group's decided tilt {r.group_tilt_deg:g}°")
+        self.flow_out.setText(f"{text}; the decided tilt {r.decided_tilt_deg:g}°")

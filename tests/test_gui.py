@@ -3,6 +3,7 @@ around them. What the canvases draw is test_render.py's."""
 
 import gc
 import io
+import json
 import os
 
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
@@ -80,7 +81,7 @@ def scene(project):
 
     def decide(f):
         f.gpu.batch = [0]
-        f.group[0].center_px, f.group[0].tilt_deg = 64.5, 20.0
+        f.group[0].center_px, f.geometry.tilt_deg = 64.5, 20.0
 
     project.commit(decide)
     depth = _core.lamino_depth(32, 20.0)
@@ -204,23 +205,80 @@ def test_a_call_the_question_starts_does_not_ask(app, project, monkeypatch):
     assert asked == [name] and ran == [1, 3] and done == [3]
 
 
-def _remote(app, win, cmd, **args):
-    """remote.call from a thread of its own, as the MCP server makes it, while
-    the Qt thread runs."""
+def _elsewhere(app, fn):
+    """`fn()` on a thread of its own, as another process calls, while the Qt
+    thread runs: a call that reaches the GUI waits for it."""
     out = {}
 
     def call():
         try:
-            out["r"] = remote.call(win.project.path, cmd, args)
+            out["r"] = fn()
         except Exception as e:
             out["e"] = e
 
     t = threading.Thread(target=call)
     t.start()
-    assert pump(app, 15, lambda: not t.is_alive())
+    assert pump(app, 30, lambda: not t.is_alive())
     if "e" in out:
         raise out["e"]
     return out["r"]
+
+
+def _remote(app, win, cmd, **args):
+    """remote.call as the MCP server makes it."""
+    return _elsewhere(app, lambda: remote.call(win.project.path, cmd, args))
+
+
+def _mcp(app, win, op, **params):
+    """Op `op` run as the MCP server runs it."""
+    return _elsewhere(app, lambda: dispatch.run(op, params, project=win.project, caller="mcp"))
+
+
+def test_another_processs_short_call_shows_in_its_tab_as_the_guis_own_does(app, win):
+    win.show_tab("Data")
+    r = _mcp(app, win, "raw.mean_projection", tag="s", step=4)
+    raw = win.tabs["Raw"]
+    assert win.current_tab() is raw and (win.group, win.tag) == ("m", "s")
+    np.testing.assert_array_equal(raw.view.model.layers["mean"].data, r.arrays["mean"])
+    r = _mcp(app, win, "volume.focus_by_z", volume="v.h5")
+    vt = win.tabs["Volume"]
+    assert win.current_tab() is vt and win.volume == "v.h5"
+    assert vt._focus.model_dump() == r.model_dump()
+    np.testing.assert_array_equal(vt._focus.arrays["focus"], r.arrays["focus"])
+    # An op no tab shows leaves the window as it is.
+    _mcp(app, win, "log.tail")
+    assert win.current_tab() is vt
+
+
+def test_another_processs_result_drops_the_tabs_own_call_on_its_channel(app, win, monkeypatch):
+    raw, started, gate, real = win.tabs["Raw"], threading.Event(), threading.Event(), dispatch.run
+
+    def run(name, params, **kw):
+        if kw["caller"] == "gui" and name == "raw.mean_projection":
+            started.set()
+            gate.wait(10)
+        return real(name, params, **kw)
+
+    monkeypatch.setattr(dispatch, "run", run)
+    win.set_context(tag="s")
+    raw.step.setValue(1)
+    raw.mean()
+    assert pump(app, 10, started.is_set)
+    r = _elsewhere(app, lambda: real("raw.mean_projection", {"tag": "s", "step": 4}, project=win.project, caller="mcp"))
+    gate.set()
+
+    def own_ended():
+        log = map(json.loads, dispatch.log_path(win.project).read_text().splitlines())
+        return any(e["caller"] == "gui" and e["op"] == "raw.mean_projection" for e in log)
+
+    assert pump(app, 10, own_ended)
+    pump(app, 0.3)
+    np.testing.assert_array_equal(raw.view.model.layers["mean"].data, r.arrays["mean"])
+
+
+def test_each_tab_shows_ops_whose_action_is_on_it(win):
+    shown = {op: tab.NAME for tab in win.tabs.values() for op in tab._shows}
+    assert shown and all(ACTIONS[op] == name for op, name in shown.items())
 
 
 def test_an_agent_shows_a_tab_and_zooms_a_viewer_and_a_graph(app, win):
@@ -276,15 +334,36 @@ def test_status_names_how_each_field_was_decided_and_the_next_tab(scene):
     assert status.status(scene, None).next_tab == "Data"
     assert status.source(g, "center_px") == "file" and status.status(scene, g).next_tab == "Batch"
     (scene.work_dir / "fig.png").write_bytes(b"")
-    decide = {"group": "m", "field": "tilt_deg", "value": 21.0, "evidence": ["fig.png"], "method": "eye"}
-    dispatch.run("group.decide", decide, project=scene, caller="mcp")
-    g = scene.data.group[0]
-    assert status.source(g, "tilt_deg") == "agent" and [d.field for d in status.unconfirmed(g)] == ["tilt_deg"]
-    dispatch.run("group.decide", decide, project=scene, caller="gui")
-    g = scene.data.group[0]
-    assert status.source(g, "tilt_deg") == "eye" and not status.unconfirmed(g)
+    assert status.status(scene, g).roll is None
+    decide = {"field": "roll_deg", "value": -0.2, "evidence": ["fig.png"], "method": "focus"}
+    dispatch.run("geometry.decide", decide, project=scene, caller="mcp")
+    geo = scene.data.geometry
+    assert status.source(geo, "roll_deg") == "agent" and [d.field for d in status.unconfirmed(geo)] == ["roll_deg"]
+    assert status.source(geo, "tilt_deg") == "file" and status.status(scene, g).roll == "agent"
+    dispatch.run("geometry.decide", decide, project=scene, caller="gui")
+    geo = scene.data.geometry
+    assert status.source(geo, "roll_deg") == "focus" and not status.unconfirmed(geo)
+    scene.commit(lambda f: setattr(f.geometry, "tilt_deg", None))
+    assert status.status(scene, scene.data.group[0]).next_tab == "Align"
+    scene.commit(lambda f: setattr(f.geometry, "tilt_deg", 20.0))
     scene.commit(lambda f: setattr(f.group[0], "center_px", None))
     assert status.status(scene, scene.data.group[0]).next_tab == "Align"
+
+
+def test_the_status_bar_shows_the_projects_roll_and_confirm_decides_it_again(app, win, monkeypatch):
+    win.set_context(tag="s")
+    win._status()
+    assert win.labelRoll.text() == "roll: <span style='color:#777'>undecided</span>"
+    (win.project.work_dir / "fig.png").write_bytes(b"")
+    decide = {"field": "roll_deg", "value": -0.2325, "evidence": ["fig.png"], "method": "focus"}
+    dispatch.run("geometry.decide", decide, project=win.project, caller="mcp")
+    win._status()
+    assert win.labelRoll.text() == "roll: -0.23° <span style='color:#b60'>(agent)</span>"
+    assert not win.pushButtonConfirm.isHidden()
+    ran = []
+    monkeypatch.setattr(win.runner, "run", lambda op, p, done, channel=None, failed=None: ran.append((op, p)))
+    win._confirm()
+    assert ran == [("geometry.decide", {**decide, "note": ""})]
 
 
 def test_a_measured_angle_that_rounds_to_zero_reads_unsigned(win):
@@ -293,7 +372,7 @@ def test_a_measured_angle_that_rounds_to_zero_reads_unsigned(win):
     tab._range(RangeResult(first_deg=-0.001, warnings=[], **turn))
     tab._flow(TiltFlowResult(
         tilt_deg=19.999, tilt_sigma_deg=0.1, roll_deg=-0.001, roll_sigma_deg=0.1,
-        axis_px=1009.0, axis_sigma_px=1.0, pairs=[], group_tilt_deg=None,
+        axis_px=1009.0, axis_sigma_px=1.0, pairs=[], decided_tilt_deg=None,
     ))
     assert "0.00° to 360.00°" in tab.range.text() and "roll 0.00°" in tab.flow_out.text()
     assert "-0.00" not in tab.range.text() + tab.flow_out.text()
@@ -317,6 +396,24 @@ def test_an_instant_op_shows_its_figure_and_a_job_its_end(app, win):
     t = win.jobs.table
     assert t.columnWidth(0) >= t.sizeHintForColumn(0) > t.horizontalHeader().defaultSectionSize()
     dialog.close()
+
+
+def test_the_jobs_dock_shows_an_mcp_call_while_it_runs_and_cancels_it(app, win, project, held):
+    h = held(project, "mcp")
+    t = win.jobs.table
+
+    def row():
+        cells = [[t.item(r, c).text() for c in range(t.columnCount())] for r in range(t.rowCount())]
+        return next((r for r in cells if "test.hold" in r[0]), None)
+
+    # Listed at 0% from its start, then at its first report.
+    assert pump(app, 10, lambda: row() is not None and row()[-1] == "holding")
+    assert row()[1:] == ["running", "50%", "", "", "holding"]
+    t.selectRow(next(r for r in range(t.rowCount()) if "test.hold" in t.item(r, 0).text()))
+    win.jobs.cancel.click()
+    h.join(10)
+    assert isinstance(h.raised, dispatch.Cancelled)
+    assert pump(app, 10, lambda: row() is None)
 
 
 def test_a_job_resubmitted_on_a_done_jobs_params_shows_that_job_until_its_input_changes(app, win):
@@ -629,12 +726,159 @@ def test_a_tilt_scan_shows_each_tilts_xz_plane_over_its_depth_under_its_slice(ap
     assert at.plot._getMarker("picked").getXPosition() == 21
 
 
+def test_auto_curve_submits_the_loop_on_the_volume_in_view_under_a_free_tag(app, win, monkeypatch):
+    at, submitted = win.tabs["Align"], []
+    monkeypatch.setattr(win.runner, "submit", lambda op, p: submitted.append((op, p)))
+    at.curve_loop()
+    assert not submitted and win.statusBar().currentMessage() == "Align: pick a volume in the project tree"
+    win.set_context(tag="s", volume="v.h5")
+    at.curve_loop()
+    op, p = submitted[-1]
+    assert (op, p) == ("align.curve_loop", {"tag": "s", "volume": "v.h5", "new_tag": "s_curve", "max_rounds": 12})
+    dispatch.validate(REGISTRY[op], p, win.project)
+    _scan(win.project, "s_curve")
+    at.curve_loop()
+    assert submitted[-1][1]["new_tag"] == "s_curve2"
+    at.new_tag.setText("mine")
+    at.curve_loop()
+    assert submitted[-1][1]["new_tag"] == "mine"
+
+
+def test_a_curve_loop_shows_each_rounds_focus_and_its_last_curve_feeds_the_roll_scan(app, win, monkeypatch):
+    at, submitted = win.tabs["Align"], []
+    monkeypatch.setattr(win.runner, "submit", lambda op, p: submitted.append((op, p)))
+    at.roll_scan()
+    assert not submitted and "run Auto curve first" in win.statusBar().currentMessage()
+    rounds = [
+        {"center_px": c, "peak_focus": f, "gain": None, "cc_median": 0.9, "mean_dx_px": 0.0, "next_center_px": c,
+         "curve": f"c{k}.h5"}
+        for k, (c, f) in enumerate([(66.0, 1.0), (65.0, 1.5), (64.9, 1.501)])
+    ]
+    result = {"rounds": rounds, "converged": True, "curve": "c2.h5", "artifacts": []}
+
+    def done(op, params, result):
+        return JobState(
+            id=op, project="", op=op, params=params, caller="mcp", gpu=None, status="done", created="", result=result
+        )
+
+    win.show_tab("Align")
+    at.on_job(done("align.curve_loop", {"tag": "s", "max_rounds": 12}, result))
+    pump(app, 0.1)
+    assert at.mode == "loop" and names(at.view) == []
+    x, y = at.plot.getCurve("focus").getData()[:2]
+    assert list(x) == [0, 1, 2] and list(y) == [1.0, 1.5, 1.501]
+    assert "2 rounds, center 66.00 → 64.90 px, focus +50%" in at.verdict.text()
+    assert "; converged" in at.verdict.text()
+    at.on_job(done("align.curve_loop", {"tag": "s", "max_rounds": 2}, result | {"converged": False}))
+    assert "not converged within 2 rounds" in at.verdict.text()
+    at.rolls.setText("-1 0 1")
+    at.roll_scan()
+    assert submitted == [("align.roll_scan", {"tag": "s", "curve": "c2.h5", "rolls_deg": [-1.0, 0.0, 1.0]})]
+
+    rng = np.random.default_rng(0)
+    out = win.project.work_dir / "rolls.h5"
+    save_h5(out, {}, layer=rng.random((3, 8, 8), dtype="f4"), xz=rng.random((3, 9, 8), dtype="f4"))
+    rolls = [{"roll_deg": r, "focus": f, "z_peak": 4, "slice": 4} for r, f in ((-1, 1.0), (0, 1.2), (1, 1.1))]
+    result = {
+        "center_px": 64.9, "tilt_deg": 20.0, "band": None, "depth": 9, "rolls": rolls,
+        "verdict": {"kind": "resolved", "index": 1, "rivals": []}, "roll_deg": 0.1, "artifacts": [str(out)],
+    }
+    at.on_job(done("align.roll_scan", {}, result))
+    pump(app, 0.1)
+    # Slices in the top row, their xz planes under them.
+    assert names(at.view) == ["rolls", "frames", "labels"] and at._values == [-1, 0, 1, -1, 0, 1]
+    assert list(at.view.model.layers["labels"].features["label"]) == ["-1°", "0°", "1°", "xz -1°", "xz 0°", "xz 1°"]
+    assert [m.getXPosition() for m in at.plot.getItems() if isinstance(m, MarkerBase)] == [0.1]
+    assert "roll 0.1°" in at.verdict.text()
+    at.on_job(done("align.roll_scan", {}, result | {"verdict": {"kind": "railed", "index": 2, "rivals": []}}))
+    assert [m for m in at.plot.getItems() if isinstance(m, MarkerBase)] == []
+    assert "move the rolls toward it" in at.verdict.text()
+    # The loop's curve stays the one a roll scan applies.
+    at.roll_scan()
+    assert submitted[-1][1]["curve"] == "c2.h5"
+
+
+def _job(op, params, result, id=None, status="done"):
+    return JobState(
+        id=id or op, project="", op=op, params=params, caller="gui", gpu=None, status=status, created="", result=result
+    )
+
+
+def test_decide_roll_takes_the_picked_tile_else_the_found_one(app, win, monkeypatch):
+    at, ran = win.tabs["Align"], []
+    monkeypatch.setattr(win.runner, "run", lambda op, p, done, channel=None, failed=None: ran.append((op, p)))
+    monkeypatch.setattr(at, "job_figure", lambda st: "fig.png")
+    win.show_tab("Align")
+    at.decide_roll()
+    assert not ran and "run a roll scan" in win.statusBar().currentMessage()
+    rng = np.random.default_rng(0)
+    out = win.project.work_dir / "rolls.h5"
+    save_h5(out, {}, layer=rng.random((3, 8, 8), dtype="f4"), xz=rng.random((3, 9, 8), dtype="f4"))
+    rolls = [{"roll_deg": r, "focus": f, "z_peak": 4, "slice": 4} for r, f in ((-1, 1.0), (0, 1.2), (1, 1.1))]
+    result = {
+        "center_px": 64.9, "tilt_deg": 20.0, "band": None, "depth": 9, "rolls": rolls,
+        "verdict": {"kind": "resolved", "index": 1, "rivals": []}, "roll_deg": 0.1, "artifacts": [str(out)],
+    }
+    at.on_job(_job("align.roll_scan", {}, result))
+    pump(app, 0.1)
+    at.decide_roll()
+    decided = {"field": "roll_deg", "value": 0.1, "evidence": ["fig.png"], "method": "focus"}
+    assert ran == [("geometry.decide", decided)]
+    at._choose(-1)
+    at.decide_roll()
+    assert ran[-1] == ("geometry.decide", decided | {"value": -1, "method": "eye"})
+    at.on_job(_job("align.roll_scan", {}, result | {"verdict": {"kind": "railed", "index": 2, "rivals": []}}))
+    at.decide_roll()
+    assert len(ran) == 2 and "found no roll: click a roll tile" in win.statusBar().currentMessage()
+
+
+def test_apply_roll_moves_turns_and_reconstructs_the_loops_frames_in_one_job(win, monkeypatch):
+    at, submitted = win.tabs["Align"], []
+
+    def submit(op, p):
+        submitted.append((op, p))
+        return _job(op, p, None, f"j{len(submitted)}", "queued")
+
+    monkeypatch.setattr(win.runner, "submit", submit)
+    at.apply_roll()
+    assert not submitted and "run Auto curve first" in win.statusBar().currentMessage()
+    vol, recipe = win.project.work_dir / "loop.h5", {"algorithm": "fourierrec", "filter_name": "shepp"}
+    with h5py.File(vol, "w") as f:
+        f["exchange/data"] = np.zeros((2, 4, 4), "f4")
+        f.require_group("lamino_pal/provenance").attrs.update(
+            tag="s_curve", center_px=65.0, tilt_deg=20.0, bin=2, recipe=json.dumps(recipe)
+        )
+    rounds = [
+        {"center_px": c, "peak_focus": 1.0, "gain": None, "cc_median": 0.9, "mean_dx_px": 0.0, "next_center_px": n,
+         "curve": f"c{k}.h5"}
+        for k, (c, n) in enumerate([(66.0, 65.0), (65.0, 64.9)])
+    ]
+    loop = {"tag": "s", "max_rounds": 12, "new_tag": "s_curve", "volume_out": str(vol)}
+    at.on_job(_job("align.curve_loop", loop, {"rounds": rounds, "converged": True, "curve": "c1.h5", "artifacts": []}))
+    at.apply_roll()
+    assert not submitted and "decide a roll first" in win.statusBar().currentMessage()
+    win.project.commit(lambda f: setattr(f.geometry, "roll_deg", 0.1))
+    at.apply_roll()
+    # The loop volume's recipe; the job takes the project's roll when it is submitted.
+    applied = {"tag": "s", "curve": "c1.h5", "new_tag": "s_curve_roll", "recipe": recipe}
+    assert submitted == [("align.roll_apply", applied)]
+    save_h5(win.project.work_dir / "c1.h5", {"tag": "s", "next_center_px": 64.9, "tilt_deg": 20.0})
+    p = dispatch.validate(REGISTRY["align.roll_apply"], applied, win.project)
+    assert (p.roll_deg, p.recipe) == (0.1, recipe)
+    # Its end submits nothing more: the job reconstructs the frames itself.
+    at.on_job(_job("align.roll_apply", applied, {"tag": "s_curve_roll", "artifacts": []}, "j1"))
+    assert len(submitted) == 1
+    _scan(win.project, "s_curve_roll")
+    at.apply_roll()
+    assert submitted[-1][1]["new_tag"] == "s_curve_roll2"
+
+
 @pytest.mark.gpu
 def test_a_preview_is_made_again_only_as_its_inputs_change_and_a_compare_shown_stays(app, win, monkeypatch):
     pt = win.tabs["Preview"]
     previews = []
     run = pt.run
-    monkeypatch.setattr(pt, "run", lambda op, p, done, channel=None, failed=None: previews.append(failed))
+    monkeypatch.setattr(pt, "run", lambda op, p, done=None, channel=None, failed=None: previews.append(failed))
     win.set_context(tag="s")
     win.show_tab("Preview")
     pump(app, 0.2)
@@ -656,7 +900,7 @@ def test_a_preview_is_made_again_only_as_its_inputs_change_and_a_compare_shown_s
     pt.compare()
     assert pump(app, 120, lambda: ended) and ended[0].status == "done"
     assert not pt.cnr.isHidden() and "variant slice" in names(pt.view)
-    monkeypatch.setattr(pt, "run", lambda op, p, done, channel=None, failed=None: previews.append(failed))
+    monkeypatch.setattr(pt, "run", lambda op, p, done=None, channel=None, failed=None: previews.append(failed))
     # The job's own artifact, the tab hidden and shown, the artifact picked.
     win.on_project()
     win.show_tab("Raw")
@@ -791,7 +1035,7 @@ def test_the_export_slices_follow_the_band_and_keep_a_hand_edit(app, win):
     (win.project.work_dir / "fig.png").write_bytes(b"")
     band = {"z": [2, 20], "bin": 2, "tilt_deg": 20.0, "depth": nz}
     decide = {"group": "m", "field": "z_band", "value": band, "evidence": ["fig.png"], "method": "focus"}
-    dispatch.run("group.decide", decide, project=win.project, caller="cli")
+    _elsewhere(app, lambda: dispatch.run("group.decide", decide, project=win.project, caller="cli"))
     # The window hears project.toml change on its own.
     assert pump(app, 10, lambda: (ex.z0.value(), ex.z1.value()) == (2, 21))
     ex.z0.setValue(5)
@@ -818,6 +1062,19 @@ def test_an_export_job_leaves_the_header_naming_the_volume(app, win):
     assert [p.getGraphTitle() for p in ex.mips.values()] == [f"MIP {t}" for _, t in MIPS]
 
 
+def test_a_job_another_process_submits_shows_its_end_in_its_tab(app, win, project):
+    ex = win.tabs["Export"]
+    ended = []
+    win.jobs.ended.connect(ended.append)
+    # Ended before a poll sees it running: told all the same.
+    st = jobs.wait(project, jobs.submit(project, "export.mip", {"volume": "v.h5", "z": [0, 4]}, "mcp").id, 60)
+    assert st.status == "done"
+    assert pump(app, 5, lambda: ended) and [s.id for s in ended] == [st.id]
+    assert ex.exported.text().startswith(f"job {st.id}: MIPs of slices [0, 4)")
+    pump(app, 1.5)
+    assert len(ended) == 1
+
+
 def test_the_volume_header_reads_its_provenance_in_units(win):
     win._select("volume", "v.h5")
     assert win.tabs["Volume"].info.text().endswith("; tag s, bin 2, center 64.50 px, tilt 20°")
@@ -828,7 +1085,7 @@ def test_the_volume_tab_shows_the_band_carried_to_the_volumes_tilt(app, win):
     d20, d30 = _core.lamino_depth(32, 20.0), _core.lamino_depth(32, 30.0)
     band = {"z": [2, 20], "bin": 2, "tilt_deg": 20.0, "depth": d20}
     decide = {"group": "m", "field": "z_band", "value": band, "evidence": ["fig.png"], "method": "eye"}
-    dispatch.run("group.decide", decide, project=win.project, caller="cli")
+    _elsewhere(app, lambda: dispatch.run("group.decide", decide, project=win.project, caller="cli"))
     with h5py.File(win.project.work_dir / "w.h5", "w") as f:
         f["exchange/data"] = np.random.default_rng(0).random((d30, 8, 8), dtype="f4")
         f.require_group("lamino_pal/provenance").attrs.update(tag="s", center_px=64.5, tilt_deg=30.0, bin=2)

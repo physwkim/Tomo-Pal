@@ -19,8 +19,10 @@ tomoxide `docs/LAMINOGRAPHY_ALIGNMENT.md`.
 - **일반 알고리즘은 tomoxide, BL7C 형식은 `lamino_pal_core`, 표시(window,
   montage, PNG)는 Python.** tomoxide CLI·tomoxide-gui와 공유할 수 있는 커널은
   앱에 두지 않는다.
-- **결정은 project 파일 한 곳.** center/tilt/z-band는 mount group의 속성이고,
-  GUI·MCP·job 모두 같은 `project.toml`을 읽고 쓴다.
+- **결정은 project 파일 한 곳.** center/z-band는 mount group의 속성이고, tilt와
+  roll은 stage와 detector의 것이라 프로젝트에 하나(`[geometry]`)다(261031: tilt는
+  Quartz, Tape 모두 20°, center는 1047.00과 1047.93 px). GUI·MCP·job 모두 같은
+  `project.toml`을 읽고 쓴다.
 - **단위는 하나.** center는 항상 full-res(bin 1) detector column `center_px`로
   저장한다. bin b 파일용 값 `c_b = (c_full − (b−1)/2)/b`는
   `units.center_for_scan(scan, c_full)` 한 함수만 계산하고, b는 project에 기록된
@@ -60,7 +62,7 @@ tomoxide `docs/LAMINOGRAPHY_ALIGNMENT.md`.
 | `export_bin.py` | `export.bin` | job | numpy, h5 → h5 float32, 16-bit TIFF → 16-bit TIFF |
 | `view3d.py` MIP | `export.mip` + GUI 3D 탭 | job | numpy |
 | PROCESSING.log 수기 기록 | dispatcher 자동 기록, `log.tail` | instant | Python |
-| 결정 기록 | `group.decide` | instant | Python |
+| 결정 기록 | `group.decide`, `geometry.decide` | instant | Python |
 
 op 비용 등급: **instant**(<0.2 s, 호출 스레드), **interactive**(수 초, 프로세스
 안 GPU; 취소는 다음 progress 호출에서 듣고, tomoxide 호출 안에서는 `CancelToken`을
@@ -168,10 +170,14 @@ provenance의 bin을 두 배로 적는다. 16-bit TIFF는 export_bin.py처럼 �
 raw_root = "/home/stevek/mnt/analysis/261003 Lamino test"
 revision = 17
 
-[[group]]                       # mount = geometry를 공유하는 scan 집합
+[geometry]                      # 모든 group에 하나: stage tilt, detector roll
+tilt_deg = 20.0
+roll_deg = -0.23                # align.roll_apply의 기본 roll
+decisions = [ { field = "tilt_deg", value = 20.0, by = "user", evidence = ["artifacts/…png"], method = "eye" } ]
+
+[[group]]                       # mount = center와 sample band를 공유하는 scan 집합
 name = "mountA"                 # step1000, step800, f180 *
 center_px = 1008.5              # full-res
-tilt_deg = 20.0
 z_band = { z = [390, 1089], bin = 2, tilt_deg = 20.0, depth = 1090 }   # 읽은 볼륨의 rows
 decisions = [ { field = "center_px", value = 1008.5, by = "user", evidence = ["artifacts/…png"], method = "rings", note = "…" } ]
 
@@ -199,14 +205,18 @@ fbp다). scan, geometry,
 
 쓰기는 `Project.commit(mutation)` 하나다: flock → 다시 읽기 → 적용 → revision
 증가 → atomic rename. GUI는 `QFileSystemWatcher`로 다시 읽으므로 MCP 쪽 결정이
-즉시 보인다. `group.decide`에는 evidence artifact가 필수이고, 값을 읽은 방법은
+즉시 보인다. 예전 파일의 group별 tilt는 읽을 때 `[geometry]`로 옮긴다(group마다
+다르면 거부한다). `group.decide`와 `geometry.decide`에는 evidence artifact가
+필수이고, 값을 읽은 방법은
 `method`(rings/sweep/eye/focus)에 따로 적는다(note는 사람이 읽는 글이다).
 `by = "agent"` 결정은 GUI에서 따로 표시되어 사람 확인을 받는다.
 
 **job.** job은 detached 프로세스다. GUI를 닫아도 batch는 계속 돌고, GUI와
 MCP가 같은 job을 본다. 상태는 `work_dir/jobs/<id>/state.json`(pid, op, params,
 progress, eta, result)에 있다. pid 재사용은 그 프로세스의 마지막 인자가 job
-디렉터리인지로 가린다(시작 시각은 시스템 시계를 따라 움직인다).
+디렉터리인지로 가린다(시작 시각은 시스템 시계를 따라 움직인다). pid와 GPU는 그 job을
+띄운 호스트의 것이라(`host`), 프로세스가 사라진 job은 그 호스트에서만 끝난 것으로
+적고 취소도 그 호스트에서만 프로세스를 끝낸다.
 params와 출력 경로는 제출할 때 검사하고, 대기 중인 job과 같은 출력도 그때 거절한다.
 GUI는 있는 출력을 덮어쓰지 않는 제출에 그 출력을 마지막으로 쓴 job이 답할 수 있으면
 새 job 대신 그 job을 보인다(`jobs.answering`). 그러려면 그 job이 done이고, params가
@@ -218,14 +228,27 @@ job 제출 뒤에 바뀌지 않았어야 한다. job은 group의 z_band 같은 �
   (`--config` = `[recon]`, `--center` = `units.center_for_scan`, `--lamino_angle`,
   `--progress_json`).
 - job 프로세스는 `python -m lamino_pal.cli job <dir>`이고 `dispatch.run_job`으로
-  op를 돌린다. `lamino-pal run --project P <op> [params.json]`은 같은 op를 셸에서
-  foreground로 돌린다.
+  op를 돌린다. `lamino-pal run --project P <op> [params.json]`은 job op를 caller
+  cli인 job으로 제출하고(셸이 `TOMOXIDE_CUDA_DEVICES`에 준 batch GPU, 없으면 고른
+  GPU), 끝날 때까지 진행률과 `out.log`를 stderr로 보이며 기다린다. Ctrl-C는 그
+  job을 취소한다. job은 `out.log`를 다 쓴 뒤에 끝을 적는다.
 - 취소는 state.json에 `cancel_sent`를 적는다. 실행 중인 job 프로세스는 0.2초마다
   그것을 읽어 cancel token을 끊고 자기 자식 프로세스를 끝낸다. 아직 op를 시작하지
   않은 job은 프로세스를 끝낸다. op는 다음 progress 호출에서
   멈추고, tomoxide 호출 안에서 10초 넘게 못 멈추면 job 프로세스가 스스로 끝난다.
   그때 finally가 돌지 않으므로, 열려 있는 scratch 파일(`artifacts.scratch`: 모든
   `.part`와 recon.run의 config)은 `artifacts.discard`가 지운다.
+
+MCP 서버와 `lamino-pal run`의 interactive 호출은 도는 동안 `work_dir/calls/<id>.json`에
+진행률을 남기고(`calls.recording`), 그 기록을 쓰기 전부터 지운 뒤까지 `<id>.lock`을
+쥔다. GUI의 job dock은 그 기록을 job 위에 보이고, 잠금을 잡을 수 있는 기록은 사라진
+프로세스의 것이라 지운다. 취소는 `<id>.cancel`을 만들고, 호출 쪽 스레드가 0.25초마다
+보고 cancel token을 끊는다. GUI 자신의 호출은 상태 표시줄에 보인다. 그런 호출이
+끝나면 dispatcher는 결과를 열린 GUI에 보낸다(`remote.show`, 배열은 `calls/`의 h5
+파일로). GUI는 그 op의 탭에서 자기 호출의 결과와 같은 함수로 그리고
+(`Tab.on_result`), 그 channel에서 대기하거나 도는 자기 호출의 결과는 버린다. job의
+끝은 job 상태로 이미 닿는다. GUI가 Qt thread에서 caller가 gui가 아닌 호출을 하면
+`remote.show`가 그 thread를 기다리므로, GUI 코드는 dispatcher를 Runner로만 부른다.
 - 완료 시 출력 h5에 `/lamino_pal/provenance`(center_px, tilt, params, source,
   tomoxide 버전, 명령줄)를 쓴다.
 - 출력 이름 규칙은 기존 것을 따른다:
@@ -292,7 +315,8 @@ group·scan·volume을 클릭처럼 고르고, viewer camera와 graph 범위를 
   그 크기가 기본값 800×600이다. 그래서 `_Canvas`는 fit 뒤 보이는 채로 처음
   그려질 때까지 크기가 바뀔 때마다 다시 fit한다; 그러지 않으면 숨은 탭에서 연
   볼륨의 xz/yz 단면이 잘린다.
-- job이 끝나면 모든 탭이 듣고, 탭은 자기가 보여 주는 op에만 반응한다. Volume은
+- job이 끝나면 모든 탭이 듣고, 탭은 자기가 보여 주는 op에만 반응한다. 창이 열릴 때
+  이미 끝나 있던 job 말고는 누가 냈든(GUI, MCP, CLI) 그렇다. Volume은
   Export의 op인 `export.bin`을 3D용으로 낸다.
 
 **레이아웃.**
@@ -300,7 +324,7 @@ group·scan·volume을 클릭처럼 고르고, viewer camera와 graph 범위를 
 - 왼쪽: project tree (group → scan → 볼륨/artifact).
 - 가운데: workflow 탭 7개.
 - 오른쪽 dock: 현재 탭 parameter (project에 binding).
-- 아래 dock: job (진행, ETA, 취소)과 처리 로그.
+- 아래 dock: job과 MCP·CLI의 interactive 호출 (진행, ETA, 취소)과 처리 로그.
 
 상단 bar는 선택한 group 상태를 보여준다: center ✓(rings/sweep/eye/agent),
 tilt ✓, z-band ✓, 재구성 n/m. 상태는 project에서 계산하고 따로 저장하지 않는다.
@@ -316,9 +340,9 @@ tilt ✓, z-band ✓, 재구성 n/m. 상태는 project에서 계산하고 따로
 2. **Raw**
    - napari: −log projection stack(θ 축 slider)과 θ readout.
    - 평균 projection.
-   - range check 배지, drift 버튼, tilt-flow 버튼(결과 수치와 group tilt 비교).
+   - range check 배지, drift 버튼, tilt-flow 버튼(결과 수치와 프로젝트 tilt 비교).
      drift와 tilt-flow 결과는 배지 없이 수치만 적는다.
-3. **Align**, 세 단계를 세로로:
+3. **Align**, 네 단계를 세로로:
    - **Rings.** ring center 선과 band별 marker를 그린다. prominence 배지는
      ≥ 8이면 녹색, 미만이면 황색이다. R = 180 scan은 비활성화하고 "open arcs —
      the rings center is invalid (README: 462–467, 40 px off)"를 표시한 뒤
@@ -344,6 +368,19 @@ tilt ✓, z-band ✓, 재구성 n/m. 상태는 project에서 계산하고 따로
      테두리) "Decide selected tilt"를 눌러 eye로 한다. 고른 tile이 없으면
      결정하지 않는다.
      ALIGNMENT §6의 실패 방법은 메뉴에 두지 않는다.
+   - **Shift curve.** "Auto curve"는 tree에서 고른 volume으로 `align.curve_loop`
+     job을 낸다. new tag를 비우면 `<scan>_curve`부터 project에 없는 첫 이름을
+     쓴다. 끝나면 round별 focus peak curve와 center 변화, 수렴 여부를 보인다.
+     "Roll scan"은 마지막으로 보인 loop의 tag와 마지막 curve로
+     `align.roll_scan` job을 낸다. 화면에 roll scan이 나와도 그 curve는
+     그대로다. 결과는 Tilt처럼 roll별 slice와 xz montage와 focus curve로
+     보이고, resolved이면 찾은 roll을 녹색 marker로 표시한다. "Decide roll"은
+     고른 tile의 roll을 eye로, 고른 tile이 없고 resolved이면 찾은 roll을
+     focus로 프로젝트 roll로 정한다. "Apply roll"은 마지막으로 보인 loop의
+     tag와 마지막 curve, loop volume의 recipe로 `align.roll_apply` job
+     (`<new tag>_roll`)을 낸다. job 하나가 프로젝트 roll로 frame을 옮기고 돌려
+     쓰고, 그 curve의 next center와 tilt로 재구성한다: loop의 다음 round에
+     roll을 더한 것이다.
 4. **Preview**
    - algorithm/filter/stripe/phase로 단일 slice와 ortho를 미리 본다. algorithm은
      CUDA laminography가 받는 fourierrec, fbp, linerec 셋뿐이다.
@@ -519,8 +556,10 @@ skip이 아니라 실패로 처리한다.
   action, None을 받는 필수 param, latest-wins와 버튼의 취소 질문, 상단 bar의 결정 출처와 다음 탭,
   instant op figure와 job 끝, Volume slider 한 번에 동기화 한 번과 3D 볼륨,
   Export z 범위가 band를 따르고 손으로 고친 값은 유지, agent 명령(탭, tree 선택,
-  camera, graph 범위, 빈 viewer와 graph 거절). `tests/test_remote.py`: project당 GUI 하나가 socket을 열고 죽은
-  GUI의 socket은 넘겨받는다. `QT_QPA_OFFSCREEN_NO_GLX=1`로
+  camera, graph 범위, 빈 viewer와 graph 거절), 다른 프로세스의 짧은 op 결과가 그
+  탭에 나오고 그 channel의 자기 호출을 버림, Auto curve가 보이는 volume과 비어 있는
+  새 tag로 loop를 내고 그 마지막 curve를 Roll scan이 씀. `tests/test_remote.py`: project당 GUI 하나가 socket을 열고 죽은
+  GUI의 socket은 넘겨받고, 다른 프로세스의 결과는 배열과 함께 닿고 파일을 남기지 않는다. `QT_QPA_OFFSCREEN_NO_GLX=1`로
   DISPLAY와 무관하게 GL 없이 돈다.
 - 렌더링(`tests/test_render.py`): Qt platform은 process에 하나이므로
   `tests/gl_render.py`를 xcb의 별도 process로 돌린다(창은 `WA_DontShowOnScreen`).

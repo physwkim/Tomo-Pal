@@ -2,14 +2,17 @@
 
 A laminography reconstruction needs two numbers the data does not carry: the
 rotation center (the detector column of the axis, `center_px`, full-resolution
-columns) and the tilt (`tilt_deg`). A group's scans share both, and a sample
-band `z_band` (the slices that hold the sample). This is tomoxide's
+columns) and the tilt (`tilt_deg`). The tilt is the stage's, one for every
+mount group of the project; the center goes with the sample (261031: Quartz
+1047.00 px, Tape 1047.93), so a group's scans share it and a sample band
+`z_band` (the slices that hold the sample). This is tomoxide's
 `docs/LAMINOGRAPHY_ALIGNMENT.md` as Lamino-Pal ops, in the order to run them.
 Its numbers come from one instrument and one sample class: the procedure
 transfers, the values do not.
 
-Every decision goes through `group_decide` with evidence: a file under the
-work directory the decision was read from. Each image a tool returns is also
+Every decision goes through `group_decide` (center_px, z_band) or
+`geometry_decide` (tilt_deg, roll_deg) with evidence: a file under the work
+directory the decision was read from. Each image a tool returns is also
 saved under `artifacts/figures/`, and the result's `figure.path` names the
 file; cite that.
 Pass `method` for how the value was read: rings, sweep, eye or focus.
@@ -72,7 +75,8 @@ citing the figure.
 - `align_tilt_scan(tag, tilts_deg)` at the decided center keeps each tilt's
   slice through the middle of the band carried to that tilt (one layer at
   every tilt; the focus peak `z_peak` wanders across a thick band) and its xz
-  plane. Decide the tilt by eye on both. The focus value does not pick it: on
+  plane. Decide the tilt by eye on both, with `geometry_decide`; a project
+  whose tilt is decided skips this scan. The focus value does not pick it: on
   the 261003 sample it rose from 16° to 24° in one run and fell from 20° to
   24° in the next, while the xz planes agreed with the slices on 20°.
 - Refine (center, tilt) only on a small grid around the prior. A sweep refines
@@ -120,9 +124,13 @@ should sharpen the even frames and reversed should blur them, and 0.8× and
 1046.99, rings 1047.76, focus +74%) those gave +73%, -16%, +51%, +74%, +55%.
 Fit tilt and roll last, on the corrected scan: `align_tilt_scan(new_tag)`,
 then `align_roll_scan(tag, curve)` with the last round's curve; a resolved
-verdict's `roll_deg` goes to `align_curve_apply(..., roll_deg=)`, and a
-railed one means moving the range. Decide the group's center only
-for scans the curve moved: original frames keep focusing at their old peak.
+verdict's `roll_deg` is the detector's, decided once for the project with
+`geometry_decide`, and a railed one means moving the range.
+`align_roll_apply(tag, curve, new_tag)` is then the loop's next round with
+that roll, in one job: the moved and turned frames as `new_tag`, reconstructed
+at the curve's `next_center_px` and tilt. Another group needs its own loop
+and this, no roll scan. Decide the group's center only for scans the curve
+moved: original frames keep focusing at their old peak.
 Another scan's curve does not transfer: Quartz's gave Tape +6-12%, Tape's own
 +85%, though the two correlate 0.94 and 0.89.
 

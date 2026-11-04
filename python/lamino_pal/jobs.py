@@ -4,7 +4,8 @@ atomically under `state.lock`, and the process's output in `out.log`.
 
 The job process runs its op through `dispatch.run_job`, pinned to the batch
 GPU picked here: CUDA's device is fixed by TOMOXIDE_CUDA_DEVICES in the
-environment it starts with.
+environment it starts with. A job's pid and GPU are its host's: a work
+directory shared between hosts holds jobs another host checks and runs.
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ import json
 import os
 import secrets
 import signal
+import socket
 import subprocess
 import sys
 import threading
@@ -27,7 +29,7 @@ from typing import Any, Iterator, Literal
 import psutil
 from pydantic import BaseModel, ValidationError
 
-from lamino_pal import LaminoPalError, Refused, _core, artifacts, dispatch, locks
+from lamino_pal import LaminoPalError, Refused, _core, artifacts, calls, dispatch, locks
 from lamino_pal.dispatch import Caller
 from lamino_pal.ops.registry import REGISTRY, _In, _Out
 from lamino_pal.project import Project
@@ -41,6 +43,7 @@ COMMAND = [sys.executable, "-m", "lamino_pal.cli", "job"]
 # exits from under the op. An op inside one long tomoxide call hears the
 # cancel only when the call returns.
 CANCEL_GRACE_S = 10.0
+HOST = socket.gethostname()
 
 
 class JobState(BaseModel):
@@ -50,6 +53,7 @@ class JobState(BaseModel):
     params: dict[str, Any]
     caller: Caller
     gpu: int | None
+    host: str = HOST  # where its process runs; a state written before hosts were is this host's
     status: Status = "queued"
     progress: float = 0.0
     message: str = ""  # the last progress line; empty once done, where it would read as the result
@@ -70,10 +74,13 @@ def jobs_dir(project: Project) -> Path:
     return project.work_dir / "jobs"
 
 
-def submit(project: Project, name: str, params: dict[str, Any], caller: Caller) -> JobState:
+def submit(
+    project: Project, name: str, params: dict[str, Any], caller: Caller, gpu: int | None = None
+) -> JobState:
     """Validate job op `name`'s params here, so a bad call is refused now and
-    not minutes later, and start its process. The submit is logged as a
-    call of `name` that ended queued."""
+    not minutes later, and start its process: a GPU op on batch GPU `gpu`,
+    else on the one picked here. The submit is logged as a call of `name`
+    that ended queued."""
     with ExitStack() as held:
         entry = held.enter_context(dispatch.logged(name, params, project, caller))
         op = dispatch.lookup(name, job=True)
@@ -90,7 +97,12 @@ def submit(project: Project, name: str, params: dict[str, Any], caller: Caller) 
             clash = outs & writing.keys()
             if clash:
                 raise Refused(f"job {writing[min(clash)].id} is writing {min(clash)}")
-            gpu = _pick_gpu(project) if op.gpu else None
+            if not op.gpu:
+                gpu = None
+            elif gpu is None:
+                gpu = _pick_gpu(project)
+            elif gpu not in project.data.gpu.batch:
+                raise Refused(f"{name} runs on a batch GPU {project.data.gpu.batch}; GPU {gpu} is not one")
             now = datetime.now().astimezone()
             jid = f"{now:%Y%m%d-%H%M%S}-{name}-{secrets.token_hex(2)}"
             d = jobs_dir(project) / jid
@@ -220,8 +232,9 @@ def cancel(project: Project, jid: str) -> JobState:
         st = _settle(d, _read(d))
         if not st.active:
             raise Refused(f"job {jid} is {st.status}")
-        if st.status == "queued":
+        if st.status == "queued" and st.host == HOST:
             # `run` marks it running under this lock: it has run nothing yet.
+            # On another host it hears the cancel once `run` starts.
             try:
                 psutil.Process(st.pid).terminate()
             except psutil.NoSuchProcess:
@@ -237,23 +250,10 @@ def run(d: Path) -> int:
     project = Project(st.project)
     cancel_ = _core.CancelToken()
     signal.signal(signal.SIGTERM, lambda *_: cancel_.cancel())
-    # (time, fraction) the rate is measured from: a phase's first report, as
-    # the share it opens with (a stack load, a reserved step) took no time
-    # in proportion.
-    since: tuple[float, float] | None = None
+    eta = calls.Eta()
 
     def progress(frac: float, msg: str) -> None:
-        nonlocal since
-        now = time.monotonic()
-        # Each restart from 0 (after a GPU wait, a stack load) restarts the ETA.
-        if frac <= 0:
-            since = None
-        elif since is None:
-            since = (now, frac)
-        eta = None
-        if since is not None and frac > since[1]:
-            eta = (now - since[0]) * (1 - frac) / (frac - since[1])
-        _update(d, progress=frac, message=msg, eta_s=eta)
+        _update(d, progress=frac, message=msg, eta_s=eta(frac))
 
     end: dict[str, Any] = {}
 
@@ -288,13 +288,17 @@ def run(d: Path) -> int:
             _update(d, status="cancelled", message="stopped inside a call", finished=_now())
             sys.stdout.flush()
             os._exit(128 + signal.SIGTERM)
+    # Into out.log before the end is told: a follower reads it to there.
+    sys.stdout.flush()
+    sys.stderr.flush()
     _update(d, **end, finished=_now())
     return {"done": 0, "cancelled": 128 + signal.SIGTERM}.get(end["status"], 1)
 
 
 def _settle(d: Path, st: JobState) -> JobState:
-    """`st`, read under `d`'s lock, ended if its process is gone."""
-    if not st.active or _alive(st):
+    """`st`, read under `d`'s lock, ended if its process is gone. Only its
+    own host can tell."""
+    if not st.active or st.host != HOST or _alive(st):
         return st
     if st.pid is None:
         # `submit` holds the lock until the pid is written.
@@ -311,12 +315,12 @@ def _settle(d: Path, st: JobState) -> JobState:
 
 
 def _pick_gpu(project: Project) -> int:
-    """A batch GPU free now and with no job of this project waiting for it,
-    else the one with the fewest such jobs."""
+    """A batch GPU free now and with no job of this project on this host
+    waiting for it, else the one with the fewest such jobs."""
     batch = project.data.gpu.batch
     if not batch:
         raise Refused("the project has no batch GPU (gpu.batch)")
-    queued = Counter(s.gpu for s in list_(project) if s.active)
+    queued = Counter(s.gpu for s in list_(project) if s.active and s.host == HOST)
     return min(batch, key=lambda n: (queued[n] > 0 or dispatch.gpu_busy(n), queued[n], n))
 
 
