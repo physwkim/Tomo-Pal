@@ -280,7 +280,9 @@ def test_curve_apply_keeps_the_scans_it_does_not_write(project, run_job):
     assert [(s.tag, s.h5) for s in project.reload().scan] == [("a", "a.h5"), ("b", "b.h5")]
 
 
-def test_a_curve_op_refuses_an_existing_new_tag_when_submitted(project):
+def test_a_curve_op_refuses_an_existing_new_tag_when_submitted(project, monkeypatch):
+    # Submit refuses a GPU op first on a core without CUDA; nothing here runs.
+    monkeypatch.setattr(dispatch._core, "cuda_enabled", lambda: True)
     theta = np.array([0.0, 90, 180, 270])
     _scan(project, "a", theta)
     _scan(project, "b", theta)
