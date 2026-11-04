@@ -120,6 +120,11 @@ class Runner(qt.QObject):
 
         (self._gpu if REGISTRY[name].gpu else self._cpu).submit(work)
 
+    def supersede(self, channel: str) -> None:
+        """Drop the result of the call on `channel` queued or running."""
+        with self._lock:
+            self._gen[channel] = self._gen.get(channel, 0) + 1
+
     def submit(self, name: str, params: dict[str, Any]) -> JobState | None:
         """Start job op `name`, or answer with the done job that ran these
         params (`jobs.answering`); None, with `failed` emitted, when refused."""

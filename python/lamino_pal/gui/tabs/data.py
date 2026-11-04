@@ -25,6 +25,7 @@ class DataTab(Tab):
 
     def __init__(self, win):
         super().__init__(win)
+        self.on_result("scan.discover", lambda p, r: self._show(r))
         self._found: list[dict] = []
         self._shown = False
         self.root = qt.QLabel()
@@ -62,7 +63,7 @@ class DataTab(Tab):
 
     def discover(self) -> None:
         self.root.setText(f"raw root (read only): {self.project.raw_root}")
-        self.run("scan.discover", {}, self._show)
+        self.run("scan.discover", {})
 
     def _show(self, r: Result) -> None:
         d = r.model_dump(mode="json")

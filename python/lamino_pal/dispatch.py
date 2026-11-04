@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import json
 import os
-import tempfile
 import time
 from contextlib import ExitStack, contextmanager, nullcontext
 from functools import cache
@@ -18,7 +17,7 @@ from typing import Any, Callable, Iterator, Literal
 
 from pydantic import BaseModel, ValidationError
 
-from lamino_pal import LaminoPalError, Refused, _core, calls, locks
+from lamino_pal import LaminoPalError, Refused, _core, calls, locks, remote
 from lamino_pal.ops.registry import REGISTRY, Op, Params, Result, _In, _Out
 from lamino_pal.project import Project, is_under
 
@@ -128,7 +127,10 @@ def _run(
         if not isinstance(r, op.result):
             raise TypeError(f"{name} returned {type(r).__name__}, not {op.result.__name__}")
         entry.update(status="ok", result=r.model_dump(mode="json"))
-        return r
+    # Past the log entry and the GPU: a GUI's drawing is not the call's.
+    if caller != "gui" and not job:
+        remote.show(project, name, entry["params"], r)
+    return r
 
 
 def _heeding(cancel: _core.CancelToken, progress: Progress | None) -> Progress:
@@ -282,15 +284,8 @@ def process_gpu() -> int | None:
     return d[0] if len(d) == 1 else None
 
 
-def runtime_dir() -> Path:
-    """Where this user's processes keep the locks and sockets they share."""
-    d = Path(os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir()) / "lamino-pal"
-    d.mkdir(parents=True, exist_ok=True)
-    return d
-
-
 def gpu_lock_path(n: int) -> Path:
-    return runtime_dir() / f"gpu{n}.lock"
+    return locks.runtime_dir() / f"gpu{n}.lock"
 
 
 def gpu_busy(n: int) -> bool:

@@ -235,7 +235,12 @@ MCP 서버와 `lamino-pal run`의 interactive 호출은 도는 동안 `work_dir/
 진행률을 남기고(`calls.recording`), 그 기록을 쓰기 전부터 지운 뒤까지 `<id>.lock`을
 쥔다. GUI의 job dock은 그 기록을 job 위에 보이고, 잠금을 잡을 수 있는 기록은 사라진
 프로세스의 것이라 지운다. 취소는 `<id>.cancel`을 만들고, 호출 쪽 스레드가 0.25초마다
-보고 cancel token을 끊는다. GUI 자신의 호출은 상태 표시줄에 보인다.
+보고 cancel token을 끊는다. GUI 자신의 호출은 상태 표시줄에 보인다. 그런 호출이
+끝나면 dispatcher는 결과를 열린 GUI에 보낸다(`remote.show`, 배열은 `calls/`의 h5
+파일로). GUI는 그 op의 탭에서 자기 호출의 결과와 같은 함수로 그리고
+(`Tab.on_result`), 그 channel에서 대기하거나 도는 자기 호출의 결과는 버린다. job의
+끝은 job 상태로 이미 닿는다. GUI가 Qt thread에서 caller가 gui가 아닌 호출을 하면
+`remote.show`가 그 thread를 기다리므로, GUI 코드는 dispatcher를 Runner로만 부른다.
 - 완료 시 출력 h5에 `/lamino_pal/provenance`(center_px, tilt, params, source,
   tomoxide 버전, 명령줄)를 쓴다.
 - 출력 이름 규칙은 기존 것을 따른다:
@@ -530,8 +535,9 @@ skip이 아니라 실패로 처리한다.
   action, None을 받는 필수 param, latest-wins와 버튼의 취소 질문, 상단 bar의 결정 출처와 다음 탭,
   instant op figure와 job 끝, Volume slider 한 번에 동기화 한 번과 3D 볼륨,
   Export z 범위가 band를 따르고 손으로 고친 값은 유지, agent 명령(탭, tree 선택,
-  camera, graph 범위, 빈 viewer와 graph 거절). `tests/test_remote.py`: project당 GUI 하나가 socket을 열고 죽은
-  GUI의 socket은 넘겨받는다. `QT_QPA_OFFSCREEN_NO_GLX=1`로
+  camera, graph 범위, 빈 viewer와 graph 거절), 다른 프로세스의 짧은 op 결과가 그
+  탭에 나오고 그 channel의 자기 호출을 버림. `tests/test_remote.py`: project당 GUI 하나가 socket을 열고 죽은
+  GUI의 socket은 넘겨받고, 다른 프로세스의 결과는 배열과 함께 닿고 파일을 남기지 않는다. `QT_QPA_OFFSCREEN_NO_GLX=1`로
   DISPLAY와 무관하게 GL 없이 돈다.
 - 렌더링(`tests/test_render.py`): Qt platform은 process에 하나이므로
   `tests/gl_render.py`를 xcb의 별도 process로 돌린다(창은 `WA_DontShowOnScreen`).

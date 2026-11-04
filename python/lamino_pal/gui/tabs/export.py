@@ -27,6 +27,7 @@ class ExportTab(Tab):
 
     def __init__(self, win):
         super().__init__(win)
+        self.on_result("export.window", lambda p, r: self._show_window(r), channel="export-window")
         self.info = qt.QLabel(wordWrap=True)
         # What the last export job wrote; the line above is the volume's alone.
         self.exported = qt.QLabel(wordWrap=True)
@@ -112,7 +113,7 @@ class ExportTab(Tab):
         p = self._params()
         if p is not None:
             self.hist.setGraphTitle("window …")
-            self.run("export.window", p, self._show_window, channel="export-window", failed=self.hist.setGraphTitle)
+            self.run("export.window", p, failed=self.hist.setGraphTitle)
 
     def _show_window(self, r: Result) -> None:
         self.hist.clear()

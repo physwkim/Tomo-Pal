@@ -48,6 +48,7 @@ class PreviewTab(Tab):
 
     def __init__(self, win):
         super().__init__(win)
+        self.on_result("recon.preview", lambda p, r: self._show(r), channel="preview")
         self.view = self.viewer("preview")
         self.info = qt.QLabel(wordWrap=True)
         self.cnr = qt.QTableWidget(0, 6)
@@ -176,7 +177,7 @@ class PreviewTab(Tab):
             return
         self._filled = key
         self.info.setText("reconstructing …")
-        self.run("recon.preview", p, self._show, channel="preview", failed=self._failed)
+        self.run("recon.preview", p, failed=self._failed)
 
     def _failed(self, msg: str) -> None:
         self._filled = None
@@ -210,6 +211,16 @@ class PreviewTab(Tab):
         self.info.setText(
             f"center {r.center_px:.2f} px, tilt {r.tilt_deg:g}°, z {z} y {y} x {x} of depth {r.depth}; {fields}"
         )
+
+    def show_result(self, op: str, params: dict, r: Result) -> None:
+        super().show_result(op, params, r)
+        self._hold()
+
+    def _hold(self) -> None:
+        """What is shown, another's result, held on the inputs as now set: a
+        preview replaces it as they change."""
+        p = self._params() if self.win.tag is not None else None
+        self._filled = None if p is None else self._inputs(p)
 
     def on_context(self) -> None:
         self._z_set = False
@@ -269,9 +280,7 @@ class PreviewTab(Tab):
         r = st.result
         self._job = st
         self._arrays = a
-        # Shown on the inputs as now set: a preview replaces it as they change.
-        p = self._params() if self.win.tag is not None else None
-        self._filled = None if p is None else self._inputs(p)
+        self._hold()
         if st.op == "recon.compare":
             vs = r["variants"]
             self.cnr.setRowCount(len(vs))

@@ -1,6 +1,7 @@
 """What an agent may do to the window through `lamino_pal.remote`: show a
-tab, select a project tree item, set a viewer's camera, set a graph's limits.
-Each command runs on the Qt thread and returns what it left."""
+tab, select a project tree item, set a viewer's camera, set a graph's limits,
+show another process's op result. Each command runs on the Qt thread and
+returns what it left."""
 
 from __future__ import annotations
 
@@ -10,7 +11,9 @@ from silx.gui.plot import PlotWidget
 from silx.gui.utils.concurrent import submitToQtMainThread
 
 from lamino_pal import LaminoPalError, remote
+from lamino_pal.artifacts import load_h5
 from lamino_pal.gui.viewer import Viewer
+from lamino_pal.ops.registry import REGISTRY
 
 
 def _tab(win, tab: str):
@@ -97,7 +100,16 @@ def graph(
     return {"x": list(p.getXAxis().getLimits()), "y": list(p.getYAxis().getLimits())}
 
 
-COMMANDS = {"state": state, "show_tab": show_tab, "select": select, "view": view, "graph": graph}
+def show(win, op: str, params: dict[str, Any], result: dict[str, Any], arrays: str | None) -> bool:
+    """Op `op`'s result `result` on `params`, with the arrays in file `arrays`,
+    shown as the window's own call's is (`remote.show`): whether a tab shows it."""
+    r = REGISTRY[op].result.model_validate(result)
+    if arrays is not None:
+        r.with_arrays(**load_h5(arrays)[1])
+    return win.show_call(op, params, r)
+
+
+COMMANDS = {"state": state, "show_tab": show_tab, "select": select, "view": view, "graph": graph, "show": show}
 
 
 def serve(win) -> remote.Server:

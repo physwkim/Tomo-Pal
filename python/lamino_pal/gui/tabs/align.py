@@ -37,6 +37,8 @@ class AlignTab(Tab):
 
     def __init__(self, win):
         super().__init__(win)
+        self.on_result("align.rings", lambda p, r: self._show_rings(p["tag"], r))
+        self.on_result("align.center_sweep", lambda p, r: self._show_sweep(r), channel="align-sweep")
         self.view = self.viewer("align")
         self.plot = self.graph(
             "focus",
@@ -225,7 +227,7 @@ class AlignTab(Tab):
         tag = self.need("tag")
         if tag:
             params = {"tag": tag, "step": self.ring_step.value(), "bands": self.ring_bands.value()}
-            self.run("align.rings", params, lambda r: self._show_rings(tag, r), failed=self.rings_out.setText)
+            self.run("align.rings", params, failed=self.rings_out.setText)
 
     def _show_rings(self, tag: str, r: Result) -> None:
         self._rings = r
@@ -281,7 +283,7 @@ class AlignTab(Tab):
             self.say(f"Align: {e}")
             return
         self.verdict.setText(f"sweeping {tag} …")
-        self.run("align.center_sweep", params, self._show_sweep, channel="align-sweep", failed=self.verdict.setText)
+        self.run("align.center_sweep", params, failed=self.verdict.setText)
 
     def _show_sweep(self, r: Result) -> None:
         self._sweep = r

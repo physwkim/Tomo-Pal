@@ -113,6 +113,7 @@ class Tab(qt.QWidget):
         self.panel = qt.QVBoxLayout(self.controls)
         self.viewers: list[Viewer] = []
         self.graphs: dict[str, PlotWidget] = {}
+        self._shows: dict[str, tuple[Callable[[dict[str, Any], Result], None], str]] = {}
 
     def heightForWidth(self, w: int) -> int:
         # Read by the _Page scrolling the tab as its least height; a layout's
@@ -175,14 +176,34 @@ class Tab(qt.QWidget):
             self.say(f"{self.NAME}: pick {noun} in the project tree")
         return v
 
+    def on_result(self, op: str, show: Callable[[dict[str, Any], Result], None], channel: str | None = None) -> None:
+        """`show(params, r)` shows op `op`'s result `r` on `params`, of this
+        tab's calls on `channel` (default: the op) and another process's."""
+        self._shows[op] = (show, channel or op)
+
+    def shows(self, op: str) -> bool:
+        return op in self._shows
+
+    def show_result(self, op: str, params: dict[str, Any], r: Result) -> None:
+        """Another process's result `r` of op `op` on `params` shown, and the
+        call of this tab's on its channel dropped: it would replace it."""
+        show, channel = self._shows[op]
+        self.runner.supersede(channel)
+        show(params, r)
+
     def run(
         self,
         op: str,
         params: dict[str, Any],
-        done: Callable[[Result], None],
+        done: Callable[[Result], None] | None = None,
         channel: str | None = None,
         failed: Callable[[str], None] | None = None,
     ) -> None:
+        """Run op `op`, its result to `done` on `channel`; without `done`, to
+        its `on_result` show, on that one's channel."""
+        if done is None:
+            show, channel = self._shows[op]
+            done = partial(show, params)
         self.runner.run(op, params, done, channel=channel, failed=failed)
 
     def submit(self, op: str, params: dict[str, Any]) -> JobState | None:

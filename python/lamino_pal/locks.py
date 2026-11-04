@@ -5,8 +5,10 @@ one rename onto a file others read."""
 from __future__ import annotations
 
 import os
+import tempfile
 import time
 from contextlib import contextmanager
+from pathlib import Path
 from typing import IO, Iterator
 
 if os.name == "nt":
@@ -57,6 +59,13 @@ else:
 
     def _unlock(f: IO) -> None:
         fcntl.flock(f, fcntl.LOCK_UN)
+
+
+def runtime_dir() -> Path:
+    """Where this user's processes keep the locks and sockets they share."""
+    d = Path(os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir()) / "lamino-pal"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
 
 
 @contextmanager

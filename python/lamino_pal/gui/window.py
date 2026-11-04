@@ -14,9 +14,9 @@ from silx.gui import qt
 from lamino_pal import jobs, remote
 from lamino_pal.jobs import JobState
 from lamino_pal.launch import ENV
-from lamino_pal.ops.registry import REGISTRY
+from lamino_pal.ops.registry import REGISTRY, Result
 from lamino_pal.ops.volume import provenance
-from lamino_pal.project import Group, Project
+from lamino_pal.project import Group, Project, is_under
 from lamino_pal.gui import status
 from lamino_pal.gui.actions import ACTIONS, RunOpDialog
 from lamino_pal.gui.docks import JobsWidget, LogWidget
@@ -204,18 +204,39 @@ class MainWindow(qt.QMainWindow):
         elif kind == "scan":
             self.set_context(tag=value)
         elif kind == "volume":
-            try:
-                tag = provenance(self.project.work_dir / value).get("tag")
-            except OSError as e:
-                self.statusBar().showMessage(f"{value}: {e}", 20000)
-                return
-            if tag is not None and self.project.data.find_scan(tag) is not None:
-                self.set_context(tag=tag, volume=value)
-            else:
-                self.set_context(volume=value)
-            self.show_tab("Volume")
+            if self._volume(value):
+                self.show_tab("Volume")
         elif kind == "artifact":
             self._artifact(value)
+
+    def _volume(self, value: str) -> bool:
+        """Volume `value` in view with the scan it was made from; False, the
+        user told, when it cannot be read."""
+        try:
+            tag = provenance(self.project.work_dir / value).get("tag")
+        except OSError as e:
+            self.statusBar().showMessage(f"{value}: {e}", 20000)
+            return False
+        if tag is not None and self.project.data.find_scan(tag) is not None:
+            self.set_context(tag=tag, volume=value)
+        else:
+            self.set_context(volume=value)
+        return True
+
+    def show_call(self, op: str, params: dict[str, Any], r: Result) -> bool:
+        """Another process's result `r` of op `op` on `params` shown in its tab,
+        on the volume or scan it was made from; False when no tab shows `op`."""
+        tab = self.tabs[ACTIONS[op]]
+        if not tab.shows(op):
+            return False
+        if params.get("volume") is not None:
+            path, wd = Path(params["volume"]), self.project.work_dir
+            self._volume(path.relative_to(wd).as_posix() if is_under(path, wd) else str(path))
+        elif params.get("tag") is not None:
+            self.set_context(tag=params["tag"])
+        self.show_tab(tab.NAME)
+        tab.show_result(op, params, r)
+        return True
 
     def _artifact(self, rel: str) -> None:
         """The tab of the job that wrote artifact `rel` shows it."""

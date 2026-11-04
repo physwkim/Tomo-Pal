@@ -7,7 +7,7 @@ import pytest
 from pydantic import ValidationError
 from test_jobs import until
 
-from lamino_pal import LaminoPalError, Refused, _core, calls, dispatch
+from lamino_pal import LaminoPalError, Refused, _core, calls, dispatch, remote
 from lamino_pal.ops.registry import (
     REGISTRY,
     OptOutPath,
@@ -283,3 +283,22 @@ def test_the_record_of_a_call_whose_process_is_gone_is_removed(project):
         p.wait()
     assert calls.list_(project) == []
     assert list(calls.calls_dir(project).iterdir()) == []
+
+
+def _nothing(ctx, p):
+    """Nothing."""
+    return Result()
+
+
+def test_a_short_call_from_elsewhere_than_the_gui_is_shown_on_it(project, monkeypatch, run_job):
+    shown = []
+    monkeypatch.setattr(remote, "show", lambda project, op, params, r: shown.append((op, params)))
+    for cost in ("instant", "interactive", "job"):
+        o = build(f"test.{cost}", cost=cost, params=Params, result=Result, fn=_nothing)
+        monkeypatch.setitem(REGISTRY, o.name, o)
+    for caller in ("gui", "mcp", "cli"):
+        for cost in ("instant", "interactive"):
+            dispatch.run(f"test.{cost}", {}, project=project, caller=caller)
+    # A job's end reaches the GUI through its state.
+    run_job(project, "test.job", {})
+    assert shown == [("test.instant", {}), ("test.interactive", {})] * 2

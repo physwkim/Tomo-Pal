@@ -3,6 +3,7 @@ around them. What the canvases draw is test_render.py's."""
 
 import gc
 import io
+import json
 import os
 
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
@@ -204,23 +205,80 @@ def test_a_call_the_question_starts_does_not_ask(app, project, monkeypatch):
     assert asked == [name] and ran == [1, 3] and done == [3]
 
 
-def _remote(app, win, cmd, **args):
-    """remote.call from a thread of its own, as the MCP server makes it, while
-    the Qt thread runs."""
+def _elsewhere(app, fn):
+    """`fn()` on a thread of its own, as another process calls, while the Qt
+    thread runs: a call that reaches the GUI waits for it."""
     out = {}
 
     def call():
         try:
-            out["r"] = remote.call(win.project.path, cmd, args)
+            out["r"] = fn()
         except Exception as e:
             out["e"] = e
 
     t = threading.Thread(target=call)
     t.start()
-    assert pump(app, 15, lambda: not t.is_alive())
+    assert pump(app, 30, lambda: not t.is_alive())
     if "e" in out:
         raise out["e"]
     return out["r"]
+
+
+def _remote(app, win, cmd, **args):
+    """remote.call as the MCP server makes it."""
+    return _elsewhere(app, lambda: remote.call(win.project.path, cmd, args))
+
+
+def _mcp(app, win, op, **params):
+    """Op `op` run as the MCP server runs it."""
+    return _elsewhere(app, lambda: dispatch.run(op, params, project=win.project, caller="mcp"))
+
+
+def test_another_processs_short_call_shows_in_its_tab_as_the_guis_own_does(app, win):
+    win.show_tab("Data")
+    r = _mcp(app, win, "raw.mean_projection", tag="s", step=4)
+    raw = win.tabs["Raw"]
+    assert win.current_tab() is raw and (win.group, win.tag) == ("m", "s")
+    np.testing.assert_array_equal(raw.view.model.layers["mean"].data, r.arrays["mean"])
+    r = _mcp(app, win, "volume.focus_by_z", volume="v.h5")
+    vt = win.tabs["Volume"]
+    assert win.current_tab() is vt and win.volume == "v.h5"
+    assert vt._focus.model_dump() == r.model_dump()
+    np.testing.assert_array_equal(vt._focus.arrays["focus"], r.arrays["focus"])
+    # An op no tab shows leaves the window as it is.
+    _mcp(app, win, "log.tail")
+    assert win.current_tab() is vt
+
+
+def test_another_processs_result_drops_the_tabs_own_call_on_its_channel(app, win, monkeypatch):
+    raw, started, gate, real = win.tabs["Raw"], threading.Event(), threading.Event(), dispatch.run
+
+    def run(name, params, **kw):
+        if kw["caller"] == "gui" and name == "raw.mean_projection":
+            started.set()
+            gate.wait(10)
+        return real(name, params, **kw)
+
+    monkeypatch.setattr(dispatch, "run", run)
+    win.set_context(tag="s")
+    raw.step.setValue(1)
+    raw.mean()
+    assert pump(app, 10, started.is_set)
+    r = _elsewhere(app, lambda: real("raw.mean_projection", {"tag": "s", "step": 4}, project=win.project, caller="mcp"))
+    gate.set()
+
+    def own_ended():
+        log = map(json.loads, dispatch.log_path(win.project).read_text().splitlines())
+        return any(e["caller"] == "gui" and e["op"] == "raw.mean_projection" for e in log)
+
+    assert pump(app, 10, own_ended)
+    pump(app, 0.3)
+    np.testing.assert_array_equal(raw.view.model.layers["mean"].data, r.arrays["mean"])
+
+
+def test_each_tab_shows_ops_whose_action_is_on_it(win):
+    shown = {op: tab.NAME for tab in win.tabs.values() for op in tab._shows}
+    assert shown and all(ACTIONS[op] == name for op, name in shown.items())
 
 
 def test_an_agent_shows_a_tab_and_zooms_a_viewer_and_a_graph(app, win):
@@ -652,7 +710,7 @@ def test_a_preview_is_made_again_only_as_its_inputs_change_and_a_compare_shown_s
     pt = win.tabs["Preview"]
     previews = []
     run = pt.run
-    monkeypatch.setattr(pt, "run", lambda op, p, done, channel=None, failed=None: previews.append(failed))
+    monkeypatch.setattr(pt, "run", lambda op, p, done=None, channel=None, failed=None: previews.append(failed))
     win.set_context(tag="s")
     win.show_tab("Preview")
     pump(app, 0.2)
@@ -674,7 +732,7 @@ def test_a_preview_is_made_again_only_as_its_inputs_change_and_a_compare_shown_s
     pt.compare()
     assert pump(app, 120, lambda: ended) and ended[0].status == "done"
     assert not pt.cnr.isHidden() and "variant slice" in names(pt.view)
-    monkeypatch.setattr(pt, "run", lambda op, p, done, channel=None, failed=None: previews.append(failed))
+    monkeypatch.setattr(pt, "run", lambda op, p, done=None, channel=None, failed=None: previews.append(failed))
     # The job's own artifact, the tab hidden and shown, the artifact picked.
     win.on_project()
     win.show_tab("Raw")
@@ -809,7 +867,7 @@ def test_the_export_slices_follow_the_band_and_keep_a_hand_edit(app, win):
     (win.project.work_dir / "fig.png").write_bytes(b"")
     band = {"z": [2, 20], "bin": 2, "tilt_deg": 20.0, "depth": nz}
     decide = {"group": "m", "field": "z_band", "value": band, "evidence": ["fig.png"], "method": "focus"}
-    dispatch.run("group.decide", decide, project=win.project, caller="cli")
+    _elsewhere(app, lambda: dispatch.run("group.decide", decide, project=win.project, caller="cli"))
     # The window hears project.toml change on its own.
     assert pump(app, 10, lambda: (ex.z0.value(), ex.z1.value()) == (2, 21))
     ex.z0.setValue(5)
@@ -859,7 +917,7 @@ def test_the_volume_tab_shows_the_band_carried_to_the_volumes_tilt(app, win):
     d20, d30 = _core.lamino_depth(32, 20.0), _core.lamino_depth(32, 30.0)
     band = {"z": [2, 20], "bin": 2, "tilt_deg": 20.0, "depth": d20}
     decide = {"group": "m", "field": "z_band", "value": band, "evidence": ["fig.png"], "method": "eye"}
-    dispatch.run("group.decide", decide, project=win.project, caller="cli")
+    _elsewhere(app, lambda: dispatch.run("group.decide", decide, project=win.project, caller="cli"))
     with h5py.File(win.project.work_dir / "w.h5", "w") as f:
         f["exchange/data"] = np.random.default_rng(0).random((d30, 8, 8), dtype="f4")
         f.require_group("lamino_pal/provenance").attrs.update(tag="s", center_px=64.5, tilt_deg=30.0, bin=2)
