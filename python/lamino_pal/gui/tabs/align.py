@@ -7,7 +7,6 @@ from __future__ import annotations
 import itertools
 import json
 import math
-from typing import Any
 
 import numpy as np
 from napari.layers import Points, Shapes
@@ -76,8 +75,6 @@ class AlignTab(Tab):
         self._sweep: Result | None = None
         self._job: JobState | None = None  # the tilt scan, center compare or roll scan shown
         self._loop: JobState | None = None  # the curve loop shown last: Roll scan and Apply roll apply its curve
-        # Apply roll's curve_apply job, and the recon.run to submit once it is done.
-        self._rolled: tuple[str, dict[str, Any]] | None = None
         self._tag: str | None = None
 
         rings = self.section("1. Rings")
@@ -129,7 +126,7 @@ class AlignTab(Tab):
         self.rolls = qt.QLineEdit("-0.4 -0.2 0 0.2 0.4", toolTip="rolls °")
         tip = "the shown loop's last curve applied, the frames turned by each roll and reconstructed (job)"
         curve.addRow(button("Roll scan", self.roll_scan, tip), self.rolls)
-        tip = "the shown loop's last curve applied, the frames turned by the decided roll and reconstructed (jobs)"
+        tip = "the shown loop's last curve applied, the frames turned by the decided roll and reconstructed (job)"
         curve.addRow(
             button("Decide roll", self.decide_roll, "the picked roll tile, else the roll scan's found roll"),
             button("Apply roll", self.apply_roll, tip),
@@ -411,10 +408,6 @@ class AlignTab(Tab):
         self.submit("align.tilt_scan", {"tag": tag, "tilts_deg": tilts})
 
     def on_job(self, st: JobState) -> None:
-        if self._rolled is not None and st.id == self._rolled[0] and not st.active:
-            run, self._rolled = self._rolled[1], None
-            if st.status == "done":
-                self.submit("recon.run", run)
         if st.status != "done":
             return
         if st.op in ("align.tilt_scan", "align.center_compare"):
@@ -551,21 +544,17 @@ class AlignTab(Tab):
 
     def apply_roll(self) -> None:
         """The loop's next round, its frames also turned by the decided roll."""
-        st, roll = self._loop, self.project.data.geometry.roll_deg
+        st = self._loop
         if st is None:
             self.say("Align: run Auto curve first, or pick one of its curves under artifacts in the project tree")
             return
-        if roll is None:
+        if self.project.data.geometry.roll_deg is None:
             self.say("Align: decide a roll first: Roll scan, then Decide roll")
             return
         names = (f"{st.params['new_tag']}_roll{n if n > 1 else ''}" for n in itertools.count(1))
         new = next(t for t in names if self.project.data.find_scan(t) is None)
+        params = {"tag": st.params["tag"], "curve": st.result["curve"], "new_tag": new}
         prov = provenance(st.params["volume_out"])
-        run = {"tag": new, "center_px": st.result["rounds"][-1]["next_center_px"], "tilt_deg": prov["tilt_deg"]}
         if "recipe" in prov:
-            run["recipe"] = json.loads(prov["recipe"])
-        applied = self.submit(
-            "align.curve_apply", {"tag": st.params["tag"], "curve": st.result["curve"], "new_tag": new, "roll_deg": roll}
-        )
-        if applied is not None:
-            self._rolled = (applied.id, run)
+            params["recipe"] = json.loads(prov["recipe"])
+        self.submit("align.roll_apply", params)

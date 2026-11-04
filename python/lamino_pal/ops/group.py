@@ -75,8 +75,8 @@ class GeometryParams(Params):
 @op("geometry.decide", cost="instant", params=GeometryParams, result=DecideResult)
 def geometry_decide(ctx: Context, p: GeometryParams) -> DecideResult:
     """Set the project's tilt_deg (the stage's) or roll_deg (the detector's,
-    `align.curve_apply`'s roll_deg), one for every mount group, and record the
-    decision as `group.decide` does."""
+    `align.roll_apply`'s default roll), one for every mount group, and record
+    the decision as `group.decide` does."""
     evidence, by = _recorded(ctx, p.evidence)
     previous = None
 

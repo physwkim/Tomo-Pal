@@ -25,7 +25,7 @@ from lamino_pal import Refused, _core, scans, units
 from lamino_pal.artifacts import load_h5, save_h5, written
 from lamino_pal.dispatch import Context, refuse_scan_file, validate
 from lamino_pal.ops.align import _band, _digest, _stem
-from lamino_pal.ops.recon import _build_cli
+from lamino_pal.ops.recon import Recipe, _build_cli, _checked
 from lamino_pal.ops.registry import REGISTRY, InPath, OptOutPath, OutputParams, Result, op
 from lamino_pal.ops.scan import _import_lock, _put, _relative
 from lamino_pal.ops.volume import FocusParams, focus_by_z, provenance
@@ -322,10 +322,10 @@ class LoopRound(BaseModel):
 class LoopResult(Result):
     rounds: list[LoopRound]  # round 0 measures `volume`
     converged: bool  # a round met the stop rule within max_rounds
-    curve: str  # the last round's: for align.roll_scan
+    curve: str  # the last round's: for align.roll_scan and align.roll_apply
 
 
-def _loop_out(p: LoopParams, project: Project) -> dict[str, str]:
+def _loop_out(p: LoopParams | RollApplyParams, project: Project) -> dict[str, str]:
     s = project.reload().find_scan(p.tag)
     if s is None:
         raise Refused(f"no scan {p.tag}")
@@ -360,9 +360,9 @@ def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
     |`mean_dx_px`| under `max_dx_px`, or after `max_rounds`. `new_tag` and
     `volume_out` are left at the last round; each round's curve is kept as
     artifacts/<new_tag>_curve<round>.h5, and `curve` is the one to pass to
-    `align.roll_scan`. Read each round's `cc_median` as `align.curve_measure`'s.
-    On the 261031 Quartz scan it stopped at round 9 (center 1055.44 to 1047.00,
-    focus +74%) after 24 minutes."""
+    `align.roll_scan` and `align.roll_apply`. Read each round's `cc_median` as
+    `align.curve_measure`'s. On the 261031 Quartz scan it stopped at round 9
+    (center 1055.44 to 1047.00, focus +74%) after 24 minutes."""
     prov = provenance(p.volume)
     recipe = json.loads(prov["recipe"]) if "recipe" in prov else None
     n = p.max_rounds + 1
@@ -410,6 +410,62 @@ def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
     )
 
 
+class RollApplyParams(OutputParams):
+    tag: str  # the scan with the original frames
+    curve: InPath  # an `align.curve_measure` artifact of it: a curve loop's last
+    new_tag: Tag
+    roll_deg: float | None = None  # default: the project's decided roll
+    recipe: Recipe | None = None  # default: the project's [recon]
+    out: OptOutPath = None  # default h5/<new_tag>_bin<bin>.h5
+    volume_out: OptOutPath = None  # default final_<new_tag>_bin<bin>.h5
+
+
+class RollApplyResult(Result):
+    tag: str
+    center_px: float  # the curve's next_center_px
+    tilt_deg: float  # the curve's
+    roll_deg: float
+
+
+def _bind_roll(p: RollApplyParams, project: Project) -> RollApplyParams:
+    upd: dict[str, Any] = {}
+    if p.roll_deg is None:
+        if project.data.geometry.roll_deg is None:
+            raise Refused("the project has no decided roll: pass roll_deg")
+        upd["roll_deg"] = project.data.geometry.roll_deg
+    if p.recipe is None:
+        upd["recipe"] = _checked(dict(project.data.recon))
+    return p.model_copy(update=upd)
+
+
+@op(
+    "align.roll_apply",
+    cost="job",
+    params=RollApplyParams,
+    result=RollApplyResult,
+    gpu=True,
+    default_out=_loop_out,
+    bind=_bind_roll,
+    prepare=_build_cli,
+    writes_scan="new_tag",
+)
+def roll_apply(ctx: Context, p: RollApplyParams) -> RollApplyResult:
+    """A curve loop's next round with the detector's roll, in one job: write
+    the frames of scan `tag` moved by `curve` and turned by `roll_deg` as new
+    scan `new_tag`, and reconstruct it at the curve's `next_center_px` and
+    tilt into `volume_out`. The roll is the project's, so another group's
+    loop needs this and no roll scan of its own."""
+    meta, _ = load_h5(p.curve)
+    center, tilt = meta["next_center_px"], meta["tilt_deg"]
+    moved = {"tag": p.tag, "curve": p.curve, "new_tag": p.new_tag, "roll_deg": p.roll_deg, "out": p.out}
+    _within(ctx, "align.curve_apply", moved | {"overwrite": p.overwrite}, (0.0, 0.5), "moving the frames")
+    run = {"tag": p.new_tag, "center_px": center, "tilt_deg": tilt, "recipe": p.recipe, "out": p.volume_out}
+    _within(ctx, "recon.run", run | {"overwrite": p.overwrite}, (0.5, 1.0), "reconstructing")
+    return RollApplyResult(
+        tag=p.new_tag, center_px=center, tilt_deg=tilt, roll_deg=p.roll_deg, artifacts=[p.out, p.volume_out]
+    )
+
+
 class RollParams(OutputParams):
     tag: str  # the scan with the original frames
     curve: InPath  # an `align.curve_measure` artifact of it, applied with every roll
@@ -452,13 +508,13 @@ def roll_scan(ctx: Context, p: RollParams) -> RollScanResult:
     """Move the frames of scan `tag` by `curve`, turn them by each roll in
     turn, reconstruct each fully and score it by its best slice in the group's
     z band, as `align.tilt_scan` scores a tilt. Roll is the detector's turn
-    about the beam, in scipy.ndimage.rotate's sign: pass the found one to
-    `align_curve_apply(roll_deg=...)`. `roll_deg` is given only for a resolved
-    verdict; railed means move the range toward the edge it ran out at,
-    ambiguous to compare the rivals' slices by eye. On the 261031 Quartz scan
-    the focus over -0.4 to 0.2 peaked at -0.23. The scan is held in memory
-    twice, as loaded and as moved; each roll costs a resampling of its frames
-    and a full reconstruction, with the GPU held throughout.
+    about the beam, in scipy.ndimage.rotate's sign: decide the found one for
+    the project, which `align.roll_apply` then applies. `roll_deg` is given
+    only for a resolved verdict; railed means move the range toward the edge
+    it ran out at, ambiguous to compare the rivals' slices by eye. On the
+    261031 Quartz scan the focus over -0.4 to 0.2 peaked at -0.23. The scan is
+    held in memory twice, as loaded and as moved; each roll costs a resampling
+    of its frames and a full reconstruction, with the GPU held throughout.
     Arrays in `out`: `layer` [roll, y, x], `xz` [roll, z, x] and `focus_by_z`
     [roll, z]."""
     if np.any(np.diff(p.rolls_deg) <= 0):

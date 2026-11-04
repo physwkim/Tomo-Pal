@@ -172,7 +172,7 @@ revision = 17
 
 [geometry]                      # 모든 group에 하나: stage tilt, detector roll
 tilt_deg = 20.0
-roll_deg = -0.23                # align.curve_apply의 roll_deg; 없으면 돌리지 않는다
+roll_deg = -0.23                # align.roll_apply의 기본 roll
 decisions = [ { field = "tilt_deg", value = 20.0, by = "user", evidence = ["artifacts/…png"], method = "eye" } ]
 
 [[group]]                       # mount = center와 sample band를 공유하는 scan 집합
@@ -377,10 +377,10 @@ tilt ✓, z-band ✓, 재구성 n/m. 상태는 project에서 계산하고 따로
      보이고, resolved이면 찾은 roll을 녹색 marker로 표시한다. "Decide roll"은
      고른 tile의 roll을 eye로, 고른 tile이 없고 resolved이면 찾은 roll을
      focus로 프로젝트 roll로 정한다. "Apply roll"은 마지막으로 보인 loop의
-     마지막 curve와 정한 roll로 `align.curve_apply` job(`<new tag>_roll`)을 내고,
-     끝나면 그 curve의 next center와 loop volume의 tilt·recipe로 `recon.run`을
-     낸다: loop의 다음 round에 roll을 더한 것이다. 이 연결은 GUI에만 있어,
-     그 사이에 GUI를 닫으면 재구성은 Batch에서 따로 낸다.
+     tag와 마지막 curve, loop volume의 recipe로 `align.roll_apply` job
+     (`<new tag>_roll`)을 낸다. job 하나가 프로젝트 roll로 frame을 옮기고 돌려
+     쓰고, 그 curve의 next center와 tilt로 재구성한다: loop의 다음 round에
+     roll을 더한 것이다.
 4. **Preview**
    - algorithm/filter/stripe/phase로 단일 slice와 ortho를 미리 본다. algorithm은
      CUDA laminography가 받는 fourierrec, fbp, linerec 셋뿐이다.

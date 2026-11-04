@@ -69,7 +69,7 @@ class Geometry(_Model):
     center goes with the sample (261031: Quartz 1047.00 px, Tape 1047.93)."""
 
     tilt_deg: float | None = None
-    roll_deg: float | None = None  # `align.curve_apply`'s roll_deg
+    roll_deg: float | None = None  # `align.roll_apply`'s default roll_deg
     decisions: list[GeometryDecision] = []
 
 

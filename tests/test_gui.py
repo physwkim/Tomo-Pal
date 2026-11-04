@@ -832,7 +832,7 @@ def test_decide_roll_takes_the_picked_tile_else_the_found_one(app, win, monkeypa
     assert len(ran) == 2 and "found no roll: click a roll tile" in win.statusBar().currentMessage()
 
 
-def test_apply_roll_turns_the_loops_frames_by_the_decided_roll_and_reconstructs_them_after(win, monkeypatch):
+def test_apply_roll_moves_turns_and_reconstructs_the_loops_frames_in_one_job(win, monkeypatch):
     at, submitted = win.tabs["Align"], []
 
     def submit(op, p):
@@ -859,21 +859,18 @@ def test_apply_roll_turns_the_loops_frames_by_the_decided_roll_and_reconstructs_
     assert not submitted and "decide a roll first" in win.statusBar().currentMessage()
     win.project.commit(lambda f: setattr(f.geometry, "roll_deg", 0.1))
     at.apply_roll()
-    applied = {"tag": "s", "curve": "c1.h5", "new_tag": "s_curve_roll", "roll_deg": 0.1}
-    assert submitted == [("align.curve_apply", applied)]
-    # Its frames reconstructed once it is done, as the loop's next round would be, and only once.
-    at.on_job(_job("align.curve_apply", {}, {}, "j1"))
-    run = {"tag": "s_curve_roll", "center_px": 64.9, "tilt_deg": 20.0, "recipe": recipe}
-    assert submitted[1:] == [("recon.run", run)]
-    at.on_job(_job("align.curve_apply", {}, {}, "j1"))
-    assert len(submitted) == 2
+    # The loop volume's recipe; the job takes the project's roll when it is submitted.
+    applied = {"tag": "s", "curve": "c1.h5", "new_tag": "s_curve_roll", "recipe": recipe}
+    assert submitted == [("align.roll_apply", applied)]
+    save_h5(win.project.work_dir / "c1.h5", {"tag": "s", "next_center_px": 64.9, "tilt_deg": 20.0})
+    p = dispatch.validate(REGISTRY["align.roll_apply"], applied, win.project)
+    assert (p.roll_deg, p.recipe) == (0.1, recipe)
+    # Its end submits nothing more: the job reconstructs the frames itself.
+    at.on_job(_job("align.roll_apply", applied, {"tag": "s_curve_roll", "artifacts": []}, "j1"))
+    assert len(submitted) == 1
     _scan(win.project, "s_curve_roll")
-    dispatch.validate(REGISTRY["recon.run"], run, win.project)
-    # The next free tag; a failed apply reconstructs nothing.
     at.apply_roll()
     assert submitted[-1][1]["new_tag"] == "s_curve_roll2"
-    at.on_job(_job("align.curve_apply", {}, None, "j3", "failed"))
-    assert len(submitted) == 3
 
 
 @pytest.mark.gpu

@@ -125,9 +125,12 @@ should sharpen the even frames and reversed should blur them, and 0.8× and
 Fit tilt and roll last, on the corrected scan: `align_tilt_scan(new_tag)`,
 then `align_roll_scan(tag, curve)` with the last round's curve; a resolved
 verdict's `roll_deg` is the detector's, decided once for the project with
-`geometry_decide` and passed to `align_curve_apply(..., roll_deg=)`, and a
-railed one means moving the range. Decide the group's center only
-for scans the curve moved: original frames keep focusing at their old peak.
+`geometry_decide`, and a railed one means moving the range.
+`align_roll_apply(tag, curve, new_tag)` is then the loop's next round with
+that roll, in one job: the moved and turned frames as `new_tag`, reconstructed
+at the curve's `next_center_px` and tilt. Another group needs its own loop
+and this, no roll scan. Decide the group's center only for scans the curve
+moved: original frames keep focusing at their old peak.
 Another scan's curve does not transfer: Quartz's gave Tape +6-12%, Tape's own
 +85%, though the two correlate 0.94 and 0.89.
 
