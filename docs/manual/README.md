@@ -167,6 +167,29 @@ tilt가 붙는다. 아래 그래프의 tilt별 focus는 회색의 참고값이�
 
 ![tilt scan](13-tilt.png)
 
+### 3.4 Shift curve와 roll
+
+1. 프로젝트 트리에서 그 scan을 재구성한 volume을 고른다. Align 탭으로 돌아와
+   **Auto curve**를 누른다(작업).
+   - 작업은 매 round 다음 일을 한다: 각 frame이 volume의 재투영과 얼마나
+     어긋났는지 재고, 그만큼 frame을 옮겨 새 scan으로 쓰고, 그 scan을
+     다시 재구성한다.
+   - focus peak가 0.5 %보다 덜 오르고 평균 dx가 0.3 px 아래면
+     멈춘다. Auto curve 옆 칸의 round 수(`at most 12 rounds`)를 다 돌아도
+     멈춘다.
+   - **new tag**를 비우면 `<scan>_curve`부터 아직 없는 첫 이름이 새 scan이
+     된다.
+2. 끝나면 아래 그래프에 round별 focus peak가 그려진다. 위 글줄에는 몇 round를
+   돌았는지와 center 변화(`center 1055.76 → 1047.00 px`), focus 증가율, 수렴
+   여부가 나온다.
+3. **rolls °**에 후보를 쓰고(`-0.4 -0.2 0 0.2 0.4`) **Roll scan**을 누른다(작업).
+   - 마지막으로 보인 Auto curve의 마지막 curve로 frame을 옮긴 뒤, roll마다
+     돌려서 재구성한다. Auto curve 결과가 없으면 artifacts 아래의 그 curve
+     파일을 트리에서 골라 불러온다.
+   - 결과 화면은 Tilt scan과 같다. 위 줄은 roll별 slice, 아래 줄은 xz 단면이다.
+   - `resolved`이면 찾은 roll이 그래프에 녹색 선으로 나온다. 이 값은
+     `align.curve_apply`의 `roll_deg`로 쓴다.
+
 ## 4. Preview: 레시피 확인과 품질 비교
 
 1. Preview 탭을 열면 현재 문맥으로 미리보기가 돈다(지난번 뒤 입력이 바뀌었을

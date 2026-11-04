@@ -1,8 +1,10 @@
 """Align, in the guide's order: the rings estimate, the center sweep, the
-tilt by eye. Each decision cites the figure it was read from."""
+tilt by eye, then the frames' shift curve and the detector's roll. Each
+decision cites the figure it was read from."""
 
 from __future__ import annotations
 
+import itertools
 import math
 
 import numpy as np
@@ -44,7 +46,7 @@ class AlignTab(Tab):
             "focus",
             "center px (full resolution)",
             "focus",
-            empty="Sweep, Compare by eye or Tilt scan draws each candidate's focus here",
+            empty="Sweep, Compare by eye, Tilt scan, Auto curve or Roll scan draws its focus here",
         )
         self.plot.sigPlotSignal.connect(self._clicked)
         self.view.model.mouse_drag_callbacks.append(self._press)
@@ -70,6 +72,7 @@ class AlignTab(Tab):
         self._rings: Result | None = None
         self._sweep: Result | None = None
         self._job: JobState | None = None  # the tilt scan or center compare shown
+        self._loop: JobState | None = None  # the curve loop shown last: Roll scan applies its curve
         self._tag: str | None = None
 
         rings = self.section("1. Rings")
@@ -106,6 +109,22 @@ class AlignTab(Tab):
         tilt.addRow("tilts °", self.tilts)
         tilt.addRow(button("Tilt scan", self.tilt_scan, "each tilt's band-middle slice, by the group's center (job)"))
         tilt.addRow(button("Decide selected tilt", self.decide_tilt))
+
+        curve = self.section("4. Shift curve")
+        self.new_tag = qt.QLineEdit(placeholderText="<scan>_curve, the first free")
+        self.rounds = spin(1, 100, 12)
+        self.rounds.setPrefix("at most ")
+        self.rounds.setSuffix(" rounds")
+        curve.addRow("new tag", self.new_tag)
+        tip = (
+            "each round the frames' shift measured against the volume picked in the project tree,"
+            " the frames moved by it and reconstructed (job)"
+        )
+        curve.addRow(button("Auto curve", self.curve_loop, tip), self.rounds)
+        self.rolls = qt.QLineEdit("-0.4 -0.2 0 0.2 0.4")
+        curve.addRow("rolls °", self.rolls)
+        tip = "the shown loop's last curve applied, the frames turned by each roll and reconstructed (job)"
+        curve.addRow(button("Roll scan", self.roll_scan, tip))
         self.panel.addStretch(1)
 
     # Context ---------------------------------------------------------------
@@ -383,8 +402,16 @@ class AlignTab(Tab):
         self.submit("align.tilt_scan", {"tag": tag, "tilts_deg": tilts})
 
     def on_job(self, st: JobState) -> None:
-        if st.status != "done" or st.op not in ("align.tilt_scan", "align.center_compare"):
+        if st.status != "done":
             return
+        if st.op in ("align.tilt_scan", "align.center_compare"):
+            self._show_scan(st)
+        elif st.op == "align.curve_loop":
+            self._show_loop(st)
+        elif st.op == "align.roll_scan":
+            self._show_rolls(st)
+
+    def _show_scan(self, st: JobState) -> None:
         self._job = st
         _, arrays = load_h5(st.result["artifacts"][0])
         layer = arrays["layer"]
@@ -424,3 +451,74 @@ class AlignTab(Tab):
         t = self._picked("tilt_deg")
         if t is not None:
             self.decide("tilt_deg", t, [self.job_figure(self._job)], "eye")
+
+    # Shift curve -----------------------------------------------------------
+
+    def curve_loop(self) -> None:
+        volume = self.need("volume")
+        tag = volume and self.need("tag")
+        if not tag:
+            return
+        names = (f"{tag}_curve{n if n > 1 else ''}" for n in itertools.count(1))
+        new = self.new_tag.text().strip() or next(t for t in names if self.project.data.find_scan(t) is None)
+        params = {"tag": tag, "volume": volume, "new_tag": new, "max_rounds": self.rounds.value()}
+        self.submit("align.curve_loop", params)
+
+    def _show_loop(self, st: JobState) -> None:
+        self._loop = st
+        self._show_mode("loop")
+        rounds = st.result["rounds"]
+        focus = [r["peak_focus"] for r in rounds]
+        self.plot.addCurve(list(range(len(rounds))), focus, legend="focus", symbol="o", color="black")
+        self.plot.setGraphTitle("each round's focus peak, round 0 the volume it started from")
+        self.plot.getXAxis().setLabel("round")
+        first, last = rounds[0], rounds[-1]
+        head = (
+            f"job {st.id}: {len(rounds) - 1} rounds, center {first['center_px']:.2f} → {last['center_px']:.2f} px,"
+            f" focus {focus[-1] / focus[0] - 1:+.0%}; Roll scan applies its last curve"
+        )
+        if st.result["converged"]:
+            badge(self.verdict, f"{head}; converged", GOOD)
+        else:
+            badge(self.verdict, f"{head}; not converged within {st.params['max_rounds']} rounds", WARN)
+
+    def roll_scan(self) -> None:
+        st = self._loop
+        if st is None:
+            self.say("Align: run Auto curve first, or pick one of its curves under artifacts in the project tree")
+            return
+        try:
+            rolls = floats(self.rolls.text())
+        except ValueError as e:
+            self.say(f"Align: rolls: {e}")
+            return
+        self.submit("align.roll_scan", {"tag": st.params["tag"], "curve": st.result["curve"], "rolls_deg": rolls})
+
+    def _show_rolls(self, st: JobState) -> None:
+        r = st.result
+        _, arrays = load_h5(r["artifacts"][0])
+        self._show_mode("rolls")
+        rolls = r["rolls"]
+        # The rolls' slices in one row, their xz planes in the row below.
+        self._montage(
+            [
+                [(a, x["roll_deg"], f"{x['roll_deg']:g}°") for x, a in zip(rolls, arrays["layer"])],
+                [(a, x["roll_deg"], f"xz {x['roll_deg']:g}°") for x, a in zip(rolls, arrays["xz"])],
+            ],
+            "roll_deg",
+        )
+        x, focus = [t["roll_deg"] for t in rolls], [t["focus"] for t in rolls]
+        self.plot.addCurve(x, focus, legend="focus", symbol="o", color="black")
+        self.plot.getXAxis().setLabel("roll °")
+        v = r["verdict"]
+        self.plot.setGraphTitle(f"found (green); {PICKED}" if v["kind"] == "resolved" else PICKED)
+        head = f"job {st.id}: {v['kind']}, each roll's band-middle slice at center {r['center_px']:.2f} px"
+        if v["kind"] == "resolved":
+            self.plot.addXMarker(r["roll_deg"], legend="found", color="green")
+            badge(self.verdict, f"{head}: roll {r['roll_deg']:.3g}°, for align.curve_apply's roll_deg", GOOD)
+        elif v["kind"] == "railed":
+            badge(self.verdict, f"{head}; the peak is at the range's edge: move the rolls toward it", WARN)
+        elif v["kind"] == "ambiguous":
+            badge(self.verdict, f"{head}; rivals {', '.join(f'{x:g}°' for x in v['rivals'])}: compare by eye", WARN)
+        else:
+            badge(self.verdict, f"{head}; the focus does not change with roll", BAD)

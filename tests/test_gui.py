@@ -705,6 +705,78 @@ def test_a_tilt_scan_shows_each_tilts_xz_plane_over_its_depth_under_its_slice(ap
     assert at.plot._getMarker("picked").getXPosition() == 21
 
 
+def test_auto_curve_submits_the_loop_on_the_volume_in_view_under_a_free_tag(app, win, monkeypatch):
+    at, submitted = win.tabs["Align"], []
+    monkeypatch.setattr(win.runner, "submit", lambda op, p: submitted.append((op, p)))
+    at.curve_loop()
+    assert not submitted and win.statusBar().currentMessage() == "Align: pick a volume in the project tree"
+    win.set_context(tag="s", volume="v.h5")
+    at.curve_loop()
+    op, p = submitted[-1]
+    assert (op, p) == ("align.curve_loop", {"tag": "s", "volume": "v.h5", "new_tag": "s_curve", "max_rounds": 12})
+    dispatch.validate(REGISTRY[op], p, win.project)
+    _scan(win.project, "s_curve")
+    at.curve_loop()
+    assert submitted[-1][1]["new_tag"] == "s_curve2"
+    at.new_tag.setText("mine")
+    at.curve_loop()
+    assert submitted[-1][1]["new_tag"] == "mine"
+
+
+def test_a_curve_loop_shows_each_rounds_focus_and_its_last_curve_feeds_the_roll_scan(app, win, monkeypatch):
+    at, submitted = win.tabs["Align"], []
+    monkeypatch.setattr(win.runner, "submit", lambda op, p: submitted.append((op, p)))
+    at.roll_scan()
+    assert not submitted and "run Auto curve first" in win.statusBar().currentMessage()
+    rounds = [
+        {"center_px": c, "peak_focus": f, "gain": None, "cc_median": 0.9, "mean_dx_px": 0.0, "next_center_px": c,
+         "curve": f"c{k}.h5"}
+        for k, (c, f) in enumerate([(66.0, 1.0), (65.0, 1.5), (64.9, 1.501)])
+    ]
+    result = {"rounds": rounds, "converged": True, "curve": "c2.h5", "artifacts": []}
+
+    def done(op, params, result):
+        return JobState(
+            id=op, project="", op=op, params=params, caller="mcp", gpu=None, status="done", created="", result=result
+        )
+
+    win.show_tab("Align")
+    at.on_job(done("align.curve_loop", {"tag": "s", "max_rounds": 12}, result))
+    pump(app, 0.1)
+    assert at.mode == "loop" and names(at.view) == []
+    x, y = at.plot.getCurve("focus").getData()[:2]
+    assert list(x) == [0, 1, 2] and list(y) == [1.0, 1.5, 1.501]
+    assert "2 rounds, center 66.00 → 64.90 px, focus +50%" in at.verdict.text()
+    assert "; converged" in at.verdict.text()
+    at.on_job(done("align.curve_loop", {"tag": "s", "max_rounds": 2}, result | {"converged": False}))
+    assert "not converged within 2 rounds" in at.verdict.text()
+    at.rolls.setText("-1 0 1")
+    at.roll_scan()
+    assert submitted == [("align.roll_scan", {"tag": "s", "curve": "c2.h5", "rolls_deg": [-1.0, 0.0, 1.0]})]
+
+    rng = np.random.default_rng(0)
+    out = win.project.work_dir / "rolls.h5"
+    save_h5(out, {}, layer=rng.random((3, 8, 8), dtype="f4"), xz=rng.random((3, 9, 8), dtype="f4"))
+    rolls = [{"roll_deg": r, "focus": f, "z_peak": 4, "slice": 4} for r, f in ((-1, 1.0), (0, 1.2), (1, 1.1))]
+    result = {
+        "center_px": 64.9, "tilt_deg": 20.0, "band": None, "depth": 9, "rolls": rolls,
+        "verdict": {"kind": "resolved", "index": 1, "rivals": []}, "roll_deg": 0.1, "artifacts": [str(out)],
+    }
+    at.on_job(done("align.roll_scan", {}, result))
+    pump(app, 0.1)
+    # Slices in the top row, their xz planes under them.
+    assert names(at.view) == ["rolls", "frames", "labels"] and at._values == [-1, 0, 1, -1, 0, 1]
+    assert list(at.view.model.layers["labels"].features["label"]) == ["-1°", "0°", "1°", "xz -1°", "xz 0°", "xz 1°"]
+    assert [m.getXPosition() for m in at.plot.getItems() if isinstance(m, MarkerBase)] == [0.1]
+    assert "roll 0.1°" in at.verdict.text()
+    at.on_job(done("align.roll_scan", {}, result | {"verdict": {"kind": "railed", "index": 2, "rivals": []}}))
+    assert [m for m in at.plot.getItems() if isinstance(m, MarkerBase)] == []
+    assert "move the rolls toward it" in at.verdict.text()
+    # The loop's curve stays the one a roll scan applies.
+    at.roll_scan()
+    assert submitted[-1][1]["curve"] == "c2.h5"
+
+
 @pytest.mark.gpu
 def test_a_preview_is_made_again_only_as_its_inputs_change_and_a_compare_shown_stays(app, win, monkeypatch):
     pt = win.tabs["Preview"]

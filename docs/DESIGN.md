@@ -334,7 +334,7 @@ tilt ✓, z-band ✓, 재구성 n/m. 상태는 project에서 계산하고 따로
    - 평균 projection.
    - range check 배지, drift 버튼, tilt-flow 버튼(결과 수치와 group tilt 비교).
      drift와 tilt-flow 결과는 배지 없이 수치만 적는다.
-3. **Align**, 세 단계를 세로로:
+3. **Align**, 네 단계를 세로로:
    - **Rings.** ring center 선과 band별 marker를 그린다. prominence 배지는
      ≥ 8이면 녹색, 미만이면 황색이다. R = 180 scan은 비활성화하고 "open arcs —
      the rings center is invalid (README: 462–467, 40 px off)"를 표시한 뒤
@@ -360,6 +360,15 @@ tilt ✓, z-band ✓, 재구성 n/m. 상태는 project에서 계산하고 따로
      테두리) "Decide selected tilt"를 눌러 eye로 한다. 고른 tile이 없으면
      결정하지 않는다.
      ALIGNMENT §6의 실패 방법은 메뉴에 두지 않는다.
+   - **Shift curve.** "Auto curve"는 tree에서 고른 volume으로 `align.curve_loop`
+     job을 낸다. new tag를 비우면 `<scan>_curve`부터 project에 없는 첫 이름을
+     쓴다. 끝나면 round별 focus peak curve와 center 변화, 수렴 여부를 보인다.
+     "Roll scan"은 마지막으로 보인 loop의 tag와 마지막 curve로
+     `align.roll_scan` job을 낸다. 화면에 roll scan이 나와도 그 curve는
+     그대로다. 결과는 Tilt처럼 roll별 slice와 xz montage와 focus curve로
+     보이고, resolved이면 찾은 roll을 녹색 marker로 표시한다. roll은 group
+     결정이 아니라 `align.curve_apply`의 `roll_deg`로 쓰므로 Decide 버튼은
+     없다.
 4. **Preview**
    - algorithm/filter/stripe/phase로 단일 slice와 ortho를 미리 본다. algorithm은
      CUDA laminography가 받는 fourierrec, fbp, linerec 셋뿐이다.
@@ -536,7 +545,8 @@ skip이 아니라 실패로 처리한다.
   instant op figure와 job 끝, Volume slider 한 번에 동기화 한 번과 3D 볼륨,
   Export z 범위가 band를 따르고 손으로 고친 값은 유지, agent 명령(탭, tree 선택,
   camera, graph 범위, 빈 viewer와 graph 거절), 다른 프로세스의 짧은 op 결과가 그
-  탭에 나오고 그 channel의 자기 호출을 버림. `tests/test_remote.py`: project당 GUI 하나가 socket을 열고 죽은
+  탭에 나오고 그 channel의 자기 호출을 버림, Auto curve가 보이는 volume과 비어 있는
+  새 tag로 loop를 내고 그 마지막 curve를 Roll scan이 씀. `tests/test_remote.py`: project당 GUI 하나가 socket을 열고 죽은
   GUI의 socket은 넘겨받고, 다른 프로세스의 결과는 배열과 함께 닿고 파일을 남기지 않는다. `QT_QPA_OFFSCREEN_NO_GLX=1`로
   DISPLAY와 무관하게 GL 없이 돈다.
 - 렌더링(`tests/test_render.py`): Qt platform은 process에 하나이므로
