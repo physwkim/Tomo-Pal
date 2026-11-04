@@ -33,6 +33,7 @@ ACTIONS = {
     "align.center_compare": "Align",
     "align.curve_measure": "Align",
     "align.curve_apply": "Align",
+    "align.curve_loop": "Align",
     "align.roll_scan": "Align",
     "group.decide": "Align",
     "recon.preview": "Preview",

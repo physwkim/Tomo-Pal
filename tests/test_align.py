@@ -8,7 +8,7 @@ import pytest
 from conftest import DATA
 from scipy import ndimage
 
-from lamino_pal import Refused, _core, dispatch, scans
+from lamino_pal import Refused, _core, dispatch, jobs, scans
 from lamino_pal.artifacts import load_h5, save_h5
 from lamino_pal.ops import curve
 from lamino_pal.project import Project, ZBand
@@ -278,6 +278,49 @@ def test_curve_apply_keeps_the_scans_it_does_not_write(project, run_job):
             run_job(project, "align.curve_apply", {"tag": "a", "curve": "c.h5", "new_tag": "n", "out": f"{t}.h5", "overwrite": True})
     assert (project.work_dir / "a.h5").read_bytes() == before
     assert [(s.tag, s.h5) for s in project.reload().scan] == [("a", "a.h5"), ("b", "b.h5")]
+
+
+def test_a_curve_op_refuses_an_existing_new_tag_when_submitted(project, monkeypatch):
+    # Submit refuses a GPU op first on a core without CUDA; nothing here runs.
+    monkeypatch.setattr(dispatch._core, "cuda_enabled", lambda: True)
+    theta = np.array([0.0, 90, 180, 270])
+    _scan(project, "a", theta)
+    _scan(project, "b", theta)
+    save_h5(project.work_dir / "c.h5", {"tag": "a"}, theta_deg=theta, dy_px=np.zeros(4), dx_px=np.zeros(4))
+    # b's file is not the default out, so no output of the job exists yet.
+    for name, more in [("align.curve_apply", {"curve": "c.h5"}), ("align.curve_loop", {"volume": "c.h5"})]:
+        with pytest.raises(Refused, match="new_tag: scan b exists; pass overwrite"):
+            jobs.submit(project, name, {"tag": "a", "new_tag": "b", **more}, "cli")
+
+
+@pytest.mark.gpu
+def test_curve_loop_rounds_until_the_focus_stops_rising(project, run_job):
+    _, c, _, tilt, dy, dx = _curve_scan(project)
+    v = run_job(project, "recon.run", {"tag": "m", "center_px": c, "tilt_deg": tilt}).artifacts[0]
+    r = run_job(project, "align.curve_loop", {"tag": "m", "volume": v, "new_tag": "m2"})
+    assert r.converged and len(r.rounds) > 2 and r.curve == r.rounds[-1].curve
+    assert r.rounds[0].center_px == c and r.rounds[0].gain is None
+    for a, b in zip(r.rounds, r.rounds[1:]):
+        assert b.center_px == a.next_center_px and b.gain == b.peak_focus / a.peak_focus - 1
+    assert [b.gain < 0.005 and abs(b.mean_dx_px) < 0.3 for b in r.rounds[1:]] == [False] * (len(r.rounds) - 2) + [True]
+    assert r.rounds[-1].peak_focus > r.rounds[0].peak_focus
+    # Each round's curve is nearer the one the frames were moved by.
+    err = [np.sqrt(np.mean((load_h5(q.curve)[1]["dx_px"] - (dx - dx.mean())) ** 2)) for q in r.rounds]
+    assert err[-1] < err[0] / 2
+    # One moved scan, holding the curve of the round before the last.
+    assert [s.tag for s in project.reload().scan] == ["m", "m2"]
+    with h5py.File(r.artifacts[0]) as f:
+        assert json.loads(f["lamino_pal"].attrs["curve"])["curve"] == f"artifacts/m2_curve{len(r.rounds) - 2}.h5"
+    with h5py.File(r.artifacts[1]) as f:
+        assert (f["lamino_pal/provenance"].attrs["tag"], f["lamino_pal/provenance"].attrs["center_px"]) == (
+            "m2",
+            r.rounds[-1].center_px,
+        )
+    params = {"tag": "m", "volume": v, "new_tag": "m2", "max_rounds": 2, "max_dx_px": 1e-9}
+    with pytest.raises(Refused, match="out: .*m2_bin2.h5 exists"):
+        run_job(project, "align.curve_loop", params)
+    r = run_job(project, "align.curve_loop", params | {"overwrite": True})
+    assert len(r.rounds) == 3 and not r.converged
 
 
 def _roll_curve(project, tag, theta, c, tilt, dy, dx):

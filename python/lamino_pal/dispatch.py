@@ -211,7 +211,8 @@ def _close(path: Path, entry: dict[str, Any], params: Any, t0: float) -> None:
 def validate(op: Op, params: dict[str, Any] | Params, project: Project) -> Params:
     """`params` checked against `op`, with its paths resolved and checked: an
     output that exists is refused without overwrite, and one that is a scan's
-    file unless `op` writes that scan."""
+    file unless `op` writes that scan. The scan `op` writes is refused without
+    overwrite too, wherever its file is."""
     p = resolve(op, params, project)
     mine = getattr(p, op.writes_scan) if op.writes_scan else None
     for k in op.path_fields(_Out):
@@ -219,6 +220,8 @@ def validate(op: Op, params: dict[str, Any] | Params, project: Project) -> Param
         if path.exists() and not getattr(p, "overwrite"):
             raise Refused(f"{k}: {path} exists; pass overwrite to replace it")
         refuse_scan_file(project, k, path, mine)
+    if mine and project.reload().find_scan(mine) and not getattr(p, "overwrite"):
+        raise Refused(f"{op.writes_scan}: scan {mine} exists; pass overwrite to replace it")
     return p
 
 
