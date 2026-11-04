@@ -27,6 +27,7 @@ import matplotlib
 import numpy as np
 import PySide6.QtCore  # noqa: F401  # silx takes the binding napari's qtpy is pinned to
 import pytest
+import shiboken6
 from conftest import band_at, pump
 from napari._vispy.canvas import VispyCanvas
 from napari._vispy.utils.visual import create_vispy_overlay
@@ -67,9 +68,17 @@ def _no_gl(name, restype, argtypes):
 _gl2._get_gl_func = _no_gl
 
 
-@pytest.fixture(scope="module")
+@pytest.fixture
 def app():
-    return qt.QApplication.instance() or qt.QApplication([])
+    """The QApplication; the windows a test leaves are deleted after it.
+    PySide's exit deletes what is left in no order: a minute of it, and a
+    Mac's run crashed in it."""
+    app = qt.QApplication.instance() or qt.QApplication([])
+    before = set(app.topLevelWidgets())
+    yield app
+    for w in set(app.topLevelWidgets()) - before:
+        w.deleteLater()
+    app.sendPostedEvents(None, qt.QEvent.Type.DeferredDelete)
 
 
 @pytest.fixture
@@ -279,6 +288,17 @@ def test_another_processs_result_drops_the_tabs_own_call_on_its_channel(app, win
 def test_each_tab_shows_ops_whose_action_is_on_it(win):
     shown = {op: tab.NAME for tab in win.tabs.values() for op in tab._shows}
     assert shown and all(ACTIONS[op] == name for op, name in shown.items())
+
+
+def test_a_closed_window_is_deleted_as_app_exec_returns(app, scene):
+    from lamino_pal.gui.window import MainWindow
+
+    w = MainWindow(scene)
+    w.show()
+    w.close()
+    # What app.exec() sends as it returns.
+    app.sendPostedEvents(None, qt.QEvent.Type.DeferredDelete)
+    assert not shiboken6.isValid(w)
 
 
 def test_an_agent_shows_a_tab_and_zooms_a_viewer_and_a_graph(app, win):
