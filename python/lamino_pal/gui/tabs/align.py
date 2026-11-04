@@ -83,10 +83,9 @@ class AlignTab(Tab):
         rings.addRow("every n-th", self.ring_step)
         rings.addRow("row bands", self.ring_bands)
         self.rings_button = button("Rings", self.rings)
-        rings.addRow(self.rings_button)
+        rings.addRow(self.rings_button, button("Decide center (rings)", self.decide_rings))
         self.rings_out = qt.QLabel(wordWrap=True)
         rings.addRow(self.rings_out)
-        rings.addRow(button("Decide center (rings)", self.decide_rings))
 
         sweep = self.section("2. Center sweep")
         self.center = qt.QLineEdit(placeholderText="group's, else rings")
@@ -103,14 +102,16 @@ class AlignTab(Tab):
         self.widen = button("Widen range", self._widen, "the peak is at an edge: sweep again around it, twice as wide")
         self.widen.hide()
         sweep.addRow(self.widen)
-        sweep.addRow(button("Compare by eye", self.compare, "the best and its rivals reconstructed whole (job)"))
-        sweep.addRow(button("Decide selected center", self.decide_center))
+        sweep.addRow(
+            button("Compare by eye", self.compare, "the best and its rivals reconstructed whole (job)"),
+            button("Decide selected center", self.decide_center),
+        )
 
         tilt = self.section("3. Tilt")
         self.tilts = qt.QLineEdit("16 18 20 22 24")
         tilt.addRow("tilts °", self.tilts)
-        tilt.addRow(button("Tilt scan", self.tilt_scan, "each tilt's band-middle slice, by the group's center (job)"))
-        tilt.addRow(button("Decide selected tilt", self.decide_tilt))
+        tip = "each tilt's band-middle slice, by the group's center (job)"
+        tilt.addRow(button("Tilt scan", self.tilt_scan, tip), button("Decide selected tilt", self.decide_tilt))
 
         curve = self.section("4. Shift curve")
         self.new_tag = qt.QLineEdit(placeholderText="<scan>_curve, the first free")
