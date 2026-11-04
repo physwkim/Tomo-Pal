@@ -105,6 +105,8 @@ class MainWindow(qt.QMainWindow):
 
     def __init__(self, project: Project, parent: qt.QWidget | None = None):
         super().__init__(parent)
+        # Else it outlives app.exec(), left to PySide's exit, which deletes in no order.
+        self.setAttribute(qt.Qt.WA_DeleteOnClose)
         _hangul_in_graphs()
         qt.loadUi(str(files("lamino_pal.gui") / "ui" / "main.ui"), self)
         self.project = project
