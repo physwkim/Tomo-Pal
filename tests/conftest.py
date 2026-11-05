@@ -1,6 +1,8 @@
 import math
 import os
 import shutil
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -8,6 +10,7 @@ import time
 # Before anything can start a thread: GPU ops run on this process's one GPU.
 os.environ.setdefault("TOMOXIDE_CUDA_DEVICES", "0")
 
+from functools import cache
 from pathlib import Path
 
 import pytest
@@ -18,6 +21,20 @@ from lamino_pal.ops.registry import REGISTRY, Params, Result, build
 from lamino_pal.project import Project
 
 load_all()
+
+
+@cache
+def visible_gpus() -> int:
+    """CUDA devices a job process can be pinned to, counted in a child: this
+    process's TOMOXIDE_CUDA_DEVICES narrows its own count to one."""
+    env = {k: v for k, v in os.environ.items() if k != "TOMOXIDE_CUDA_DEVICES"}
+    code = "from lamino_pal import _core; print(len(_core.cuda_devices()))"
+    return int(subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, check=True).stdout)
+
+
+def pytest_runtest_setup(item):
+    if (m := item.get_closest_marker("gpus")) and visible_gpus() < m.args[0]:
+        pytest.skip(f"runs on {m.args[0]} GPUs at once; {visible_gpus()} visible")
 
 
 @pytest.fixture

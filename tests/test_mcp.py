@@ -372,6 +372,7 @@ async def test_the_stdio_server_answers_once_it_has_pinned_its_gpu(project):
 
 
 @pytest.mark.gpu
+@pytest.mark.gpus(2)
 async def test_the_stdio_server_runs_on_the_projects_interactive_gpu(project):
     project.commit(lambda f: setattr(f.gpu, "interactive", 1))
     server = StdioServerParameters(
@@ -396,6 +397,8 @@ def test_an_unreadable_project_stops_the_server(tmp_path):
 @pytest.mark.golden
 async def test_the_stdio_server_aligns_previews_and_cancels_a_run_on_step1000(tmp_path):
     p = Project.create(tmp_path / "e2e" / "project.toml", str(DATA))
+    # The run's job on the server's GPU, the one this test can count on.
+    p.commit(lambda f: setattr(f.gpu, "batch", [0]))
     dispatch.run("scan.adopt", {"tag": "step1000", "h5": str(DATA / "tomoxide/step1000_bin2.h5"), "bin": 2,
                                 "kind": "step"}, project=p, caller="cli")
     # Built here, so the run's cancel below stops the reconstruction, not cargo.

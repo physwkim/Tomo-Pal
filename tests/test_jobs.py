@@ -267,30 +267,35 @@ def test_a_job_of_another_host_is_left_to_that_host(project, sleeper):
 
 
 @pytest.mark.gpu
-def test_a_gpu_job_takes_a_free_batch_gpu_and_waits_for_a_busy_one(project):
-    project.commit(lambda f: setattr(f.gpu, "batch", [2, 3]))
-    with dispatch.gpu_lock(2, 0):
+@pytest.mark.gpus(2)
+def test_a_gpu_job_takes_a_free_batch_gpu(project):
+    project.commit(lambda f: setattr(f.gpu, "batch", [0, 1]))
+    with dispatch.gpu_lock(0, 0):
         st = jobs.submit(project, "test.gpu_steps", {"n": 1}, "cli")
-        assert st.gpu == 3
-        assert jobs.wait(project, st.id, 30).result["gpu"] == 3
-    project.commit(lambda f: setattr(f.gpu, "batch", [3]))
-    with dispatch.gpu_lock(3, 0):
+        assert st.gpu == 1
+        assert jobs.wait(project, st.id, 30).result["gpu"] == 1
+
+
+@pytest.mark.gpu
+def test_a_gpu_job_waits_for_its_busy_batch_gpu(project):
+    project.commit(lambda f: setattr(f.gpu, "batch", [0]))
+    with dispatch.gpu_lock(0, 0):
         st = jobs.submit(project, "test.gpu_steps", {"n": 2}, "cli")
-        until(lambda: jobs.get(project, st.id).message == "waiting for GPU 3")
+        until(lambda: jobs.get(project, st.id).message == "waiting for GPU 0")
         time.sleep(0.5)
         assert jobs.get(project, st.id).status == "running"
     st = jobs.wait(project, st.id, 30)
-    assert (st.status, st.result["gpu"]) == ("done", 3)
+    assert (st.status, st.result["gpu"]) == ("done", 0)
 
 
 @pytest.mark.gpu
 def test_a_gpu_job_refuses_a_gpu_outside_the_batch(project, monkeypatch):
-    project.commit(lambda f: setattr(f.gpu, "batch", [1]))
-    monkeypatch.setattr(jobs, "_pick_gpu", lambda project: 1)
+    project.commit(lambda f: setattr(f.gpu, "batch", [0]))
+    monkeypatch.setattr(jobs, "_pick_gpu", lambda project: 0)
     st = jobs.submit(project, "test.gpu_steps", {"n": 1}, "cli")
-    project.commit(lambda f: setattr(f.gpu, "batch", [2]))
+    project.commit(lambda f: setattr(f.gpu, "batch", [1]))
     st = jobs.wait(project, st.id, 30)
-    assert st.status == "failed" and "runs on a batch GPU [2]; this process's CUDA runs on GPU 1" in st.error
+    assert st.status == "failed" and "runs on a batch GPU [1]; this process's CUDA runs on GPU 0" in st.error
 
 
 def test_job_ids_do_not_leave_the_jobs_directory(project):
@@ -340,14 +345,15 @@ def test_ctrl_c_cancels_the_job_the_cli_follows(project):
 
 
 @pytest.mark.gpu
+@pytest.mark.gpus(2)
 def test_cli_runs_a_gpu_job_on_the_shells_gpu_else_the_picked_one(project):
-    project.commit(lambda f: setattr(f.gpu, "batch", [2, 3]))
+    project.commit(lambda f: setattr(f.gpu, "batch", [0, 1]))
     env = {k: v for k, v in os.environ.items() if k != "TOMOXIDE_CUDA_DEVICES"}
-    for shell, gpu in [({}, 2), ({"TOMOXIDE_CUDA_DEVICES": "3"}, 3)]:
+    for shell, gpu in [({}, 0), ({"TOMOXIDE_CUDA_DEVICES": "1"}, 1)]:
         p = subprocess.run([*cli(project), "test.gpu_steps", "-"], input='{"n": 1, "overwrite": true}',
                            env={**env, **shell}, capture_output=True, text=True)
         assert p.returncode == 0, p.stderr
         assert json.loads(p.stdout)["gpu"] == gpu
     p = subprocess.run([*cli(project), "test.gpu_steps", "-"], input='{"n": 1, "overwrite": true}',
-                       env={**env, "TOMOXIDE_CUDA_DEVICES": "0"}, capture_output=True, text=True)
-    assert p.returncode == 2 and "runs on a batch GPU [2, 3]; GPU 0 is not one" in p.stderr
+                       env={**env, "TOMOXIDE_CUDA_DEVICES": "2"}, capture_output=True, text=True)
+    assert p.returncode == 2 and "runs on a batch GPU [0, 1]; GPU 2 is not one" in p.stderr

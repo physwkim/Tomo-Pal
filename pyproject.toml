@@ -34,6 +34,7 @@ addopts = "-p no:napari -p no:npe2 -p no:napari-plugin-engine"
 markers = [
     "golden: imports LAMINO_PAL_DATA and compares with the 261003 h5 files",
     "gpu: runs a GPU op, which a core built without cuda refuses",
+    "gpus(n): runs on n GPUs at once, skipped when fewer are visible",
 ]
 # Ours only: the GUI stack imports dependencies that still warn on import.
 # EncodingWarning is raised only under PYTHONWARNDEFAULTENCODING, as CI sets.
