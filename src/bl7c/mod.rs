@@ -1,9 +1,11 @@
 //! BL7C scan folders: discovery and import to DXchange h5.
 //!
-//! A step scan is `<scan>_proj/` (`<scan>_NNNN.tif` projections, `*_ff_*`
-//! flats) beside `<scan>.dat`, whose first rows are the projection angles. A
-//! fly scan is a folder with `metadata.txt`, `TOMO_*.tif` projections and
-//! `FF_*.tif` flats. Folder names are kept as on disk (NFD Korean).
+//! A step scan is `<scan>_proj/` (`<scan>_NNNN.tif` frames, `*_ff_*` flats)
+//! beside `<scan>.dat`, whose first rows are the frames' angles. A scan may
+//! take several frames at each angle, numbered in a row; the import averages
+//! them into one projection. A fly scan is a folder with `metadata.txt`,
+//! `TOMO_*.tif` projections and `FF_*.tif` flats. Folder names are kept as on
+//! disk (NFD Korean).
 
 mod bin;
 mod dat;
@@ -69,8 +71,11 @@ pub struct Scan {
     pub raw: String,
     /// Proposed project tag: `step1000`, `f360_N444_4p5dps`.
     pub tag: String,
-    /// Projections.
+    /// Projections: one per angle.
     pub n: usize,
+    /// Frames a step scan took at each angle, averaged into its projection on
+    /// import; 1 for a fly scan.
+    pub frames_per_angle: usize,
     pub n_flat: usize,
     /// Rotation the projections span: the `.dat` Start→StopAngle, or a fly R.
     pub range_deg: f64,
@@ -90,9 +95,10 @@ pub struct Discovery {
 /// A scan and the files its import reads.
 pub(crate) struct Layout {
     pub scan: Scan,
+    /// Projection frames in angle order, `scan.frames_per_angle` per angle.
     pub proj: Vec<PathBuf>,
     pub flat: Vec<PathBuf>,
-    /// Projection angles, degrees.
+    /// Projection angles, degrees: `scan.n`.
     pub theta: Vec<f32>,
 }
 
@@ -209,14 +215,14 @@ fn open_step(dir: PathBuf, dat_path: PathBuf, raw: &str) -> Result<Layout, Error
         .filter(tif)
         .filter(|n| n.contains("_ff_"))
         .collect();
-    let n = proj.len();
+    let frames = proj.len();
     let format = |why: String| Error::Format(dat_path.clone(), why);
-    if n == 0 {
+    if frames == 0 {
         return Err(Error::Format(dir, "no projections".into()));
     }
-    if dat.angles.len() < n {
+    if dat.angles.len() < frames {
         return Err(format(format!(
-            "{} angle rows for {n} projections",
+            "{} angle rows for {frames} frames",
             dat.angles.len()
         )));
     }
@@ -229,13 +235,34 @@ fn open_step(dir: PathBuf, dat_path: PathBuf, raw: &str) -> Result<Layout, Error
         header("StopAngle")?,
         header("StepAngle")?,
     );
-    // The trailing rows are the flats' angles.
-    let theta = dat.angles[..n].iter().map(|&a| a as f32).collect();
+    // The trailing rows are the flats' angles. Two rows are one angle when
+    // closer than half a step; the header does not say how many frames each
+    // angle took, so every angle must have as many as the first.
+    let rows = &dat.angles[..frames];
+    let half = step.abs() / 2.0;
+    let same = |i: usize| (rows[i] - rows[i - 1]).abs() < half;
+    let per = (1..frames).find(|&i| !same(i)).unwrap_or(frames);
+    if let Some(i) = (1..frames).find(|&i| same(i) == (i % per == 0)) {
+        return Err(format(format!(
+            "row {} is not in the groups of {per} frames per angle the first rows make",
+            i + 1
+        )));
+    }
+    if frames % per != 0 {
+        return Err(format(format!(
+            "{frames} frames are not groups of {per} frames per angle"
+        )));
+    }
+    let theta: Vec<f32> = rows
+        .chunks(per)
+        .map(|g| (g.iter().sum::<f64>() / per as f64) as f32)
+        .collect();
     let scan = Scan {
         kind: Kind::Step,
         raw: raw.to_owned(),
         tag: format!("step{}", ((stop - start) / step).round()),
-        n,
+        n: theta.len(),
+        frames_per_angle: per,
         n_flat: flat.len(),
         range_deg: stop - start,
         speed_dps: None,
@@ -284,6 +311,7 @@ fn open_fly(dir: PathBuf, raw: &str) -> Result<Layout, Error> {
                 .replace('.', "p")
         ),
         n,
+        frames_per_angle: 1,
         n_flat: flat.len(),
         range_deg: f64::from(r),
         speed_dps: Some(m.scan_speed),
@@ -434,6 +462,59 @@ mod tests {
     }
 
     #[test]
+    fn frames_at_one_angle_are_one_projection_at_their_mean_angle() {
+        let tmp = tempdir();
+        touch(
+            &tmp.join("A.dat"),
+            "# StartAngle : 0\tStopAngle : 360\tStepAngle : 120\n\
+             -0.002\t1\n0.0\t1\n120.0\t1\n120.002\t1\n240.0\t1\n240.0\t1\n240.0\t1\n",
+        );
+        for i in 1..=6 {
+            touch(&tmp.join(format!("A_proj/A_{i:04}.tif")), "");
+        }
+        touch(&tmp.join("A_proj/A_ff_0001.tif"), "");
+        let l = open(&tmp, "A_proj").unwrap();
+        assert_eq!(
+            (
+                l.scan.n,
+                l.scan.frames_per_angle,
+                l.proj.len(),
+                l.flat.len()
+            ),
+            (3, 2, 6, 1)
+        );
+        assert_eq!(l.theta, [-0.001, 120.001, 240.0]);
+        assert_eq!(l.scan.tag, "step3");
+    }
+
+    #[test]
+    fn uneven_frames_per_angle_are_a_format_error() {
+        let tmp = tempdir();
+        let head = "# StartAngle : 0\tStopAngle : 360\tStepAngle : 120\n";
+        // 2, 1, 2 frames per angle; 2, 2, 1.
+        for (rows, frames, why) in [
+            (
+                "0\t1\n0\t1\n120\t1\n240\t1\n240\t1\n",
+                5,
+                "row 4 is not in the groups of 2",
+            ),
+            (
+                "0\t1\n0\t1\n120\t1\n120\t1\n240\t1\n",
+                5,
+                "5 frames are not groups of 2",
+            ),
+        ] {
+            let _ = fs::remove_dir_all(tmp.join("A_proj"));
+            touch(&tmp.join("A.dat"), &format!("{head}{rows}"));
+            for i in 1..=frames {
+                touch(&tmp.join(format!("A_proj/A_{i:04}.tif")), "");
+            }
+            let e = open(&tmp, "A_proj").err().unwrap();
+            assert!(e.to_string().contains(why), "{e}");
+        }
+    }
+
+    #[test]
     fn a_dat_shorter_than_the_projections_is_a_format_error() {
         let tmp = tempdir();
         touch(
@@ -443,10 +524,7 @@ mod tests {
         touch(&tmp.join("A_proj/A_0001.tif"), "");
         touch(&tmp.join("A_proj/A_0002.tif"), "");
         let e = open(&tmp, "A_proj").err().unwrap();
-        assert!(
-            e.to_string().ends_with("1 angle rows for 2 projections"),
-            "{e}"
-        );
+        assert!(e.to_string().ends_with("1 angle rows for 2 frames"), "{e}");
     }
 
     pub(super) fn tempdir() -> PathBuf {

@@ -23,7 +23,8 @@ class RawScan(BaseModel):
     kind: Literal["step", "fly"]
     raw: str
     tag: str  # proposed
-    n: int
+    n: int  # projections, one per angle
+    frames_per_angle: int  # a step scan's frames at each angle, averaged on import
     n_flat: int
     range_deg: float
     speed_dps: float | None
@@ -99,7 +100,7 @@ class ImportResult(Result):
     h5: str
     bin: int
     shape: tuple[int, int, int]
-    saturated: int  # projection pixels at 65535, before binning
+    saturated: int  # projection frame pixels at 65535, before averaging and binning
     saturated_frac: float
 
 
@@ -113,7 +114,8 @@ class ImportResult(Result):
 )
 def import_(ctx: Context, p: ImportParams) -> ImportResult:
     """Import raw scan folder `raw` as DXchange h5 `out`, bin×bin mean binned,
-    and add it to the project as `tag`. An existing tag is replaced only with
+    with the frames a step scan took at one angle averaged into its
+    projection, and add it to the project as `tag`. An existing tag is replaced only with
     `overwrite`, and keeps its group."""
     out = Path(p.out)
     with _import_lock(ctx, p.raw):

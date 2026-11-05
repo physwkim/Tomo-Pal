@@ -15,7 +15,7 @@ use tiff::ColorType;
 use super::bin::bin_mean;
 use super::{open, Error, Layout, Scan};
 
-/// Frames decoded in parallel per h5 write.
+/// Frames decoded in parallel per h5 write, cut to whole angles (at least one).
 const BATCH: usize = 32;
 
 #[derive(Debug, Serialize)]
@@ -24,12 +24,14 @@ pub struct Imported {
     pub bin: usize,
     /// `exchange/data` shape: projections, binned rows, binned columns.
     pub shape: [usize; 3],
-    /// Projection pixels at 65535 before binning; flats are not counted.
+    /// Projection frame pixels at 65535 before averaging and binning; flats
+    /// are not counted.
     pub saturated: u64,
     pub saturated_frac: f64,
 }
 
-/// Import the scan at `raw` under `root` to `out`, `bin`×`bin` mean binned.
+/// Import the scan at `raw` under `root` to `out`, `bin`×`bin` mean binned,
+/// each angle's frames averaged into one projection.
 ///
 /// `out` is written in place and left half written on an error: the caller
 /// names a scratch file and renames it.
@@ -67,7 +69,7 @@ pub fn import(
     let shape = [lay.scan.n, h / bin, w / bin];
     let saturated = write(out, &lay, (h, w), bin, shape, progress)?;
     Ok(Imported {
-        saturated_frac: saturated as f64 / (lay.scan.n * h * w) as f64,
+        saturated_frac: saturated as f64 / (lay.proj.len() * h * w) as f64,
         scan: lay.scan,
         bin,
         shape,
@@ -84,7 +86,8 @@ fn write(
     progress: &mut dyn FnMut(usize, usize) -> bool,
 ) -> Result<u64, Error> {
     let h5 = |e| Error::H5(path.to_owned(), e);
-    let total = n + lay.flat.len();
+    let per = lay.scan.frames_per_angle;
+    let total = lay.proj.len() + lay.flat.len();
     let file = H5File::create(path).map_err(h5)?;
     let ex = file.create_group("exchange").map_err(h5)?;
     // Contiguous, so each batch is one `write_slice`.
@@ -94,17 +97,18 @@ fn write(
         .create("data")
         .map_err(h5)?;
     let mut saturated = 0;
-    for i0 in (0..n).step_by(BATCH) {
-        let k = BATCH.min(n - i0);
-        let (slab, sat) = binned(&lay.proj[i0..i0 + k], (h, w), bin)?;
+    let batch = (BATCH / per).max(1);
+    for i0 in (0..n).step_by(batch) {
+        let k = batch.min(n - i0);
+        let (slab, sat) = binned(&lay.proj[i0 * per..(i0 + k) * per], per, (h, w), bin)?;
         saturated += sat;
         data.write_slice(&[i0, 0, 0], &[k, bh, bw], &slab)
             .map_err(h5)?;
-        if !progress(i0 + k, total) {
+        if !progress((i0 + k) * per, total) {
             return Err(Error::Aborted);
         }
     }
-    let (white, _) = binned(&lay.flat, (h, w), bin)?;
+    let (white, _) = binned(&lay.flat, 1, (h, w), bin)?;
     ex.new_dataset::<u16>()
         .shape([lay.flat.len(), bh, bw])
         .create("data_white")
@@ -122,6 +126,8 @@ fn write(
         .map_err(h5)?;
     let lp = file.create_group("lamino_pal").map_err(h5)?;
     lp.set_attr_numeric("binning", &(bin as u32)).map_err(h5)?;
+    lp.set_attr_numeric("frames_per_angle", &(per as u32))
+        .map_err(h5)?;
     lp.set_attr_string("source", &lay.scan.raw).map_err(h5)?;
     lp.set_attr_string("kind", lay.scan.kind.as_str())
         .map_err(h5)?;
@@ -135,19 +141,31 @@ fn write(
     Ok(saturated)
 }
 
-/// The binned frames back to back, and their pixels at 65535 before binning.
-fn binned(paths: &[PathBuf], (h, w): (usize, usize), bin: usize) -> Result<(Vec<u16>, u64), Error> {
+/// Each `per` frames averaged and binned into one, back to back, and the
+/// frames' pixels at 65535 before that.
+fn binned(
+    paths: &[PathBuf],
+    per: usize,
+    (h, w): (usize, usize),
+    bin: usize,
+) -> Result<(Vec<u16>, u64), Error> {
     let frames = paths
-        .par_iter()
-        .map(|p| {
-            let (fh, fw, px) = read_frame(p)?;
-            if (fh, fw) != (h, w) {
-                return Err(Error::Format(
-                    p.clone(),
-                    format!("{fh}x{fw}, not {h}x{w} as the first projection"),
-                ));
-            }
-            let sat = px.iter().filter(|&&v| v == u16::MAX).count() as u64;
+        .par_chunks(per)
+        .map(|group| {
+            let px = group
+                .par_iter()
+                .map(|p| {
+                    let (fh, fw, px) = read_frame(p)?;
+                    if (fh, fw) != (h, w) {
+                        return Err(Error::Format(
+                            p.clone(),
+                            format!("{fh}x{fw}, not {h}x{w} as the first projection"),
+                        ));
+                    }
+                    Ok(px)
+                })
+                .collect::<Result<Vec<_>, Error>>()?;
+            let sat = px.iter().flatten().filter(|&&v| v == u16::MAX).count() as u64;
             Ok((bin_mean(&px, h, w, bin), sat))
         })
         .collect::<Result<Vec<_>, Error>>()?;
@@ -265,7 +283,72 @@ mod tests {
         assert_eq!(lp.attr_string("kind").unwrap(), "fly");
         let mut names = lp.attr_names().unwrap();
         names.sort();
-        assert_eq!(names, ["binning", "energy_ev", "kind", "source"]);
+        assert_eq!(
+            names,
+            ["binning", "energy_ev", "frames_per_angle", "kind", "source"]
+        );
+    }
+
+    /// A 360 deg step scan of 3 angles at 2 frames each, 2x2 frames: frame i
+    /// is all 10·i, frame 3 pixel 0 saturated; flats 7 and 9.
+    fn step(root: &Path) {
+        let dir = root.join("S_N3_proj");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            root.join("S_N3.dat"),
+            "# StartAngle : 0\tStopAngle : 360\tStepAngle : 120\n\
+             0.0\t1\n0.002\t1\n120.0\t1\n120.0\t1\n240.0\t1\n240.004\t1\n0\t1\n0\t1\n",
+        )
+        .unwrap();
+        for i in 0..6 {
+            tif(&dir.join(format!("S_N3_{:04}.tif", i + 1)), 2, 2, |j| {
+                if i == 3 && j == 0 {
+                    u16::MAX
+                } else {
+                    10 * i as u16
+                }
+            });
+        }
+        tif(&dir.join("S_N3_ff_0001.tif"), 2, 2, |_| 7);
+        tif(&dir.join("S_N3_ff_0002.tif"), 2, 2, |_| 9);
+    }
+
+    #[test]
+    fn import_averages_the_frames_at_each_angle() {
+        let tmp = tempdir();
+        let (root, work) = (tmp.join("raw"), tmp.join("work"));
+        step(&root);
+        fs::create_dir_all(&work).unwrap();
+        let out = work.join("s.h5");
+        let mut seen = Vec::new();
+        let r = import(&root, "S_N3_proj", &out, 1, &mut |d, t| {
+            seen.push((d, t));
+            true
+        })
+        .unwrap();
+        assert_eq!((r.shape, r.saturated, r.scan.n), ([3, 2, 2], 1, 3));
+        assert_eq!(r.saturated_frac, 1.0 / 24.0);
+        assert_eq!(seen, [(6, 8), (8, 8)]);
+
+        let f = H5File::open(&out).unwrap();
+        // (0+10)/2, (20+30)/2 with (20+65535)/2 = 32777.5 → 32778, (40+50)/2.
+        assert_eq!(
+            read::<u16>(&f, "exchange/data"),
+            (
+                vec![3, 2, 2],
+                vec![5, 5, 5, 5, 32778, 25, 25, 25, 45, 45, 45, 45]
+            )
+        );
+        assert_eq!(
+            read::<u16>(&f, "exchange/data_white"),
+            (vec![2, 2, 2], [vec![7; 4], vec![9; 4]].concat())
+        );
+        assert_eq!(read::<f32>(&f, "exchange/theta").1, [0.001, 120.0, 240.002]);
+        let lp = f.root_group().group("lamino_pal").unwrap();
+        assert!(lp
+            .attr_names()
+            .unwrap()
+            .contains(&"frames_per_angle".to_owned()));
     }
 
     #[test]

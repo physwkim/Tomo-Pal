@@ -546,7 +546,7 @@ def test_a_table_filled_again_keeps_its_selected_and_current_rows_by_their_first
 
 def test_the_data_table_keeps_its_selected_folder_as_it_is_filled_again_sorted(app, win):
     tab = win.tabs["Data"]
-    keys = ("raw", "tag", "kind", "n", "n_flat", "range_deg", "speed_dps", "exptime_s", "energy_ev")
+    keys = ("raw", "tag", "kind", "n", "frames_per_angle", "n_flat", "range_deg", "speed_dps", "exptime_s", "energy_ev")
     tab._found = [{**dict.fromkeys(keys), "raw": raw, "tag": raw, "imported": []} for raw in ("c", "a", "b")]
     tab._fill()
     tab.table.sortByColumn(0, qt.Qt.AscendingOrder)

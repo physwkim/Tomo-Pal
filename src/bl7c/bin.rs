@@ -1,25 +1,32 @@
 //! Detector binning.
 
-/// `b`×`b` block mean of a row-major `h`×`w` frame, rounded half to even and
-/// cropped to whole blocks: `(h/b)`×`(w/b)`.
+/// `b`×`b` block mean over row-major `h`×`w` frames, rounded once, half to
+/// even, and cropped to whole blocks: `(h/b)`×`(w/b)`. Several frames are
+/// the exposures a step scan took at one angle.
 ///
-/// For b = 2 this is build_step_bin2.py's f32 `0.5·(0.5·(a+b) + 0.5·(c+d))`
-/// then `np.rint`: every one of those intermediates is exact in f32, so both
-/// are the sum over 4 rounded half to even.
-pub(crate) fn bin_mean(src: &[u16], h: usize, w: usize, b: usize) -> Vec<u16> {
-    assert_eq!(src.len(), h * w);
-    if b == 1 {
-        return src.to_vec();
+/// For one frame and b = 2 this is build_step_bin2.py's f32
+/// `0.5·(0.5·(a+b) + 0.5·(c+d))` then `np.rint`: every one of those
+/// intermediates is exact in f32, so both are the sum over 4 rounded half to
+/// even.
+pub(crate) fn bin_mean<F: AsRef<[u16]>>(frames: &[F], h: usize, w: usize, b: usize) -> Vec<u16> {
+    assert!(!frames.is_empty());
+    for f in frames {
+        assert_eq!(f.as_ref().len(), h * w);
+    }
+    if b == 1 && frames.len() == 1 {
+        return frames[0].as_ref().to_vec();
     }
     let (bh, bw) = (h / b, w / b);
-    let d = (b * b) as u64;
+    let d = (frames.len() * b * b) as u64;
     let mut out = Vec::with_capacity(bh * bw);
     let mut acc = vec![0u64; bw];
     for oy in 0..bh {
         acc.fill(0);
-        for row in src[oy * b * w..].chunks(w).take(b) {
-            for (a, block) in acc.iter_mut().zip(row.chunks_exact(b)) {
-                *a += block.iter().map(|&v| u64::from(v)).sum::<u64>();
+        for src in frames {
+            for row in src.as_ref()[oy * b * w..].chunks(w).take(b) {
+                for (a, block) in acc.iter_mut().zip(row.chunks_exact(b)) {
+                    *a += block.iter().map(|&v| u64::from(v)).sum::<u64>();
+                }
             }
         }
         out.extend(acc.iter().map(|&s| {
@@ -69,7 +76,7 @@ mod tests {
         }
         // Sums 1, 2, 3, 4, 9, 4·65535, 4·65535−1, 2·65535 over 4.
         let want = [0, 0, 1, 1, 2, 65535, 65535, 32768];
-        assert_eq!(bin_mean(&src, 2, 16, 2), want);
+        assert_eq!(bin_mean(&[&src], 2, 16, 2), want);
         assert_eq!(bin2_f32(&src, 2, 16), want);
 
         let mut x = 0x2545_f491_u32;
@@ -81,7 +88,7 @@ mod tests {
                 x as u16
             })
             .collect();
-        assert_eq!(bin_mean(&field, 64, 64, 2), bin2_f32(&field, 64, 64));
+        assert_eq!(bin_mean(&[&field], 64, 64, 2), bin2_f32(&field, 64, 64));
     }
 
     #[test]
@@ -93,14 +100,25 @@ mod tests {
         src[3 * 4] = 13;
         src[3] = 9000; // column 3 and row 6 are cropped
         src[6 * 4] = 9000;
-        assert_eq!(bin_mean(&src, 7, 4, 3), [1, 1]);
+        assert_eq!(bin_mean(&[&src], 7, 4, 3), [1, 1]);
         // 4x4: sums 8, 24, 40 are means 0.5, 1.5, 2.5 → 0, 2, 2.
         let tie = |s: u16| {
             let mut f = vec![0u16; 16];
             f[5] = s;
-            bin_mean(&f, 4, 4, 4)[0]
+            bin_mean(&[&f], 4, 4, 4)[0]
         };
         assert_eq!((tie(8), tie(24), tie(40), tie(41)), (0, 2, 2, 3));
-        assert_eq!(bin_mean(&[3, 4, 5], 1, 3, 1), [3, 4, 5]);
+        assert_eq!(bin_mean(&[[3, 4, 5]], 1, 3, 1), [3, 4, 5]);
+    }
+
+    #[test]
+    fn frames_are_averaged_with_the_block_and_rounded_once() {
+        // Sums 3 and 2 over 4 round to 1 and 0 (mean 0.5 → 0); the sum 5
+        // over 8 is 0.625 → 1.
+        let f = [[0u16, 0, 0, 3], [0, 0, 0, 2]];
+        assert_eq!(bin_mean(&f, 2, 2, 2), [1]);
+        // Unbinned: 1.5 → 2, 2.5 → 2, 65535.
+        let f = [[1u16, 2, 65535], [2, 3, 65535]];
+        assert_eq!(bin_mean(&f, 1, 3, 1), [2, 2, 65535]);
     }
 }

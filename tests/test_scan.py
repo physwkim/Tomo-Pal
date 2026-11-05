@@ -68,9 +68,30 @@ def test_import_writes_the_h5_and_commits_the_scan(project, raw, run_job):
         # Frame 1 block (0, 0): 10 + (0 + 1 + 6 + 7)/4 = 13.5 -> 14.
         assert f["exchange/data"][1, 0, 0] == 14
         assert f["lamino_pal"].attrs["source"] == STEP_RAW
+        assert f["lamino_pal"].attrs["frames_per_angle"] == 1
     assert Project(project.path).data.scan == [
         Scan(tag="s", kind="step", raw=STEP_RAW, h5="h5/s_bin2.h5", bin=2)
     ]
+
+
+def test_import_averages_a_step_scans_frames_at_each_angle(project, run_job):
+    root = project.raw_root
+    (root / "S_N2.dat").write_text(
+        "# StartAngle : 0.0\tStopAngle : 360.0\tStepAngle : 180.0\n"
+        + "".join(f"{a}\t1\n" for a in [0.0, 0.002, 180.0, 180.0, 0.0])
+    )
+    _frames(root / "S_N2_proj", [f"S_N2_{i:04}.tif" for i in range(1, 5)] + ["S_N2_ff_0001.tif"])
+    (s,) = _discover(project).scans
+    assert (s.n, s.frames_per_angle) == (2, 2)
+    seen = []
+    r = run_job(project, "scan.import", {"raw": "S_N2_proj", "tag": "s"}, lambda frac, msg: seen.append(msg))
+    assert r.shape == (2, 2, 3)
+    assert seen[-1] == "5/5 frames"
+    with h5py.File(project.work_dir / r.h5) as f:
+        assert f["exchange/theta"][()].tolist() == pytest.approx([0.001, 180.0])
+        # Frames 2 and 3 block (0, 0): (20 + 30)/2 + (0 + 1 + 6 + 7)/4 = 28.5 -> 28.
+        assert f["exchange/data"][1, 0, 0] == 28
+        assert f["lamino_pal"].attrs["frames_per_angle"] == 2
 
 
 def test_reimport_needs_overwrite_and_keeps_the_group(project, raw, run_job):

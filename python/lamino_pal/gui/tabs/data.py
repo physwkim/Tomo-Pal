@@ -81,7 +81,7 @@ class DataTab(Tab):
                 f["raw"],
                 f["imported"][0] if f["imported"] else f["tag"],
                 f["kind"],
-                str(f["n"]),
+                str(f["n"]) if f["frames_per_angle"] == 1 else f"{f['n']} ×{f['frames_per_angle']}",
                 str(f["n_flat"]),
                 _num(f["range_deg"]),
                 _num(f["speed_dps"]),

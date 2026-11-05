@@ -73,7 +73,8 @@ project…로 바꾼다. GUI는 그 프로젝트의 GPU에 묶여 다시 실행�
 ## 1. Data: 스캔 가져오기와 group 지정
 
 1. Data 탭을 처음 열면 raw root(읽기 전용) 아래의 스캔 폴더를 자동으로
-   찾는다(**Discover**와 같다). 표에는 폴더, tag, 종류(step/fly), 투영 수 N,
+   찾는다(**Discover**와 같다). 표에는 폴더, tag, 종류(step/fly), 투영 수 N(각도마다
+   k장씩 찍은 step 스캔은 `N ×k`; 가져올 때 k장을 평균해 투영 한 장으로 만든다),
    flat 수, 회전 범위, 속도, 노출, 에너지, 이미 가져온 tag(`imported`), 그 scan의
    group이 나온다(오른쪽 칸은 가로 스크롤).
 
