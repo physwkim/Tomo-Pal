@@ -18,9 +18,11 @@ env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
 
+# Every job skips while the repository is private, and runs again once it is public.
 jobs:
   fmt:
     name: rustfmt
+    if: ${{ !github.event.repository.private }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -32,6 +34,7 @@ jobs:
   # TOMOXIDE_CUDA_SKIP_BUILD skips tomoxide's nvcc compile and link.
   cuda-typecheck:
     name: clippy (cuda, type-check only)
+    if: ${{ !github.event.repository.private }}
     runs-on: ubuntu-latest
     env:
       TOMOXIDE_CUDA_SKIP_BUILD: "1"
@@ -55,6 +58,7 @@ jobs:
   # nvcc refuses an MSVC newer than its release knows.
   cuda-windows:
     name: cuda build (windows)
+    if: ${{ !github.event.repository.private }}
     runs-on: windows-2022
     env:
       TOMOXIDE_CUDA_ARCH: "75"
@@ -91,6 +95,7 @@ jobs:
 
   test:
     name: test (${{ matrix.os }})
+    if: ${{ !github.event.repository.private }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
