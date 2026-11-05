@@ -242,6 +242,10 @@ mod tests {
         (d.shape(), d.read_raw().unwrap())
     }
 
+    fn attr<T: rust_hdf5::H5Type>(g: &rust_hdf5::H5Group, name: &str) -> T {
+        g.attr(name).unwrap().read_numeric().unwrap()
+    }
+
     #[test]
     fn import_writes_dxchange_and_the_provenance_attrs() {
         let tmp = tempdir();
@@ -287,6 +291,9 @@ mod tests {
             names,
             ["binning", "energy_ev", "frames_per_angle", "kind", "source"]
         );
+        assert_eq!(attr::<u32>(&lp, "binning"), 2);
+        assert_eq!(attr::<f64>(&lp, "energy_ev"), 8332.9);
+        assert_eq!(attr::<u32>(&lp, "frames_per_angle"), 1);
     }
 
     /// A 360 deg step scan of 3 angles at 2 frames each, 2x2 frames: frame i
@@ -345,10 +352,7 @@ mod tests {
         );
         assert_eq!(read::<f32>(&f, "exchange/theta").1, [0.001, 120.0, 240.002]);
         let lp = f.root_group().group("lamino_pal").unwrap();
-        assert!(lp
-            .attr_names()
-            .unwrap()
-            .contains(&"frames_per_angle".to_owned()));
+        assert_eq!(attr::<u32>(&lp, "frames_per_angle"), 2);
     }
 
     #[test]

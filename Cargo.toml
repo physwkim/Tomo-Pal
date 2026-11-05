@@ -2,7 +2,7 @@
 name = "lamino_pal_core"
 version = "0.1.1"
 edition = "2021"
-rust-version = "1.82"
+rust-version = "1.89"
 publish = false
 
 [lib]
@@ -23,7 +23,7 @@ rayon = "1.10"
 # tomoxide's; numpy 0.27 brings its own 0.17.
 ndarray = "0.16"
 # Same h5/tiff crates as tomoxide, which reads what bl7c writes.
-rust-hdf5 = "0.3.2"
+rust-hdf5 = "0.7.10"
 tiff = "0.11"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
