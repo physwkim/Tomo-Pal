@@ -32,13 +32,15 @@ from lamino_pal.ops.align import _band, _digest, _stem
 from lamino_pal.ops.recon import Recipe, _build_cli, _checked
 from lamino_pal.ops.registry import REGISTRY, InPath, OptInPath, OptOutPath, OutputParams, Params, Result, op
 from lamino_pal.ops.scan import _import_lock, _put, _relative
-from lamino_pal.ops.volume import FocusParams, focus_by_z, provenance
+from lamino_pal.ops.volume import provenance
 from lamino_pal.project import Project, Scan, Tag
 
 # The attribute of a scan's /lamino_pal that says its frames were already moved.
 CORRECTED = "curve"
-# Rows kept either side of the focus peak when no band is given.
-BAND_HALF = 100
+# The bands curve_measure tries when none is given: BAND slices every BAND // 2,
+# each scored on SCORED frames.
+BAND = 200
+SCORED = 32
 WORKERS = min(16, os.cpu_count() or 1)
 # 40-frame chunks curve_measure reprojects and reads ahead of the one it
 # registers; each holds both arrays, 335 MB at 1024 px.
@@ -91,7 +93,7 @@ class MeasureParams(OutputParams):
     volume: InPath  # a reconstruction of this scan or of one moved from it
     center_px: float | None = None  # the volume's; default: its provenance
     tilt_deg: float | None = None  # the volume's; default: its provenance
-    z: tuple[int, int] | None = None  # [z0, z1) of the volume; default: its focus peak ±100
+    z: tuple[int, int] | None = None  # [z0, z1) of the volume; default: of its 200-slice bands every 100, the best matched
     per_frame: bool = False  # every frame measured and moved by its own shift; default: by the smooth curve
     step_deg: float = Field(0.5, gt=0)  # without per_frame: the spacing of the measured frames
     smooth_deg: float = Field(1.0, ge=0)  # gaussian sigma of the smooth curve
@@ -140,11 +142,42 @@ def _measure_out(p: MeasureParams, _: Project) -> dict[str, str]:
     return {"out": f"artifacts/{p.tag}_curve_c{c}_{_digest(p)}.h5"}
 
 
+def _slices(volume: str, z0: int, z1: int) -> np.ndarray:
+    """Slices [z0, z1) of `volume`, each less its mean."""
+    with h5py.File(volume, "r") as f:
+        band = np.asarray(f["exchange/data"][z0:z1], np.float32)
+    return band - band.mean(axis=(1, 2), keepdims=True)
+
+
+def _best_band(
+    ctx: Context, volume: str, depth: int, path: Path, index: list[int], theta: np.ndarray, geometry: tuple[float, float, int]
+) -> tuple[int, int]:
+    """Of the BAND-slice bands every BAND // 2 of `volume`, the one whose
+    reprojection at `geometry` (tilt, scan center, rows) matches SCORED of the
+    frames `index` of scan file `path` best, by median correlation. The
+    focus peak of a noisy volume can sit on a layer of noise."""
+    starts = list(range(0, max(depth - BAND, 0) + 1, BAND // 2))
+    if starts[-1] + BAND < depth:
+        starts.append(depth - BAND)
+    pick = index[:: -(-len(index) // SCORED)]
+    frames = [_halved(a) for a in np.asarray(_core.prep_frames(path, pick))]
+    best = (-np.inf, 0, 0)
+    for k, z0 in enumerate(starts):
+        z1 = min(z0 + BAND, depth)
+        ctx.progress(0.0, f"band {k + 1}/{len(starts)}: slices {z0}-{z1}")
+        rp = _core.LaminoReprojector(_slices(volume, z0, z1), z0, depth, *geometry)
+        cc = np.median([register(_halved(r), g)[2] for r, g in zip(rp.project(theta[pick].tolist()), frames)])
+        best = max(best, (cc, z0, z1))
+    return best[1], best[2]
+
+
 @op("align.curve_measure", cost="job", params=MeasureParams, result=MeasureResult, gpu=True, default_out=_measure_out)
 def curve_measure(ctx: Context, p: MeasureParams) -> MeasureResult:
     """Reproject the sample band of `volume` at the angles of scan `tag` and
     register each frame to it: the shift of every frame from where the volume
-    says it should be. `next_center_px` is where the center goes for the next
+    says it should be. Without `z` the band is the one whose reprojection
+    matches the frames best, not the sharpest, which on a noisy volume can be
+    a layer of noise. `next_center_px` is where the center goes for the next
     round. Read `cc_median` first (0.72-0.84 on the 261031 scan; near 0.1 the
     geometry or volume is wrong, and the curve means nothing). A shift that
     follows one turn in dx, dy can be a harmless in-plane move of the object.
@@ -177,32 +210,26 @@ def curve_measure(ctx: Context, p: MeasureParams) -> MeasureResult:
     theta = scans.theta_deg(path)
     if (np.diff(theta) <= 0).any():
         raise Refused(f"scan {p.tag}: the angles do not increase")
-    with h5py.File(p.volume, "r") as f:
-        depth = f["exchange/data"].shape[0]
-    if p.z is not None:
-        z0, z1 = p.z
-    else:
-        peak = focus_by_z(ctx, FocusParams(volume=p.volume)).peak_z
-        z0, z1 = max(0, peak - BAND_HALF), min(depth, peak + BAND_HALF)
-    if not 0 <= z0 < z1 - 1 < depth:
-        raise Refused(f"z {(z0, z1)}: not inside the volume's {depth} rows")
     with h5py.File(path, "r") as f:
         rows, cols = f["exchange/data"].shape[1:]
     with h5py.File(p.volume, "r") as f:
-        if f["exchange/data"].shape[1:] != (cols, cols):
-            raise Refused(f"{p.volume} is {f['exchange/data'].shape[1:]} across; scan {p.tag}'s frames are {cols} wide")
-        ctx.progress(0.0, f"loading slices {z0}-{z1}")
-        band = np.asarray(f["exchange/data"][z0:z1], np.float32)
-    band -= band.mean(axis=(1, 2), keepdims=True)
-    center_b = units.center_for_scan(scan, center)
+        depth, *across = f["exchange/data"].shape
+    if across != [cols, cols]:
+        raise Refused(f"{p.volume} is {tuple(across)} across; scan {p.tag}'s frames are {cols} wide")
+    geometry = (tilt, units.center_for_scan(scan, center), rows)
     step = float(np.median(np.diff(theta)))
     stride = 1 if p.per_frame else max(1, round(p.step_deg / step))
     index = list(range(0, theta.size, stride))
+    z0, z1 = p.z if p.z is not None else _best_band(ctx, p.volume, depth, path, index, theta, geometry)
+    if not 0 <= z0 < z1 - 1 < depth:
+        raise Refused(f"z {(z0, z1)}: not inside the volume's {depth} rows")
+    ctx.progress(0.0, f"loading slices {z0}-{z1}")
+    band = _slices(p.volume, z0, z1)
 
     def one(q: tuple[np.ndarray, np.ndarray]) -> tuple[float, float, float]:
         return register(_halved(q[0]), _halved(q[1]))
 
-    rp = _core.LaminoReprojector(band, z0, depth, tilt, center_b, rows)
+    rp = _core.LaminoReprojector(band, z0, depth, *geometry)
     todo = (index[s : s + 40] for s in range(0, len(index), 40))
     res: list[tuple[float, float, float]] = []
     # The GPU reprojects and the file is read while earlier chunks register.
@@ -362,6 +389,7 @@ class LoopParams(OutputParams):
     tag: str  # the scan with the original frames
     volume: InPath  # round 0: a reconstruction of it, or of a scan moved from it
     new_tag: Tag  # the moved scan, rewritten every round
+    z: tuple[int, int] | None = None  # [z0, z1) every round measures; default: the band round 0 picks
     max_rounds: int = Field(12, ge=1)
     min_gain: float = Field(0.005, ge=0)  # stop once a round raises the focus peak by less
     max_dx_px: float = Field(0.3, gt=0)  # with |mean_dx_px| under this
@@ -385,6 +413,7 @@ class LoopRound(BaseModel):
 class LoopResult(Result):
     rounds: list[LoopRound]  # round 0 measures `volume`
     converged: bool  # a round met the stop rule within max_rounds
+    z: tuple[int, int]  # the band every round measured
     curve: str  # the last round's: for align.roll_scan and align.roll_apply
     seed_gain: float | None = None  # seeded only: round 0's focus peak over `volume`'s, less 1
 
@@ -424,9 +453,10 @@ def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
     |`mean_dx_px`| under `max_dx_px`, or after `max_rounds`. `new_tag` and
     `volume_out` are left at the last round; each round's curve is kept as
     artifacts/<new_tag>_curve<round>.h5, and `curve` is the one to pass to
-    `align.roll_scan` and `align.roll_apply`. Read each round's `cc_median` as
-    `align.curve_measure`'s. `change_px` is how far a round still moved the
-    smooth curve. On the 261105 SOC20 step scan this rule stopped at round 6
+    `align.roll_scan` and `align.roll_apply`. Every round measures one band,
+    so their `cc_median` compare; read each as `align.curve_measure`'s.
+    `change_px` is how far a round still moved the smooth curve. On the
+    261105 SOC20 step scan this rule stopped at round 6
     after 21 minutes, the curve moving 5.37, 2.24, 0.94, 0.53, 0.35 and
     0.25 px, and per-frame shifts left an even/odd SNR of 156 where the
     smooth curve left 113; on its fly scans, rounds past the third still
@@ -450,7 +480,7 @@ def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
         return ((k + off + step / 4) / n, (k + off + (step + 1) / 4) / n)
 
     rounds: list[LoopRound] = []
-    volume = p.volume
+    volume, z = p.volume, p.z
     before = None  # the round before's smooth curve
     seed_gain = None
     seeded = str((ctx.project.work_dir / f"artifacts/{p.new_tag}_seed.h5").resolve())
@@ -478,8 +508,9 @@ def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
             volume = p.volume_out
         focus = _within(ctx, "volume.focus_by_z", {"volume": volume}, span(k, 2), f"round {k}").peak_focus
         curve = f"artifacts/{p.new_tag}_curve{k}.h5"
-        measure = {"tag": p.tag, "volume": volume, "out": curve, "overwrite": p.overwrite, "per_frame": p.per_frame}
+        measure = {"tag": p.tag, "volume": volume, "z": z, "out": curve, "overwrite": p.overwrite, "per_frame": p.per_frame}
         m = _within(ctx, "align.curve_measure", measure, span(k, 3), f"round {k}")
+        z = m.z
         gain = focus / rounds[-1].peak_focus - 1 if rounds else None
         _, a = load_h5(m.artifacts[0])
         smooth = np.column_stack([a["dy_smooth"], a["dx_smooth"]])
@@ -508,6 +539,7 @@ def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
     return LoopResult(
         rounds=rounds,
         converged=converged,
+        z=z,
         curve=curves[-1],
         seed_gain=seed_gain,
         artifacts=[p.out, p.volume_out, *curves, *([seeded] if p.seed else [])],

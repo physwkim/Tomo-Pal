@@ -170,11 +170,13 @@ def _blobs(shape, n=120):
     return v
 
 
-def _curve_scan(project, n=90, size=128, center_b=66.0, tilt=20.0, roll=0.0, jitter_px=0.0, scrambled=()):
+def _curve_scan(project, n=90, size=128, center_b=66.0, tilt=20.0, roll=0.0, jitter_px=0.0, scrambled=(), depth=80):
     """A bin-2 scan whose frames are projections of a known volume, each moved
     by a known curve in full-resolution px and by `jitter_px` RMS of its own,
-    then turned by `roll` degrees; frames `scrambled` have their pixels shuffled."""
+    then turned by `roll` degrees; frames `scrambled` have their pixels shuffled.
+    Slices from `depth` on are empty."""
     vol = _blobs((80, size, size))
+    vol[depth:] = 0
     theta = np.arange(n) * 360.0 / n
     rng = np.random.default_rng(5)
     dy = 6 * np.sin(np.radians(2 * theta)) + rng.normal(0, jitter_px, n)
@@ -272,6 +274,22 @@ def test_frame_shifts_bridge_a_failed_frame_instead_of_smoothing_it_into_its_nei
     assert not far.any() and np.array_equal(own, smooth)
 
 
+@pytest.mark.gpu
+def test_curve_measure_measures_the_band_the_frames_match_not_the_sharpest(project, run_job, monkeypatch):
+    _, c, _, tilt, dy, dx = _curve_scan(project, depth=40)
+    # The volume's slices 40-80 are noise the frames do not hold, and sharper
+    # than the sample.
+    with h5py.File(project.work_dir / "vol.h5", "r+") as f:
+        f["exchange/data"][40:] = np.random.default_rng(3).normal(0, 1, (40, 128, 128))
+    assert run(project, "volume.focus_by_z", volume="vol.h5").peak_z >= 40
+    monkeypatch.setattr(curve, "BAND", 40)
+    params = {"tag": "m", "volume": "vol.h5", "center_px": c, "tilt_deg": tilt, "step_deg": 4.0, "smooth_deg": 0.0}
+    r = run_job(project, "align.curve_measure", params)
+    _, a = load_h5(project.work_dir / r.artifacts[0])
+    assert r.z == (0, 40) and r.cc_median > 0.8
+    assert np.sqrt(np.mean((a["dx_px"] - (dx - dx.mean())) ** 2)) < 0.5
+
+
 def test_move_frames_is_scipys_shift_of_rotate():
     f = ndimage.gaussian_filter(np.random.default_rng(2).uniform(0, 1, (3, 40, 56)), (0, 2, 2)).astype("f4")
     dy, dx = [0.3, -1.7, 2.25], [-0.6, 0.0, 3.4]
@@ -365,6 +383,7 @@ def test_curve_loop_rounds_until_the_focus_stops_rising(project, run_job):
     assert r.rounds[-1].change_px < r.rounds[1].change_px
     assert [b.gain < 0.005 and abs(b.mean_dx_px) < 0.3 for b in r.rounds[1:]] == [False] * (len(r.rounds) - 2) + [True]
     assert r.rounds[-1].peak_focus > r.rounds[0].peak_focus
+    assert {tuple(load_h5(q.curve)[0]["z"]) for q in r.rounds} == {r.z}
     # Each round's curve is nearer the one the frames were moved by.
     err = [np.sqrt(np.mean((load_h5(q.curve)[1]["dx_px"] - (dx - dx.mean())) ** 2)) for q in r.rounds]
     assert err[-1] < err[0] / 2
