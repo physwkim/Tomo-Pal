@@ -178,6 +178,8 @@ tilt가 붙는다. 아래 그래프의 tilt별 focus는 회색의 참고값이�
    - 작업은 매 round 다음 일을 한다: 각 frame이 volume의 재투영과 얼마나
      어긋났는지 재고, 그만큼 frame을 옮겨 새 scan으로 쓰고, 그 scan을
      다시 재구성한다.
+   - frame마다 잰 값으로 그 frame을 옮긴다. 이웃 frame들의 중앙값에서 5 px
+     넘게 벗어난 frame은 정합에 실패한 것으로 보고 평활 곡선(1°)으로 옮긴다.
    - focus peak가 0.5 %보다 덜 오르고 평균 dx가 0.3 px 아래면
      멈춘다. Auto curve 옆 칸의 round 수(`at most 12 rounds`)를 다 돌아도
      멈춘다.

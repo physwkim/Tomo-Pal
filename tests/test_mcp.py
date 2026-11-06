@@ -306,6 +306,22 @@ def test_a_roll_scan_shows_each_rolls_slice_and_xz_plane_and_names_the_roll_foun
     _, caption = figures.render("align.roll_scan", r | {"verdict": {"kind": "railed"}, "roll_deg": None}, {"layer": layer, "xz": xz})
     assert caption.splitlines()[0].endswith("Verdict railed, no roll:")
 
+def test_a_curve_figure_draws_the_smooth_curve_and_says_how_the_frames_move():
+    theta = np.arange(90) * 4.0
+    measured = np.column_stack([theta, np.sin(theta), np.cos(theta), np.full(90, 0.8)])
+    r = {"center_px": 132.5, "tilt_deg": 20.0, "z": [0, 80], "cc_median": 0.8, "next_center_px": 132.6}
+    arrays = {"theta_deg": theta, "dy_px": measured[:, 1], "dx_px": measured[:, 2], "measured": measured}
+    own = r | {"per_frame": True, "n_far": 1, "off_curve_dy_px": 0.21, "off_curve_dx_px": 0.52}
+    smooth = arrays | {"dy_smooth": np.zeros(90), "dx_smooth": np.zeros(90)}
+    _, caption = figures.render("align.curve_measure", own, smooth)
+    assert "the 1 that failed to register by the curve; " in caption
+    assert "the frames sit 0.21 px (dy), 0.52 px (dx) RMS off it." in caption
+    # A curve from before per-frame shifts: its frames moved by its only curve.
+    image, caption = figures.render("align.curve_measure", r, arrays)
+    assert "The frames are moved by the curve." in caption
+    assert np.asarray(Image.open(io.BytesIO(image))).shape[:2] == (500, 1000)
+
+
 def test_a_focus_curve_shades_its_band_air_and_z_wrap():
     f = [0.3] * 30 + [0.01] * 40 + [1.0] * 80
     r = {"step": 1, "shape": [150, 8, 8], "peak_z": 70}

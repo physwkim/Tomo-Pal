@@ -106,7 +106,11 @@ this motion, as neighbouring frames share it; a half-turn split
 
 1. `recon_run` the scan with the original frames at its center and tilt.
 2. `align_curve_measure(tag, volume)`. Read the figure: `cc_median` near 0.1
-   means the geometry or volume is wrong, and the curve means nothing.
+   means the geometry or volume is wrong, and the curve means nothing. Each
+   frame is moved by its own shift: frames sit `off_curve_*_px` off the
+   smooth curve (0.15-0.5 px on the 261105 SOC20 scans), which the smooth
+   curve would leave in them. `n_far` frames failed to register and are
+   moved by the curve; `per_frame: false` moves every frame by the curve.
 3. `align_curve_apply(tag, curve, new_tag)` writes the moved frames as a new
    scan, always from the original frames. Curves do not accumulate: each is
    the whole shift against the newest volume.
@@ -120,7 +124,8 @@ job, from the step 1 volume; read its `rounds` as the steps' numbers.
 
 Check the result before deciding from it: a curve measured on the odd frames
 should sharpen the even frames and reversed should blur them, and 0.8× and
-1.2× should fall below 1×. On the 261031 Quartz scan (center 1055.44 to
+1.2× should fall below 1×. Carry a curve to other frames by its `dy_smooth`
+and `dx_smooth`: a frame's own shift belongs to that frame alone. On the 261031 Quartz scan (center 1055.44 to
 1046.99, rings 1047.76, focus +74%) those gave +73%, -16%, +51%, +74%, +55%.
 Fit tilt and roll last, on the corrected scan: `align_tilt_scan(new_tag)`,
 then `align_roll_scan(tag, curve)` with the last round's curve; a resolved

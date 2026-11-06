@@ -90,8 +90,10 @@ class MeasureParams(OutputParams):
     center_px: float | None = None  # the volume's; default: its provenance
     tilt_deg: float | None = None  # the volume's; default: its provenance
     z: tuple[int, int] | None = None  # [z0, z1) of the volume; default: its focus peak ±100
-    step_deg: float = Field(0.5, gt=0)  # the spacing of the measured frames
-    smooth_deg: float = Field(1.0, ge=0)  # gaussian sigma of the curve
+    per_frame: bool = True  # every frame measured and moved by its own shift; false: by the smooth curve
+    step_deg: float = Field(0.5, gt=0)  # without per_frame: the spacing of the measured frames
+    smooth_deg: float = Field(1.0, ge=0)  # gaussian sigma of the smooth curve
+    far_px: float = Field(5.0, gt=0)  # a frame this far off its neighbours' median failed to register
     out: OptOutPath = None  # default artifacts/<tag>_curve_c<center>_<digest>.h5
 
 
@@ -99,13 +101,36 @@ class MeasureResult(Result):
     center_px: float
     tilt_deg: float
     z: tuple[int, int]
+    per_frame: bool
     n_measured: int
+    n_far: int  # frames that failed to register: left out of the means, moved by the curve
     cc_median: float
     mean_dy_px: float
     mean_dx_px: float
     rms_dy_px: float  # of the measurements, mean removed
     rms_dx_px: float
+    off_curve_dy_px: float  # RMS of the measurements about the smooth curve
+    off_curve_dx_px: float
     next_center_px: float  # center_px + mean_dx_px
+
+
+def frame_shifts(th: np.ndarray, measured: np.ndarray, sigma: float, far_px: float) -> tuple[np.ndarray, ...]:
+    """Shifts `measured` [n, 2] (dy, dx) of frames at increasing angles
+    `th`: each frame's own and the smooth curve through them (gaussian sigma
+    `sigma` frames), both less the mean, and which frames are far. A frame
+    over `far_px` off the median of its neighbours (within 2 sigma, three
+    frames at least) in either failed to register. It is left out of the
+    mean, the curve bridges it, and its own shift is the curve's: kept in
+    the curve, one such frame would pull its neighbours by up to a quarter
+    of its error."""
+    w = max(3, 2 * int(np.ceil(2 * sigma)) + 1)
+    # Never every frame: "nearest" makes the first its own window's median.
+    far = (np.abs(measured - ndimage.median_filter(measured, size=(w, 1), mode="nearest")) > far_px).any(axis=1)
+    keep = ~far
+    mean = measured[keep].mean(axis=0)
+    bridged = np.column_stack([np.interp(th, th[keep], measured[keep, i]) for i in (0, 1)]) - mean
+    smooth = ndimage.gaussian_filter1d(bridged, sigma, axis=0, mode="nearest") if sigma else bridged
+    return np.where(far[:, None], smooth, measured - mean), smooth, far
 
 
 def _measure_out(p: MeasureParams, _: Project) -> dict[str, str]:
@@ -121,8 +146,19 @@ def curve_measure(ctx: Context, p: MeasureParams) -> MeasureResult:
     round. Read `cc_median` first (0.72-0.84 on the 261031 scan; near 0.1 the
     geometry or volume is wrong, and the curve means nothing). A shift that
     follows one turn in dx, dy can be a harmless in-plane move of the object.
-    Arrays in `out`: `theta_deg`, `dy_px` and `dx_px` for every frame, mean
-    removed and smoothed, and `measured` [n, 4]: angle, dy, dx, correlation."""
+    With `per_frame`, every frame is measured and moved by its own shift. On
+    the 261105 SOC20 scans the frames sat 0.15-0.5 px RMS off a 1° smooth
+    curve (`off_curve_*_px`); moved by the curve, they keep that, and
+    even/odd reads it as noise. Per frame took even/odd SNR from 124 to 187
+    on the step scan, and the 1000-frame fly scan's resolution against two
+    other scans of the region from 1.50 to 1.42 µm. A frame over `far_px`
+    off the median of its neighbours failed to register: it is left out of
+    the means and moved by the curve (`n_far`). Arrays in `out`:
+    `theta_deg`; `dy_px` and `dx_px`, mean removed, which
+    `align.curve_apply` moves each frame by; `dy_smooth` and `dx_smooth`,
+    the smooth curve (gaussian sigma `smooth_deg`) on every frame, for
+    carrying a shift to other frames or angles; and `measured` [n, 4]:
+    angle, dy, dx, correlation."""
     scan, path = scans.find(ctx.project, p.tag)
     _refuse_corrected(path, p.tag)
     prov = provenance(p.volume)
@@ -155,7 +191,7 @@ def curve_measure(ctx: Context, p: MeasureParams) -> MeasureResult:
     band -= band.mean(axis=(1, 2), keepdims=True)
     center_b = units.center_for_scan(scan, center)
     step = float(np.median(np.diff(theta)))
-    stride = max(1, round(p.step_deg / step))
+    stride = 1 if p.per_frame else max(1, round(p.step_deg / step))
     index = list(range(0, theta.size, stride))
 
     def one(q: tuple[np.ndarray, np.ndarray]) -> tuple[float, float, float]:
@@ -179,30 +215,37 @@ def curve_measure(ctx: Context, p: MeasureParams) -> MeasureResult:
     m = np.array(res)
     m[:, :2] *= 2 * scan.bin
     th = theta[index]
-
-    def curve(u: np.ndarray) -> np.ndarray:
-        sigma = p.smooth_deg / (stride * step)
-        s = ndimage.gaussian_filter1d(u, sigma, mode="nearest") if sigma else u
-        return np.interp(theta, th, s - s.mean())
-
-    mean_dx = float(m[:, 1].mean())
+    own, smooth, far = frame_shifts(th, m[:, :2], p.smooth_deg / (stride * step), p.far_px)
+    keep = ~far
+    # On every frame; with per_frame every frame is measured.
+    curve = np.column_stack([np.interp(theta, th, smooth[:, i]) for i in (0, 1)])
+    shifts = own if p.per_frame else curve
+    mean = m[keep, :2].mean(axis=0)
+    rms = m[keep, :2].std(axis=0)
+    off = np.sqrt(np.mean((own - smooth)[keep] ** 2, axis=0))
     r = MeasureResult(
         center_px=center,
         tilt_deg=tilt,
         z=(z0, z1),
+        per_frame=p.per_frame,
         n_measured=len(index),
+        n_far=int(far.sum()),
         cc_median=float(np.median(m[:, 2])),
-        mean_dy_px=float(m[:, 0].mean()),
-        mean_dx_px=mean_dx,
-        rms_dy_px=float(m[:, 0].std()),
-        rms_dx_px=float(m[:, 1].std()),
-        next_center_px=center + mean_dx,
+        mean_dy_px=float(mean[0]),
+        mean_dx_px=float(mean[1]),
+        rms_dy_px=float(rms[0]),
+        rms_dx_px=float(rms[1]),
+        off_curve_dy_px=float(off[0]),
+        off_curve_dx_px=float(off[1]),
+        next_center_px=center + float(mean[1]),
         artifacts=[p.out],
     )
     arrays = {
         "theta_deg": theta,
-        "dy_px": curve(m[:, 0]),
-        "dx_px": curve(m[:, 1]),
+        "dy_px": shifts[:, 0],
+        "dx_px": shifts[:, 1],
+        "dy_smooth": curve[:, 0],
+        "dx_smooth": curve[:, 1],
         "measured": np.column_stack([th, m]),
     }
     meta = r.model_dump(mode="json", exclude={"artifacts"}) | {"tag": p.tag}

@@ -169,19 +169,23 @@ def _blobs(shape, n=120):
     return v
 
 
-def _curve_scan(project, n=90, size=128, center_b=66.0, tilt=20.0, roll=0.0):
+def _curve_scan(project, n=90, size=128, center_b=66.0, tilt=20.0, roll=0.0, jitter_px=0.0, scrambled=()):
     """A bin-2 scan whose frames are projections of a known volume, each moved
-    by a known curve in full-resolution px, then turned by `roll` degrees."""
+    by a known curve in full-resolution px and by `jitter_px` RMS of its own,
+    then turned by `roll` degrees; frames `scrambled` have their pixels shuffled."""
     vol = _blobs((80, size, size))
     theta = np.arange(n) * 360.0 / n
-    dy = 6 * np.sin(np.radians(2 * theta))
-    dx = 8 * np.cos(np.radians(3 * theta))
+    rng = np.random.default_rng(5)
+    dy = 6 * np.sin(np.radians(2 * theta)) + rng.normal(0, jitter_px, n)
+    dx = 8 * np.cos(np.radians(3 * theta)) + rng.normal(0, jitter_px, n)
     band = vol - vol.mean(axis=(1, 2), keepdims=True)
     frames = []
     for f, y, x in zip(_core.LaminoReprojector(band, 0, 80, tilt, center_b, size).project(theta.tolist()), dy / 2, dx / 2):
         f = ndimage.shift(f, (y, x), order=3, mode="nearest")
         frames.append(ndimage.rotate(f, roll, reshape=False, order=3, mode="nearest") if roll else f)
     frames = np.array(frames)
+    for k in scrambled:
+        frames[k] = rng.permutation(frames[k].ravel()).reshape(frames[k].shape)
     path = project.work_dir / "m.h5"
     with h5py.File(path, "w") as f:
         f["exchange/data"] = np.rint(np.exp(-0.5 * (frames - frames.min()) / np.ptp(frames)) * 60000).astype("u2")
@@ -219,6 +223,52 @@ def test_curve_measure_recovers_a_known_curve_and_apply_removes_it(project, run_
         assert abs(y + dy.mean() / 4) * 4 < 1.0 and abs(x + dx.mean() / 4) * 4 < 1.0 and cc > 0.8
     with pytest.raises(Refused, match="already moved by a curve"):
         run_job(project, "align.curve_measure", params | {"tag": "m2"})
+
+
+@pytest.mark.gpu
+def test_curve_measure_moves_each_frame_by_its_own_shift_and_a_failed_one_by_the_curve(project, run_job):
+    _, c, _, tilt, dy, dx = _curve_scan(project, jitter_px=1.5, scrambled=[40])
+    params = {"tag": "m", "volume": "vol.h5", "center_px": c, "tilt_deg": tilt, "z": [0, 80], "smooth_deg": 8.0}
+    r = run_job(project, "align.curve_measure", params)
+    _, a = load_h5(project.work_dir / r.artifacts[0])
+    assert r.per_frame and r.n_measured == 90 and r.n_far == 1
+    ok = np.arange(90) != 40
+
+    def err(u, want):
+        return np.sqrt(np.mean((u - want + want[ok].mean())[ok] ** 2))
+
+    # The frames' own shifts, jitter and all; the smooth curve keeps only the slow part.
+    for u, want in ((a["dy_px"], dy), (a["dx_px"], dx)):
+        assert err(u, want) < 0.6
+    assert err(a["dx_smooth"], dx) > 1.0
+    assert r.off_curve_dx_px == pytest.approx(1.5, abs=0.5)
+    # The scrambled frame is moved by the curve, and its neighbours by their own.
+    assert (a["dy_px"][40], a["dx_px"][40]) == (a["dy_smooth"][40], a["dx_smooth"][40])
+    assert a["dx_px"][39] != a["dx_smooth"][39] and a["dx_px"][41] != a["dx_smooth"][41]
+
+    r = run_job(project, "align.curve_measure", params | {"per_frame": False, "overwrite": True})
+    _, a = load_h5(project.work_dir / r.artifacts[0])
+    assert not r.per_frame and np.array_equal(a["dx_px"], a["dx_smooth"])
+
+
+def test_frame_shifts_bridge_a_failed_frame_instead_of_smoothing_it_into_its_neighbours():
+    th = np.arange(600) * 0.6
+    rng = np.random.default_rng(4)
+    slow = np.column_stack([6 * np.sin(np.radians(2 * th)), 8 * np.cos(np.radians(3 * th))])
+    m = slow + rng.normal(0, 0.4, slow.shape)
+    m[300] += (100.0, -80.0)
+    own, smooth, far = curve.frame_shifts(th, m, 1 / 0.6, 5.0)
+    assert np.flatnonzero(far).tolist() == [300]
+    keep = ~far
+    np.testing.assert_allclose(own[keep], m[keep] - m[keep].mean(axis=0))
+    np.testing.assert_array_equal(own[300], smooth[300])
+    # The curve follows the slow motion through the failed frame, its neighbours untouched.
+    want = slow - m[keep].mean(axis=0)
+    assert np.abs(smooth[295:306] - want[295:306]).max() < 0.5
+    assert np.sqrt(np.mean((smooth - want) ** 2)) < 0.2
+    # Without a failed frame, no frame is far; with no smoothing, the curve is the frames.
+    own, smooth, far = curve.frame_shifts(th, slow, 0.0, 5.0)
+    assert not far.any() and np.array_equal(own, smooth)
 
 
 def test_move_frames_is_scipys_shift_of_rotate():

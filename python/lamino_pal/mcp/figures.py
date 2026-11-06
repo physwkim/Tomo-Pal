@@ -199,17 +199,25 @@ def _curve(r: dict[str, Any], a: Arrays) -> tuple[np.ndarray, str]:
     fig = Figure(figsize=(10, 5), dpi=100, layout="constrained")
     canvas = FigureCanvasAgg(fig)
     axes = fig.subplots(3, 1, sharex=True)
-    for ax, u, col, name in ((axes[0], a["dy_px"], 1, "dy (px)"), (axes[1], a["dx_px"], 2, "dx (px)")):
+    # An artifact from before per-frame shifts has only the smooth curve.
+    for ax, axis, col in ((axes[0], "dy", 1), (axes[1], "dx", 2)):
         ax.plot(m[:, 0], m[:, col] - m[:, col].mean(), ".", color="0.7", ms=2)
-        ax.plot(a["theta_deg"], u, color="black", lw=1)
-        ax.set(ylabel=name)
+        ax.plot(a["theta_deg"], a.get(f"{axis}_smooth", a[f"{axis}_px"]), color="black", lw=1)
+        ax.set(ylabel=f"{axis} (px)")
     axes[2].plot(m[:, 0], m[:, 3], color="black", lw=1)
     axes[2].set(xlabel="angle (deg)", ylabel="correlation")
     canvas.draw()
+    if r.get("per_frame"):
+        moved = (
+            f"Each frame is moved by its own shift, the {r['n_far']} that failed to register by the curve; "
+            f"the frames sit {r['off_curve_dy_px']:.2f} px (dy), {r['off_curve_dx_px']:.2f} px (dx) RMS off it."
+        )
+    else:
+        moved = "The frames are moved by the curve."
     return np.asarray(canvas.buffer_rgba())[..., :3].copy(), (
         f"Frame shift against the reprojection at center {r['center_px']:g}, tilt {r['tilt_deg']:g}, "
-        f"slices {r['z'][0]}-{r['z'][1]}: measured (gray, mean removed), curve (black), correlation. "
-        f"Median correlation {r['cc_median']:.2f}; next center {r['next_center_px']:.2f}."
+        f"slices {r['z'][0]}-{r['z'][1]}: measured (gray, mean removed), smooth curve (black), correlation. "
+        f"{moved} Median correlation {r['cc_median']:.2f}; next center {r['next_center_px']:.2f}."
     )
 
 
