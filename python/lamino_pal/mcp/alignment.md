@@ -93,7 +93,8 @@ citing the figure.
   Decide `z_band` with the bin, tilt and depth (slices) of the volume it was
   read from; an op at another tilt carries it there.
 - `recon_split(tag)`: what both halves of the projections show is the sample;
-  what one shows is noise or artifact.
+  what one shows is noise or artifact. A step scan's closing projection at
+  first + 360° is left out (`left_out`), as it repeats the first's angle.
 - An angular-range check is meaningful only at an established center; a
   range curve at a wrong center means nothing.
 

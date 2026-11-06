@@ -273,6 +273,7 @@ class SplitResult(Result):
     recipe: dict[str, Any]
     at: tuple[int, int]  # (z, y) of the slices and the xz planes
     nproj: tuple[int, int]  # (even, odd)
+    left_out: int | None  # the closing projection at first + 360, which repeats the first's angle
     radius_px: float  # of the disk every projection saw at z
     correlation: float  # Pearson, inside the disk
     resolution_px: float | None  # 1 / the first frequency below 1/7
@@ -315,10 +316,16 @@ def split(ctx: Context, p: SplitParams) -> SplitResult:
     compare the two slices at z inside the disk every projection saw: what
     both halves show is the sample, what one shows is noise or artifact.
     Reports their Pearson correlation and Fourier ring correlation, with the
-    resolution where it falls below 1/7. Arrays in `out`: `slice` [half, y,
-    x], `xz` [half, z, x], `frc` [ring], ring k at k/n cycles per pixel."""
+    resolution where it falls below 1/7. A step scan's closing projection at
+    first + 360 is left out (`left_out`): it repeats the first's angle a
+    turn later, and both would be even. Kept, it took the 261105 SOC20 step
+    scan's even/odd SNR from 124 to 108, with the same resolution against
+    other scans of the region. Arrays in `out`: `slice` [half, y, x], `xz`
+    [half, z, x], `frc` [ring], ring k at k/n cycles per pixel."""
     scan, group, stack = _stack(ctx, p.tag)
     nproj, nz, n = stack.shape
+    closing = scans.turn(ctx.project.work_dir / scan.h5).turn_index == nproj - 1
+    used = nproj - 1 if closing else nproj
     z, y, x = _at(stack, scan, group, p, p.z, p.y)
     fov = json.loads(_core.valid_fov(n, nz, units.center_for_scan(scan, p.center_px), p.tilt_deg))
     if z >= fov["depth"]:
@@ -328,7 +335,7 @@ def split(ctx: Context, p: SplitParams) -> SplitResult:
         raise Refused(f"slice {z} is outside the field of view every projection saw (radius {radius:.0f} px)")
     slices, xzs, counts = [], [], []
     for i, first in enumerate((0, 1)):
-        half = stack.select(list(range(first, nproj, 2)))
+        half = stack.select(list(range(first, used, 2)))
         counts.append(half.shape[0])
         span = (0.05 + 0.475 * i, 0.05 + 0.475 * (i + 1))
         sl, xz, _ = _planes(ctx, half, scan, p, p.recipe, (z, y, x), span, f"{('even', 'odd')[i]} half")
@@ -343,6 +350,7 @@ def split(ctx: Context, p: SplitParams) -> SplitResult:
         recipe=p.recipe,
         at=(z, y),
         nproj=tuple(counts),
+        left_out=nproj - 1 if closing else None,
         radius_px=radius,
         correlation=pearson,
         resolution_px=n / (below[0] + 1) if below.size else None,

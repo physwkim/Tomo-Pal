@@ -249,6 +249,8 @@ tilt가 붙는다. 아래 그래프의 tilt별 focus는 회색의 참고값이�
    resolution 13.8 px`). 아래 그래프는 FRC 곡선과 회색 1/7 기준선이다. 두 절반은
    `half even`, `half odd` 레이어이며(처음엔 even만 보임) layer list의 눈
    아이콘으로 바꿔 본다.
+   - step scan의 마지막 360° 투영은 첫 투영과 같은 각도라서 빼고 나눈다. 위
+     예는 빼기 전의 값이고, 지금은 `halves 500/500`이 된다.
 
    ![FRC](19-frc.png)
 

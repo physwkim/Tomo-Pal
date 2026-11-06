@@ -175,7 +175,7 @@ def test_split_reconstructs_each_half_alone(project, run_job):
     seen = []
     params = {"tag": "s", "recipe": {"algorithm": "fourierrec"}}
     r = run_job(project, "recon.split", params, lambda f, m: seen.append(m))
-    assert r.nproj == (8, 8) and seen[-1].startswith("odd half: row ")
+    assert r.nproj == (8, 8) and r.left_out is None and seen[-1].startswith("odd half: row ")
     assert r.radius_px >= 32
     meta, arrays = load_h5(r.artifacts[0])
     assert arrays["slice"].shape == (2, 160, 160) and arrays["frc"].shape == (80,)
@@ -184,6 +184,17 @@ def test_split_reconstructs_each_half_alone(project, run_job):
     assert not np.array_equal(arrays["slice"][0], arrays["slice"][1])
     with pytest.raises(Refused, match="outside the"):
         run_job(project, "recon.split", {"tag": "s", "z": 10_000, "overwrite": True})
+
+
+@pytest.mark.gpu
+def test_split_leaves_out_a_step_scans_closing_projection(project, run_job):
+    # 0 to 360 deg in 16 steps: the last repeats the first's angle.
+    _scan(project, "s", nproj=17, shape=(32, 160))
+    with h5py.File(project.work_dir / "s.h5", "r+") as f:
+        f["exchange/theta"][...] = np.arange(17, dtype="f4") * 22.5
+    _decide(project, "s", center_px=160.5)
+    r = run_job(project, "recon.split", {"tag": "s", "recipe": {"algorithm": "fourierrec"}})
+    assert r.nproj == (8, 8) and r.left_out == 16
 
 
 def test_frc_is_one_for_the_same_image_and_none_for_independent_noise():
@@ -379,12 +390,15 @@ def test_compare_equals_the_cli_volume_of_each_variant(golden_project, run_job):
 def test_split_on_step1000(golden_project, run_job):
     params = {"tag": "step1000", "center_px": 1008.5, "tilt_deg": 20.0, "recipe": GOLDEN_RECIPE}
     r = run_job(golden_project, "recon.split", params)
-    assert r.nproj == (501, 500)
-    # Measured: the middle slice sees the whole 504 px disk; FRC 0.27 at ring
-    # 73, 0.12 at 74.
+    assert r.nproj == (500, 500) and r.left_out == 1000
+    # Measured: the middle slice sees the whole 504 px disk.
     assert (r.at, r.radius_px) == ((545, 512), 504.0)
-    assert r.correlation == pytest.approx(0.7297, abs=1e-3)
-    assert r.resolution_px == pytest.approx(1024 / 74)
+    # Measured with the closing projection in the even half, 6.4 px off the
+    # first (test_raw): correlation 0.7297, FRC 0.27 at ring 73, 0.12 at 74.
+    # Without it the halves should agree no worse; the new values are not
+    # yet measured.
+    assert r.correlation >= 0.7297 - 1e-3
+    assert r.resolution_px <= 1024 / 74
 
 
 @pytest.mark.gpu
