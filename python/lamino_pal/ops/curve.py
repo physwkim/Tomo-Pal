@@ -360,6 +360,7 @@ class LoopParams(OutputParams):
     max_rounds: int = Field(12, ge=1)
     min_gain: float = Field(0.005, ge=0)  # stop once a round raises the focus peak by less
     max_dx_px: float = Field(0.3, gt=0)  # with |mean_dx_px| under this
+    per_frame: bool = True  # align.curve_measure's: the frames moved by their own shifts
     out: OptOutPath = None  # default h5/<new_tag>_bin<bin>.h5
     volume_out: OptOutPath = None  # default final_<new_tag>_bin<bin>.h5
 
@@ -371,6 +372,7 @@ class LoopRound(BaseModel):
     cc_median: float
     mean_dx_px: float
     next_center_px: float
+    change_px: float | None  # how far the smooth curve moved from the round before's, RMS over frames
     curve: str  # measured against this round's volume
 
 
@@ -416,8 +418,15 @@ def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
     `volume_out` are left at the last round; each round's curve is kept as
     artifacts/<new_tag>_curve<round>.h5, and `curve` is the one to pass to
     `align.roll_scan` and `align.roll_apply`. Read each round's `cc_median` as
-    `align.curve_measure`'s. On the 261031 Quartz scan it stopped at round 9
-    (center 1055.44 to 1047.00, focus +74%) after 24 minutes."""
+    `align.curve_measure`'s. `change_px` is how far a round still moved the
+    smooth curve. On the 261105 SOC20 step scan this rule stopped at round 6
+    after 21 minutes, the curve moving 5.37, 2.24, 0.94, 0.53, 0.35 and
+    0.25 px, and per-frame shifts left an even/odd SNR of 156 where the
+    smooth curve left 113; on its fly scans, rounds past the third still
+    moved the curve but matched other scans of the region no better. On the
+    261031 Quartz scan, with the 1° smooth curve of before per-frame shifts,
+    it stopped at round 9 (center 1055.44 to 1047.00, focus +74%) after 24
+    minutes."""
     prov = provenance(p.volume)
     recipe = json.loads(prov["recipe"]) if "recipe" in prov else None
     n = p.max_rounds + 1
@@ -427,6 +436,7 @@ def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
 
     rounds: list[LoopRound] = []
     volume = p.volume
+    before = None
     for k in range(n):
         if k:
             mine = p.overwrite or k > 1
@@ -438,9 +448,13 @@ def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
             volume = p.volume_out
         focus = _within(ctx, "volume.focus_by_z", {"volume": volume}, span(k, 2), f"round {k}").peak_focus
         curve = f"artifacts/{p.new_tag}_curve{k}.h5"
-        measure = {"tag": p.tag, "volume": volume, "out": curve, "overwrite": p.overwrite}
+        measure = {"tag": p.tag, "volume": volume, "out": curve, "overwrite": p.overwrite, "per_frame": p.per_frame}
         m = _within(ctx, "align.curve_measure", measure, span(k, 3), f"round {k}")
         gain = focus / rounds[-1].peak_focus - 1 if rounds else None
+        _, a = load_h5(m.artifacts[0])
+        smooth = np.column_stack([a["dy_smooth"], a["dx_smooth"]])
+        change = None if before is None else float(np.sqrt(np.mean(np.sum((smooth - before) ** 2, axis=1))))
+        before = smooth
         rounds.append(
             LoopRound(
                 center_px=m.center_px,
@@ -449,10 +463,12 @@ def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
                 cc_median=m.cc_median,
                 mean_dx_px=m.mean_dx_px,
                 next_center_px=m.next_center_px,
+                change_px=change,
                 curve=m.artifacts[0],
             )
         )
-        ctx.progress((k + 1) / n, f"round {k}: focus {focus:.4g}, mean dx {m.mean_dx_px:+.3f} px")
+        moved = "" if change is None else f", curve moved {change:.2f} px"
+        ctx.progress((k + 1) / n, f"round {k}: focus {focus:.4g}, mean dx {m.mean_dx_px:+.3f} px{moved}")
         converged = gain is not None and gain < p.min_gain and abs(m.mean_dx_px) < p.max_dx_px
         if converged:
             break

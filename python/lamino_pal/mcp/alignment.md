@@ -121,7 +121,11 @@ this motion, as neighbouring frames share it; a half-turn split
    under 0.3 px.
 
 `align_curve_loop(tag, volume, new_tag)` runs steps 2-4 to that rule in one
-job, from the step 1 volume; read its `rounds` as the steps' numbers.
+job, from the step 1 volume; read its `rounds` as the steps' numbers. A
+round's `change_px` is how far it still moved the smooth curve. On the 261105
+SOC20 step scan the rule stopped at round 6 with the curve still moving
+0.25 px (5.37 px in round 1); on its fly scans, rounds past the third still
+moved it but matched other scans of the region no better.
 
 Check the result before deciding from it: a curve measured on the odd frames
 should sharpen the even frames and reversed should blur them, and 0.8× and

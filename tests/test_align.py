@@ -355,9 +355,13 @@ def test_curve_loop_rounds_until_the_focus_stops_rising(project, run_job):
     v = run_job(project, "recon.run", {"tag": "m", "center_px": c, "tilt_deg": tilt}).artifacts[0]
     r = run_job(project, "align.curve_loop", {"tag": "m", "volume": v, "new_tag": "m2"})
     assert r.converged and len(r.rounds) > 2 and r.curve == r.rounds[-1].curve
-    assert r.rounds[0].center_px == c and r.rounds[0].gain is None
+    assert r.rounds[0].center_px == c and r.rounds[0].gain is None and r.rounds[0].change_px is None
     for a, b in zip(r.rounds, r.rounds[1:]):
         assert b.center_px == a.next_center_px and b.gain == b.peak_focus / a.peak_focus - 1
+        moved = [load_h5(q.curve)[1] for q in (a, b)]
+        d = [moved[1][f"{axis}_smooth"] - moved[0][f"{axis}_smooth"] for axis in ("dy", "dx")]
+        assert b.change_px == pytest.approx(np.sqrt(np.mean(d[0] ** 2 + d[1] ** 2)))
+    assert r.rounds[-1].change_px < r.rounds[1].change_px
     assert [b.gain < 0.005 and abs(b.mean_dx_px) < 0.3 for b in r.rounds[1:]] == [False] * (len(r.rounds) - 2) + [True]
     assert r.rounds[-1].peak_focus > r.rounds[0].peak_focus
     # Each round's curve is nearer the one the frames were moved by.
