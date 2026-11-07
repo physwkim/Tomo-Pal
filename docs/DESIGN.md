@@ -370,7 +370,10 @@ tilt ✓, z-band ✓, 재구성 n/m. 상태는 project에서 계산하고 따로
      ALIGNMENT §6의 실패 방법은 메뉴에 두지 않는다.
    - **Shift curve.** "Auto curve"는 tree에서 고른 volume으로 `align.curve_loop`
      job을 낸다. new tag를 비우면 `<scan>_curve`부터 project에 없는 첫 이름을
-     쓴다. 끝나면 round별 focus peak curve와 center 변화, 수렴 여부를 보인다.
+     쓴다. stage curve 칸에 `align.stage_curve` artifact를 넣으면 그것을
+     `seed`로 넘겨 round 0 전에 스테이지 runout을 빼고, verdict에 round 0의
+     focus 변화를 덧붙인다. 끝나면 round별 focus peak curve와 center 변화,
+     수렴 여부를 보인다.
      "Roll scan"은 마지막으로 보인 loop의 tag와 마지막 curve로
      `align.roll_scan` job을 낸다. 화면에 roll scan이 나와도 그 curve는
      그대로다. 결과는 Tilt처럼 roll별 slice와 xz montage와 focus curve로

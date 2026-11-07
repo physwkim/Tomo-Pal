@@ -28,7 +28,7 @@ from lamino_pal.artifacts import load_h5, save_h5, written
 from lamino_pal.dispatch import Context, refuse_scan_file, validate
 from lamino_pal.ops.align import _band, _digest, _stem
 from lamino_pal.ops.recon import Recipe, _build_cli, _checked
-from lamino_pal.ops.registry import REGISTRY, InPath, OptOutPath, OutputParams, Result, op
+from lamino_pal.ops.registry import REGISTRY, InPath, OptInPath, OptOutPath, OutputParams, Result, op
 from lamino_pal.ops.scan import _import_lock, _put, _relative
 from lamino_pal.ops.volume import FocusParams, focus_by_z, provenance
 from lamino_pal.project import Project, Scan, Tag
@@ -364,6 +364,7 @@ class LoopParams(OutputParams):
     min_gain: float = Field(0.005, ge=0)  # stop once a round raises the focus peak by less
     max_dx_px: float = Field(0.3, gt=0)  # with |mean_dx_px| under this
     per_frame: bool = False  # align.curve_measure's: the frames moved by their own shifts
+    seed: OptInPath = None  # an `align.stage_curve`, or any scan's curve, applied before round 0
     out: OptOutPath = None  # default h5/<new_tag>_bin<bin>.h5
     volume_out: OptOutPath = None  # default final_<new_tag>_bin<bin>.h5
 
@@ -383,6 +384,7 @@ class LoopResult(Result):
     rounds: list[LoopRound]  # round 0 measures `volume`
     converged: bool  # a round met the stop rule within max_rounds
     curve: str  # the last round's: for align.roll_scan and align.roll_apply
+    seed_gain: float | None = None  # seeded only: round 0's focus peak over `volume`'s, less 1
 
 
 def _loop_out(p: LoopParams | RollApplyParams, project: Project) -> dict[str, str]:
@@ -429,20 +431,43 @@ def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
     moved the curve but matched other scans of the region no better. On the
     261031 Quartz scan, with the 1° smooth curve of before per-frame shifts,
     it stopped at round 9 (center 1055.44 to 1047.00, focus +74%) after 24
-    minutes."""
+    minutes.
+
+    With `seed`, the frames are first moved by it and reconstructed at
+    `volume`'s center and tilt, and round 0 measures against that volume:
+    the stage's repeatable runout (`align.stage_curve`) taken out before the
+    first measurement. Every round still measures the whole shift on the
+    original frames, so the seed only starts the loop nearer; `seed_gain`
+    says how much nearer, a negative one that it started farther."""
     prov = provenance(p.volume)
     recipe = json.loads(prov["recipe"]) if "recipe" in prov else None
-    n = p.max_rounds + 1
+    off = 1 if p.seed else 0
+    n = p.max_rounds + 1 + off
 
     def span(k: int, step: int) -> tuple[float, float]:
-        return ((k + step / 4) / n, (k + (step + 1) / 4) / n)
+        return ((k + off + step / 4) / n, (k + off + (step + 1) / 4) / n)
 
     rounds: list[LoopRound] = []
     volume = p.volume
-    before = None
-    for k in range(n):
+    before = None  # the round before's smooth curve
+    seed_gain = None
+    seeded = str((ctx.project.work_dir / f"artifacts/{p.new_tag}_seed.h5").resolve())
+    if p.seed:
+        if "center_px" not in prov or "tilt_deg" not in prov:
+            raise Refused(f"{p.volume} has no provenance: the seeded frames need its center and tilt")
+        if Path(seeded).exists() and not p.overwrite:
+            raise Refused(f"{seeded} exists; pass overwrite to replace it")
+        unseeded = _within(ctx, "volume.focus_by_z", {"volume": volume}, span(-1, 0), "seed").peak_focus
+        _seed_curve(ctx, p.tag, p.seed, seeded, prov)
+        moved = {"tag": p.tag, "curve": seeded, "new_tag": p.new_tag, "out": p.out, "overwrite": p.overwrite}
+        _within(ctx, "align.curve_apply", moved, span(-1, 1), "seed")
+        geometry = {"center_px": float(prov["center_px"]), "tilt_deg": float(prov["tilt_deg"]), "recipe": recipe}
+        run = {"tag": p.new_tag, **geometry, "out": p.volume_out, "overwrite": p.overwrite}
+        _within(ctx, "recon.run", run, span(-1, 2), "seed")
+        volume = p.volume_out
+    for k in range(p.max_rounds + 1):
         if k:
-            mine = p.overwrite or k > 1
+            mine = p.overwrite or k > 1 or bool(p.seed)
             moved = {"tag": p.tag, "curve": m.artifacts[0], "new_tag": p.new_tag, "out": p.out, "overwrite": mine}
             _within(ctx, "align.curve_apply", moved, span(k, 0), f"round {k}")
             geometry = {"center_px": m.next_center_px, "tilt_deg": m.tilt_deg, "recipe": recipe}
@@ -458,6 +483,8 @@ def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
         smooth = np.column_stack([a["dy_smooth"], a["dx_smooth"]])
         change = None if before is None else float(np.sqrt(np.mean(np.sum((smooth - before) ** 2, axis=1))))
         before = smooth
+        if p.seed and not rounds:
+            seed_gain = focus / unseeded - 1
         rounds.append(
             LoopRound(
                 center_px=m.center_px,
@@ -471,7 +498,7 @@ def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
             )
         )
         moved = "" if change is None else f", curve moved {change:.2f} px"
-        ctx.progress((k + 1) / n, f"round {k}: focus {focus:.4g}, mean dx {m.mean_dx_px:+.3f} px{moved}")
+        ctx.progress((k + 1 + off) / n, f"round {k}: focus {focus:.4g}, mean dx {m.mean_dx_px:+.3f} px{moved}")
         converged = gain is not None and gain < p.min_gain and abs(m.mean_dx_px) < p.max_dx_px
         if converged:
             break
@@ -480,7 +507,8 @@ def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
         rounds=rounds,
         converged=converged,
         curve=curves[-1],
-        artifacts=[p.out, p.volume_out, *curves],
+        seed_gain=seed_gain,
+        artifacts=[p.out, p.volume_out, *curves, *([seeded] if p.seed else [])],
     )
 
 
@@ -644,3 +672,142 @@ def roll_scan(ctx: Context, p: RollParams) -> RollScanResult:
     arrays = {"layer": np.stack(layers), "xz": np.stack(xz), "focus_by_z": np.stack(curves)}
     save_h5(p.out, r.model_dump(mode="json", exclude={"artifacts"}) | {"tag": p.tag}, **arrays)
     return r.with_arrays(**arrays)
+
+
+# Spacing of a stage curve's angles, and the largest gap a curve it is made
+# from may leave in its turn.
+STAGE_STEP_DEG = 0.5
+STAGE_GAP_DEG = 10.0
+
+
+def _turn(theta: np.ndarray, u: np.ndarray, at: np.ndarray) -> np.ndarray:
+    """`u`, sampled at angles `theta`, at angles `at`, both taken modulo one
+    turn; an angle met twice (0 and 360) keeps its first sample."""
+    a, i = np.unique(np.mod(theta, 360.0), return_index=True)
+    return np.interp(np.mod(at, 360.0), a, u[i], period=360.0)
+
+
+def _gap(theta: np.ndarray) -> float:
+    a = np.unique(np.mod(theta, 360.0))
+    return float(np.diff(np.append(a, a[0] + 360.0)).max())
+
+
+def _runout(a: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
+    """A curve's smooth dy, dx: `dy_smooth`, `dx_smooth` where it has them (an
+    `align.curve_measure` artifact, whose `dy_px`, `dx_px` are the frames' own
+    shifts with per_frame), else `dy_px`, `dx_px` (a stage curve). What repeats
+    from scan to scan is the smooth curve; a frame's own jump is its run's."""
+    if {"dy_smooth", "dx_smooth"} <= set(a):
+        return {"dy_px": a["dy_smooth"], "dx_px": a["dx_smooth"]}
+    return {"dy_px": a["dy_px"], "dx_px": a["dx_px"]}
+
+
+def _seed_curve(ctx: Context, tag: str, seed: str, out: str, prov: dict) -> None:
+    """Write `seed`, a stage curve or any scan's curve (its smooth one), at the
+    angles of scan `tag` as an `align.curve_measure` artifact `out` of it, so
+    `align.curve_apply` moves the frames by it."""
+    scan, path = scans.find(ctx.project, tag)
+    meta, a = load_h5(seed)
+    if not {"theta_deg", "dy_px", "dx_px"} <= set(a):
+        raise Refused(f"seed {seed}: not a stage curve or a curve (no theta_deg, dy_px, dx_px)")
+    theta = scans.theta_deg(path)
+    smooth = _runout(a)
+    dy, dx = (_turn(a["theta_deg"], smooth[k], theta) for k in ("dy_px", "dx_px"))
+    center, tilt = float(prov["center_px"]), float(prov["tilt_deg"])
+    keep = {"tag": tag, "seed": _relative(ctx, seed), "seed_from": meta.get("tag", meta.get("kind"))}
+    meta = keep | {"center_px": center, "tilt_deg": tilt, "next_center_px": center}
+    save_h5(out, meta, theta_deg=theta, dy_px=dy - dy.mean(), dx_px=dx - dx.mean())
+
+
+class StageParams(OutputParams):
+    curves: list[str] = Field(min_length=1)  # `align.curve_measure` artifacts, each a whole turn: loops' last curves
+    step_deg: float = Field(STAGE_STEP_DEG, gt=0, le=5)  # the spacing of the stage curve's angles
+    out: OptOutPath = None  # default artifacts/stage_curve_<digest>.h5
+
+
+class StageSource(BaseModel):
+    curve: str
+    tag: str | None
+    cc_median: float | None
+    r_dy: float  # correlation with the mean curve over the turn
+    r_dx: float
+
+
+class StageResult(Result):
+    n_curves: int
+    rms_dy_px: float  # of the stage curve
+    rms_dx_px: float
+    spread_dy_px: float  # rms over the turn of the curves' scatter about it; 0 for one curve
+    spread_dx_px: float
+    sources: list[StageSource]
+
+
+def _stage_out(p: StageParams, _: Project) -> dict[str, str]:
+    return {"out": f"artifacts/stage_curve_{_digest(p)}.h5"}
+
+
+@op("align.stage_curve", cost="instant", params=StageParams, result=StageResult, default_out=_stage_out)
+def stage_curve(ctx: Context, p: StageParams) -> StageResult:
+    """The rotation stage's repeatable runout: the mean of the shift curves of
+    several scans, any mount or energy, each the last curve of a converged
+    loop, as a function of the stage angle over one turn (full-resolution px
+    of this detector, mean removed). Pass it as `align.curve_loop`'s `seed`
+    for a later scan, so round 0 starts with the runout taken out. It does not
+    replace the loop: what the mount and the run add (the one-per-turn offset,
+    the stutter jumps that grow with speed) is measured there, so each curve's
+    smooth part (`dy_smooth`, `dx_smooth`) is averaged. Read `r_dx` and
+    `r_dy` first: a curve far from the others (under about 0.8) is of another
+    stage or another detector, or did not converge. On BL7C (PI U-651.03) the
+    SOC20 fly, SOC20 step and pristine step scans, each another mount, agreed
+    to within a few pixels of ±20 px in dx and ±10 px in dy, the
+    two-per-turn term the largest. Arrays in `out`: `theta_deg` over [0, 360),
+    `dy_px`, `dx_px`, and `spread_dy_px`, `spread_dx_px` the curves' scatter
+    at each angle."""
+    wd = ctx.project.work_dir
+    grid = np.arange(0.0, 360.0, p.step_deg)
+    loaded = []
+    for c in p.curves:
+        path = (wd / c).resolve()
+        if not path.exists():
+            raise Refused(f"curves: {path} does not exist")
+        meta, a = load_h5(path)
+        if not {"theta_deg", "dy_px", "dx_px"} <= set(a):
+            raise Refused(f"{c}: not an align.curve_measure artifact (no theta_deg, dy_px, dx_px)")
+        if (gap := _gap(a["theta_deg"])) > STAGE_GAP_DEG:
+            raise Refused(f"{c}: leaves {gap:.1f}° of the turn unmeasured; a stage curve needs a whole turn")
+        u = {k: _turn(a["theta_deg"], v, grid) for k, v in _runout(a).items()}
+        loaded.append((_relative(ctx, str(path)), meta, {k: v - v.mean() for k, v in u.items()}))
+    mean = {k: np.mean([u[k] for *_, u in loaded], axis=0) for k in ("dy_px", "dx_px")}
+    spread = {k: np.std([u[k] for *_, u in loaded], axis=0) for k in ("dy_px", "dx_px")}
+
+    def r(u: np.ndarray, v: np.ndarray) -> float:
+        return float(np.corrcoef(u, v)[0, 1]) if u.std() and v.std() else 0.0
+
+    sources = [
+        StageSource(
+            curve=c,
+            tag=meta.get("tag"),
+            cc_median=meta.get("cc_median"),
+            r_dy=r(u["dy_px"], mean["dy_px"]),
+            r_dx=r(u["dx_px"], mean["dx_px"]),
+        )
+        for c, meta, u in loaded
+    ]
+    res = StageResult(
+        n_curves=len(loaded),
+        rms_dy_px=float(mean["dy_px"].std()),
+        rms_dx_px=float(mean["dx_px"].std()),
+        spread_dy_px=float(np.sqrt(np.mean(spread["dy_px"] ** 2))),
+        spread_dx_px=float(np.sqrt(np.mean(spread["dx_px"] ** 2))),
+        sources=sources,
+        artifacts=[p.out],
+    )
+    arrays = {
+        "theta_deg": grid,
+        "dy_px": mean["dy_px"],
+        "dx_px": mean["dx_px"],
+        "spread_dy_px": spread["dy_px"],
+        "spread_dx_px": spread["dx_px"],
+    }
+    save_h5(p.out, res.model_dump(mode="json", exclude={"artifacts"}) | {"kind": "stage_curve"}, **arrays)
+    return res.with_arrays(**arrays)

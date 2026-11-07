@@ -119,6 +119,9 @@ class AlignTab(Tab):
         self.rounds.setPrefix("at most ")
         self.rounds.setSuffix(" rounds")
         curve.addRow("new tag", self.new_tag)
+        self.seed = qt.QLineEdit(placeholderText="none: round 0 measures the picked volume")
+        self.seed.setToolTip("an align.stage_curve artifact: the stage's runout taken out before round 0")
+        curve.addRow("stage curve", self.seed)
         tip = (
             "each round the frames' shift measured against the volume picked in the project tree,"
             " the frames moved by it and reconstructed (job)"
@@ -469,6 +472,8 @@ class AlignTab(Tab):
         names = (f"{tag}_curve{n if n > 1 else ''}" for n in itertools.count(1))
         new = self.new_tag.text().strip() or next(t for t in names if self.project.data.find_scan(t) is None)
         params = {"tag": tag, "volume": volume, "new_tag": new, "max_rounds": self.rounds.value()}
+        if seed := self.seed.text().strip():
+            params["seed"] = seed
         self.submit("align.curve_loop", params)
 
     def _show_loop(self, st: JobState) -> None:
@@ -484,6 +489,8 @@ class AlignTab(Tab):
             f"job {st.id}: {len(rounds) - 1} rounds, center {first['center_px']:.2f} → {last['center_px']:.2f} px,"
             f" focus {focus[-1] / focus[0] - 1:+.0%}; Roll scan and Apply roll apply its last curve"
         )
+        if st.result.get("seed_gain") is not None:
+            head += f"; the stage curve gave round 0 focus {st.result['seed_gain']:+.0%}"
         if st.result["converged"]:
             badge(self.verdict, f"{head}; converged", GOOD)
         else:

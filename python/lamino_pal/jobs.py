@@ -166,7 +166,7 @@ def answering(project: Project, name: str, params: dict[str, Any]) -> JobState |
         return None
     if {**last.params, "overwrite": False} != p.model_dump(mode="json"):
         return None
-    reads = {str(project.path), *(getattr(p, k) for k in op.path_fields(_In))}
+    reads = {str(project.path), *(getattr(p, k) for k in op.path_fields(_In) if getattr(p, k) is not None)}
     reads |= {str(project.work_dir / s.h5) for s in project.reload().scan}
     # File times lag the clock by up to a kernel tick: a write in the second
     # the job was submitted in counts as after it.

@@ -128,6 +128,21 @@ SOC20 step scan the rule stopped at round 6 with the curve still moving
 0.25 px (5.37 px in round 1); on its fly scans, rounds past the third still
 moved it but matched other scans of the region no better.
 
+The rotation stage's runout repeats from scan to scan, so the loop can start
+with it taken out. `align_stage_curve(curves)` averages the last curves of
+converged loops on other scans, any mount or energy, into one curve over the
+stage angle. Pass it as `align_curve_loop`'s `seed`: the frames are moved by
+it and reconstructed at the volume's center before round 0, and `seed_gain`
+reports round 0's focus against the volume's. The loop still measures every
+scan's own curve; the seed only starts it nearer. On BL7C (PI U-651.03) a
+stage curve from two of SOC20 fly, SOC20 step and pristine step left the
+third's runout at 2.6-3.7 px rms in dx, from 13-15 px, and 1.9-3.2 px in dy,
+from 5-7. Seeded with the SOC20 pair, the pristine scan's loop started at
++60% focus and stopped after 5 rounds instead of 7 (16 minutes against 20),
+on the unseeded loop's curve to 0.7 px rms and its center to 0.01 px. Read
+`r_dx` and `r_dy` before using one: a source under about 0.8 is another
+stage, another detector or an unconverged loop.
+
 Check the result before deciding from it: a curve measured on the odd frames
 should sharpen the even frames and reversed should blur them, and 0.8× and
 1.2× should fall below 1×. Carry a curve to other frames by its `dy_smooth`

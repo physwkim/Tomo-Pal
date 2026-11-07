@@ -35,6 +35,8 @@ OutPath = Annotated[str, _Out]
 OptOutPath = Annotated[str | None, _Out]
 # Resolved against the work directory and must exist.
 InPath = Annotated[str, _In]
+# An `InPath` the caller may omit (`= None`): the op does without it.
+OptInPath = Annotated[str | None, _In]
 
 
 class Params(BaseModel):

@@ -260,6 +260,8 @@ def _resolve_paths(op: Op, p: Params, project: Project) -> Params:
         p = p.model_copy(update={k: names[k] for k in unset})
     upd: dict[str, str] = {}
     for k in op.path_fields(_In):
+        if getattr(p, k) is None:
+            continue
         path = (wd / getattr(p, k)).resolve()
         if not path.exists():
             raise Refused(f"{k}: {path} does not exist")

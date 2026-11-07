@@ -383,6 +383,79 @@ def test_curve_loop_rounds_until_the_focus_stops_rising(project, run_job):
     assert len(r.rounds) == 3 and not r.converged
 
 
+def _turn_curve(path, tag, theta, dy, dx, **meta):
+    save_h5(path, {"tag": tag, "cc_median": 0.8} | meta, theta_deg=np.asarray(theta, "f8"), dy_px=dy, dx_px=dx)
+
+
+def test_stage_curve_averages_whole_turns_on_their_own_angles(project):
+    def runout(t):
+        t = np.radians(t)
+        return 10 * np.sin(2 * t) + 3 * np.cos(3 * t), 20 * np.cos(2 * t + 0.4) + 4 * np.sin(t)
+
+    rng = np.random.default_rng(1)
+    a = np.arange(600) * 0.6  # a fly scan's angles, 0 to 359.4
+    b = 0.0025 + np.arange(601) * 0.6  # a step scan's, its last at 360
+    for name, t, off in (("a.h5", a, 5.0), ("b.h5", b, -2.0)):
+        dy, dx = runout(t)
+        noise = rng.normal(0, 0.3, (2, t.size))
+        _turn_curve(project.work_dir / name, name[0], t, dy + off + noise[0], dx - off + noise[1])
+    r = run(project, "align.stage_curve", curves=["a.h5", "b.h5"], out="stage.h5")
+    meta, arr = load_h5(project.work_dir / "stage.h5")
+    assert meta["kind"] == "stage_curve" and r.n_curves == 2
+    assert arr["theta_deg"][0] == 0 and arr["theta_deg"][-1] == 359.5
+    dy, dx = runout(arr["theta_deg"])
+    # Each curve's own mean is removed; their noise averages down.
+    assert np.abs(arr["dy_px"] - (dy - dy.mean())).max() < 1.0
+    assert np.abs(arr["dx_px"] - (dx - dx.mean())).max() < 1.0
+    assert all(s.r_dx > 0.99 and s.r_dy > 0.99 for s in r.sources) and r.spread_dx_px < 0.5
+    assert [s.tag for s in r.sources] == ["a", "b"] and abs(r.rms_dx_px - dx.std()) < 0.3
+    # A per-frame curve: dy_px, dx_px are the frames' own shifts, a jump every 50
+    # frames of that run among them; dy_smooth, dx_smooth the runout, which is averaged.
+    dy, dx = runout(a)
+    jump = np.where(np.arange(a.size) % 50 == 0, 15.0, 0.0)
+    save_h5(
+        project.work_dir / "pf.h5", {"tag": "p", "cc_median": 0.8}, theta_deg=a, dy_px=dy + jump, dx_px=dx - jump,
+        dy_smooth=dy, dx_smooth=dx,
+    )
+    run(project, "align.stage_curve", curves=["pf.h5"], out="stage_pf.h5")
+    _, pf = load_h5(project.work_dir / "stage_pf.h5")
+    gy, gx = runout(pf["theta_deg"])
+    assert np.abs(pf["dy_px"] - (gy - gy.mean())).max() < 0.05 and np.abs(pf["dx_px"] - (gx - gx.mean())).max() < 0.05
+    _turn_curve(project.work_dir / "half.h5", "h", a[:300], *runout(a[:300]))
+    with pytest.raises(Refused, match="unmeasured; a stage curve needs a whole turn"):
+        run(project, "align.stage_curve", curves=["a.h5", "half.h5"])
+    save_h5(project.work_dir / "x.h5", {}, layer=np.zeros(3))
+    with pytest.raises(Refused, match="not an align.curve_measure artifact"):
+        run(project, "align.stage_curve", curves=["x.h5"])
+
+
+@pytest.mark.gpu
+def test_a_seeded_curve_loop_starts_near_the_stage_curve(project, run_job):
+    _, c, _, tilt, dy, dx = _curve_scan(project)
+    v = run_job(project, "recon.run", {"tag": "m", "center_px": c, "tilt_deg": tilt}).artifacts[0]
+    # The stage curve of another scan on its own angles: the runout the frames were moved by.
+    t = np.arange(720) * 0.5
+    _turn_curve(project.work_dir / "other.h5", "other", t, 6 * np.sin(np.radians(2 * t)), 8 * np.cos(np.radians(3 * t)))
+    stage = run(project, "align.stage_curve", curves=["other.h5"]).artifacts[0]
+    r = run_job(project, "align.curve_loop", {"tag": "m", "volume": v, "new_tag": "m2", "seed": stage})
+    assert r.converged and r.seed_gain > 0.05
+    assert r.artifacts[-1] == str((project.work_dir / "artifacts/m2_seed.h5").resolve())
+    meta, seed = load_h5(project.work_dir / "artifacts/m2_seed.h5")
+    assert meta["tag"] == "m" and meta["seed_from"] == "stage_curve" and meta["next_center_px"] == c
+    assert np.abs(seed["dx_px"] - (dx - dx.mean())).max() < 0.05
+    # Round 0 measured against the seeded volume, at the volume's center: its curve is already the runout.
+    assert r.rounds[0].center_px == c
+    err0 = np.sqrt(np.mean((load_h5(r.rounds[0].curve)[1]["dx_px"] - (dx - dx.mean())) ** 2))
+    assert err0 < 1.0
+    unseeded = run_job(project, "align.curve_loop", {"tag": "m", "volume": v, "new_tag": "m3"})
+    assert unseeded.seed_gain is None and len(r.rounds) <= len(unseeded.rounds)
+    assert r.rounds[0].peak_focus > unseeded.rounds[0].peak_focus
+    # A seed curve left by an earlier run is not replaced without overwrite, before any GPU work.
+    (project.work_dir / "artifacts/m4_seed.h5").write_bytes(b"")
+    with pytest.raises(Refused, match="m4_seed.h5 exists; pass overwrite"):
+        run_job(project, "align.curve_loop", {"tag": "m", "volume": v, "new_tag": "m4", "seed": stage})
+
+
 def _roll_curve(project, tag, theta, c, tilt, dy, dx):
     meta = {"tag": tag, "next_center_px": c, "tilt_deg": tilt}
     save_h5(project.work_dir / "c.h5", meta, theta_deg=np.asarray(theta, "f4").astype("f8"), dy_px=dy, dx_px=dx)

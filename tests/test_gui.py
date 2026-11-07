@@ -762,6 +762,10 @@ def test_auto_curve_submits_the_loop_on_the_volume_in_view_under_a_free_tag(app,
     at.new_tag.setText("mine")
     at.curve_loop()
     assert submitted[-1][1]["new_tag"] == "mine"
+    # A stage curve in its field seeds the loop.
+    at.seed.setText(" stage.h5 ")
+    at.curve_loop()
+    assert submitted[-1][1]["seed"] == "stage.h5"
 
 
 def test_a_curve_loop_shows_each_rounds_focus_and_its_last_curve_feeds_the_roll_scan(app, win, monkeypatch):
