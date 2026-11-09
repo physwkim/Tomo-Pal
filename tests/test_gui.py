@@ -47,6 +47,7 @@ from lamino_pal.gui.actions import ACTIONS, RunOpDialog
 from lamino_pal.gui.form import ParamsForm
 from lamino_pal.gui.runner import Runner, by_hand
 from lamino_pal.gui.table import fill
+from lamino_pal.gui.tabs.base import WARN
 from lamino_pal.gui.tabs.export import MIPS
 from lamino_pal.gui.tree import _key
 from lamino_pal.gui.viewer import Viewer
@@ -766,6 +767,67 @@ def test_auto_curve_submits_the_loop_on_the_volume_in_view_under_a_free_tag(app,
     at.seed.setText(" stage.h5 ")
     at.curve_loop()
     assert submitted[-1][1]["seed"] == "stage.h5"
+
+
+def test_a_stage_curve_is_picked_shown_and_made_of_curves_kept_on_the_shelf(app, win, monkeypatch, shelf_dir):
+    at, wd = win.tabs["Align"], win.project.work_dir
+    win.show_tab("Align")
+    t = np.radians(np.arange(600) * 0.6)
+    shapes = {"a": (10 * np.sin(2 * t), 20 * np.cos(2 * t)), "c": (8 * np.sin(3 * t), 6 * np.cos(5 * t))}
+    shapes["b"] = tuple(1.1 * u for u in shapes["a"])
+    for tag, (dy, dx) in shapes.items():
+        meta = {"tag": tag, "cc_median": 0.8, "tilt_deg": 20.0}
+        save_h5(wd / "artifacts" / f"{tag}.h5", meta, theta_deg=np.degrees(t), dy_px=dy, dx_px=dx)
+    # A curve picked is put in the field relative to the project and drawn.
+    a = wd / "artifacts" / "a.h5"
+    monkeypatch.setattr(qt.QFileDialog, "getOpenFileName", lambda *_: (str(a), ""))
+    at._pick_seed()
+    assert at.seed.text() == "artifacts/a.h5" and at.mode == "seed"
+    assert np.allclose(at.plot.getCurve("dx_px").getData()[1], 20 * np.cos(2 * t))
+    assert at.verdict.text() == "artifacts/a.h5: scan a's curve, its smooth part"
+    # Keep curve keeps a converged loop's last curve only.
+    at.keep_curve()
+    assert "run Auto curve first" in win.statusBar().currentMessage()
+    rounds = [{"center_px": 64.0, "peak_focus": 1.0, "gain": None, "cc_median": 0.9, "mean_dx_px": 0.0,
+               "next_center_px": 64.0, "curve": "artifacts/a.h5"}]
+    for converged in (False, True):
+        result = {"rounds": rounds, "converged": converged, "curve": "artifacts/a.h5", "artifacts": []}
+        at.on_job(
+            JobState(
+                id="j", project="", op="align.curve_loop", params={"tag": "s", "max_rounds": 12}, caller="gui",
+                gpu=None, status="done", created="", result=result,
+            )
+        )
+        at.keep_curve()
+        if not converged:
+            assert "did not converge" in win.statusBar().currentMessage() and not shelf_dir.exists()
+    assert pump(app, 10, lambda: "kept on the shelf" in win.statusBar().currentMessage())
+    # The dialog lists the shelf; a curve checked stays checked as files are added.
+    at.stage_dialog()
+    d = at._stage
+    assert pump(app, 10, lambda: d.table.rowCount() == 1)
+    d.table.item(0, 0).setCheckState(qt.Qt.Checked)
+    files = [str(wd / "artifacts" / f"{tag}.h5") for tag in "bc"]
+    monkeypatch.setattr(qt.QFileDialog, "getOpenFileNames", lambda *_: (files, ""))
+    d._add()
+    assert pump(app, 10, lambda: d.table.rowCount() == 3)
+    row = {d.table.item(i, 0).text(): i for i in range(3)}
+    assert d.checked() == [row["a"]]
+    for tag in "bc":
+        d.table.item(row[tag], 0).setCheckState(qt.Qt.Checked)
+    # Each checked curve's r against their mean; one of another shape under STAGE_R.
+    r_dx = {tag: float(d.table.item(i, 1).text()) for tag, i in row.items()}
+    assert r_dx["a"] > 0.8 and r_dx["b"] > 0.8 and r_dx["c"] < 0.8
+    assert d.table.item(row["c"], 1).foreground().color() == qt.QColor(WARN)
+    d.table.selectRow(row["b"])
+    assert d.dx.getCurve(f"curve {row['b']}").getColor() == qt.QColor("blue").getRgbF()
+    assert d.dx.getCurve("mean") is not None
+    d.table.item(row["c"], 0).setCheckState(qt.Qt.Unchecked)
+    assert d.table.item(row["c"], 1).text() == "" and d.dx.getCurve(f"curve {row['c']}") is None
+    # Make writes their stage curve into the project and puts it in the field.
+    d._make()
+    assert pump(app, 10, lambda: at.seed.text().startswith("artifacts/stage_curve_"))
+    assert not d.isVisible() and at.mode == "seed" and "the mean of 2 curves" in at.verdict.text()
 
 
 def test_a_curve_loop_shows_each_rounds_focus_and_its_last_curve_feeds_the_roll_scan(app, win, monkeypatch):

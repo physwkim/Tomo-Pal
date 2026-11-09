@@ -7,6 +7,7 @@ from __future__ import annotations
 import itertools
 import json
 import math
+from pathlib import Path
 
 import numpy as np
 from napari.layers import Points, Shapes
@@ -18,6 +19,7 @@ from lamino_pal.gui.actions import figure_name
 from lamino_pal.gui.tabs.base import BAD, GOOD, WARN, Tab, badge, button, dspin, floats, spin
 from lamino_pal.jobs import JobState
 from lamino_pal.mcp import figures
+from lamino_pal.ops.curve import runout, stage_mean
 from lamino_pal.ops.registry import Result
 from lamino_pal.ops.volume import provenance
 from lamino_pal.render import GAP, grid, origins, png, to_u8, window
@@ -28,6 +30,8 @@ TILT_FOCUS = "for reference: its trend with tilt differs from run to run, no bas
 # The graph's markers are named in its title: silx writes a marker's text at
 # the plot's top, where the texts of close markers overlap.
 PICKED = "picked (blue)"
+# align.stage_curve: a source under it is of another stage or detector, or did not converge.
+STAGE_R = 0.8
 
 
 def _opt(edit: qt.QLineEdit) -> float | None:
@@ -75,6 +79,7 @@ class AlignTab(Tab):
         self._sweep: Result | None = None
         self._job: JobState | None = None  # the tilt scan, center compare or roll scan shown
         self._loop: JobState | None = None  # the curve loop shown last: Roll scan and Apply roll apply its curve
+        self._stage: StageDialog | None = None
         self._tag: str | None = None
 
         rings = self.section("1. Rings")
@@ -120,8 +125,18 @@ class AlignTab(Tab):
         self.rounds.setSuffix(" rounds")
         curve.addRow("new tag", self.new_tag)
         self.seed = qt.QLineEdit(placeholderText="none: round 0 measures the picked volume")
-        self.seed.setToolTip("an align.stage_curve artifact: the stage's runout taken out before round 0")
-        curve.addRow("stage curve", self.seed)
+        tip = "an align.stage_curve artifact: the stage's runout taken out before round 0; Enter draws it"
+        self.seed.setToolTip(tip)
+        self.seed.returnPressed.connect(self._show_seed)
+        pick = button("…", self._pick_seed, "pick a stage curve, or any scan's curve")
+        pick.setMaximumWidth(32)
+        seed = qt.QHBoxLayout()
+        seed.addWidget(self.seed, 1)
+        seed.addWidget(pick)
+        curve.addRow("stage curve", seed)
+        stage = button("Stage curve…", self.stage_dialog, "one made of curves kept on the shelf, of any beamtime")
+        keep = button("Keep curve", self.keep_curve, "the shown loop's last curve kept on the shelf, outside projects")
+        curve.addRow(stage, keep)
         tip = (
             "each round the frames' shift measured against the volume picked in the project tree,"
             " the frames moved by it and reconstructed (job)"
@@ -168,6 +183,7 @@ class AlignTab(Tab):
         self.view.clear()
         self.view.model.text_overlay.visible = False
         self.plot.clear()
+        self.plot.getYAxis().setLabel("focus")
         self.widen.hide()
 
     def _montage(self, rows: list[list[tuple[np.ndarray, float, str]]], key: str) -> None:
@@ -496,6 +512,71 @@ class AlignTab(Tab):
         else:
             badge(self.verdict, f"{head}; not converged within {st.params['max_rounds']} rounds", WARN)
 
+    def _pick_seed(self) -> None:
+        start = str(self.project.work_dir / "artifacts")
+        path, _ = qt.QFileDialog.getOpenFileName(self, "Stage curve", start, "curves (*.h5)")
+        if path:
+            self.set_seed(path)
+
+    def set_seed(self, path: str) -> None:
+        """`path` in the stage-curve field, under the work directory as
+        relative to it, and shown."""
+        p, wd = Path(path).resolve(), self.project.work_dir.resolve()
+        self.seed.setText(p.relative_to(wd).as_posix() if p.is_relative_to(wd) else str(p))
+        self._show_seed()
+
+    def _show_seed(self) -> None:
+        """The curve in the stage-curve field as the loop moves the frames by
+        it before round 0: its smooth part, mean removed."""
+        name = self.seed.text().strip()
+        if not name:
+            return
+        try:
+            meta, a = load_h5(self.project.work_dir / name)
+        except (OSError, KeyError, ValueError) as e:
+            self.say(f"Align: stage curve {name}: {e}")
+            return
+        if not {"theta_deg", "dy_px", "dx_px"} <= set(a):
+            self.say(f"Align: {name} is not a stage curve or a curve")
+            return
+        self._show_mode("seed")
+        u = runout(a)
+        for k, color in (("dx_px", "black"), ("dy_px", "gray")):
+            self.plot.addCurve(a["theta_deg"], u[k] - u[k].mean(), legend=k, color=color)
+        self.plot.setGraphTitle("the stage curve: dx (black), dy (gray)")
+        self.plot.getXAxis().setLabel("stage angle °")
+        self.plot.getYAxis().setLabel("shift px (full resolution)")
+        if meta.get("kind") != "stage_curve":
+            self.verdict.setText(f"{name}: scan {meta.get('tag')}'s curve, its smooth part")
+            return
+        rs = ", ".join(f"{s['tag']} {s['r_dx']:.2f}/{s['r_dy']:.2f}" for s in meta["sources"])
+        head = f"{name}: the mean of {meta['n_curves']} curves, r dx/dy {rs}"
+        if min(min(s["r_dx"], s["r_dy"]) for s in meta["sources"]) < STAGE_R:
+            badge(self.verdict, f"{head}; under {STAGE_R}: another stage or detector, or an unconverged loop", WARN)
+        else:
+            badge(self.verdict, head, GOOD)
+
+    def stage_dialog(self) -> None:
+        if self._stage is None:
+            self._stage = StageDialog(self)
+        self._stage.show()
+        self._stage.raise_()
+        self._stage.refresh()
+
+    def keep_curve(self) -> None:
+        st = self._loop
+        if st is None:
+            self.say("Align: run Auto curve first")
+            return
+        if not st.result["converged"]:
+            self.say(f"Align: job {st.id} did not converge; keep a converged loop's last curve only")
+            return
+        self.run(
+            "align.stage_keep",
+            {"curve": st.result["curve"]},
+            lambda r: self.say(f"Align: {'kept' if r.new else 'already kept'} on the shelf: {r.kept}", 10),
+        )
+
     def roll_scan(self) -> None:
         st = self._loop
         if st is None:
@@ -566,3 +647,137 @@ class AlignTab(Tab):
         if "recipe" in prov:
             params["recipe"] = json.loads(prov["recipe"])
         self.submit("align.roll_apply", params)
+
+
+class StageDialog(qt.QDialog):
+    """A stage curve made from curves kept on the shelf (`align.stage_keep`):
+    the checked ones drawn as `align.stage_curve` averages them, with their
+    mean and each one's correlation with it; Make writes that mean into the
+    project and puts it in the Align tab's stage-curve field."""
+
+    COLUMNS = ("tag", "r dx", "r dy", "cc", "tilt °", "kept", "project")
+
+    def __init__(self, tab: AlignTab):
+        super().__init__(tab)
+        self.tab = tab
+        self.setWindowTitle("Stage curve")
+        self.resize(900, 760)
+        self.where = qt.QLabel(wordWrap=True)
+        self.table = qt.QTableWidget(0, len(self.COLUMNS))
+        self.table.setHorizontalHeaderLabels(self.COLUMNS)
+        self.table.setSelectionBehavior(qt.QAbstractItemView.SelectRows)
+        self.table.setSelectionMode(qt.QAbstractItemView.SingleSelection)
+        self.table.setEditTriggers(qt.QAbstractItemView.NoEditTriggers)
+        self.table.horizontalHeader().setSectionResizeMode(qt.QHeaderView.ResizeToContents)
+        self.table.horizontalHeader().setStretchLastSection(True)
+        self.table.itemChanged.connect(self._draw)
+        self.table.itemSelectionChanged.connect(self._draw)
+        empty = "check kept curves to draw them and their mean"
+        self.dx = tab.graph("stage dx", "stage angle °", "dx px (full resolution)", empty=empty)
+        self.dy = tab.graph("stage dy", "stage angle °", "dy px (full resolution)", empty=empty)
+        self.made = qt.QLabel(wordWrap=True)
+        tip = "curve files kept on the shelf: last curves of converged loops, of this stage and detector"
+        add = button("Add files…", self._add, tip)
+        make = button("Make", self._make, "the checked curves' mean written under artifacts and put in the field")
+        row = qt.QHBoxLayout()
+        row.addWidget(add)
+        row.addStretch(1)
+        row.addWidget(make)
+        split = qt.QSplitter(qt.Qt.Vertical, childrenCollapsible=False)
+        for w in (self.table, self.dx, self.dy):
+            split.addWidget(w)
+        layout = qt.QVBoxLayout(self)
+        layout.addWidget(self.where)
+        layout.addWidget(split, 1)
+        layout.addWidget(self.made)
+        layout.addLayout(row)
+        self._shelf: Result | None = None
+
+    def refresh(self) -> None:
+        self.tab.run("align.stage_shelf", {}, self._fill, channel="align-shelf", failed=self.made.setText)
+
+    def checked(self) -> list[int]:
+        """The checked rows: the shelf's curves, oldest first."""
+        return [i for i in range(self.table.rowCount()) if self.table.item(i, 0).checkState() == qt.Qt.Checked]
+
+    def _fill(self, r: Result) -> None:
+        was = {self._shelf.curves[i].curve for i in self.checked()} if self._shelf is not None else set()
+        self._shelf = r
+        self.where.setText(f"{len(r.curves)} curves kept on the shelf, {r.shelf}")
+        self.table.blockSignals(True)
+        self.table.setRowCount(len(r.curves))
+        for i, c in enumerate(r.curves):
+            tag = qt.QTableWidgetItem(c.tag or "")
+            tag.setFlags(tag.flags() | qt.Qt.ItemIsUserCheckable)
+            tag.setCheckState(qt.Qt.Checked if c.curve in was else qt.Qt.Unchecked)
+            tag.setToolTip(f"{c.curve}\nkept from {c.kept_from}")
+            cc = "" if c.cc_median is None else f"{c.cc_median:.2f}"
+            kept = (c.kept_at or "")[:10]
+            project = Path(c.kept_project).name if c.kept_project else ""
+            for j, item in enumerate((tag, "", "", cc, f"{c.tilt_deg:g}", kept, project)):
+                self.table.setItem(i, j, item if j == 0 else qt.QTableWidgetItem(item))
+        self.table.blockSignals(False)
+        self._draw()
+
+    def _draw(self) -> None:
+        """The checked curves (gray, the selected blue) and their mean
+        (black), each one's r against it in the table."""
+        r = self._shelf
+        if r is None:
+            return
+        rows = self.checked()
+        parts = [{k: r.arrays[k][i] for k in ("dy_px", "dx_px")} for i in rows]
+        self.table.blockSignals(True)
+        for i in range(self.table.rowCount()):
+            for j in (1, 2):
+                self.table.item(i, j).setText("")
+                self.table.item(i, j).setForeground(qt.QBrush())
+        self.table.blockSignals(False)
+        for plot in (self.dx, self.dy):
+            plot.clear()
+        if not parts:
+            return
+        mean, _, rs = stage_mean(parts)
+        self.table.blockSignals(True)
+        for i, (r_dy, r_dx) in zip(rows, rs):
+            for j, v in ((1, r_dx), (2, r_dy)):
+                self.table.item(i, j).setText(f"{v:.2f}")
+                if v < STAGE_R:
+                    self.table.item(i, j).setForeground(qt.QColor(WARN))
+        self.table.blockSignals(False)
+        picked = {x.row() for x in self.table.selectionModel().selectedRows()}
+        theta = r.arrays["theta_deg"]
+        title = "the checked curves less their object's move (gray), their mean (black), the selected (blue)"
+        for plot, k in ((self.dx, "dx_px"), (self.dy, "dy_px")):
+            for i, u in zip(rows, parts):
+                color, z = ("blue", 2) if i in picked else ("gray", 1)
+                plot.addCurve(theta, u[k], legend=f"curve {i}", color=color, z=z)
+            plot.addCurve(theta, mean[k], legend="mean", color="black", linewidth=2, z=3)
+            plot.setGraphTitle(title)
+
+    def _add(self) -> None:
+        start = str(self.tab.project.work_dir / "artifacts")
+        paths, _ = qt.QFileDialog.getOpenFileNames(self, "Keep curves on the shelf", start, "curves (*.h5)")
+        for p in paths:
+            self.tab.run(
+                "align.stage_keep",
+                {"curve": p},
+                lambda _: self.refresh(),
+                channel=f"align-keep {p}",
+                failed=self.made.setText,
+            )
+
+    def _make(self) -> None:
+        r = self._shelf
+        rows = self.checked()
+        if r is None or not rows:
+            self.made.setText("check the curves to make the stage curve of")
+            return
+        # The same curves make the same stage curve: its default name is theirs.
+        params = {"curves": [r.curves[i].curve for i in rows], "overwrite": True}
+        self.tab.run("align.stage_curve", params, self._made, channel="align-stage", failed=self.made.setText)
+
+    def _made(self, r: Result) -> None:
+        self.made.setText(f"made {r.artifacts[0]}: rms dx {r.rms_dx_px:.2f} px, dy {r.rms_dy_px:.2f} px")
+        self.tab.set_seed(r.artifacts[0])
+        self.accept()

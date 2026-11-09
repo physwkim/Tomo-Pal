@@ -372,8 +372,19 @@ tilt ✓, z-band ✓, 재구성 n/m. 상태는 project에서 계산하고 따로
      job을 낸다. new tag를 비우면 `<scan>_curve`부터 project에 없는 첫 이름을
      쓴다. stage curve 칸에 `align.stage_curve` artifact를 넣으면 그것을
      `seed`로 넘겨 round 0 전에 스테이지 runout을 빼고, verdict에 round 0의
-     focus 변화를 덧붙인다. 끝나면 round별 focus peak curve와 center 변화,
-     수렴 여부를 보인다.
+     focus 변화를 덧붙인다. 칸 옆 "…"로 파일을 고르거나 칸에서 Enter를 누르면
+     그 곡선의 평활 부분을 그래프에 그리고, stage curve면 source별 r을
+     verdict에 적는다(0.8 아래면 경고). "Keep curve"는 마지막으로 보인 수렴한
+     loop의 마지막 curve를 `align.stage_keep`으로 보관함
+     (`$XDG_DATA_HOME/lamino-pal/stage`, 기본 `~/.local/share`)에 둔다.
+     보관함은 스테이지 runout이 빔타임을 넘어 쓰이도록 project 밖에 있고, 그
+     위치는 params가 아니어서 호출자가 정할 수 없다. 그 밖의 출력은 모두
+     work_dir 안이다. "Stage curve…" 대화상자는 `align.stage_shelf`로
+     보관함을 나열하고, 체크한 곡선(object 이동을 뺀 것)과 그 평균을 dx·dy
+     그래프에, 각 곡선과 평균의 r을 표에 보인다. "Add files…"는 고른 curve를
+     보관함에 넣고, "Make"는 체크한 곡선으로 `align.stage_curve`를 돌려 그
+     artifact를 stage curve 칸에 넣는다. 보관함에서 빼는 것은 파일을 지운다.
+     끝나면 round별 focus peak curve와 center 변화, 수렴 여부를 보인다.
      "Roll scan"은 마지막으로 보인 loop의 tag와 마지막 curve로
      `align.roll_scan` job을 낸다. 화면에 roll scan이 나와도 그 curve는
      그대로다. 결과는 Tilt처럼 roll별 slice와 xz montage와 focus curve로
