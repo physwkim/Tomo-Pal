@@ -182,7 +182,8 @@ tilt가 붙는다. 아래 그래프의 tilt별 focus는 회색의 참고값이�
      넘게 벗어난 frame은 정합에 실패한 것으로 보고 평활 곡선(1°)으로 옮긴다.
    - focus peak가 0.5 %보다 덜 오르고 평균 dx가 0.3 px 아래면
      멈춘다. Auto curve 옆 칸의 round 수(`at most 12 rounds`)를 다 돌아도
-     멈춘다.
+     멈춘다. 멈춘 round에서 곡선이 아직 0.5 px 넘게 움직였으면 수렴하지 않은
+     것이다.
    - **new tag**를 비우면 `<scan>_curve`부터 아직 없는 첫 이름이 새 scan이
      된다.
    - **stage curve** 칸에 스테이지 곡선을 넣으면 round 0 전에 스테이지 흔들림을
@@ -199,7 +200,8 @@ tilt가 붙는다. 아래 그래프의 tilt별 focus는 회색의 참고값이�
      빼려면 그 폴더에서 파일을 지운다.
 2. 끝나면 아래 그래프에 round별 focus peak가 그려진다. 위 글줄에는 몇 round를
    돌았는지와 center 변화(`center 1055.76 → 1047.00 px`), focus 증가율, 수렴
-   여부가 나온다.
+   여부가 나온다. `the focus stopped rising with the curve still moving
+   1.70 px`가 나오면 frame과 맞지 않는 층을 잰 것이니 그 곡선은 쓰지 않는다.
 3. **Roll scan** 옆 칸에 roll 후보를 쓰고(`-0.4 -0.2 0 0.2 0.4`) **Roll scan**을
    누른다(작업).
    - 마지막으로 보인 Auto curve의 마지막 curve로 frame을 옮긴 뒤, roll마다

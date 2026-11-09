@@ -123,10 +123,14 @@ this motion, as neighbouring frames share it; a half-turn split
 
 `align_curve_loop(tag, volume, new_tag)` runs steps 2-4 to that rule in one
 job, from the step 1 volume; read its `rounds` as the steps' numbers. A
-round's `change_px` is how far it still moved the smooth curve. On the 261105
-SOC20 step scan the rule stopped at round 6 with the curve still moving
-0.25 px (5.37 px in round 1); on its fly scans, rounds past the third still
-moved it but matched other scans of the region no better.
+round's `change_px` is how far it still moved the smooth curve, and the loop
+has `converged` only if the round it stopped at moved it under
+`max_change_px` (0.5 px): on the 261003 toothpick volumes the focus stopped
+rising on bands of cc 0.16-0.22 with the curve still moving 1.7-4.1 px, and
+such a curve means nothing. On the 261105 SOC20 step scan the rule stopped
+at round 6 with the curve still moving 0.25 px (5.37 px in round 1); on its
+fly scans, rounds past the third still moved it but matched other scans of
+the region no better.
 
 The rotation stage's runout repeats from scan to scan, so the loop can start
 with it taken out. `align_stage_curve(curves)` averages the last curves of

@@ -373,7 +373,7 @@ def test_curve_loop_rounds_until_the_focus_stops_rising(project, run_job):
     _, c, _, tilt, dy, dx = _curve_scan(project)
     v = run_job(project, "recon.run", {"tag": "m", "center_px": c, "tilt_deg": tilt}).artifacts[0]
     r = run_job(project, "align.curve_loop", {"tag": "m", "volume": v, "new_tag": "m2"})
-    assert r.converged and len(r.rounds) > 2 and r.curve == r.rounds[-1].curve
+    assert r.converged and len(r.rounds) > 2 and r.curve == r.rounds[-1].curve and r.rounds[-1].change_px < 0.5
     assert r.rounds[0].center_px == c and r.rounds[0].gain is None and r.rounds[0].change_px is None
     for a, b in zip(r.rounds, r.rounds[1:]):
         assert b.center_px == a.next_center_px and b.gain == b.peak_focus / a.peak_focus - 1
@@ -401,6 +401,11 @@ def test_curve_loop_rounds_until_the_focus_stops_rising(project, run_job):
         run_job(project, "align.curve_loop", params)
     r = run_job(project, "align.curve_loop", params | {"overwrite": True})
     assert len(r.rounds) == 3 and not r.converged
+    # Stopped by the rule with the curve still moving more than max_change_px: not converged.
+    params = {"tag": "m", "volume": v, "new_tag": "m2", "max_change_px": 1e-3, "overwrite": True}
+    r = run_job(project, "align.curve_loop", params)
+    last = r.rounds[-1]
+    assert len(r.rounds) < 13 and last.gain < 0.005 and abs(last.mean_dx_px) < 0.3 and not r.converged
 
 
 def _turn_curve(path, tag, theta, dy, dx, **meta):

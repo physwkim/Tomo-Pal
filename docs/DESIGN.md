@@ -384,7 +384,8 @@ tilt ✓, z-band ✓, 재구성 n/m. 상태는 project에서 계산하고 따로
      그래프에, 각 곡선과 평균의 r을 표에 보인다. "Add files…"는 고른 curve를
      보관함에 넣고, "Make"는 체크한 곡선으로 `align.stage_curve`를 돌려 그
      artifact를 stage curve 칸에 넣는다. 보관함에서 빼는 것은 파일을 지운다.
-     끝나면 round별 focus peak curve와 center 변화, 수렴 여부를 보인다.
+     끝나면 round별 focus peak curve와 center 변화, 수렴 여부를 보인다. focus가
+     멈췄는데 수렴하지 않았으면 마지막 round의 `change_px`를 적는다.
      "Roll scan"은 마지막으로 보인 loop의 tag와 마지막 curve로
      `align.roll_scan` job을 낸다. 화면에 roll scan이 나와도 그 curve는
      그대로다. 결과는 Tilt처럼 roll별 slice와 xz montage와 focus curve로

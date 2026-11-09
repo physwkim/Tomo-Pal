@@ -393,6 +393,7 @@ class LoopParams(OutputParams):
     max_rounds: int = Field(12, ge=1)
     min_gain: float = Field(0.005, ge=0)  # stop once a round raises the focus peak by less
     max_dx_px: float = Field(0.3, gt=0)  # with |mean_dx_px| under this
+    max_change_px: float = Field(0.5, gt=0)  # converged only if that round moved the curve less
     per_frame: bool = False  # align.curve_measure's: the frames moved by their own shifts
     seed: OptInPath = None  # an `align.stage_curve`, or any scan's curve, applied before round 0
     out: OptOutPath = None  # default h5/<new_tag>_bin<bin>.h5
@@ -412,7 +413,7 @@ class LoopRound(BaseModel):
 
 class LoopResult(Result):
     rounds: list[LoopRound]  # round 0 measures `volume`
-    converged: bool  # a round met the stop rule within max_rounds
+    converged: bool  # a round met the stop rule within max_rounds and moved the curve under max_change_px
     z: tuple[int, int]  # the band every round measured
     curve: str  # the last round's: for align.roll_scan and align.roll_apply
     seed_gain: float | None = None  # seeded only: round 0's focus peak over `volume`'s, less 1
@@ -455,12 +456,16 @@ def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
     artifacts/<new_tag>_curve<round>.h5, and `curve` is the one to pass to
     `align.roll_scan` and `align.roll_apply`. Every round measures one band,
     so their `cc_median` compare; read each as `align.curve_measure`'s.
-    `change_px` is how far a round still moved the smooth curve. On the
-    261105 SOC20 step scan this rule stopped at round 6
-    after 21 minutes, the curve moving 5.37, 2.24, 0.94, 0.53, 0.35 and
-    0.25 px, and per-frame shifts left an even/odd SNR of 156 where the
-    smooth curve left 113; on its fly scans, rounds past the third still
-    moved the curve but matched other scans of the region no better. On the
+    `change_px` is how far a round still moved the smooth curve, and the
+    loop has `converged` only if the round it stopped at moved it under
+    `max_change_px`: on the 261003 toothpick volumes the focus stopped
+    rising on bands of cc 0.16-0.22 with the curve still moving 1.7 and
+    4.1 px, where the SOC20, Quartz and tape loops ended at 0.19-0.26 px.
+    On the 261105 SOC20 step scan this rule stopped at round 6 after 21
+    minutes, the curve moving 5.37, 2.24, 0.94, 0.53, 0.35 and 0.25 px, and
+    per-frame shifts left an even/odd SNR of 156 where the smooth curve
+    left 113; on its fly scans, rounds past the third still moved the
+    curve but matched other scans of the region no better. On the
     261031 Quartz scan, with the 1° smooth curve of before per-frame shifts,
     it stopped at round 9 (center 1055.44 to 1047.00, focus +74%) after 24
     minutes.
@@ -532,9 +537,10 @@ def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
         )
         moved = "" if change is None else f", curve moved {change:.2f} px"
         ctx.progress((k + 1 + off) / n, f"round {k}: focus {focus:.4g}, mean dx {m.mean_dx_px:+.3f} px{moved}")
-        converged = gain is not None and gain < p.min_gain and abs(m.mean_dx_px) < p.max_dx_px
-        if converged:
+        stopped = gain is not None and gain < p.min_gain and abs(m.mean_dx_px) < p.max_dx_px
+        if stopped:
             break
+    converged = stopped and change < p.max_change_px
     curves = [r.curve for r in rounds]
     return LoopResult(
         rounds=rounds,

@@ -509,6 +509,9 @@ class AlignTab(Tab):
             head += f"; the stage curve gave round 0 focus {st.result['seed_gain']:+.0%}"
         if st.result["converged"]:
             badge(self.verdict, f"{head}; converged", GOOD)
+        elif len(rounds) <= st.params["max_rounds"]:
+            moving = f"the focus stopped rising with the curve still moving {last['change_px']:.2f} px"
+            badge(self.verdict, f"{head}; not converged: {moving}", WARN)
         else:
             badge(self.verdict, f"{head}; not converged within {st.params['max_rounds']} rounds", WARN)
 

@@ -788,8 +788,8 @@ def test_a_stage_curve_is_picked_shown_and_made_of_curves_kept_on_the_shelf(app,
     # Keep curve keeps a converged loop's last curve only.
     at.keep_curve()
     assert "run Auto curve first" in win.statusBar().currentMessage()
-    rounds = [{"center_px": 64.0, "peak_focus": 1.0, "gain": None, "cc_median": 0.9, "mean_dx_px": 0.0,
-               "next_center_px": 64.0, "curve": "artifacts/a.h5"}]
+    rounds = [{"center_px": 64.0, "peak_focus": 1.0, "gain": g, "cc_median": 0.9, "mean_dx_px": 0.0,
+               "next_center_px": 64.0, "change_px": c, "curve": "artifacts/a.h5"} for g, c in ((None, None), (0.0, 0.3))]
     for converged in (False, True):
         result = {"rounds": rounds, "converged": converged, "curve": "artifacts/a.h5", "artifacts": []}
         at.on_job(
@@ -857,6 +857,9 @@ def test_a_curve_loop_shows_each_rounds_focus_and_its_last_curve_feeds_the_roll_
     assert "; converged" in at.verdict.text()
     at.on_job(done("align.curve_loop", {"tag": "s", "max_rounds": 2}, result | {"converged": False}))
     assert "not converged within 2 rounds" in at.verdict.text()
+    moving = {"rounds": rounds[:-1] + [rounds[-1] | {"change_px": 1.7}], "converged": False}
+    at.on_job(done("align.curve_loop", {"tag": "s", "max_rounds": 12}, result | moving))
+    assert "not converged: the focus stopped rising with the curve still moving 1.70 px" in at.verdict.text()
     at.rolls.setText("-1 0 1")
     at.roll_scan()
     assert submitted == [("align.roll_scan", {"tag": "s", "curve": "c2.h5", "rolls_deg": [-1.0, 0.0, 1.0]})]
