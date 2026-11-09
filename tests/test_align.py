@@ -1,5 +1,6 @@
 import json
 import re
+from datetime import datetime, timezone
 from pathlib import Path
 
 import h5py
@@ -435,6 +436,47 @@ def test_stage_curve_averages_whole_turns_on_their_own_angles(project):
     save_h5(project.work_dir / "x.h5", {}, layer=np.zeros(3))
     with pytest.raises(Refused, match="not an align.curve_measure artifact"):
         run(project, "align.stage_curve", curves=["x.h5"])
+
+
+def test_kept_curves_make_a_stage_curve_in_another_project(project, shelf_dir, tmp_path, monkeypatch):
+    theta = np.arange(600) * 0.6
+    t = np.radians(theta)
+    _turn_curve(project.work_dir / "a.h5", "a", theta, 10 * np.sin(2 * t), 20 * np.cos(2 * t + 0.4))
+    _turn_curve(project.work_dir / "b.h5", "b", theta, 9 * np.sin(2 * t) + 1, 21 * np.cos(2 * t + 0.3) - 2)
+    # b kept after a, but stamped a day before it: the shelf lists by the moment kept.
+    days = iter([datetime(2026, 11, 2, tzinfo=timezone.utc), datetime(2026, 11, 1, tzinfo=timezone.utc)])
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return next(days)
+
+    monkeypatch.setattr(curve, "datetime", Clock)
+    empty = run(project, "align.stage_shelf")
+    assert empty.curves == [] and empty.arrays["dx_px"].shape == (0, 720)
+    a = run(project, "align.stage_keep", curve="a.h5")
+    b = run(project, "align.stage_keep", curve="b.h5")
+    assert a.new and b.new and Path(a.kept).parent == shelf_dir
+    assert not run(project, "align.stage_keep", curve="a.h5").new
+    _turn_curve(project.work_dir / "half.h5", "h", theta[:300], *np.zeros((2, 300)))
+    with pytest.raises(Refused, match="unmeasured; a stage curve needs a whole turn"):
+        run(project, "align.stage_keep", curve="half.h5")
+    r = run(project, "align.stage_shelf")
+    assert [c.tag for c in r.curves] == ["b", "a"] and [c.curve for c in r.curves] == [b.kept, a.kept]
+    assert r.curves[1].kept_from == str(project.work_dir / "a.h5") and r.curves[1].kept_project == str(project.work_dir)
+    grid = r.arrays["theta_deg"]
+    for i, name in enumerate(("b.h5", "a.h5")):
+        part = curve._stage_part(*load_h5(project.work_dir / name), grid)
+        assert all(np.array_equal(r.arrays[k][i], part[k]) for k in ("dy_px", "dx_px"))
+    # Another beamtime's project makes its stage curve of them where they are.
+    raw = tmp_path / "raw2"
+    raw.mkdir()
+    other = Project.create(tmp_path / "work2" / "project.toml", str(raw))
+    s = run(other, "align.stage_curve", curves=[c.curve for c in r.curves], out="stage.h5")
+    assert [x.curve for x in s.sources] == [b.kept, a.kept] and [x.tag for x in s.sources] == ["b", "a"]
+    mean = curve.stage_mean([{k: r.arrays[k][i] for k in ("dy_px", "dx_px")} for i in range(2)])[0]
+    _, arr = load_h5(other.work_dir / "stage.h5")
+    assert all(np.allclose(arr[k], mean[k]) for k in ("dy_px", "dx_px"))
 
 
 @pytest.mark.gpu

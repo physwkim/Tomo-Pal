@@ -141,7 +141,11 @@ from 5-7. Seeded with the SOC20 pair, the pristine scan's loop started at
 +60% focus and stopped after 5 rounds instead of 7 (16 minutes against 20),
 on the unseeded loop's curve to 0.7 px rms and its center to 0.01 px. Read
 `r_dx` and `r_dy` before using one: a source under about 0.8 is another
-stage, another detector or an unconverged loop.
+stage, another detector or an unconverged loop. A converged loop's last curve
+kept with `align_stage_keep(curve)` goes on a shelf outside the project;
+`align_stage_shelf()` lists the shelf's curves with their scan, project and
+date, and their paths there go in `align_stage_curve`'s `curves` from any
+later project.
 
 Check the result before deciding from it: a curve measured on the odd frames
 should sharpen the even frames and reversed should blur them, and 0.8× and

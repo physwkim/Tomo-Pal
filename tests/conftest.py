@@ -107,6 +107,13 @@ def gpu_lock_dir(monkeypatch):
     shutil.rmtree(d, ignore_errors=True)
 
 
+@pytest.fixture(autouse=True)
+def shelf_dir(monkeypatch, tmp_path):
+    """The curve shelf (`curve.shelf`) of each test its own, not the user's."""
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "share"))
+    return tmp_path / "share" / "lamino-pal" / "stage"
+
+
 DATA = Path(os.environ.get("LAMINO_PAL_DATA", "~/work/261003_Lamino_test")).expanduser()
 
 

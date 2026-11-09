@@ -37,6 +37,8 @@ ACTIONS = {
     "align.roll_scan": "Align",
     "align.roll_apply": "Align",
     "align.stage_curve": "Align",
+    "align.stage_keep": "Align",
+    "align.stage_shelf": "Align",
     "group.decide": "Align",
     "geometry.decide": "Align",
     "recon.preview": "Preview",

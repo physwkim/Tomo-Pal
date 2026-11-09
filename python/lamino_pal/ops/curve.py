@@ -9,11 +9,13 @@ in params, results and curves are full-resolution pixels.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from datetime import datetime
 from itertools import islice
 from pathlib import Path
 from typing import Any, Callable, Literal
@@ -28,7 +30,7 @@ from lamino_pal.artifacts import load_h5, save_h5, written
 from lamino_pal.dispatch import Context, refuse_scan_file, validate
 from lamino_pal.ops.align import _band, _digest, _stem
 from lamino_pal.ops.recon import Recipe, _build_cli, _checked
-from lamino_pal.ops.registry import REGISTRY, InPath, OptInPath, OptOutPath, OutputParams, Result, op
+from lamino_pal.ops.registry import REGISTRY, InPath, OptInPath, OptOutPath, OutputParams, Params, Result, op
 from lamino_pal.ops.scan import _import_lock, _put, _relative
 from lamino_pal.ops.volume import FocusParams, focus_by_z, provenance
 from lamino_pal.project import Project, Scan, Tag
@@ -704,7 +706,7 @@ def _less_move(theta: np.ndarray, u: dict[str, np.ndarray], tilt: float) -> dict
     return {"dy_px": rest[: t.size], "dx_px": rest[t.size :]}
 
 
-def _runout(a: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
+def runout(a: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
     """A curve's smooth dy, dx: `dy_smooth`, `dx_smooth` where it has them (an
     `align.curve_measure` artifact, whose `dy_px`, `dx_px` are the frames' own
     shifts with per_frame), else `dy_px`, `dx_px` (a stage curve). What repeats
@@ -723,12 +725,52 @@ def _seed_curve(ctx: Context, tag: str, seed: str, out: str, prov: dict) -> None
     if not {"theta_deg", "dy_px", "dx_px"} <= set(a):
         raise Refused(f"seed {seed}: not a stage curve or a curve (no theta_deg, dy_px, dx_px)")
     theta = scans.theta_deg(path)
-    smooth = _runout(a)
+    smooth = runout(a)
     dy, dx = (_turn(a["theta_deg"], smooth[k], theta) for k in ("dy_px", "dx_px"))
     center, tilt = float(prov["center_px"]), float(prov["tilt_deg"])
     keep = {"tag": tag, "seed": _relative(ctx, seed), "seed_from": meta.get("tag", meta.get("kind"))}
     meta = keep | {"center_px": center, "tilt_deg": tilt, "next_center_px": center}
     save_h5(out, meta, theta_deg=theta, dy_px=dy - dy.mean(), dx_px=dx - dx.mean())
+
+
+def shelf() -> Path:
+    """The folder of curves kept for later stage curves, outside every
+    project: the stage's runout outlives a beamtime."""
+    return Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share") / "lamino-pal" / "stage"
+
+
+def _whole_turn(path: Path, name: str) -> tuple[dict[str, Any], dict[str, np.ndarray]]:
+    """Curve `path`, given as `name`, refused unless an `align.curve_measure`
+    artifact over a whole turn: what a stage curve is made of."""
+    if not path.exists():
+        raise Refused(f"{name}: {path} does not exist")
+    meta, a = load_h5(path)
+    if not {"theta_deg", "dy_px", "dx_px"} <= set(a) or "tilt_deg" not in meta:
+        raise Refused(f"{name}: not an align.curve_measure artifact (no theta_deg, dy_px, dx_px, tilt_deg)")
+    if (gap := _gap(a["theta_deg"])) > STAGE_GAP_DEG:
+        raise Refused(f"{name}: leaves {gap:.1f}° of the turn unmeasured; a stage curve needs a whole turn")
+    return meta, a
+
+
+def _stage_part(meta: dict[str, Any], a: dict[str, np.ndarray], grid: np.ndarray) -> dict[str, np.ndarray]:
+    """What a stage curve averages of curve (`meta`, `a`): its smooth part at
+    angles `grid`, less its object's move, mean removed."""
+    u = {k: _turn(a["theta_deg"], v, grid) for k, v in runout(a).items()}
+    u = _less_move(grid, u, float(meta["tilt_deg"]))
+    return {k: v - v.mean() for k, v in u.items()}
+
+
+def stage_mean(parts: list[dict[str, np.ndarray]]) -> tuple[dict, dict, list[tuple[float, float]]]:
+    """The stage curve of `parts`, curves on one grid of angles as
+    `_stage_part` gives them: their mean, their scatter about it at each
+    angle, and each one's correlation with it in dy and dx."""
+    mean = {k: np.mean([u[k] for u in parts], axis=0) for k in ("dy_px", "dx_px")}
+    spread = {k: np.std([u[k] for u in parts], axis=0) for k in ("dy_px", "dx_px")}
+
+    def r(u: np.ndarray, v: np.ndarray) -> float:
+        return float(np.corrcoef(u, v)[0, 1]) if u.std() and v.std() else 0.0
+
+    return mean, spread, [(r(u["dy_px"], mean["dy_px"]), r(u["dx_px"], mean["dx_px"])) for u in parts]
 
 
 class StageParams(OutputParams):
@@ -776,37 +818,22 @@ def stage_curve(ctx: Context, p: StageParams) -> StageResult:
     to within a few pixels of ±20 px in dx and ±10 px in dy, the
     two-per-turn term the largest. Arrays in `out`: `theta_deg` over [0, 360),
     `dy_px`, `dx_px`, and `spread_dy_px`, `spread_dx_px` the curves' scatter
-    at each angle."""
+    at each angle. Curves kept on the shelf (`align.stage_shelf`) are
+    passed by their paths there."""
     wd = ctx.project.work_dir
     grid = np.arange(0.0, 360.0, p.step_deg)
-    loaded = []
-    for c in p.curves:
-        path = (wd / c).resolve()
-        if not path.exists():
-            raise Refused(f"curves: {path} does not exist")
-        meta, a = load_h5(path)
-        if not {"theta_deg", "dy_px", "dx_px"} <= set(a) or "tilt_deg" not in meta:
-            raise Refused(f"{c}: not an align.curve_measure artifact (no theta_deg, dy_px, dx_px, tilt_deg)")
-        if (gap := _gap(a["theta_deg"])) > STAGE_GAP_DEG:
-            raise Refused(f"{c}: leaves {gap:.1f}° of the turn unmeasured; a stage curve needs a whole turn")
-        u = {k: _turn(a["theta_deg"], v, grid) for k, v in _runout(a).items()}
-        u = _less_move(grid, u, float(meta["tilt_deg"]))
-        loaded.append((_relative(ctx, str(path)), meta, {k: v - v.mean() for k, v in u.items()}))
-    mean = {k: np.mean([u[k] for *_, u in loaded], axis=0) for k in ("dy_px", "dx_px")}
-    spread = {k: np.std([u[k] for *_, u in loaded], axis=0) for k in ("dy_px", "dx_px")}
-
-    def r(u: np.ndarray, v: np.ndarray) -> float:
-        return float(np.corrcoef(u, v)[0, 1]) if u.std() and v.std() else 0.0
-
+    paths = [(wd / c).resolve() for c in p.curves]
+    loaded = [_whole_turn(path, c) for path, c in zip(paths, p.curves)]
+    mean, spread, rs = stage_mean([_stage_part(meta, a, grid) for meta, a in loaded])
     sources = [
         StageSource(
-            curve=c,
+            curve=_relative(ctx, str(path)),
             tag=meta.get("tag"),
             cc_median=meta.get("cc_median"),
-            r_dy=r(u["dy_px"], mean["dy_px"]),
-            r_dx=r(u["dx_px"], mean["dx_px"]),
+            r_dy=r_dy,
+            r_dx=r_dx,
         )
-        for c, meta, u in loaded
+        for path, (meta, _), (r_dy, r_dx) in zip(paths, loaded, rs)
     ]
     res = StageResult(
         n_curves=len(loaded),
@@ -826,3 +853,82 @@ def stage_curve(ctx: Context, p: StageParams) -> StageResult:
     }
     save_h5(p.out, res.model_dump(mode="json", exclude={"artifacts"}) | {"kind": "stage_curve"}, **arrays)
     return res.with_arrays(**arrays)
+
+
+class KeepParams(Params):
+    curve: InPath  # the last curve of a converged loop: `align.curve_loop`'s `curve`
+
+
+class KeepResult(Result):
+    kept: str  # its file on the shelf
+    new: bool  # False: the shelf held it already
+
+
+@op("align.stage_keep", cost="instant", params=KeepParams, result=KeepResult)
+def stage_keep(ctx: Context, p: KeepParams) -> KeepResult:
+    """Keep `curve`, the last curve of a converged loop, on the shelf: a
+    folder outside every project ($XDG_DATA_HOME/lamino-pal/stage, by
+    default ~/.local/share/lamino-pal/stage), so the stage curve of a later
+    beamtime can be made of it (`align.stage_shelf`). The file kept is the
+    curve, with where it came from added (`kept_from`, `kept_project`,
+    `kept_at`); a curve kept already is not kept twice. Keep curves of one
+    stage and detector only: a stage curve's pixels are its detector's."""
+    path = Path(p.curve)
+    meta, a = _whole_turn(path, "curve")
+    h = hashlib.sha1()
+    for k in sorted(a):
+        h.update(k.encode() + np.ascontiguousarray(a[k]).tobytes())
+    kept = shelf() / f"curve_{h.hexdigest()[:10]}.h5"
+    if kept.exists():
+        return KeepResult(kept=str(kept), new=False)
+    now = datetime.now().astimezone().isoformat(timespec="seconds")
+    save_h5(kept, meta | {"kept_from": str(path), "kept_project": str(ctx.project.work_dir), "kept_at": now}, **a)
+    return KeepResult(kept=str(kept), new=True)
+
+
+class ShelfParams(Params):
+    pass
+
+
+class ShelfCurve(BaseModel):
+    curve: str  # its file: pass it in `align.stage_curve`'s `curves`
+    tag: str | None
+    tilt_deg: float
+    cc_median: float | None
+    kept_from: str | None
+    kept_project: str | None
+    kept_at: str | None
+
+
+class ShelfResult(Result):
+    shelf: str
+    curves: list[ShelfCurve]  # oldest first
+
+
+@op("align.stage_shelf", cost="instant", params=ShelfParams, result=ShelfResult)
+def stage_shelf(ctx: Context, p: ShelfParams) -> ShelfResult:
+    """The curves kept on the shelf (`align.stage_keep`), oldest first, to
+    choose those of `align.stage_curve` from. Arrays: `theta_deg`, the stage
+    curve's angles, and `dy_px`, `dx_px` [curve, angle], each curve as
+    `align.stage_curve` averages it: its smooth part less its object's move,
+    mean removed."""
+    grid = np.arange(0.0, 360.0, STAGE_STEP_DEG)
+    # A scratch name of a keep still writing starts with a dot.
+    loaded = [(path, *_whole_turn(path, path.name)) for path in shelf().glob("[!.]*.h5")]
+    # By the moment kept, not its text: a text's offset is its machine's.
+    loaded.sort(key=lambda x: (datetime.fromisoformat(x[1].get("kept_at", "0001-01-01T00:00+00:00")), x[0].name))
+    curves = [
+        ShelfCurve(
+            curve=str(path),
+            tag=meta.get("tag"),
+            tilt_deg=float(meta["tilt_deg"]),
+            cc_median=meta.get("cc_median"),
+            kept_from=meta.get("kept_from"),
+            kept_project=meta.get("kept_project"),
+            kept_at=meta.get("kept_at"),
+        )
+        for path, meta, _ in loaded
+    ]
+    parts = [_stage_part(meta, a, grid) for _, meta, a in loaded]
+    arrays = {k: np.array([u[k] for u in parts]).reshape(len(parts), grid.size) for k in ("dy_px", "dx_px")}
+    return ShelfResult(shelf=str(shelf()), curves=curves).with_arrays(theta_deg=grid, **arrays)
