@@ -90,7 +90,7 @@ class MeasureParams(OutputParams):
     center_px: float | None = None  # the volume's; default: its provenance
     tilt_deg: float | None = None  # the volume's; default: its provenance
     z: tuple[int, int] | None = None  # [z0, z1) of the volume; default: its focus peak ±100
-    per_frame: bool = True  # every frame measured and moved by its own shift; false: by the smooth curve
+    per_frame: bool = False  # every frame measured and moved by its own shift; default: by the smooth curve
     step_deg: float = Field(0.5, gt=0)  # without per_frame: the spacing of the measured frames
     smooth_deg: float = Field(1.0, ge=0)  # gaussian sigma of the smooth curve
     far_px: float = Field(5.0, gt=0)  # a frame this far off its neighbours' median failed to register
@@ -151,7 +151,10 @@ def curve_measure(ctx: Context, p: MeasureParams) -> MeasureResult:
     curve (`off_curve_*_px`); moved by the curve, they keep that, and
     even/odd reads it as noise. Per frame took even/odd SNR from 124 to 187
     on the step scan, and the 1000-frame fly scan's resolution against two
-    other scans of the region from 1.50 to 1.42 µm. A frame over `far_px`
+    other scans of the region from 1.50 to 1.42 µm. It is off by default:
+    on six 261003 and 261031 scans, halves of the frames aligned apart
+    agreed within 0.02 of mid-band FRC either way, where even/odd of one
+    alignment, fitted to both halves, rose by up to 0.06. A frame over `far_px`
     off the median of its neighbours failed to register: it is left out of
     the means and moved by the curve (`n_far`). Arrays in `out`:
     `theta_deg`; `dy_px` and `dx_px`, mean removed, which
@@ -360,7 +363,7 @@ class LoopParams(OutputParams):
     max_rounds: int = Field(12, ge=1)
     min_gain: float = Field(0.005, ge=0)  # stop once a round raises the focus peak by less
     max_dx_px: float = Field(0.3, gt=0)  # with |mean_dx_px| under this
-    per_frame: bool = True  # align.curve_measure's: the frames moved by their own shifts
+    per_frame: bool = False  # align.curve_measure's: the frames moved by their own shifts
     out: OptOutPath = None  # default h5/<new_tag>_bin<bin>.h5
     volume_out: OptOutPath = None  # default final_<new_tag>_bin<bin>.h5
 

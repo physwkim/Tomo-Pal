@@ -229,7 +229,7 @@ def test_curve_measure_recovers_a_known_curve_and_apply_removes_it(project, run_
 def test_curve_measure_moves_each_frame_by_its_own_shift_and_a_failed_one_by_the_curve(project, run_job):
     _, c, _, tilt, dy, dx = _curve_scan(project, jitter_px=1.5, scrambled=[40])
     params = {"tag": "m", "volume": "vol.h5", "center_px": c, "tilt_deg": tilt, "z": [0, 80], "smooth_deg": 8.0}
-    r = run_job(project, "align.curve_measure", params)
+    r = run_job(project, "align.curve_measure", params | {"per_frame": True})
     _, a = load_h5(project.work_dir / r.artifacts[0])
     assert r.per_frame and r.n_measured == 90 and r.n_far == 1
     ok = np.arange(90) != 40
