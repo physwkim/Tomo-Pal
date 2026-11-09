@@ -384,27 +384,35 @@ def test_curve_loop_rounds_until_the_focus_stops_rising(project, run_job):
 
 
 def _turn_curve(path, tag, theta, dy, dx, **meta):
-    save_h5(path, {"tag": tag, "cc_median": 0.8} | meta, theta_deg=np.asarray(theta, "f8"), dy_px=dy, dx_px=dx)
+    save_h5(path, {"tag": tag, "cc_median": 0.8, "tilt_deg": 20.0} | meta, theta_deg=np.asarray(theta, "f8"), dy_px=dy, dx_px=dx)
 
 
 def test_stage_curve_averages_whole_turns_on_their_own_angles(project):
+    s = np.sin(np.radians(20.0))
+
     def runout(t):
         t = np.radians(t)
-        return 10 * np.sin(2 * t) + 3 * np.cos(3 * t), 20 * np.cos(2 * t + 0.4) + 4 * np.sin(t)
+        # Its once-per-turn part is none a move of the object makes, so it stays.
+        return 10 * np.sin(2 * t) + 3 * np.cos(3 * t) + 4 * np.sin(t), 20 * np.cos(2 * t + 0.4) + 4 * s * np.cos(t)
+
+    def move(t, a, b):  # an in-plane move of the object, which the volume takes up
+        t = np.radians(t)
+        return s * (b * np.cos(t) - a * np.sin(t)), a * np.cos(t) + b * np.sin(t)
 
     rng = np.random.default_rng(1)
     a = np.arange(600) * 0.6  # a fly scan's angles, 0 to 359.4
     b = 0.0025 + np.arange(601) * 0.6  # a step scan's, its last at 360
-    for name, t, off in (("a.h5", a, 5.0), ("b.h5", b, -2.0)):
+    for name, t, off, ab in (("a.h5", a, 5.0, (6.0, -3.0)), ("b.h5", b, -2.0, (-4.0, 5.0))):
         dy, dx = runout(t)
+        my, mx = move(t, *ab)
         noise = rng.normal(0, 0.3, (2, t.size))
-        _turn_curve(project.work_dir / name, name[0], t, dy + off + noise[0], dx - off + noise[1])
+        _turn_curve(project.work_dir / name, name[0], t, dy + my + off + noise[0], dx + mx - off + noise[1])
     r = run(project, "align.stage_curve", curves=["a.h5", "b.h5"], out="stage.h5")
     meta, arr = load_h5(project.work_dir / "stage.h5")
     assert meta["kind"] == "stage_curve" and r.n_curves == 2
     assert arr["theta_deg"][0] == 0 and arr["theta_deg"][-1] == 359.5
     dy, dx = runout(arr["theta_deg"])
-    # Each curve's own mean is removed; their noise averages down.
+    # Each curve's own mean and its object's move are removed; their noise averages down.
     assert np.abs(arr["dy_px"] - (dy - dy.mean())).max() < 1.0
     assert np.abs(arr["dx_px"] - (dx - dx.mean())).max() < 1.0
     assert all(s.r_dx > 0.99 and s.r_dy > 0.99 for s in r.sources) and r.spread_dx_px < 0.5
@@ -414,7 +422,7 @@ def test_stage_curve_averages_whole_turns_on_their_own_angles(project):
     dy, dx = runout(a)
     jump = np.where(np.arange(a.size) % 50 == 0, 15.0, 0.0)
     save_h5(
-        project.work_dir / "pf.h5", {"tag": "p", "cc_median": 0.8}, theta_deg=a, dy_px=dy + jump, dx_px=dx - jump,
+        project.work_dir / "pf.h5", {"tag": "p", "cc_median": 0.8, "tilt_deg": 20.0}, theta_deg=a, dy_px=dy + jump, dx_px=dx - jump,
         dy_smooth=dy, dx_smooth=dx,
     )
     run(project, "align.stage_curve", curves=["pf.h5"], out="stage_pf.h5")
@@ -427,6 +435,22 @@ def test_stage_curve_averages_whole_turns_on_their_own_angles(project):
     save_h5(project.work_dir / "x.h5", {}, layer=np.zeros(3))
     with pytest.raises(Refused, match="not an align.curve_measure artifact"):
         run(project, "align.stage_curve", curves=["x.h5"])
+
+
+@pytest.mark.gpu
+def test_a_stage_curve_leaves_out_all_of_an_objects_move_as_tomoxide_projects_it():
+    # A blob off the axis: its frames' shifts over the turn are all a move of the object.
+    z, y, x = np.mgrid[:80, :128, :128]
+    vol = np.exp(-((z - 40) ** 2 + (y - 80) ** 2 + (x - 45) ** 2) / 8.0).astype(np.float32)
+    theta = np.arange(72) * 5.0
+    p = np.asarray(_core.LaminoReprojector(vol, 0, 80, 20.0, 66.0, 128).project(theta.tolist()))
+    rows, cols = np.mgrid[:128, :128]
+    u = {k: (p * at).sum(axis=(1, 2)) / p.sum(axis=(1, 2)) for k, at in (("dy_px", rows), ("dx_px", cols))}
+    u = {k: v - v.mean() for k, v in u.items()}
+    assert min(v.std() for v in u.values()) > 5
+    assert all(np.abs(v).max() < 1e-3 for v in curve._less_move(theta, u, 20.0).values())
+    # Coupled to dx the other way round, dy would stay.
+    assert np.abs(curve._less_move(theta, u, -20.0)["dy_px"]).max() > 5
 
 
 @pytest.mark.gpu

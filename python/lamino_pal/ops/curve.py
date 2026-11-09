@@ -692,6 +692,18 @@ def _gap(theta: np.ndarray) -> float:
     return float(np.diff(np.append(a, a[0] + 360.0)).max())
 
 
+def _less_move(theta: np.ndarray, u: dict[str, np.ndarray], tilt: float) -> dict[str, np.ndarray]:
+    """Curve `u` at angles `theta` less what an in-plane move (a, b) of the
+    object would make of it, dx = a cos + b sin and dy = s (b cos - a sin), s
+    the sine of the tilt, as tomoxide projects: the volume takes that up, so
+    no curve measures it as the stage's."""
+    t, s = np.radians(theta), np.sin(np.radians(tilt))
+    move = np.stack([np.concatenate([-s * np.sin(t), np.cos(t)]), np.concatenate([s * np.cos(t), np.sin(t)])], axis=1)
+    both = np.concatenate([u["dy_px"], u["dx_px"]])
+    rest = both - move @ np.linalg.lstsq(move, both, rcond=None)[0]
+    return {"dy_px": rest[: t.size], "dx_px": rest[t.size :]}
+
+
 def _runout(a: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
     """A curve's smooth dy, dx: `dy_smooth`, `dx_smooth` where it has them (an
     `align.curve_measure` artifact, whose `dy_px`, `dx_px` are the frames' own
@@ -755,7 +767,9 @@ def stage_curve(ctx: Context, p: StageParams) -> StageResult:
     for a later scan, so round 0 starts with the runout taken out. It does not
     replace the loop: what the mount and the run add (the one-per-turn offset,
     the stutter jumps that grow with speed) is measured there, so each curve's
-    smooth part (`dy_smooth`, `dx_smooth`) is averaged. Read `r_dx` and
+    smooth part (`dy_smooth`, `dx_smooth`) is averaged, less the once-per-turn
+    shift an in-plane move of its object makes at its tilt: the volume takes
+    that up, wherever the mount put the object. Read `r_dx` and
     `r_dy` first: a curve far from the others (under about 0.8) is of another
     stage or another detector, or did not converge. On BL7C (PI U-651.03) the
     SOC20 fly, SOC20 step and pristine step scans, each another mount, agreed
@@ -771,11 +785,12 @@ def stage_curve(ctx: Context, p: StageParams) -> StageResult:
         if not path.exists():
             raise Refused(f"curves: {path} does not exist")
         meta, a = load_h5(path)
-        if not {"theta_deg", "dy_px", "dx_px"} <= set(a):
-            raise Refused(f"{c}: not an align.curve_measure artifact (no theta_deg, dy_px, dx_px)")
+        if not {"theta_deg", "dy_px", "dx_px"} <= set(a) or "tilt_deg" not in meta:
+            raise Refused(f"{c}: not an align.curve_measure artifact (no theta_deg, dy_px, dx_px, tilt_deg)")
         if (gap := _gap(a["theta_deg"])) > STAGE_GAP_DEG:
             raise Refused(f"{c}: leaves {gap:.1f}° of the turn unmeasured; a stage curve needs a whole turn")
         u = {k: _turn(a["theta_deg"], v, grid) for k, v in _runout(a).items()}
+        u = _less_move(grid, u, float(meta["tilt_deg"]))
         loaded.append((_relative(ctx, str(path)), meta, {k: v - v.mean() for k, v in u.items()}))
     mean = {k: np.mean([u[k] for *_, u in loaded], axis=0) for k in ("dy_px", "dx_px")}
     spread = {k: np.std([u[k] for *_, u in loaded], axis=0) for k in ("dy_px", "dx_px")}
