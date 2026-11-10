@@ -141,7 +141,8 @@ def _sweep(r: dict[str, Any], a: Arrays) -> tuple[np.ndarray, str]:
     labels = [f"center {c[i]:.2f} px ({role[i]}focus {f[i]:.4g})" for i in keep]
     img, zoom, lines = _tiles(a["frames"][keep], labels)
     head = (
-        f"Slice {r['slice']} at tilt {r['tilt_deg']:g} for {len(keep)} of the {n} candidates, the best, its rivals"
+        f"Slice {r['slice']} at tilt {r['tilt_deg']:g} (focus: the mean over slices {r['scored'][0]}-{r['scored'][1]})"
+        f" for {len(keep)} of the {n} candidates, the best, its rivals"
         f" and {min(n, SPREAD)} evenly spaced over the sweep, left to right"
     )
     return img, f"{head}, {zoom}:\n{lines}"

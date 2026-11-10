@@ -337,10 +337,11 @@ def test_a_sweep_shows_its_best_rivals_and_candidates_spread_over_its_range():
     c = [976.0 + i for i in range(49)]
     frames = np.random.default_rng(0).random((49, 32, 32), dtype="f4")
     verdict = {"kind": "ambiguous", "index": 10, "rivals": [{"index": 30}]}
-    r = {"slice": 7, "tilt_deg": 20.0, "candidates_px": c, "focus": [1.0] * 49, "verdict": verdict}
+    r = {"slice": 7, "scored": (5, 9), "tilt_deg": 20.0, "candidates_px": c, "focus": [1.0] * 49,
+         "verdict": verdict}
     _, caption = figures.render("align.center_sweep", r, {"frames": frames})
     head, *lines = caption.splitlines()
-    assert "for 7 of the 49 candidates, the best, its rivals and 5 evenly spaced over the sweep" in head
+    assert "(focus: the mean over slices 5-9) for 7 of the 49 candidates, the best, its rivals and 5 evenly" in head
     shown = [float(re.match(r"- center (\S+) px", line).group(1)) for line in lines]
     assert shown == [976.0, 986.0, 988.0, 1000.0, 1006.0, 1012.0, 1024.0]
     assert lines[1].startswith("- center 986.00 px (best, focus 1)") and "(rival, focus 1)" in lines[4]

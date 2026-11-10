@@ -112,12 +112,12 @@ def test_select_keeps_the_named_projections(turn):
 def test_a_fired_cancel_stops_the_center_sweep(turn):
     s = _core.Stack(turn)
     sl = s.default_slice(20.0)
-    frames, focus = s.center_sweep(20.0, sl, [15.5, 16.0], _core.CancelToken())
-    assert frames.shape[0] == len(focus) == 2
+    frames, focus, scored = s.center_sweep(20.0, sl, None, [15.5, 16.0], _core.CancelToken())
+    assert frames.shape[0] == len(focus) == 2 and scored == (sl, sl)
     cancel = _core.CancelToken()
     cancel.cancel()
     with pytest.raises(LaminoPalError, match="cancelled"):
-        s.center_sweep(20.0, sl, [15.5, 16.0], cancel)
+        s.center_sweep(20.0, sl, (sl - 1, sl + 1), [15.5, 16.0], cancel)
 
 
 @pytest.mark.gpu

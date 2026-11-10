@@ -309,6 +309,9 @@ impl CancelToken {
 #[pyclass(frozen, module = "lamino_pal._core")]
 struct Stack(PreppedStack);
 
+/// A centre sweep: its frames, each centre's focus and the rows scored.
+type Sweep<'py> = (Bound<'py, PyAny>, Vec<f64>, (usize, usize));
+
 #[pymethods]
 impl Stack {
     #[new]
@@ -366,23 +369,26 @@ impl Stack {
         )
     }
 
-    /// Output slice `slice` reconstructed at every centre of `centers`:
-    /// `(frames [len(centers), ny, nx], focus per centre)`. A fired `cancel`
-    /// stops it at its next filter tile or angle chunk.
-    #[pyo3(signature = (tilt_deg, slice, centers, cancel=None))]
+    /// Output slice `slice` reconstructed at every centre of `centers`, each
+    /// centre scored by its mean slice focus over the rows `band`, else on
+    /// `slice`: `(frames [len(centers), ny, nx], focus per centre, the rows
+    /// scored, inclusive)`. A fired `cancel` stops it at its next filter
+    /// tile, angle chunk or candidate.
+    #[pyo3(signature = (tilt_deg, slice, band, centers, cancel=None))]
     fn center_sweep<'py>(
         &self,
         py: Python<'py>,
         tilt_deg: Option<f32>,
         slice: usize,
+        band: Option<(usize, usize)>,
         centers: Vec<f32>,
         cancel: Option<&CancelToken>,
-    ) -> PyResult<(Bound<'py, PyAny>, Vec<f64>)> {
+    ) -> PyResult<Sweep<'py>> {
         let cancel = cancel.map(|c| &c.0);
         let s = py
-            .detach(|| self.0.center_sweep(tilt_deg, slice, &centers, cancel))
+            .detach(|| self.0.center_sweep(tilt_deg, slice, band, &centers, cancel))
             .map_err(tomoxide_err)?;
-        Ok((numpy(py, &s.frames)?, s.focus))
+        Ok((numpy(py, &s.frames)?, s.focus, s.scored))
     }
 
     /// The stack of projections `indices` only, in that order.

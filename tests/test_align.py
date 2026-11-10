@@ -52,6 +52,24 @@ def test_sweep_refuses_a_z_band_of_another_binning(project):
     _group(project, ["s"], z_band=ZBand(z=(2, 6), bin=4, tilt_deg=20.0, depth=10))
     with pytest.raises(Refused, match="read at bin 4; this volume is bin 2: pass the slices"):
         run(project, "align.center_sweep", tag="s", center_px=15.5)
+    # The slice it asks for stands for the band it cannot carry.
+    r = run(project, "align.center_sweep", tag="s", center_px=15.5, slice=3)
+    assert (r.slice, r.scored) == (3, (3, 3))
+
+
+@pytest.mark.gpu
+def test_sweep_scores_the_z_band_by_its_mean(project):
+    _scan(project, "s", [0, 90, 180, 270])
+    one = run(project, "align.center_sweep", tag="s", center_px=15.5, half_width_px=2)
+    assert one.scored == (one.slice, one.slice)
+    _group(project, ["s"], z_band=ZBand(z=(1, 3), bin=2, tilt_deg=20.0, depth=one.depth))
+    r = run(project, "align.center_sweep", tag="s", center_px=15.5, half_width_px=2)
+    assert (r.scored, r.slice) == ((1, 3), 2)
+    by_slice = [run(project, "align.center_sweep", tag="s", center_px=15.5, half_width_px=2, slice=z) for z in (1, 2, 3)]
+    assert [x.slice for x in by_slice] == [1, 2, 3] and all(x.scored == (1, 3) for x in by_slice)
+    assert by_slice[0].focus == pytest.approx(r.focus, rel=1e-6)
+    assert not np.allclose(by_slice[0].arrays["frames"], by_slice[2].arrays["frames"])
+    assert r.focus != pytest.approx(one.focus, rel=1e-3)
 
 
 @pytest.mark.gpu
@@ -109,7 +127,7 @@ def test_step1000_rings_are_not_trustworthy(golden_project):
 @pytest.mark.golden
 def test_step1000_sweep_from_rings_is_ambiguous(golden_project):
     r = run(golden_project, "align.center_sweep", tag="step1000")
-    assert (r.center_from, r.tilt_deg, r.slice, r.depth) == ("rings", 20.0, 545, 1090)
+    assert (r.center_from, r.tilt_deg, r.slice, r.scored, r.depth) == ("rings", 20.0, 545, (545, 545), 1090)
     assert len(r.candidates_px) == 49 and r.arrays["frames"].shape == (49, 1024, 1024)
     v = r.verdict
     # Measured at bin 2: 504.305, rival 487.805 behind by 0.0518.

@@ -131,8 +131,11 @@ project…로 바꾼다. GUI는 그 프로젝트의 GPU에 묶여 다시 실행�
 ### 3.2 Center sweep
 
 1. **center px**(비우면 group 값, 없으면 rings 값), **± px**, **step px**,
-   **tilt °**(비우면 프로젝트 값, 없으면 20), **slice**(비우면 z band 가운데)를
-   정하고 **Sweep**을 누른다. 위 글줄에 판정과 실제로 쓴 값이 나온다.
+   **tilt °**(비우면 프로젝트 값, 없으면 20), **slice**(viewer에 보일 slice,
+   비우면 z band 가운데)를 정하고 **Sweep**을 누른다. group에 z band가 있으면
+   focus는 그 band 전체 slice의 평균이고(slice마다 봉우리 중심이 달라서다.
+   후보마다 band를 한 번씩 재구성하므로 몇 분 걸린다), 없으면 그 slice 하나의
+   값이다. 위 글줄에 판정과 실제로 쓴 값이 나온다.
    `resolved`(초록)는 봉우리가 하나로 분명한 것, `ambiguous`(주황)는 경쟁
    후보가 가까운 것, `railed`(주황)는 봉우리가 범위 끝에 걸린 것이다. 예:
    `ambiguous: center 1009.11 px on slice 545 at tilt 20° (center from rings);

@@ -648,8 +648,8 @@ def _roll_out(p: RollParams, _: Project) -> dict[str, str]:
 @op("align.roll_scan", cost="job", params=RollParams, result=RollScanResult, gpu=True, default_out=_roll_out)
 def roll_scan(ctx: Context, p: RollParams) -> RollScanResult:
     """Move the frames of scan `tag` by `curve`, turn them by each roll in
-    turn, reconstruct each fully and score it by its best slice in the group's
-    z band, as `align.tilt_scan` scores a tilt. Roll is the detector's turn
+    turn, reconstruct each fully and score it by the mean slice focus over the
+    group's z band, as `align.tilt_scan` scores a tilt. Roll is the detector's turn
     about the beam, in scipy.ndimage.rotate's sign: decide the found one for
     the project, which `align.roll_apply` then applies. `roll_deg` is given
     only for a resolved verdict; railed means move the range toward the edge

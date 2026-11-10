@@ -379,7 +379,7 @@ first and do not retry the methods it lists as failed validation.
 2. align_rings on it. Look at the image: closed rings or open arcs? Arcs mean
    the scan was misaligned at acquisition: report that and stop.
 3. align_center_sweep from the rings center. railed: move or widen the grid;
-   flat: the slice holds no sample, fix the band; ambiguous: run
+   flat: the slices hold no sample, fix the band; ambiguous: run
    align_center_compare on the winner and rivals and judge by eye (round
    particles, not dashes in a swirl).
 4. group_decide center_px, citing the figure it was read from.

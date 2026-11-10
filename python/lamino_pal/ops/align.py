@@ -114,7 +114,7 @@ class SweepParams(Params):
     half_width_px: float = Field(24.0, ge=0)
     step_px: float = Field(1.0, gt=0)
     tilt_deg: float | None = None  # default: the project's, else 20
-    slice: int | None = Field(None, ge=0)  # default: the group's z_band middle
+    slice: int | None = Field(None, ge=0)  # the slice shown; default: the group's z_band middle
 
 
 class Rival(BaseModel):
@@ -134,7 +134,8 @@ class Verdict(BaseModel):
 class SweepResult(Result):
     center_from: Literal["params", "group", "rings"]
     tilt_deg: float
-    slice: int
+    slice: int  # the slice of `frames`
+    scored: tuple[int, int]  # the slices `focus` is the mean over, inclusive
     depth: int
     candidates_px: list[float]
     focus: list[float]
@@ -156,12 +157,14 @@ def _verdict(scan: Scan, v: dict) -> Verdict:
 
 @op("align.center_sweep", cost="interactive", params=SweepParams, result=SweepResult, gpu=True)
 def center_sweep(ctx: Context, p: SweepParams) -> SweepResult:
-    """Reconstruct one slice of scan `tag` at every center of center_px ±
-    half_width_px and judge the focus curve: resolved, railed (the peak is at
-    the edge: widen), ambiguous (rivals close behind: compare them by eye) or
-    flat (the slice holds no sample: check the z band). Centers are
-    full-resolution columns; the grid is cut in the scan's own pixels.
-    Array: `frames`, one slice per candidate."""
+    """Score scan `tag` at every center of center_px ± half_width_px by its
+    mean focus over the group's z band (each slice peaks at its own center by
+    what it holds), without a band on `slice` alone, and judge the curve:
+    resolved, railed (the peak is at the edge: widen), ambiguous (rivals close
+    behind: compare them by eye) or flat (the slices hold no sample: check the
+    z band). A band takes minutes: one back-projection of it per candidate.
+    Centers are full-resolution columns; the grid is cut in the scan's own
+    pixels. Array: `frames`, slice `slice` per candidate."""
     scan, path = scans.find(ctx.project, p.tag)
     group = scans.group_of(ctx.project, scan)
     tilt = _tilt(ctx.project, p.tilt_deg)
@@ -176,13 +179,20 @@ def center_sweep(ctx: Context, p: SweepParams) -> SweepResult:
     cands = _core.grid(units.center_for_scan(scan, c), p.half_width_px / b, p.step_px / b)
     ctx.progress(0.1, "loading the stack")
     stack = scans.stack(path)
-    s = _slice(stack, scan, group, tilt, p.slice)
-    ctx.progress(0.3, f"{len(cands)} candidates on slice {s}")
-    frames, focus = stack.center_sweep(tilt, s, cands, ctx.cancel)
+    # A band read at another binning cannot be carried: a stated slice then
+    # stands for it, as the refusal says.
+    zb = group.z_band if group else None
+    band = None if p.slice is not None and zb is not None and zb.bin != b else _band(stack, scan, group, tilt)
+    z = None if band is None else band[0]
+    s = stack.default_slice(tilt, z) if p.slice is None else p.slice
+    lo, hi = z or (s, s)
+    ctx.progress(0.3, f"{len(cands)} candidates on slices {lo}..{hi}")
+    frames, focus, scored = stack.center_sweep(tilt, s, z, cands, ctx.cancel)
     return SweepResult(
         center_from=src,
         tilt_deg=tilt,
         slice=s,
+        scored=scored,
         depth=stack.depth(tilt),
         candidates_px=[units.center_full(scan, x) for x in cands],
         focus=focus,
@@ -246,10 +256,10 @@ def _tilt_scan_out(p: TiltScanParams, _: Project) -> dict[str, str]:
     default_out=_tilt_scan_out,
 )
 def tilt_scan(ctx: Context, p: TiltScanParams) -> TiltScanResult:
-    """Reconstruct scan `tag` fully at each tilt, score it by its best slice
-    (`z_peak`) inside the group's z band carried to that tilt, and keep the
-    slice through the band's middle (`slice`: the same layer at every tilt,
-    where `z_peak` wanders) and the xz plane through the middle row. Decide the
+    """Reconstruct scan `tag` fully at each tilt, score it by the mean slice
+    focus over the group's z band carried to that tilt (`z_peak` is the band's
+    sharpest slice), and keep the slice through the band's middle (`slice`:
+    the same layer at every tilt, where `z_peak` wanders) and the xz plane through the middle row. Decide the
     tilt by eye on the slices and xz planes in `out`: the focus value does not
     pick it, as on the 261003 sample it rose from 16 to 24 degrees in one run
     and fell from 20 to 24 in the next. Arrays in `out`: `layer` [tilt, y, x],

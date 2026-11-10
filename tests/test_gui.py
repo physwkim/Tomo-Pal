@@ -564,6 +564,7 @@ def _ambiguous_sweep(app, win):
         center_from="params",
         tilt_deg=20.0,
         slice=3,
+        scored=(3, 3),
         depth=8,
         candidates_px=[63.0, 64.0, 65.0, 66.0],
         focus=[1.0, 0.5, 1.01, 0.9],

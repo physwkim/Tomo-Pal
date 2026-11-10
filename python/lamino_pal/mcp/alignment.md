@@ -47,9 +47,12 @@ column is the center.
 ## 2. Coarse sweep
 
 `align_center_sweep(tag, center_px, half_width_px, step_px, tilt_deg, slice)`
-reconstructs one slice at each center from the full projection set and scores
-its focus (mean |∇|² inside the field of view), at the slice inside the
-group's z band.
+scores each center from the full projection set by its mean focus (mean |∇|²
+inside the field of view) over the group's z band, `scored` in the result:
+each slice peaks at its own center by what it holds, so one slice is not the
+score. That takes minutes, one back-projection of the band per center.
+Without a band it scores `slice` alone, in seconds. `frames` shows `slice`,
+by default the band's middle.
 
 - `resolved`: one peak. `railed`: the peak sits at the edge of the grid: the
   search is broken, widen the range or move it; never report the edge.

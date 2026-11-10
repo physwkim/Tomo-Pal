@@ -353,7 +353,9 @@ class AlignTab(Tab):
             self.plot.addXMarker(x.center_px, legend=f"rival {x.index}", color="orange")
         self.plot.setGraphTitle(", ".join(["best (green)", *(["rivals (orange)"] if v.rivals else []), PICKED]))
         self.plot.getXAxis().setLabel("center px (full resolution)")
-        head = f"{v.kind}: center {v.center_px:.2f} px on slice {r.slice} at tilt {r.tilt_deg:g}°"
+        lo, hi = r.scored
+        on = f"slice {lo}" if lo == hi else f"slices {lo}-{hi}"
+        head = f"{v.kind}: center {v.center_px:.2f} px on {on} at tilt {r.tilt_deg:g}°"
         head += f" (center from {r.center_from})"
         if v.kind == "resolved":
             badge(self.verdict, head, GOOD)
