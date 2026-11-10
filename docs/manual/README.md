@@ -183,7 +183,7 @@ tilt가 붙는다. 아래 그래프의 tilt별 focus는 회색의 참고값이�
      다시 재구성한다.
    - frame마다 잰 값으로 그 frame을 옮긴다. 이웃 frame들의 중앙값에서 5 px
      넘게 벗어난 frame은 정합에 실패한 것으로 보고 평활 곡선(1°)으로 옮긴다.
-   - focus peak가 0.5 %보다 덜 오르고 평균 dx가 0.3 px 아래면
+   - 띠의 평균 focus가 0.5 %보다 덜 오르고 평균 dx가 0.3 px 아래면
      멈춘다. Auto curve 옆 칸의 round 수(`at most 12 rounds`)를 다 돌아도
      멈춘다. 멈춘 round에서 곡선이 아직 0.5 px 넘게 움직였으면 수렴하지 않은
      것이다.
@@ -201,7 +201,7 @@ tilt가 붙는다. 아래 그래프의 tilt별 focus는 회색의 참고값이�
      곡선을 보관함에 넣는다. 보관함은 프로젝트 밖
      (`~/.local/share/lamino-pal/stage`)이라 다음 빔타임에도 쓴다. 곡선을
      빼려면 그 폴더에서 파일을 지운다.
-2. 끝나면 아래 그래프에 round별 focus peak가 그려진다. 위 글줄에는 몇 round를
+2. 끝나면 아래 그래프에 round별 띠 평균 focus가 그려진다. 위 글줄에는 몇 round를
    돌았는지와 center 변화(`center 1055.76 → 1047.00 px`), focus 증가율, 수렴
    여부가 나온다. `the focus stopped rising with the curve still moving
    1.70 px`가 나오면 frame과 맞지 않는 층을 잰 것이니 그 곡선은 쓰지 않는다.

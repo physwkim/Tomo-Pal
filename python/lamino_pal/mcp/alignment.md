@@ -120,12 +120,18 @@ this motion, as neighbouring frames share it; a half-turn split
    scan, always from the original frames. Curves do not accumulate: each is
    the whole shift against the newest volume.
 4. `recon_run(new_tag, center_px=next_center_px)`, then measure with the same
-   original `tag` against that volume. Stop when one round raises
-   `volume_focus_by_z`'s `peak_focus` by under 0.5% and |`mean_dx_px`| is
-   under 0.3 px.
+   original `tag` against that volume. Stop when one round raises the mean
+   of `volume_focus_by_z`'s focus over the band `z` by under 0.5% and
+   |`mean_dx_px`| is under 0.3 px.
 
 `align_curve_loop(tag, volume, new_tag)` runs steps 2-4 to that rule in one
-job, from the step 1 volume; read its `rounds` as the steps' numbers. A
+job, from the step 1 volume's center, tilt and recipe; read its `rounds` as
+the steps' numbers. It holds the frames on the GPU (with `frames_on_gpu`
+off, in host memory, for a GPU the scan does not fit: the rounds take as
+long) and each round
+back-projects only the band `z` of them moved by the newest curve (by
+linerec with the recipe's filter, so a recipe with stripe or phase prep is
+refused), writing `new_tag` and `volume_out` once, after the last round. A
 round's `change_px` is how far it still moved the smooth curve, and the loop
 has `converged` only if the round it stopped at moved it under
 `max_change_px` (0.5 px): on the 261003 toothpick volumes the focus stopped
@@ -138,10 +144,12 @@ the region no better.
 The rotation stage's runout repeats from scan to scan, so the loop can start
 with it taken out. `align_stage_curve(curves)` averages the last curves of
 converged loops on other scans, any mount or energy, into one curve over the
-stage angle. Pass it as `align_curve_loop`'s `seed`: the frames are moved by
-it and reconstructed at the volume's center before round 0, and `seed_gain`
-reports round 0's focus against the volume's. The loop still measures every
-scan's own curve; the seed only starts it nearer. On BL7C (PI U-651.03) a
+stage angle. Pass it as `align_curve_loop`'s `seed`: round 0's band is of
+the frames moved by it, at the volume's center, and `seed_gain` reports its
+focus against the unmoved frames'. The loop still measures every
+scan's own curve; the seed only starts it nearer. `align_curve_climb`'s
+`seed` is the curve its harmonics add to, and its `seed_gain` the band's
+focus with the seed against without. On BL7C (PI U-651.03) a
 stage curve from two of SOC20 fly, SOC20 step and pristine step left the
 third's runout at 2.6-3.7 px rms in dx, from 13-15 px, and 1.9-3.2 px in dy,
 from 5-7. Seeded with the SOC20 pair, the pristine scan's loop started at

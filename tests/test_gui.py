@@ -789,7 +789,7 @@ def test_a_stage_curve_is_picked_shown_and_made_of_curves_kept_on_the_shelf(app,
     # Keep curve keeps a converged loop's last curve only.
     at.keep_curve()
     assert "run Auto curve first" in win.statusBar().currentMessage()
-    rounds = [{"center_px": 64.0, "peak_focus": 1.0, "gain": g, "cc_median": 0.9, "mean_dx_px": 0.0,
+    rounds = [{"center_px": 64.0, "band_focus": 1.0, "gain": g, "cc_median": 0.9, "mean_dx_px": 0.0,
                "next_center_px": 64.0, "change_px": c, "curve": "artifacts/a.h5"} for g, c in ((None, None), (0.0, 0.3))]
     for converged in (False, True):
         result = {"rounds": rounds, "converged": converged, "curve": "artifacts/a.h5", "artifacts": []}
@@ -837,7 +837,7 @@ def test_a_curve_loop_shows_each_rounds_focus_and_its_last_curve_feeds_the_roll_
     at.roll_scan()
     assert not submitted and "run Auto curve first" in win.statusBar().currentMessage()
     rounds = [
-        {"center_px": c, "peak_focus": f, "gain": None, "cc_median": 0.9, "mean_dx_px": 0.0, "next_center_px": c,
+        {"center_px": c, "band_focus": f, "gain": None, "cc_median": 0.9, "mean_dx_px": 0.0, "next_center_px": c,
          "curve": f"c{k}.h5"}
         for k, (c, f) in enumerate([(66.0, 1.0), (65.0, 1.5), (64.9, 1.501)])
     ]
@@ -939,7 +939,7 @@ def test_apply_roll_moves_turns_and_reconstructs_the_loops_frames_in_one_job(win
             tag="s_curve", center_px=65.0, tilt_deg=20.0, bin=2, recipe=json.dumps(recipe)
         )
     rounds = [
-        {"center_px": c, "peak_focus": 1.0, "gain": None, "cc_median": 0.9, "mean_dx_px": 0.0, "next_center_px": n,
+        {"center_px": c, "band_focus": 1.0, "gain": None, "cc_median": 0.9, "mean_dx_px": 0.0, "next_center_px": n,
          "curve": f"c{k}.h5"}
         for k, (c, n) in enumerate([(66.0, 65.0), (65.0, 64.9)])
     ]

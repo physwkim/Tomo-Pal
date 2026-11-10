@@ -203,7 +203,7 @@ class FocusResult(Result):
     shape: tuple[int, int, int]
     step: int
     peak_z: int
-    peak_focus: float  # the focus at peak_z: the number a curve round's gain compares
+    peak_focus: float  # the focus at peak_z
     band: tuple[int, int] | None  # suggested sample slices, inclusive
     air: list[tuple[int, int]]  # slices outside the band within twice the least focus, inclusive
     wrap: tuple[int, int] | None  # slices the sample cut by the other end wraps into, inclusive

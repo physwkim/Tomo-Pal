@@ -178,12 +178,15 @@ def test_center_compare_keeps_each_centers_band_middle_slice(mount, run_job):
     assert all("focus_by_z" not in c for c in meta["centers"])
 
 
-def _blobs(shape, n=120):
-    """Round particles at random places."""
+def _blobs(shape, n=120, radius=40):
+    """Round particles at random places within `radius` of the volume's axis,
+    where every frame of `_curve_scan` holds them whole. One a frame cuts off
+    makes the views disagree, and the band's focus then peaks off the curve."""
     rng = np.random.default_rng(1)
     zz, yy, xx = np.indices(shape, dtype="f4")
     v = np.zeros(shape, "f4")
-    for z, y, x, r in zip(*(rng.uniform(0, s, n) for s in shape), rng.uniform(3, 7, n)):
+    z, q, a = rng.uniform(0, shape[0], n), radius * np.sqrt(rng.uniform(0, 1, n)), rng.uniform(0, 2 * np.pi, n)
+    for z, y, x, r in zip(z, shape[1] / 2 + q * np.sin(a), shape[2] / 2 + q * np.cos(a), rng.uniform(3, 7, n)):
         v += np.exp(-((zz - z) ** 2 + (yy - y) ** 2 + (xx - x) ** 2) / r**2)
     return v
 
@@ -394,19 +397,25 @@ def test_curve_loop_rounds_until_the_focus_stops_rising(project, run_job):
     assert r.converged and len(r.rounds) > 2 and r.curve == r.rounds[-1].curve and r.rounds[-1].change_px < 0.5
     assert r.rounds[0].center_px == c and r.rounds[0].gain is None and r.rounds[0].change_px is None
     for a, b in zip(r.rounds, r.rounds[1:]):
-        assert b.center_px == a.next_center_px and b.gain == b.peak_focus / a.peak_focus - 1
+        assert b.center_px == a.next_center_px and b.gain == b.band_focus / a.band_focus - 1
         moved = [load_h5(q.curve)[1] for q in (a, b)]
         d = [moved[1][f"{axis}_smooth"] - moved[0][f"{axis}_smooth"] for axis in ("dy", "dx")]
         assert b.change_px == pytest.approx(np.sqrt(np.mean(d[0] ** 2 + d[1] ** 2)))
     assert r.rounds[-1].change_px < r.rounds[1].change_px
     assert [b.gain < 0.005 and abs(b.mean_dx_px) < 0.3 for b in r.rounds[1:]] == [False] * (len(r.rounds) - 2) + [True]
-    assert r.rounds[-1].peak_focus > r.rounds[0].peak_focus
+    assert r.rounds[-1].band_focus > r.rounds[0].band_focus
+    # The rounds' bands are back-projected by linerec; the recipe's reconstruction of the moved frames is sharper too.
+    first, last = (run(project, "volume.focus_by_z", volume=q).arrays["focus"][r.z[0] : r.z[1]].mean() for q in (v, r.artifacts[1]))
+    assert last > first
     assert {tuple(load_h5(q.curve)[0]["z"]) for q in r.rounds} == {r.z}
     # Each round's curve is nearer the one the frames were moved by.
     err = [np.sqrt(np.mean((load_h5(q.curve)[1]["dx_px"] - (dx - dx.mean())) ** 2)) for q in r.rounds]
     assert err[-1] < err[0] / 2
     # One moved scan, holding the curve of the round before the last.
     assert [s.tag for s in project.reload().scan] == ["m", "m2"]
+    # The frames kept off the GPU round the same.
+    host = run_job(project, "align.curve_loop", {"tag": "m", "volume": v, "new_tag": "m3", "frames_on_gpu": False})
+    assert [q.center_px for q in host.rounds] == pytest.approx([q.center_px for q in r.rounds], abs=1e-3)
     with h5py.File(r.artifacts[0]) as f:
         assert json.loads(f["lamino_pal"].attrs["curve"])["curve"] == f"artifacts/m2_curve{len(r.rounds) - 2}.h5"
     with h5py.File(r.artifacts[1]) as f:
@@ -547,21 +556,15 @@ def test_a_seeded_curve_loop_starts_near_the_stage_curve(project, run_job):
     stage = run(project, "align.stage_curve", curves=["other.h5"]).artifacts[0]
     r = run_job(project, "align.curve_loop", {"tag": "m", "volume": v, "new_tag": "m2", "seed": stage})
     assert r.converged and r.seed_gain > 0.05
-    assert r.artifacts[-1] == str((project.work_dir / "artifacts/m2_seed.h5").resolve())
-    meta, seed = load_h5(project.work_dir / "artifacts/m2_seed.h5")
-    assert meta["tag"] == "m" and meta["seed_from"] == "stage_curve" and meta["next_center_px"] == c
-    assert np.abs(seed["dx_px"] - (dx - dx.mean())).max() < 0.05
-    # Round 0 measured against the seeded volume, at the volume's center: its curve is already the runout.
+    assert r.artifacts[-1] == r.curve and not (project.work_dir / "artifacts/m2_seed.h5").exists()
+    # Round 0 measured against the seeded frames' band, at the volume's center: its curve is already the runout.
     assert r.rounds[0].center_px == c
     err0 = np.sqrt(np.mean((load_h5(r.rounds[0].curve)[1]["dx_px"] - (dx - dx.mean())) ** 2))
     assert err0 < 1.0
     unseeded = run_job(project, "align.curve_loop", {"tag": "m", "volume": v, "new_tag": "m3"})
     assert unseeded.seed_gain is None and len(r.rounds) <= len(unseeded.rounds)
-    assert r.rounds[0].peak_focus > unseeded.rounds[0].peak_focus
-    # A seed curve left by an earlier run is not replaced without overwrite, before any GPU work.
-    (project.work_dir / "artifacts/m4_seed.h5").write_bytes(b"")
-    with pytest.raises(Refused, match="m4_seed.h5 exists; pass overwrite"):
-        run_job(project, "align.curve_loop", {"tag": "m", "volume": v, "new_tag": "m4", "seed": stage})
+    assert r.rounds[0].band_focus > unseeded.rounds[0].band_focus
+    assert r.seed_gain == pytest.approx(r.rounds[0].band_focus / unseeded.rounds[0].band_focus - 1)
 
 
 def _roll_curve(project, tag, theta, c, tilt, dy, dx):

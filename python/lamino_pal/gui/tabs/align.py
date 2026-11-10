@@ -124,8 +124,8 @@ class AlignTab(Tab):
         self.rounds.setPrefix("at most ")
         self.rounds.setSuffix(" rounds")
         curve.addRow("new tag", self.new_tag)
-        self.seed = qt.QLineEdit(placeholderText="none: round 0 measures the picked volume")
-        tip = "an align.stage_curve artifact: the stage's runout taken out before round 0; Enter draws it"
+        self.seed = qt.QLineEdit(placeholderText="none: the frames as they are")
+        tip = "an align.stage_curve artifact: the stage's runout, taken out before the curve is found; Enter draws it"
         self.seed.setToolTip(tip)
         self.seed.returnPressed.connect(self._show_seed)
         pick = button("…", self._pick_seed, "pick a stage curve, or any scan's curve")
@@ -498,9 +498,9 @@ class AlignTab(Tab):
         self._loop = st
         self._show_mode("loop")
         rounds = st.result["rounds"]
-        focus = [r["peak_focus"] for r in rounds]
+        focus = [r["band_focus"] for r in rounds]
         self.plot.addCurve(list(range(len(rounds))), focus, legend="focus", symbol="o", color="black")
-        self.plot.setGraphTitle("each round's focus peak, round 0 the volume it started from")
+        self.plot.setGraphTitle("each round's mean focus over the band, round 0 the volume it started from")
         self.plot.getXAxis().setLabel("round")
         first, last = rounds[0], rounds[-1]
         head = (
