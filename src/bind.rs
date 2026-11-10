@@ -5,8 +5,9 @@
 //! runs on the devices `TOMOXIDE_CUDA_DEVICES` names, read by tomoxide per call.
 
 use std::path::PathBuf;
+use std::sync::Mutex;
 
-use ndarray::{s, Array2, Array3, ArrayBase, Axis, Data, Dimension};
+use ndarray::{s, Array2, Array3, ArrayBase, ArrayView3, Axis, Data, Dimension};
 use numpy::{PyArray1, PyArrayMethods, PyReadonlyArray2, PyReadonlyArray3};
 use pyo3::prelude::*;
 use serde_json::{json, Value};
@@ -14,7 +15,8 @@ use tomoxide::align::PreppedStack;
 use tomoxide::config::Config;
 use tomoxide::recon::center::{SampleBand, SweepVerdict, TiltFocus};
 use tomoxide::{
-    Angles, Beam, Center, CpuBackend, CudaBackend, Detector, Error, Geometry, Layout, Tomo,
+    Angles, Beam, Center, CpuBackend, CudaBackend, Detector, Error, Geometry, Layout, PhaseMethod,
+    StripeMethod, Tomo,
 };
 
 use crate::prep;
@@ -133,6 +135,96 @@ impl LaminoReprojector {
         let theta: Vec<f32> = theta_deg.iter().map(|t| t.to_radians()).collect();
         let a = py.detach(|| self.0.project(&theta)).map_err(tomoxide_err)?;
         numpy(py, &a)
+    }
+
+    /// Per projection of `stack`, at its own angle: the band's frame dotted
+    /// with the projection's derivative along the columns and along the rows,
+    /// each filtered with `recipe`'s filter as a reconstruction filters it.
+    /// `[nproj, 2]` float64, columns first. With the band a score's derivative
+    /// over the band, this is the score's derivative over each projection's
+    /// shift, in `stack`'s pixels, through back-projection at unit gain.
+    fn shift_gradient<'py>(
+        &self,
+        py: Python<'py>,
+        stack: &Stack,
+        recipe: &str,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let filter = config(recipe)?
+            .recon_params()
+            .map_err(tomoxide_err)?
+            .filter_name;
+        let theta = stack.0.geometry(0.0, None).angles.0;
+        let g = py
+            .detach(|| {
+                let frames = stack.0.data().as_layout(Layout::Projection);
+                self.0.shift_gradient(&theta, frames.array.view(), filter)
+            })
+            .map_err(tomoxide_err)?;
+        Ok(PyArray1::from_vec(py, g.iter().copied().collect())
+            .reshape(g.dim())?
+            .into_any())
+    }
+}
+
+/// A band of a stack's reconstruction held on the GPU by
+/// `Stack.band_focus`, scored for per-projection shifts and a centre. CUDA.
+#[pyclass(frozen, module = "lamino_pal._core")]
+struct BandFocus(Mutex<tomoxide::cuda::LaminoBandFocus>);
+
+#[pymethods]
+impl BandFocus {
+    /// Each band slice's focus with projection `t` moved by `(dy[t], dx[t])`
+    /// and the axis at detector column `center`.
+    fn profile(
+        &self,
+        py: Python<'_>,
+        dy: Vec<f32>,
+        dx: Vec<f32>,
+        center: f32,
+    ) -> PyResult<Vec<f64>> {
+        py.detach(|| self.held()?.profile(&dy, &dx, center))
+            .map_err(tomoxide_err)
+    }
+
+    /// The band `profile` scores, `[slices, n, n]`.
+    fn band<'py>(
+        &self,
+        py: Python<'py>,
+        dy: Vec<f32>,
+        dx: Vec<f32>,
+        center: f32,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let b = py
+            .detach(|| self.held()?.band(&dy, &dx, center))
+            .map_err(tomoxide_err)?;
+        numpy(py, &b)
+    }
+
+    /// `(profile, shift, center)`: the profile as `profile` gives it, and
+    /// its mean's derivatives by each projection's shift, `[nproj, 2]`
+    /// float64 with dx first, and by the centre.
+    fn gradient<'py>(
+        &self,
+        py: Python<'py>,
+        dy: Vec<f32>,
+        dx: Vec<f32>,
+        center: f32,
+    ) -> PyResult<(Vec<f64>, Bound<'py, PyAny>, f64)> {
+        let g = py
+            .detach(|| self.held()?.gradient(&dy, &dx, center))
+            .map_err(tomoxide_err)?;
+        let shift = PyArray1::from_vec(py, g.shift.iter().copied().collect())
+            .reshape(g.shift.dim())?
+            .into_any();
+        Ok((g.profile, shift, g.center))
+    }
+}
+
+impl BandFocus {
+    fn held(&self) -> Result<std::sync::MutexGuard<'_, tomoxide::cuda::LaminoBandFocus>, Error> {
+        self.0
+            .lock()
+            .map_err(|_| Error::Backend("band focus: an earlier evaluation panicked".into()))
     }
 }
 
@@ -398,10 +490,27 @@ impl Stack {
             .map_err(tomoxide_err)
     }
 
+    /// Projections `indices`, `[len(indices), nz, nx]`: of the file, as
+    /// `prep_frames` reads them, until `moved`.
+    fn frames<'py>(&self, py: Python<'py>, indices: Vec<usize>) -> PyResult<Bound<'py, PyAny>> {
+        let s = py
+            .detach(|| self.0.select(&indices))
+            .map_err(tomoxide_err)?;
+        numpy(py, &s.data().array)
+    }
+
     /// This stack with each projection moved by its `(dy, dx)` and all by
     /// `roll_deg`, as `move_frames` moves the raw frames.
     fn moved(&self, py: Python<'_>, dy: Vec<f32>, dx: Vec<f32>, roll_deg: f32) -> PyResult<Stack> {
         py.detach(|| self.0.moved(&CpuBackend, &dy, &dx, roll_deg))
+            .map(Stack)
+            .map_err(tomoxide_err)
+    }
+
+    /// This stack binned `f`×`f` on the detector, cropped to whole blocks,
+    /// as binning the normalized frames would.
+    fn binned(&self, py: Python<'_>, f: usize) -> PyResult<Stack> {
+        py.detach(|| self.0.binned(&CpuBackend, f))
             .map(Stack)
             .map_err(tomoxide_err)
     }
@@ -423,11 +532,6 @@ impl Stack {
         on_rows: Option<Py<PyAny>>,
     ) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyAny>, Bound<'py, PyAny>)> {
         let cfg = config(recipe)?;
-        let (algorithm, params, prep) = (
-            cfg.algorithm().map_err(tomoxide_err)?,
-            cfg.recon_params().map_err(tomoxide_err)?,
-            cfg.prep().map_err(tomoxide_err)?,
-        );
         let (z, y, x) = at;
         let (_, _, n) = self.0.shape();
         let rh = self.0.depth(Some(tilt_deg));
@@ -436,53 +540,89 @@ impl Stack {
                 "plane (z {z}, y {y}, x {x}) is outside the {rh} x {n} x {n} volume"
             )));
         }
-        let geom = self.0.geometry(center, Some(tilt_deg));
         let (mut slice, mut xz, mut yz) = (
             Array2::zeros((n, n)),
             Array2::zeros((rh, n)),
             Array2::zeros((rh, n)),
         );
-        let mut raised = None;
-        let r = py.detach(|| {
-            let backend = CudaBackend::new()?;
-            self.0.reconstruct(
-                &backend,
-                &geom,
-                algorithm,
-                &params,
-                &prep,
-                &mut |rh0, tile| {
-                    let t = &tile.array;
-                    let rows = rh0..rh0 + t.len_of(Axis(0));
-                    if rows.contains(&z) {
-                        slice.assign(&t.index_axis(Axis(0), z - rh0));
-                    }
-                    xz.slice_mut(s![rows.clone(), ..])
-                        .assign(&t.slice(s![.., y, ..]));
-                    yz.slice_mut(s![rows.clone(), ..])
-                        .assign(&t.slice(s![.., .., x]));
-                    let Some(cb) = &on_rows else { return Ok(()) };
-                    Python::attach(|py| cb.call1(py, (rows.end, rh)).map(drop)).map_err(|e| {
-                        raised = Some(e);
-                        Error::Backend("on_rows raised".into())
-                    })
-                },
-            )
-        });
-        if let Some(e) = raised {
-            return Err(e);
-        }
-        let shape = r.map_err(tomoxide_err)?;
-        if shape != (rh, n, n) {
-            return Err(LaminoPalError::new_err(format!(
-                "reconstruction is {shape:?}, not ({rh}, {n}, {n})"
-            )));
-        }
+        self.reconstruct(py, &cfg, center, tilt_deg, on_rows, &mut |rh0, t| {
+            let rows = rh0..rh0 + t.len_of(Axis(0));
+            if rows.contains(&z) {
+                slice.assign(&t.index_axis(Axis(0), z - rh0));
+            }
+            xz.slice_mut(s![rows.clone(), ..])
+                .assign(&t.slice(s![.., y, ..]));
+            yz.slice_mut(s![rows, ..]).assign(&t.slice(s![.., .., x]));
+        })?;
         Ok((numpy(py, &slice)?, numpy(py, &xz)?, numpy(py, &yz)?))
     }
 
-    /// Reconstruct fully at each tilt of `tilts` and score each by its best
-    /// slice; JSON list of `{tilt_deg, focus, z_peak, band, depth,
+    /// Output rows `z.0..=z.1` of the reconstruction `planes` makes:
+    /// `[z.1 - z.0 + 1, n, n]`.
+    #[pyo3(signature = (recipe, center, tilt_deg, z, on_rows=None))]
+    fn band<'py>(
+        &self,
+        py: Python<'py>,
+        recipe: &str,
+        center: f32,
+        tilt_deg: f32,
+        z: (usize, usize),
+        on_rows: Option<Py<PyAny>>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let cfg = config(recipe)?;
+        let (z0, z1) = z;
+        let (_, _, n) = self.0.shape();
+        let rh = self.0.depth(Some(tilt_deg));
+        if z0 > z1 || z1 >= rh {
+            return Err(Refused::new_err(format!(
+                "band z ({z0}, {z1}) is not within the {rh} rows of the volume"
+            )));
+        }
+        let mut band = Array3::zeros((z1 - z0 + 1, n, n));
+        self.reconstruct(py, &cfg, center, tilt_deg, on_rows, &mut |rh0, t| {
+            let (a, b) = (rh0.max(z0), (rh0 + t.len_of(Axis(0))).min(z1 + 1));
+            if a < b {
+                band.slice_mut(s![a - z0..b - z0, .., ..])
+                    .assign(&t.slice(s![a - rh0..b - rh0, .., ..]));
+            }
+        })?;
+        numpy(py, &band)
+    }
+
+    /// Rows `z.0..=z.1` of the reconstruction at `tilt_deg`, held to score
+    /// per-projection shifts and a centre: back-projected directly with
+    /// `recipe`'s filter, whatever its algorithm. The frames stay on the GPU
+    /// with `frames_on_gpu`, else in host memory, a chunk of angles uploaded
+    /// at a time. Refused for a recipe with stripe or phase prep, which it
+    /// does not apply.
+    fn band_focus(
+        &self,
+        py: Python<'_>,
+        recipe: &str,
+        tilt_deg: f32,
+        z: (usize, usize),
+        frames_on_gpu: bool,
+    ) -> PyResult<BandFocus> {
+        let cfg = config(recipe)?;
+        let prep = cfg.prep().map_err(tomoxide_err)?;
+        if prep.stripe != StripeMethod::None || prep.phase != PhaseMethod::None {
+            return Err(Refused::new_err(
+                "band focus scores the stack as loaded; the recipe's stripe or phase prep is not applied",
+            ));
+        }
+        let filter = cfg.recon_params().map_err(tomoxide_err)?.filter_name;
+        let frames = if frames_on_gpu {
+            tomoxide::cuda::BandFrames::Device
+        } else {
+            tomoxide::cuda::BandFrames::Host
+        };
+        py.detach(|| self.0.band_focus(filter, tilt_deg, z, frames))
+            .map(|b| BandFocus(Mutex::new(b)))
+            .map_err(tomoxide_err)
+    }
+
+    /// Reconstruct fully at each tilt of `tilts` and score each by its mean
+    /// slice focus over the band; JSON list of `{tilt_deg, focus, z_peak, band, depth,
     /// focus_by_z}`. `band` is `((z0, z1), tilt_deg)`: the sample's rows in a
     /// reconstruction at that tilt. `on_tilt(focus_json, z, layer, xz)` runs
     /// after each tilt, `layer` being slice `z`, the band middle (one layer at
@@ -525,10 +665,65 @@ impl Stack {
     }
 }
 
+impl Stack {
+    /// The reconstruction `planes` and `band` keep from: each rh-tile to
+    /// `keep(rh0, tile)`, then `on_rows(done, rh)` as `planes` says.
+    fn reconstruct(
+        &self,
+        py: Python<'_>,
+        cfg: &Config,
+        center: f32,
+        tilt_deg: f32,
+        on_rows: Option<Py<PyAny>>,
+        keep: &mut (dyn FnMut(usize, ArrayView3<f32>) + Send),
+    ) -> PyResult<()> {
+        let (algorithm, params, prep) = (
+            cfg.algorithm().map_err(tomoxide_err)?,
+            cfg.recon_params().map_err(tomoxide_err)?,
+            cfg.prep().map_err(tomoxide_err)?,
+        );
+        let (_, _, n) = self.0.shape();
+        let rh = self.0.depth(Some(tilt_deg));
+        let geom = self.0.geometry(center, Some(tilt_deg));
+        let mut raised = None;
+        let r = py.detach(|| {
+            let backend = CudaBackend::new()?;
+            self.0.reconstruct(
+                &backend,
+                &geom,
+                algorithm,
+                &params,
+                &prep,
+                &mut |rh0, tile| {
+                    let t = tile.array.view();
+                    let done = rh0 + t.len_of(Axis(0));
+                    keep(rh0, t);
+                    let Some(cb) = &on_rows else { return Ok(()) };
+                    Python::attach(|py| cb.call1(py, (done, rh)).map(drop)).map_err(|e| {
+                        raised = Some(e);
+                        Error::Backend("on_rows raised".into())
+                    })
+                },
+            )
+        });
+        if let Some(e) = raised {
+            return Err(e);
+        }
+        let shape = r.map_err(tomoxide_err)?;
+        if shape != (rh, n, n) {
+            return Err(LaminoPalError::new_err(format!(
+                "reconstruction is {shape:?}, not ({rh}, {n}, {n})"
+            )));
+        }
+        Ok(())
+    }
+}
+
 pub(crate) fn add(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<CancelToken>()?;
     m.add_class::<Stack>()?;
     m.add_class::<LaminoReprojector>()?;
+    m.add_class::<BandFocus>()?;
     m.add_function(wrap_pyfunction!(prep_frames, m)?)?;
     m.add_function(wrap_pyfunction!(mean_projection, m)?)?;
     m.add_function(wrap_pyfunction!(rings_from_mean, m)?)?;

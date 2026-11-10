@@ -40,6 +40,26 @@ def test_stack_loads_the_whole_file(dxchange):
     assert s.nbytes == 4 * 6 * 8 * 4
 
 
+def test_stack_frames_are_the_prepped_file_frames(dxchange):
+    s = _core.Stack(dxchange)
+    got = s.frames([2, 0])
+    assert (got.shape, got.dtype) == ((2, 6, 8), np.float32)
+    np.testing.assert_array_equal(got, _core.prep_frames(dxchange, [2, 0]))
+    with pytest.raises(Refused, match="out of range"):
+        s.frames([4])
+
+
+def test_a_binned_stack_is_the_logged_block_mean_of_the_transmission(dxchange):
+    s = _core.Stack(dxchange)
+    p = s.frames([0, 1, 2, 3]).astype("f8")
+    b = s.binned(4)
+    assert b.shape == (4, 1, 2)
+    want = -np.log(np.exp(-p[:, :4, :8]).reshape(4, 1, 4, 2, 4).mean((2, 4)))
+    np.testing.assert_allclose(b.frames([0, 1, 2, 3]), want, rtol=1e-5)
+    with pytest.raises(Refused, match="bin 0"):
+        s.binned(0)
+
+
 def test_register_shift_moves_moving_onto_reference():
     y, x = np.mgrid[:64, :64]
     blob = lambda cy, cx: np.exp(-((y - cy) ** 2 + (x - cx) ** 2) / 20).astype("f4")  # noqa: E731
@@ -151,3 +171,68 @@ def test_planes_cross_at_the_voxel(turn):
 
     with pytest.raises(KeyError, match="stop"):
         s.planes(recipe, 16.0, 20.0, (z, y, x), stop)
+
+
+@pytest.mark.gpu
+def test_band_holds_the_rows_planes_slices(turn):
+    s = _core.Stack(turn)
+    recipe = json.dumps({"algorithm": "fourierrec"})
+    rh = s.depth(20.0)
+    z0, z1 = 1, rh - 2
+    rows = []
+    b = s.band(recipe, 16.0, 20.0, (z0, z1), lambda done, n: rows.append((done, n)))
+    assert b.shape == (z1 - z0 + 1, 32, 32)
+    assert rows[-1] == (rh, rh)
+    for z in (z0, rh // 2, z1):
+        sl = s.planes(recipe, 16.0, 20.0, (z, 0, 0))[0]
+        np.testing.assert_allclose(b[z - z0], sl, rtol=1e-5, atol=1e-6 * np.abs(sl).max())
+    for z in ((0, rh), (3, 2)):
+        with pytest.raises(Refused, match="not within"):
+            s.band(recipe, 16.0, 20.0, z)
+
+
+@pytest.mark.gpu
+def test_shift_gradient_dots_the_band_frames_with_the_projection_derivatives(turn):
+    s = _core.Stack(turn)
+    rh = s.depth(20.0)
+    g = np.random.default_rng(4).normal(size=(rh - 2, 32, 32)).astype("f4")
+    rp = _core.LaminoReprojector(g, 1, rh, 20.0, 16.0, 8)
+    # No filter: the derivatives as they are.
+    q = rp.project((np.arange(16) * 22.5).tolist())
+    m = s.frames(list(range(16)))
+    want = np.stack([(q * np.gradient(m, axis=a)).sum((1, 2)) for a in (2, 1)], 1)
+    none = json.dumps({"filter_name": "none"})
+    got = rp.shift_gradient(s, none)
+    assert (got.shape, got.dtype) == ((16, 2), np.float64)
+    tol = 1e-5 * np.abs(want).max()
+    np.testing.assert_allclose(got, want, rtol=1e-4, atol=tol)
+    np.testing.assert_allclose(rp.shift_gradient(s.select([3, 1]), none), want[[3, 1]], rtol=1e-4, atol=tol)
+    assert np.abs(rp.shift_gradient(s, json.dumps({"filter_name": "parzen"})) - want).max() > 100 * tol
+    with pytest.raises(Refused, match="shift gradient needs frames"):
+        _core.LaminoReprojector(g, 1, rh, 20.0, 16.0, 6).shift_gradient(s, "{}")
+
+
+@pytest.mark.gpu
+def test_band_focus_scores_the_moved_band_as_linerec_reconstructs_it(turn):
+    s = _core.Stack(turn)
+    rh = s.depth(20.0)
+    z = (1, rh - 2)
+    rng = np.random.default_rng(5)
+    dy, dx = (rng.normal(0, 0.5, 16).astype("f4").tolist() for _ in range(2))
+    bf = s.band_focus(json.dumps({"filter_name": "shepp"}), 20.0, z, True)
+    got = bf.profile(dy, dx, 16.3)
+    # Frames kept in host memory score the same.
+    host = s.band_focus(json.dumps({"filter_name": "shepp"}), 20.0, z, False)
+    np.testing.assert_allclose(host.profile(dy, dx, 16.3), got, rtol=1e-5)
+    linerec = json.dumps({"algorithm": "linerec", "filter_name": "shepp"})
+    want = _core.focus_by_z(s.moved(dy, dx, 0.0).band(linerec, 16.3, 20.0, z))
+    np.testing.assert_allclose(got, want, rtol=1e-4)
+    profile, shift, center = bf.gradient(dy, dx, 16.3)
+    np.testing.assert_allclose(profile, got, rtol=1e-6)
+    assert (shift.shape, shift.dtype, type(center)) == ((16, 2), np.float64, float)
+    with pytest.raises(Refused, match="not inside depth"):
+        s.band_focus("{}", 20.0, (0, rh), True)
+    with pytest.raises(Refused, match="stripe or phase"):
+        s.band_focus(json.dumps({"remove_stripe_method": "fw"}), 20.0, z, True)
+    with pytest.raises(Refused, match="dy and dx"):
+        bf.profile(dy[1:], dx, 16.3)
