@@ -39,6 +39,10 @@ def _opt(edit: qt.QLineEdit) -> float | None:
     return float(t) if t else None
 
 
+# Auto curve's methods: the op each submits, the first the default.
+CURVE_METHODS = {"focus climb": "align.curve_climb", "reprojection rounds": "align.curve_loop"}
+
+
 class AlignTab(Tab):
     NAME = "Align"
     default_op = "align.center_sweep"
@@ -135,17 +139,34 @@ class AlignTab(Tab):
         seed.addWidget(pick)
         curve.addRow("stage curve", seed)
         stage = button("Stage curve…", self.stage_dialog, "one made of curves kept on the shelf, of any beamtime")
-        keep = button("Keep curve", self.keep_curve, "the shown loop's last curve kept on the shelf, outside projects")
+        keep = button("Keep curve", self.keep_curve, "the shown loop's curve kept on the shelf, outside projects")
         curve.addRow(stage, keep)
+        self.method = qt.QComboBox()
+        self.method.addItems(list(CURVE_METHODS))
+        self.method.setToolTip(
+            "focus climb: the curve and the center climbed on the focus of a band of the volume;"
+            " reprojection rounds: each round the frames measured against the volume, which the next round rebuilds"
+        )
+        self.method.currentTextChanged.connect(lambda m: self.rounds.setEnabled(CURVE_METHODS[m] == "align.curve_loop"))
+        self.rounds.setEnabled(False)
+        self.on_gpu = qt.QCheckBox("on GPU", checked=True)
+        self.on_gpu.setToolTip(
+            "the scan's frames held on the GPU while the curve is found;"
+            " off: in host memory, for a GPU the scan does not fit"
+        )
+        method = qt.QHBoxLayout()
+        method.addWidget(self.method, 1)
+        method.addWidget(self.on_gpu)
+        curve.addRow("method", method)
         tip = (
-            "each round the frames' shift measured against the volume picked in the project tree,"
+            "the frames' shift curve found on the volume picked in the project tree,"
             " the frames moved by it and reconstructed (job)"
         )
         curve.addRow(button("Auto curve", self.curve_loop, tip), self.rounds)
         self.rolls = qt.QLineEdit("-0.4 -0.2 0 0.2 0.4", toolTip="rolls °")
-        tip = "the shown loop's last curve applied, the frames turned by each roll and reconstructed (job)"
+        tip = "the shown loop's curve applied, the frames turned by each roll and reconstructed (job)"
         curve.addRow(button("Roll scan", self.roll_scan, tip), self.rolls)
-        tip = "the shown loop's last curve applied, the frames turned by the decided roll and reconstructed (job)"
+        tip = "the shown loop's curve applied, the frames turned by the decided roll and reconstructed (job)"
         curve.addRow(
             button("Decide roll", self.decide_roll, "the picked roll tile, else the roll scan's found roll"),
             button("Apply roll", self.apply_roll, tip),
@@ -435,7 +456,9 @@ class AlignTab(Tab):
         if st.op in ("align.tilt_scan", "align.center_compare"):
             self._show_scan(st)
         elif st.op == "align.curve_loop":
-            self._show_loop(st)
+            self._show_rounds(st)
+        elif st.op == "align.curve_climb":
+            self._show_climb(st)
         elif st.op == "align.roll_scan":
             self._show_rolls(st)
 
@@ -489,12 +512,17 @@ class AlignTab(Tab):
             return
         names = (f"{tag}_curve{n if n > 1 else ''}" for n in itertools.count(1))
         new = self.new_tag.text().strip() or next(t for t in names if self.project.data.find_scan(t) is None)
-        params = {"tag": tag, "volume": volume, "new_tag": new, "max_rounds": self.rounds.value()}
+        params = {"tag": tag, "volume": volume, "new_tag": new}
+        name = CURVE_METHODS[self.method.currentText()]
+        if name == "align.curve_loop":
+            params["max_rounds"] = self.rounds.value()
         if seed := self.seed.text().strip():
             params["seed"] = seed
-        self.submit("align.curve_loop", params)
+        if not self.on_gpu.isChecked():
+            params["frames_on_gpu"] = False
+        self.submit(name, params)
 
-    def _show_loop(self, st: JobState) -> None:
+    def _show_rounds(self, st: JobState) -> None:
         self._loop = st
         self._show_mode("loop")
         rounds = st.result["rounds"]
@@ -517,6 +545,39 @@ class AlignTab(Tab):
         else:
             badge(self.verdict, f"{head}; not converged within {st.params['max_rounds']} rounds", WARN)
 
+    def _show_climb(self, st: JobState) -> None:
+        self._loop = st
+        self._show_mode("loop")
+        r = st.result
+        levels = r["levels"]
+        x = 0
+        for i, level in enumerate(levels):
+            # The last level black, the ones before it lighter.
+            grey = round(0xD0 * (len(levels) - 1 - i) / max(len(levels) - 1, 1))
+            focus = level["focus"]
+            gain = [f / focus[0] for f in focus]
+            xs = list(range(x, x + len(gain)))
+            legend = f"bin {level['bin']} {level['climbed']}"
+            self.plot.addCurve(xs, gain, legend=legend, symbol="o", color=f"#{grey:02x}{grey:02x}{grey:02x}")
+            x += len(gain)
+        self.plot.setGraphTitle("each evaluation's band focus over its level's start, the coarsest level first")
+        self.plot.getXAxis().setLabel("evaluation")
+        head = (
+            f"job {st.id}: center {r['center_px']:.2f} px, focus {r['end_focus'] / r['start_focus'] - 1:+.0%};"
+            " Roll scan and Apply roll apply its curve"
+        )
+        if r.get("seed_gain") is not None:
+            head += f"; the stage curve gave the band focus {r['seed_gain']:+.0%}"
+        last = levels[-1]
+        if r["converged"]:
+            badge(self.verdict, f"{head}; converged", GOOD)
+        elif railed := last["railed"]:
+            # A frames level can rail thousands of frames.
+            named = ", ".join(railed[:3]) + (f" and {len(railed) - 3} more" if len(railed) > 3 else "")
+            badge(self.verdict, f"{head}; not converged: {named} at the bound", WARN)
+        else:
+            badge(self.verdict, f"{head}; not converged: {last['message']}", WARN)
+
     def _pick_seed(self) -> None:
         start = str(self.project.work_dir / "artifacts")
         path, _ = qt.QFileDialog.getOpenFileName(self, "Stage curve", start, "curves (*.h5)")
@@ -531,8 +592,8 @@ class AlignTab(Tab):
         self._show_seed()
 
     def _show_seed(self) -> None:
-        """The curve in the stage-curve field as the loop moves the frames by
-        it before round 0: its smooth part, mean removed."""
+        """The curve in the stage-curve field as Auto curve starts from it:
+        its smooth part, mean removed."""
         name = self.seed.text().strip()
         if not name:
             return
@@ -574,7 +635,7 @@ class AlignTab(Tab):
             self.say("Align: run Auto curve first")
             return
         if not st.result["converged"]:
-            self.say(f"Align: job {st.id} did not converge; keep a converged loop's last curve only")
+            self.say(f"Align: job {st.id} did not converge; keep a converged loop's curve only")
             return
         self.run(
             "align.stage_keep",
@@ -637,7 +698,7 @@ class AlignTab(Tab):
             self.say("Align: the roll scan found no roll: click a roll tile")
 
     def apply_roll(self) -> None:
-        """The loop's next round, its frames also turned by the decided roll."""
+        """The loop's curve again, its frames also turned by the decided roll."""
         st = self._loop
         if st is None:
             self.say("Align: run Auto curve first, or pick one of its curves under artifacts in the project tree")

@@ -748,7 +748,7 @@ def test_a_tilt_scan_shows_each_tilts_xz_plane_over_its_depth_under_its_slice(ap
     assert at.plot._getMarker("picked").getXPosition() == 21
 
 
-def test_auto_curve_submits_the_loop_on_the_volume_in_view_under_a_free_tag(app, win, monkeypatch):
+def test_auto_curve_submits_the_picked_method_on_the_volume_in_view_under_a_free_tag(app, win, monkeypatch):
     at, submitted = win.tabs["Align"], []
     monkeypatch.setattr(win.runner, "submit", lambda op, p: submitted.append((op, p)))
     at.curve_loop()
@@ -756,7 +756,15 @@ def test_auto_curve_submits_the_loop_on_the_volume_in_view_under_a_free_tag(app,
     win.set_context(tag="s", volume="v.h5")
     at.curve_loop()
     op, p = submitted[-1]
+    assert (op, p) == ("align.curve_climb", {"tag": "s", "volume": "v.h5", "new_tag": "s_curve"})
+    dispatch.validate(REGISTRY[op], p, win.project)
+    assert not at.rounds.isEnabled()
+    # The rounds method, and only it, takes at most the rounds asked.
+    at.method.setCurrentText("reprojection rounds")
+    at.curve_loop()
+    op, p = submitted[-1]
     assert (op, p) == ("align.curve_loop", {"tag": "s", "volume": "v.h5", "new_tag": "s_curve", "max_rounds": 12})
+    assert at.rounds.isEnabled()
     dispatch.validate(REGISTRY[op], p, win.project)
     _scan(win.project, "s_curve")
     at.curve_loop()
@@ -768,6 +776,12 @@ def test_auto_curve_submits_the_loop_on_the_volume_in_view_under_a_free_tag(app,
     at.seed.setText(" stage.h5 ")
     at.curve_loop()
     assert submitted[-1][1]["seed"] == "stage.h5"
+    # Unchecked, the frames stay off the GPU.
+    assert "frames_on_gpu" not in submitted[-1][1]
+    at.on_gpu.setChecked(False)
+    at.curve_loop()
+    assert submitted[-1][1]["frames_on_gpu"] is False
+    dispatch.validate(REGISTRY[submitted[-1][0]], submitted[-1][1] | {"seed": None}, win.project)
 
 
 def test_a_stage_curve_is_picked_shown_and_made_of_curves_kept_on_the_shelf(app, win, monkeypatch, shelf_dir):
@@ -829,6 +843,55 @@ def test_a_stage_curve_is_picked_shown_and_made_of_curves_kept_on_the_shelf(app,
     d._make()
     assert pump(app, 10, lambda: at.seed.text().startswith("artifacts/stage_curve_"))
     assert not d.isVisible() and at.mode == "seed" and "the mean of 2 curves" in at.verdict.text()
+
+
+def _climbed(curve, converged=True, railed=(), message="CONVERGENCE: REL_REDUCTION_OF_F_<=_FACTR*EPSMCH"):
+    """An align.curve_climb result whose last level ended as told."""
+    levels = [
+        {"bin": b, "climbed": c, "z": (2, 6), "focus": f, "center_px": 64.9, "converged": True, "message": "", "railed": []}
+        for b, c, f in ((8, "harmonics", [1.0, 1.3, 1.4]), (4, "harmonics", [2.0, 2.2]), (4, "frames", [3.0, 3.03]))
+    ]
+    levels[-1] |= {"converged": converged, "message": message, "railed": list(railed)}
+    return {
+        "levels": levels, "converged": converged and not railed, "z": (40, 50), "center_px": 64.9, "curve": curve,
+        "start_focus": 1.0, "end_focus": 1.5, "artifacts": [],
+    }
+
+
+def test_a_curve_climb_shows_each_levels_focus_and_its_curve_feeds_the_roll_scan(app, win, monkeypatch):
+    at, submitted = win.tabs["Align"], []
+    monkeypatch.setattr(win.runner, "submit", lambda op, p: submitted.append((op, p)))
+    at.roll_scan()
+    assert not submitted and "run Auto curve first" in win.statusBar().currentMessage()
+
+    def done(op, params, result):
+        return JobState(
+            id=op, project="", op=op, params=params, caller="mcp", gpu=None, status="done", created="", result=result
+        )
+
+    win.show_tab("Align")
+    at.on_job(done("align.curve_climb", {"tag": "s"}, _climbed("c.h5")))
+    pump(app, 0.1)
+    assert at.mode == "loop" and names(at.view) == []
+    # Each level's evaluations over its start, one after the other.
+    got = {k: [list(a) for a in at.plot.getCurve(k).getData()[:2]] for k in ("bin 8 harmonics", "bin 4 harmonics", "bin 4 frames")}
+    assert got == {
+        "bin 8 harmonics": [[0, 1, 2], [1.0, 1.3, 1.4]],
+        "bin 4 harmonics": [[3, 4], [1.0, 1.1]],
+        "bin 4 frames": [[5, 6], [1.0, 1.01]],
+    }
+    assert "center 64.90 px, focus +50%" in at.verdict.text() and "; converged" in at.verdict.text()
+    at.on_job(done("align.curve_climb", {"tag": "s"}, _climbed("c.h5") | {"seed_gain": 0.12}))
+    assert "the stage curve gave the band focus +12%" in at.verdict.text()
+    at.on_job(done("align.curve_climb", {"tag": "s"}, _climbed("c.h5", railed=["dx cos3", "center"])))
+    assert "not converged: dx cos3, center at the bound" in at.verdict.text()
+    at.on_job(done("align.curve_climb", {"tag": "s"}, _climbed("c.h5", railed=[f"dx frame {j}" for j in range(500)])))
+    assert "not converged: dx frame 0, dx frame 1, dx frame 2 and 497 more at the bound" in at.verdict.text()
+    stopped = _climbed("c.h5", converged=False, message="STOP: TOTAL NO. of f AND g EVALUATIONS EXCEEDS LIMIT")
+    at.on_job(done("align.curve_climb", {"tag": "s"}, stopped))
+    assert "not converged: STOP: TOTAL NO. of f AND g EVALUATIONS EXCEEDS LIMIT" in at.verdict.text()
+    at.roll_scan()
+    assert submitted == [("align.roll_scan", {"tag": "s", "curve": "c.h5", "rolls_deg": [-0.4, -0.2, 0.0, 0.2, 0.4]})]
 
 
 def test_a_curve_loop_shows_each_rounds_focus_and_its_last_curve_feeds_the_roll_scan(app, win, monkeypatch):

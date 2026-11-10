@@ -380,6 +380,7 @@ def test_a_curve_op_refuses_an_existing_new_tag_when_submitted(project, monkeypa
     # b's file is not the default out, so no output of the job exists yet.
     for name, more in [
         ("align.curve_apply", {"curve": "c.h5"}),
+        ("align.curve_climb", {"volume": "c.h5"}),
         ("align.curve_loop", {"volume": "c.h5"}),
         ("align.roll_apply", {"curve": "c.h5", "roll_deg": 0.0}),
     ]:
@@ -387,6 +388,7 @@ def test_a_curve_op_refuses_an_existing_new_tag_when_submitted(project, monkeypa
             jobs.submit(project, name, {"tag": "a", "new_tag": "b", **more}, "cli")
     with pytest.raises(Refused, match="the project has no decided roll: pass roll_deg"):
         jobs.submit(project, "align.roll_apply", {"tag": "a", "curve": "c.h5", "new_tag": "n"}, "cli")
+
 
 
 @pytest.mark.gpu
@@ -433,6 +435,67 @@ def test_curve_loop_rounds_until_the_focus_stops_rising(project, run_job):
     r = run_job(project, "align.curve_loop", params)
     last = r.rounds[-1]
     assert len(r.rounds) < 13 and last.gain < 0.005 and abs(last.mean_dx_px) < 0.3 and not r.converged
+
+
+
+@pytest.mark.gpu
+def test_curve_climb_climbs_the_curve_the_frames_were_moved_by(project, run_job):
+    _, c, _, tilt, dy, dx = _curve_scan(project)
+    v = run_job(project, "recon.run", {"tag": "m", "center_px": c, "tilt_deg": tilt}).artifacts[0]
+    for params, why in [
+        ({"new_tag": "m", "overwrite": True}, "new_tag: scan m keeps the original frames"),
+        ({"new_tag": "m2", "z": (0, 10000)}, r"z \(0, 10000\): not inside the volume's \d+ rows"),
+    ]:
+        with pytest.raises(Refused, match=why):
+            run_job(project, "align.curve_climb", {"tag": "m", "volume": v} | params)
+    r = run_job(project, "align.curve_climb", {"tag": "m", "volume": v, "new_tag": "m2"})
+    climbed = [(b.bin, b.climbed) for b in r.levels]
+    assert climbed == [(8, "harmonics"), (4, "harmonics"), (2, "harmonics"), (2, "frames")]
+    assert r.converged and r.levels[-1].center_px == r.center_px
+    assert max(r.levels[0].focus) > 1.1 * r.levels[0].focus[0] and r.end_focus > r.start_focus
+    assert r.center_px == pytest.approx(c, abs=0.5)
+    meta, a = load_h5(r.curve)
+    assert (meta["tag"], meta["center_px"], meta["next_center_px"], meta["z"]) == ("m", r.center_px, r.center_px, list(r.z))
+    # It climbs to the curve the frames were moved by.
+    for axis, want in (("dy", dy), ("dx", dx)):
+        for k in ("px", "smooth"):
+            assert np.sqrt(np.mean((a[f"{axis}_{k}"] - (want - want.mean())) ** 2)) < 0.2
+    # Each frame's own shift, past the harmonics' curve, moves neither the
+    # center, the band's height nor the object in its plane.
+    t = np.radians(a["theta_deg"])
+    own_dx, own_dy = a["dx_px"] - a["dx_smooth"], a["dy_px"] - a["dy_smooth"]
+    assert np.abs(own_dx).max() > 0 and np.abs(own_dy).max() > 0
+    np.testing.assert_allclose([own_dx.sum(), own_dx @ np.cos(t), own_dx @ np.sin(t), own_dy.sum()], 0, atol=1e-9)
+    assert [Path(x).name for x in r.artifacts] == ["m2_bin2.h5", "final_m2_bin2.h5", "m2_curve.h5"]
+    assert [s.tag for s in project.reload().scan] == ["m", "m2"]
+    with h5py.File(r.artifacts[0]) as f:
+        assert json.loads(f["lamino_pal"].attrs["curve"])["curve"] == "artifacts/m2_curve.h5"
+    with h5py.File(r.artifacts[1]) as f:
+        assert (f["lamino_pal/provenance"].attrs["tag"], f["lamino_pal/provenance"].attrs["center_px"]) == ("m2", r.center_px)
+    with pytest.raises(Refused, match="out: .*m2_bin2.h5 exists"):
+        run_job(project, "align.curve_climb", {"tag": "m", "volume": v, "new_tag": "m2"})
+
+
+@pytest.mark.gpu
+def test_a_curve_climb_that_stops_short_or_at_a_bound_has_not_converged(project, run_job, monkeypatch):
+    _, c, _, tilt, _, _ = _curve_scan(project)
+    v = run_job(project, "recon.run", {"tag": "m", "center_px": c, "tilt_deg": tilt}).artifacts[0]
+    params = {"tag": "m", "volume": v, "new_tag": "m2", "overwrite": True}
+    monkeypatch.setattr(curve, "LEVELS", ((4, 3, "harmonics"),))
+    r = run_job(project, "align.curve_climb", params)
+    assert not r.converged and not r.levels[0].converged and r.levels[0].railed == []
+    assert "LIMIT" in r.levels[0].message
+    # The frames were moved 8 px by dx's 3rd harmonic and 6 px by dy's 2nd.
+    monkeypatch.setattr(curve, "LEVELS", ((4, 40, "harmonics"),))
+    monkeypatch.setattr(curve, "HARMONIC_BOUND_PX", 1.0)
+    r = run_job(project, "align.curve_climb", params)
+    assert not r.converged and {"dx cos3", "dy sin2"} <= set(r.levels[0].railed)
+    # A frames level rails frames, never the harmonics it holds.
+    monkeypatch.setattr(curve, "LEVELS", ((4, 10, "frames"),))
+    monkeypatch.setattr(curve, "FRAME_BOUND_PX", 0.01)
+    r = run_job(project, "align.curve_climb", params)
+    railed = r.levels[0].railed
+    assert not r.converged and railed and all(" frame " in x or x == "center" for x in railed)
 
 
 def _turn_curve(path, tag, theta, dy, dx, **meta):
@@ -565,6 +628,30 @@ def test_a_seeded_curve_loop_starts_near_the_stage_curve(project, run_job):
     assert unseeded.seed_gain is None and len(r.rounds) <= len(unseeded.rounds)
     assert r.rounds[0].band_focus > unseeded.rounds[0].band_focus
     assert r.seed_gain == pytest.approx(r.rounds[0].band_focus / unseeded.rounds[0].band_focus - 1)
+
+
+@pytest.mark.gpu
+def test_a_seeded_curve_climb_climbs_from_the_stage_curve(project, run_job):
+    _, c, _, tilt, dy, dx = _curve_scan(project)
+    v = run_job(project, "recon.run", {"tag": "m", "center_px": c, "tilt_deg": tilt}).artifacts[0]
+    # The stage curve of another scan on its own angles: the runout the frames were moved by.
+    t = np.arange(720) * 0.5
+    _turn_curve(project.work_dir / "other.h5", "other", t, 6 * np.sin(np.radians(2 * t)), 8 * np.cos(np.radians(3 * t)))
+    stage = run(project, "align.stage_curve", curves=["other.h5"]).artifacts[0]
+    r = run_job(project, "align.curve_climb", {"tag": "m", "volume": v, "new_tag": "m2", "seed": stage})
+    assert r.converged and r.seed_gain > 0.05
+    meta, a = load_h5(r.curve)
+    assert meta["seed"] == f"artifacts/{Path(stage).name}"
+    # From the seed, the climb goes on to the curve the frames were moved by.
+    assert np.sqrt(np.mean((a["dx_px"] - (dx - dx.mean())) ** 2)) < 0.2
+    unseeded = run_job(project, "align.curve_climb", {"tag": "m", "volume": v, "new_tag": "m3"})
+    assert unseeded.seed_gain is None
+    # Both climbs start on the same band at the volume's center, one with the seed, one without.
+    assert r.levels[0].focus[0] == pytest.approx(unseeded.levels[0].focus[0] * (1 + r.seed_gain), rel=1e-6)
+    # An existing curve is not replaced without overwrite, before any GPU work.
+    (project.work_dir / "artifacts/m4_curve.h5").write_bytes(b"")
+    with pytest.raises(Refused, match="m4_curve.h5 exists; pass overwrite"):
+        run_job(project, "align.curve_climb", {"tag": "m", "volume": v, "new_tag": "m4", "seed": stage})
 
 
 def _roll_curve(project, tag, theta, c, tilt, dy, dx):

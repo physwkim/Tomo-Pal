@@ -368,12 +368,16 @@ tilt ✓, z-band ✓, 재구성 n/m. 상태는 project에서 계산하고 따로
      테두리) "Decide selected tilt"를 눌러 eye로 한다. 고른 tile이 없으면
      결정하지 않는다.
      ALIGNMENT §6의 실패 방법은 메뉴에 두지 않는다.
-   - **Shift curve.** "Auto curve"는 tree에서 고른 volume으로 `align.curve_loop`
-     job을 낸다. new tag를 비우면 `<scan>_curve`부터 project에 없는 첫 이름을
-     쓴다. stage curve 칸에 `align.stage_curve` artifact를 넣으면 그것을
-     `seed`로 넘겨 round 0 전에 스테이지 runout을 빼고, verdict에 round 0의
-     focus 변화를 덧붙인다. 칸 옆 "…"로 파일을 고르거나 칸에서 Enter를 누르면
-     그 곡선의 평활 부분을 그래프에 그리고, stage curve면 source별 r을
+   - **Shift curve.** "Auto curve"는 tree에서 고른 volume으로 method 칸의
+     방식대로 job을 낸다. focus climb(기본)은 `align.curve_climb`, reprojection
+     rounds는 `align.curve_loop`이고, "at most N rounds" 칸은 rounds일 때만
+     켜져 `max_rounds`로 간다. new tag를 비우면 `<scan>_curve`부터 project에
+     없는 첫 이름을 쓴다. stage curve 칸에 `align.stage_curve` artifact를 넣으면
+     그것을 `seed`로 넘긴다: rounds는 round 0 전에 스테이지 runout을 빼고
+     verdict에 round 0의 focus 변화를, climb은 오르는 곡선을 runout에 더하고
+     seed만으로 band focus가 바뀐 정도를 덧붙인다. 칸 옆 "…"로 파일을
+     고르거나 칸에서 Enter를 누르면 그 곡선의 평활 부분을 그래프에 그리고,
+     stage curve면 source별 r을
      verdict에 적는다(0.8 아래면 경고). "Keep curve"는 마지막으로 보인 수렴한
      loop의 마지막 curve를 `align.stage_keep`으로 보관함
      (`$XDG_DATA_HOME/lamino-pal/stage`, 기본 `~/.local/share`)에 둔다.
@@ -384,8 +388,13 @@ tilt ✓, z-band ✓, 재구성 n/m. 상태는 project에서 계산하고 따로
      그래프에, 각 곡선과 평균의 r을 표에 보인다. "Add files…"는 고른 curve를
      보관함에 넣고, "Make"는 체크한 곡선으로 `align.stage_curve`를 돌려 그
      artifact를 stage curve 칸에 넣는다. 보관함에서 빼는 것은 파일을 지운다.
-     끝나면 round별 focus peak curve와 center 변화, 수렴 여부를 보인다. focus가
-     멈췄는데 수렴하지 않았으면 마지막 round의 `change_px`를 적는다.
+     rounds가 끝나면 round별 띠 평균 focus curve와 center 변화, 수렴 여부를
+     보인다. focus가 멈췄는데 수렴하지 않았으면 마지막 round의 `change_px`를
+     적는다. climb이 끝나면 단계(bin과 harmonics 또는 frames)별로 각 평가의
+     band focus를 그 단계 시작값에 대한 비로 이어 그리고, 오른 center와
+     focus 변화, 수렴 여부를 보인다. 수렴하지 않았으면 경계에 닿은
+     parameter를(셋이 넘으면 앞의 셋과 나머지 개수), 없으면 L-BFGS-B의
+     message를 적는다.
      "Roll scan"은 마지막으로 보인 loop의 tag와 마지막 curve로
      `align.roll_scan` job을 낸다. 화면에 roll scan이 나와도 그 curve는
      그대로다. 결과는 Tilt처럼 roll별 slice와 xz montage와 focus curve로

@@ -16,7 +16,7 @@ from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from datetime import datetime
-from itertools import islice
+from itertools import count, islice
 from pathlib import Path
 from typing import Any, Callable, Literal
 
@@ -24,6 +24,7 @@ import h5py
 import numpy as np
 from pydantic import BaseModel, Field
 from scipy import ndimage
+from scipy.optimize import minimize
 
 from lamino_pal import Refused, _core, scans, units
 from lamino_pal.artifacts import load_h5, save_h5, written
@@ -463,7 +464,7 @@ class LoopResult(Result):
     seed_gain: float | None = None  # seeded only: round 0's band_focus over the unmoved frames', less 1
 
 
-def _loop_out(p: LoopParams | RollApplyParams, project: Project) -> dict[str, str]:
+def _loop_out(p: LoopParams | ClimbParams | RollApplyParams, project: Project) -> dict[str, str]:
     s = project.reload().find_scan(p.tag)
     if s is None:
         raise Refused(f"no scan {p.tag}")
@@ -477,6 +478,17 @@ def _within(ctx: Context, name: str, params: dict[str, Any], span: tuple[float, 
     lo, hi = span
     sub = replace(ctx, progress=lambda f, m: ctx.progress(lo + (hi - lo) * f, f"{what}, {name}: {m}"))
     return o.fn(sub, validate(o, params, ctx.project))
+
+
+def _profile(ctx: Context, volume: str, span: tuple[float, float], what: str) -> np.ndarray:
+    """The focus of every slice of `volume`."""
+    return _within(ctx, "volume.focus_by_z", {"volume": volume}, span, what).arrays["focus"]
+
+
+def _band_focus(profile: np.ndarray, z: tuple[int, int]) -> float:
+    """The mean of a volume's slice focus over its rows [z0, z1): what the
+    loop's gain and the climb's report compare, as the scans score a band."""
+    return float(np.mean(profile[z[0] : z[1]]))
 
 
 @op(
@@ -611,9 +623,294 @@ def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
     )
 
 
+# The climb's levels: (the frames binned by this over the scan's, L-BFGS-B's
+# evaluations, what it climbs with the center), each started from the best
+# curve of the one before.
+LEVELS = ((4, 300, "harmonics"), (2, 100, "harmonics"), (1, 30, "harmonics"), (1, 60, "frames"))
+# The climbed curve's harmonics of the stage angle, and how far the climb may
+# take each harmonic from the seed's and each frame from the harmonics' curve
+# (px). The center may go as far as the nearer edge of the frames.
+HARMONICS = 32
+HARMONIC_BOUND_PX = 20.0
+FRAME_BOUND_PX = 20.0
+
+
+class ClimbParams(OutputParams):
+    tag: str  # the scan with the original frames
+    volume: InPath  # a reconstruction of it, or of a scan moved from it: the center, tilt and recipe the climb starts at
+    new_tag: Tag  # the frames moved by the climbed curve
+    z: tuple[int, int] | None = None  # [z0, z1) of `volume` the climb sharpens; default: align.curve_measure's band
+    seed: OptInPath = None  # an `align.stage_curve`, or any scan's curve, that the climbed harmonics add to
+    frames_on_gpu: bool = True  # the whole stack on the GPU; off: in host memory, a chunk of angles uploaded at a time
+    out: OptOutPath = None  # default h5/<new_tag>_bin<bin>.h5
+    volume_out: OptOutPath = None  # default final_<new_tag>_bin<bin>.h5
+    curve_out: OptOutPath = None  # default artifacts/<new_tag>_curve.h5
+
+
+class ClimbLevel(BaseModel):
+    bin: int  # of the frames climbed on: the scan's times the level's
+    climbed: Literal["harmonics", "frames"]  # with the center: the curve's harmonics, or each frame's own shift
+    z: tuple[int, int]  # [z0, z1) of their reconstruction scored
+    focus: list[float]  # each evaluation's band focus, the first the level's start
+    center_px: float  # of the level's best evaluation
+    converged: bool  # L-BFGS-B's climb
+    message: str  # L-BFGS-B's
+    railed: list[str]  # the parameters it climbed that the best evaluation left at a bound
+
+
+class ClimbResult(Result):
+    levels: list[ClimbLevel]  # coarsest first
+    converged: bool  # the last level's climb converged with no parameter at a bound
+    z: tuple[int, int]  # [z0, z1) of `volume` scored
+    center_px: float  # the climbed center, `volume_out`'s
+    curve: str  # `curve_out`: for align.roll_scan and align.roll_apply
+    start_focus: float  # `volume`'s mean slice focus over `z`
+    end_focus: float  # `volume_out`'s
+    seed_gain: float | None = None  # seeded only: the coarsest level's band focus with the seed over without, less 1
+
+
+def _climb_out(p: ClimbParams, project: Project) -> dict[str, str]:
+    return _loop_out(p, project) | {"curve_out": f"artifacts/{p.new_tag}_curve.h5"}
+
+
+def _basis(theta: np.ndarray) -> tuple[np.ndarray, np.ndarray, list[str]]:
+    """The climbed harmonics at angles `theta` as columns of dx and of dy,
+    each a cos or sin of k·θ less its mean, and the names of the climb's
+    parameters: the center's offset, dx's k = 2..HARMONICS, dy's k =
+    1..HARMONICS. dx's first harmonic is left out: with the sine of the tilt
+    times it in dy it is an in-plane move of the object (`_less_move`), which
+    moves the band without blurring it."""
+    t = np.radians(theta)
+    dx, dy = range(2, HARMONICS + 1), range(1, HARMONICS + 1)
+
+    def cols(ks: range) -> np.ndarray:
+        m = np.column_stack([f(k * t) for k in ks for f in (np.cos, np.sin)])
+        return m - m.mean(axis=0)
+
+    names = [f"{a} {f}{k}" for a, ks in (("dx", dx), ("dy", dy)) for k in ks for f in ("cos", "sin")]
+    return cols(dx), cols(dy), ["center", *names]
+
+
+def _fixed(theta: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Orthonormal columns at angles `theta` of what a frame's own shift
+    leaves to the rest of the climb, of dx and of dy: the means, which are
+    the center and the band's height, and dx's first harmonic (`_basis`)."""
+    t = np.radians(theta)
+    qx = np.linalg.qr(np.column_stack([np.ones(t.size), np.cos(t), np.sin(t)]))[0]
+    return qx, np.full((t.size, 1), t.size**-0.5)
+
+
+def _less(q: np.ndarray, w: np.ndarray) -> np.ndarray:
+    """`w` less its part in the span of orthonormal columns `q`."""
+    return w - q @ (q.T @ w)
+
+
+def _rows(z: tuple[int, int], depth: int, f: int, depth_f: int) -> tuple[int, int]:
+    """Rows [z0, z1) of a `depth`-deep reconstruction as the inclusive rows of
+    the `depth_f`-deep one of the frames binned `f`: both sit about the
+    detector's middle row."""
+
+    def at(r: int) -> int:
+        return round((r - depth / 2) / f + depth_f / 2)
+
+    z0 = min(max(at(z[0]), 0), depth_f - 1)
+    return z0, min(max(at(z[1]) - 1, z0), depth_f - 1)
+
+
+def _climb(
+    score: Callable[[np.ndarray], tuple[float, np.ndarray]],
+    q0: np.ndarray,
+    bound: np.ndarray,
+    maxfun: int,
+    on_eval: Callable[[float], None],
+) -> tuple[list[tuple[float, np.ndarray]], Any]:
+    """L-BFGS-B up `score`, a focus and its gradient, from `q0` within
+    ±`bound` in at most about `maxfun` evaluations: each evaluation's focus
+    and parameters, the first `q0`'s, and L-BFGS-B's result. `on_eval` gets
+    each evaluation's focus over the start's."""
+    start = score(q0)
+    tried: list[tuple[float, np.ndarray]] = []
+
+    def fg(q: np.ndarray) -> tuple[float, np.ndarray]:
+        # L-BFGS-B's first call is the start, scored already.
+        F, g = start if not tried and np.array_equal(q, q0) else score(q)
+        tried.append((F, q.copy()))
+        on_eval(F / start[0])
+        return -F / start[0], -g / start[0]
+
+    opts = {"maxfun": maxfun, "maxiter": maxfun, "ftol": 1e-6, "gtol": 1e-8, "maxls": 10}
+    r = minimize(fg, q0, jac=True, method="L-BFGS-B", bounds=list(zip(-bound, bound)), options=opts)
+    return tried, r
+
+
+@op(
+    "align.curve_climb",
+    cost="job",
+    params=ClimbParams,
+    result=ClimbResult,
+    gpu=True,
+    default_out=_climb_out,
+    prepare=_build_cli,
+    writes_scan="new_tag",
+)
+def curve_climb(ctx: Context, p: ClimbParams) -> ClimbResult:
+    """The shift curve and the center in one job, climbed on the focus of one
+    band: from `volume`'s center, the per-frame shift curve of scan `tag`
+    (harmonics 1-32 of the stage angle, then each frame's own shift beyond
+    them) and the center that make the band of `volume`'s rows `z`
+    sharpest; then the frames moved by it, written as `new_tag`,
+    reconstructed at that center and `volume`'s tilt and recipe into
+    `volume_out`. Each evaluation back-projects only the band from the
+    frames moved by a curve, with the recipe's filter but by linerec,
+    whatever the recipe's algorithm, and gives its focus with the exact
+    derivative by every frame's shift and the center, which L-BFGS-B climbs.
+    The harmonics are climbed on the frames binned 4, 2 and 1 times over the
+    scan's in turn, then each frame's own shift on the scan's, each level
+    starting from the best curve of the one before: the coarse levels take
+    the curve far cheaply, the finer sharpen it. `converged` is the last
+    level's climb converging with no parameter at a bound (`railed`: the
+    center at an edge of the frames, a harmonic 20 px from where it
+    started, a frame 20 px from the harmonics' curve). Refused for a recipe with stripe or phase
+    prep, which the band's back-projection does not apply.
+
+    `curve_out` is an `align.curve_measure` artifact of `tag` at the climbed
+    center, its `dy_px`, `dx_px` each frame's shift and `dy_smooth`,
+    `dx_smooth` the harmonics' curve: pass it to `align.roll_scan`,
+    `align.roll_apply` and `align.stage_keep`. Without `z` the band is the
+    one `align.curve_measure` would pick. On the 261031 Quartz scan the
+    harmonics took the center from 1055.44 to 1046.76 and the focus +68% in
+    7 minutes (8 harmonics +45%, 24 +66%, 48 +59%) and the frames' own
+    shifts to +83% in 14, where `align.curve_loop`'s rounds reached +74% in
+    24; the frames' own shifts (1.3 px rms in dx, 0.6 in dy), smoothed over
+    1°, correlated 0.91 in dx and 0.87 in dy with the rounds' past the
+    harmonics.
+
+    With `seed`, the climbed curve is the seed's plus the harmonics, so the
+    climb starts with the stage's repeatable runout taken out; `seed_gain`
+    says how much the seed alone sharpened the band, a negative one that it
+    blurred it."""
+    if p.new_tag == p.tag:
+        raise Refused(f"new_tag: scan {p.tag} keeps the original frames; name the moved ones")
+    scan, path = scans.find(ctx.project, p.tag)
+    _refuse_corrected(path, p.tag)
+    prov = provenance(p.volume)
+    if prov.get("bin", scan.bin) != scan.bin:
+        raise Refused(f"{p.volume} is bin {prov['bin']}; scan {p.tag} is bin {scan.bin}")
+    if "center_px" not in prov or "tilt_deg" not in prov:
+        raise Refused(f"{p.volume} has no provenance: the climb starts at its center and tilt")
+    center, tilt = float(prov["center_px"]), float(prov["tilt_deg"])
+    recipe = json.loads(prov["recipe"]) if "recipe" in prov else _checked(dict(ctx.project.data.recon))
+    theta = scans.theta_deg(path)
+    with h5py.File(path, "r") as f:
+        rows, cols = f["exchange/data"].shape[1:]
+    with h5py.File(p.volume, "r") as f:
+        depth, *across = f["exchange/data"].shape
+    if across != [cols, cols]:
+        raise Refused(f"{p.volume} is {tuple(across)} across; scan {p.tag}'s frames are {cols} wide")
+    start = _profile(ctx, p.volume, (0.0, 0.02), "the volume")
+    if p.z is None:
+        geometry = (tilt, units.center_for_scan(scan, center), rows)
+        picking = replace(ctx, progress=lambda x, msg: ctx.progress(0.02 + 0.03 * x, msg))
+        z = _best_band(picking, p.volume, depth, path, list(range(theta.size)), theta, geometry)
+    else:
+        z = p.z
+    if not 0 <= z[0] < z[1] - 1 < depth:
+        raise Refused(f"z {z}: not inside the volume's {depth} rows")
+    # The parameters: the center's offset, the harmonics of dx and of dy, and
+    # each frame's own dx and dy, less what `_fixed` leaves to the others.
+    dx_cols, dy_cols, names = _basis(theta)
+    qx, qy = _fixed(theta)
+    n, mx, my = theta.size, dx_cols.shape[1], dy_cols.shape[1]
+    names += [f"{a} frame {j}" for a in ("dx", "dy") for j in range(n)]
+    harmonics, frames = np.arange(1, 1 + mx + my), np.arange(1 + mx + my, 1 + mx + my + 2 * n)
+    at_scan = units.center_for_scan(scan, center)
+    center_bound = scan.bin * min(at_scan, cols - 1 - at_scan)
+    bound = np.concatenate([[center_bound], np.full(mx + my, HARMONIC_BOUND_PX), np.full(2 * n, FRAME_BOUND_PX)])
+    seed_dy = seed_dx = np.zeros(n)
+    if p.seed:
+        _, seed_dy, seed_dx = _seed_curve(p.seed, theta)
+
+    def curve(q: np.ndarray) -> tuple[float, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        """The center, the smooth dy, dx and each frame's."""
+        a, b, u, v = np.split(q[1:], np.cumsum([mx, my, n]))
+        dy, dx = seed_dy + dy_cols @ b, seed_dx + dx_cols @ a
+        return center + q[0], dy, dx, dy + _less(qy, v), dx + _less(qx, u)
+
+    ctx.progress(0.05, f"loading scan {p.tag}")
+    stack = _core.Stack(path)
+    q = np.zeros(len(names))
+    levels: list[ClimbLevel] = []
+    seed_gain = None
+    # One tick a level for holding its frames, one an evaluation.
+    budget, tick = sum(k + 1 for _, k, _ in LEVELS), count(1)
+    for factor, maxfun, climbed in LEVELS:
+        free = np.r_[0, harmonics if climbed == "harmonics" else frames]
+        binned = stack.binned(factor) if factor > 1 else stack
+        band = _rows(z, depth, factor, binned.depth(tilt))
+        at = scan.model_copy(update={"bin": scan.bin * factor})
+        name = f"bin {at.bin} {climbed}"
+        ctx.progress(0.05 + 0.55 * min(next(tick) / budget, 1), f"{name}: holding the frames")
+        bf = binned.band_focus(json.dumps(recipe), tilt, band, p.frames_on_gpu)
+        del binned
+
+        def score(x: np.ndarray) -> tuple[float, np.ndarray]:
+            whole = q.copy()
+            whole[free] = x
+            c, _, _, dy, dx = curve(whole)
+            prof, g, gc = bf.gradient((dy / at.bin).tolist(), (dx / at.bin).tolist(), units.center_for_scan(at, c))
+            gx, gy = g[:, 0], g[:, 1]
+            grad = np.concatenate([[gc], dx_cols.T @ gx, dy_cols.T @ gy, _less(qx, gx), _less(qy, gy)])
+            return float(np.mean(prof)), grad[free] / at.bin
+
+        def on_eval(gain: float) -> None:
+            ctx.progress(0.05 + 0.55 * min(next(tick) / budget, 1), f"{name}: band focus {gain:.4f}× the level's start")
+
+        tried, r = _climb(score, q[free], bound[free], maxfun, on_eval)
+        if p.seed and not levels:
+            none = [0.0] * n
+            seed_gain = tried[0][0] / float(np.mean(bf.profile(none, none, units.center_for_scan(at, center)))) - 1
+        del bf
+        best = max(tried, key=lambda t: t[0])[1]
+        q[free] = best
+        levels.append(
+            ClimbLevel(
+                bin=at.bin,
+                climbed=climbed,
+                z=(band[0], band[1] + 1),
+                focus=[t[0] for t in tried],
+                center_px=center + q[0],
+                converged=bool(r.success),
+                message=str(r.message),
+                railed=[names[i] for i, v in zip(free, best) if abs(v) >= bound[i] - 1e-6],
+            )
+        )
+    del stack
+    c, dy_smooth, dx_smooth, dy, dx = curve(q)
+    meta = {"tag": p.tag, "center_px": c, "next_center_px": c, "tilt_deg": tilt, "z": z}
+    if p.seed:
+        meta["seed"] = _relative(ctx, p.seed)
+    save_h5(p.curve_out, meta, theta_deg=theta, dy_px=dy, dx_px=dx, dy_smooth=dy_smooth, dx_smooth=dx_smooth)
+    moved = {"tag": p.tag, "curve": p.curve_out, "new_tag": p.new_tag, "out": p.out, "overwrite": p.overwrite}
+    _within(ctx, "align.curve_apply", moved, (0.6, 0.7), "moving the frames")
+    run = {"tag": p.new_tag, "center_px": c, "tilt_deg": tilt, "recipe": recipe, "out": p.volume_out}
+    _within(ctx, "recon.run", run | {"overwrite": p.overwrite}, (0.7, 0.97), "reconstructing")
+    end = _profile(ctx, p.volume_out, (0.97, 1.0), "scoring")
+    return ClimbResult(
+        levels=levels,
+        converged=levels[-1].converged and not levels[-1].railed,
+        z=z,
+        center_px=c,
+        curve=p.curve_out,
+        start_focus=_band_focus(start, z),
+        end_focus=_band_focus(end, z),
+        seed_gain=seed_gain,
+        artifacts=[p.out, p.volume_out, p.curve_out],
+    )
+
+
 class RollApplyParams(OutputParams):
     tag: str  # the scan with the original frames
-    curve: InPath  # an `align.curve_measure` artifact of it: a curve loop's last
+    curve: InPath  # an `align.curve_measure` artifact of it: align.curve_loop's or align.curve_climb's `curve`
     new_tag: Tag
     roll_deg: float | None = None  # default: the project's decided roll
     recipe: Recipe | None = None  # default: the project's [recon]
@@ -896,14 +1193,14 @@ def stage_curve(ctx: Context, p: StageParams) -> StageResult:
     """The rotation stage's repeatable runout: the mean of the shift curves of
     several scans, any mount or energy, each the last curve of a converged
     loop, as a function of the stage angle over one turn (full-resolution px
-    of this detector, mean removed). Pass it as `align.curve_loop`'s `seed`
-    for a later scan, so round 0 starts with the runout taken out. It does not
-    replace the loop: what the mount and the run add (the one-per-turn offset,
-    the stutter jumps that grow with speed) is measured there, so each curve's
-    smooth part (`dy_smooth`, `dx_smooth`) is averaged, less the once-per-turn
-    shift an in-plane move of its object makes at its tilt: the volume takes
-    that up, wherever the mount put the object. Read `r_dx` and
-    `r_dy` first: a curve far from the others (under about 0.8) is of another
+    of this detector, mean removed). Pass it as `seed` to `align.curve_loop`
+    or `align.curve_climb` for a later scan, to start with the runout taken
+    out. It does not replace the loop: what the mount and the run add (the
+    one-per-turn offset, the stutter jumps that grow with speed) is measured
+    there, so each curve's smooth part (`dy_smooth`, `dx_smooth`) is averaged,
+    less the once-per-turn shift an in-plane move of its object makes at its
+    tilt: the volume takes that up, wherever the mount put the object. Read
+    `r_dx` and `r_dy` first: a curve far from the others (under about 0.8) is of another
     stage or another detector, or did not converge. On BL7C (PI U-651.03) the
     SOC20 fly, SOC20 step and pristine step scans, each another mount, agreed
     to within a few pixels of ±20 px in dx and ±10 px in dy, the
@@ -947,7 +1244,7 @@ def stage_curve(ctx: Context, p: StageParams) -> StageResult:
 
 
 class KeepParams(Params):
-    curve: InPath  # the last curve of a converged loop: `align.curve_loop`'s `curve`
+    curve: InPath  # the last curve of a converged loop: `align.curve_loop`'s or `align.curve_climb`'s `curve`
 
 
 class KeepResult(Result):

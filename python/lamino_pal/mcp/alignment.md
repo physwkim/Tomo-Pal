@@ -141,6 +141,20 @@ at round 6 with the curve still moving 0.25 px (5.37 px in round 1); on its
 fly scans, rounds past the third still moved it but matched other scans of
 the region no better.
 
+`align_curve_climb(tag, volume, new_tag)` gets the curve without rounds: from
+the step 1 volume it climbs the curve's harmonics of the stage angle and the
+center on the focus of one band `z`, back-projecting only that band with the
+exact derivative, on frames binned 4, 2 and 1 times in turn, then each
+frame's own shift past the harmonics. Its `curve` is a step 2 artifact, its
+`dy_smooth` and `dx_smooth` the harmonics' curve, and `volume_out` the moved
+frames reconstructed at the climbed center. It takes the loop's
+`frames_on_gpu`. It has `converged` only if the
+last level's climb converged with nothing in `levels[-1].railed` (the center
+at an edge of the frames, a harmonic 20 px from its start, a frame 20 px
+from the harmonics' curve). On the 261031 Quartz scan the harmonics raised the focus +68% at
+center 1046.76 in 7 minutes and the frames' own shifts to +83% in 14,
+against the loop's +74% in 24. A recipe with stripe or phase prep is refused.
+
 The rotation stage's runout repeats from scan to scan, so the loop can start
 with it taken out. `align_stage_curve(curves)` averages the last curves of
 converged loops on other scans, any mount or energy, into one curve over the
@@ -168,9 +182,9 @@ should sharpen the even frames and reversed should blur them, and 0.8× and
 and `dx_smooth`: a frame's own shift belongs to that frame alone. On the 261031 Quartz scan (center 1055.44 to
 1046.99, rings 1047.76, focus +74%) those gave +73%, -16%, +51%, +74%, +55%.
 Fit tilt and roll last, on the corrected scan: `align_tilt_scan(new_tag)`,
-then `align_roll_scan(tag, curve)` with the last round's curve; a resolved
-verdict's `roll_deg` is the detector's, decided once for the project with
-`geometry_decide`, and a railed one means moving the range.
+then `align_roll_scan(tag, curve)` with the loop's or the climb's `curve`; a
+resolved verdict's `roll_deg` is the detector's, decided once for the
+project with `geometry_decide`, and a railed one means moving the range.
 `align_roll_apply(tag, curve, new_tag)` is then the loop's next round with
 that roll, in one job: the moved and turned frames as `new_tag`, reconstructed
 at the curve's `next_center_px` and tilt. Another group needs its own loop
