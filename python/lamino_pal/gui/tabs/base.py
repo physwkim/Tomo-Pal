@@ -19,8 +19,8 @@ from lamino_pal.gui.actions import figure_name, job_figure, save_figure
 from lamino_pal.gui.runner import by_hand
 from lamino_pal.gui.viewer import Viewer
 from lamino_pal.jobs import JobState
-from lamino_pal.ops.registry import Result
-from lamino_pal.project import Method
+from lamino_pal.ops.registry import REGISTRY, Result
+from lamino_pal.project import TILTED, Kind, Method
 
 GOOD, WARN, BAD = "#070", "#b60", "#b00"
 
@@ -95,6 +95,11 @@ def dspin(lo: float, hi: float, value: float, decimals: int = 2, step: float = 1
     return s
 
 
+def kinds_of(*ops: str) -> frozenset[Kind]:
+    """The kinds of project one of `ops` is for."""
+    return frozenset(k for o in ops for k in REGISTRY[o].kinds)
+
+
 def floats(text: str) -> list[float]:
     """Numbers separated by commas or spaces."""
     return [float(x) for x in text.replace(",", " ").split()]
@@ -114,6 +119,7 @@ class Tab(qt.QWidget):
         self.viewers: list[Viewer] = []
         self.graphs: dict[str, PlotWidget] = {}
         self._shows: dict[str, tuple[Callable[[dict[str, Any], Result], None], str]] = {}
+        self._gates: list[tuple[Callable[[bool], None], frozenset[Kind]]] = []
 
     def heightForWidth(self, w: int) -> int:
         # Read by the _Page scrolling the tab as its least height; a layout's
@@ -121,12 +127,36 @@ class Tab(qt.QWidget):
         # scroll at any window size.
         return self.layout().totalMinimumHeightForWidth(w)
 
-    def section(self, title: str) -> qt.QFormLayout:
-        """A titled form in the parameters panel."""
+    def section(self, title: str, *ops: str) -> qt.QFormLayout:
+        """A titled form in the parameters panel; given the `ops` it runs, shown
+        only in a project of a kind one of them is for."""
         box = qt.QGroupBox(title)
         form = qt.QFormLayout(box)
         self.panel.addWidget(box)
+        if ops:
+            self.gate(box.setVisible, kinds_of(*ops))
         return form
+
+    def gate(self, show: Callable[[bool], None], kinds: frozenset[Kind]) -> None:
+        """`show(on)` as the project's kind is or is not one of `kinds`."""
+        self._gates.append((show, kinds))
+
+    def tilt_row(self, form: qt.QFormLayout, edit: qt.QLineEdit) -> None:
+        """`edit`, a tilt, a row of `form` in a project with a tilt; hidden,
+        it is emptied, so a call does not state the tilt of another kind."""
+
+        def show(on: bool) -> None:
+            form.setRowVisible(edit, on)
+            if not on:
+                edit.clear()
+
+        form.addRow("tilt °", edit)
+        self.gate(show, TILTED)
+
+    def follow(self, kind: Kind) -> None:
+        """Show what a project of `kind` has ops for, and hide the rest."""
+        for show, kinds in self._gates:
+            show(kind in kinds)
 
     def viewer(self, title: str, docked: bool = True) -> Viewer:
         """A viewer of this tab; a docked one's layer list and controls show

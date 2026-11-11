@@ -48,6 +48,7 @@ from lamino_pal.gui.form import ParamsForm
 from lamino_pal.gui.runner import Runner, by_hand
 from lamino_pal.gui.table import fill
 from lamino_pal.gui.tabs.base import WARN
+from lamino_pal.gui.tabs.batch import COLUMNS
 from lamino_pal.gui.tabs.export import MIPS
 from lamino_pal.gui.tree import _key
 from lamino_pal.gui.viewer import Viewer
@@ -291,6 +292,36 @@ def test_each_tab_shows_ops_whose_action_is_on_it(win):
     assert shown and all(ACTIONS[op] == name for op, name in shown.items())
 
 
+def test_a_tomo_project_hides_what_only_a_tilted_axis_has_and_empties_its_tilts(app, win):
+    align, raw, preview, batch = (win.tabs[n] for n in ("Align", "Raw", "Preview", "Batch"))
+    sweep, geo = align.tilt.parentWidget().layout(), preview.tilt.parentWidget().layout()
+    boxes = [w.parentWidget() for w in (align.ring_step, align.tilts, align.method, raw.flow_out)]
+    tilt_col = COLUMNS.index("tilt °")
+
+    def shown() -> list[bool]:
+        return [
+            *(not b.isHidden() for b in boxes),
+            sweep.isRowVisible(align.tilt),
+            geo.isRowVisible(preview.tilt),
+            not batch.table.isColumnHidden(tilt_col),
+            not win.labelTilt.isHidden(),
+        ]
+
+    win.set_context(tag="s")
+    assert all(shown())
+    align.tilt.setText("22")
+    preview.tilt.setText("22")
+    workflow = {"kind": "tomo", "xanes": False}
+    dispatch.run("project.workflow", workflow, project=win.project, caller="gui")
+    win.on_project()
+    assert not any(shown()) and align.tilt.text() == preview.tilt.text() == ""
+    ops = RunOpDialog(win, None)._names
+    assert "align.center_estimate" in ops and not {"align.rings", "align.tilt_scan", "raw.tilt_flow"} & set(ops)
+    dispatch.run("project.workflow", {**workflow, "kind": "lamino"}, project=win.project, caller="gui")
+    win.on_project()
+    assert all(shown()) and "align.center_estimate" not in RunOpDialog(win, None)._names
+
+
 def test_a_closed_window_is_deleted_as_app_exec_returns(app, scene):
     from lamino_pal.gui.window import MainWindow
 
@@ -366,6 +397,10 @@ def test_status_names_how_each_field_was_decided_and_the_next_tab(scene):
     assert status.source(geo, "roll_deg") == "focus" and not status.unconfirmed(geo)
     scene.commit(lambda f: setattr(f.geometry, "tilt_deg", None))
     assert status.status(scene, scene.data.group[0]).next_tab == "Align"
+    # A tomo project has no tilt to wait for.
+    scene.commit(lambda f: setattr(f.geometry, "kind", "tomo"))
+    assert status.status(scene, scene.data.group[0]).next_tab == "Batch"
+    scene.commit(lambda f: setattr(f.geometry, "kind", "lamino"))
     scene.commit(lambda f: setattr(f.geometry, "tilt_deg", 20.0))
     scene.commit(lambda f: setattr(f.group[0], "center_px", None))
     assert status.status(scene, scene.data.group[0]).next_tab == "Align"

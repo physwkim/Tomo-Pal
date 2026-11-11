@@ -86,7 +86,7 @@ class AlignTab(Tab):
         self._stage: StageDialog | None = None
         self._tag: str | None = None
 
-        rings = self.section("1. Rings")
+        rings = self.section("1. Rings", "align.rings")
         self.ring_step = spin(1, 1000, 10)
         self.ring_bands = spin(1, 16, 4)
         rings.addRow("every n-th", self.ring_step)
@@ -105,7 +105,7 @@ class AlignTab(Tab):
         sweep.addRow("center px", self.center)
         sweep.addRow("± px", self.half)
         sweep.addRow("step px", self.cstep)
-        sweep.addRow("tilt °", self.tilt)
+        self.tilt_row(sweep, self.tilt)
         sweep.addRow("slice", self.slice)
         sweep.addRow(button("Sweep", self.sweep))
         self.widen = button("Widen range", self._widen, "the peak is at an edge: sweep again around it, twice as wide")
@@ -116,13 +116,13 @@ class AlignTab(Tab):
             button("Decide selected center", self.decide_center),
         )
 
-        tilt = self.section("3. Tilt")
+        tilt = self.section("3. Tilt", "align.tilt_scan")
         self.tilts = qt.QLineEdit("16 18 20 22 24")
         tilt.addRow("tilts °", self.tilts)
         tip = "each tilt's band-middle slice, by the group's center (job)"
         tilt.addRow(button("Tilt scan", self.tilt_scan, tip), button("Decide selected tilt", self.decide_tilt))
 
-        curve = self.section("4. Shift curve")
+        curve = self.section("4. Shift curve", *CURVE_METHODS.values())
         self.new_tag = qt.QLineEdit(placeholderText="<scan>_curve, the first free")
         self.rounds = spin(1, 100, 12)
         self.rounds.setPrefix("at most ")

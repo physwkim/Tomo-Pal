@@ -9,7 +9,7 @@ from pydantic import ValidationError
 
 from lamino_pal import LaminoPalError, dispatch
 from lamino_pal.ops.registry import REGISTRY
-from lamino_pal.project import Decision, Geometry, Group, Project
+from lamino_pal.project import TILTED, Decision, Geometry, Group, Project
 
 FIELDS = ("center_px", "z_band")
 
@@ -72,7 +72,7 @@ def status(project: Project, group: Group | None) -> GroupStatus:
     n, m = finals(project, group)
     if m == 0:
         nxt = "Data"
-    elif s["center_px"] is None or tilt is None:
+    elif s["center_px"] is None or (tilt is None and geo.kind in TILTED):
         nxt = "Align"
     elif s["z_band"] is None:
         # The band is read off a volume at the decided geometry.

@@ -102,8 +102,10 @@ class RunOpDialog(qt.QDialog):
         self.forms = qt.QStackedWidget()
         self._names: list[str] = []
         tabs = list(dict.fromkeys(ACTIONS.values()))
+        kind = win.project.data.geometry.kind
         for tab in tabs:
-            for name in [n for n, t in ACTIONS.items() if t == tab]:
+            # Only the ops this project's kind has: the rest would be refused.
+            for name in [n for n, t in ACTIONS.items() if t == tab and kind in REGISTRY[n].kinds]:
                 o = REGISTRY[name]
                 self.combo.addItem(f"{tab} · {name}  [{o.cost}{', GPU' if o.gpu else ''}]", name)
                 self._names.append(name)

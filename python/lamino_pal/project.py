@@ -28,6 +28,7 @@ Tag = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")]
 # A project's geometry: tomo's axis is perpendicular to the beam (parallel
 # beam), lamino's tilted toward it.
 Kind = Literal["tomo", "lamino"]
+TILTED: frozenset[Kind] = frozenset({"lamino"})  # the kinds that have a tilt
 
 
 class Meta(_Model):
@@ -81,8 +82,8 @@ class Geometry(_Model):
 
     @model_validator(mode="after")
     def _tomo_has_no_tilt(self) -> Geometry:
-        if self.kind == "tomo" and self.tilt_deg is not None:
-            raise ValueError("a tomo project has no tilt_deg")
+        if self.kind not in TILTED and self.tilt_deg is not None:
+            raise ValueError(f"a {self.kind} project has no tilt_deg")
         return self
 
 

@@ -16,7 +16,7 @@ from lamino_pal.jobs import JobState
 from lamino_pal.launch import ENV
 from lamino_pal.ops.registry import REGISTRY, Result
 from lamino_pal.ops.volume import provenance
-from lamino_pal.project import Group, Project, is_under
+from lamino_pal.project import TILTED, Group, Project, is_under
 from lamino_pal.gui import status
 from lamino_pal.gui.actions import ACTIONS, RunOpDialog
 from lamino_pal.gui.docks import JobsWidget, LogWidget
@@ -338,7 +338,9 @@ class MainWindow(qt.QMainWindow):
             self.tag = None
         self.tree.refresh()
         self._status()
+        kind = self.project.data.geometry.kind
         for tab in self.tabs.values():
+            tab.follow(kind)
             tab.on_project()
 
     def _status(self) -> None:
@@ -369,6 +371,7 @@ class MainWindow(qt.QMainWindow):
             zb = g.z_band
             show(self.labelZBand, "z band", None if zb is None else f"{zb.z[0]}–{zb.z[1]} (bin {zb.bin})", st.z_band)
             self.labelRecon.setText(f"finals {st.finals[0]}/{st.finals[1]}")
+        self.labelTilt.setVisible(geo.kind in TILTED)
         self.pushButtonConfirm.setVisible(bool(g and (status.unconfirmed(g) or status.unconfirmed(geo))))
         self.pushButtonNext.setText(f"Next: {st.next_tab}")
 

@@ -17,6 +17,7 @@ from lamino_pal.gui.tabs.base import BAD, GOOD, Tab, badge, button
 from lamino_pal.jobs import JobState
 from lamino_pal.launch import ENV
 from lamino_pal.ops.registry import REGISTRY
+from lamino_pal.project import TILTED
 
 COLUMNS = ("scan", "center px", "tilt °", "algorithm", "filter", "output", "state")
 
@@ -35,6 +36,8 @@ class BatchTab(Tab):
         # last one's stretch.
         self.table.horizontalHeader().setSectionResizeMode(qt.QHeaderView.ResizeToContents)
         self.table.horizontalHeader().setStretchLastSection(True)
+        tilt = COLUMNS.index("tilt °")
+        self.gate(lambda on: self.table.setColumnHidden(tilt, not on), TILTED)
         self.head = qt.QLabel(wordWrap=True)
         self.gpus = qt.QLabel()
         layout = qt.QVBoxLayout(self)

@@ -84,7 +84,7 @@ class PreviewTab(Tab):
         for e in (self.center, self.tilt):
             e.editingFinished.connect(self.preview)
         geo.addRow("center px", self.center)
-        geo.addRow("tilt °", self.tilt)
+        self.tilt_row(geo, self.tilt)
         at = self.section("Planes")
         self.z = qt.QSlider(qt.Qt.Horizontal)
         self.z.setRange(0, 0)
