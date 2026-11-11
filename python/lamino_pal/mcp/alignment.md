@@ -120,9 +120,9 @@ this motion, as neighbouring frames share it; a half-turn split
    scan, always from the original frames. Curves do not accumulate: each is
    the whole shift against the newest volume.
 4. `recon_run(new_tag, center_px=next_center_px)`, then measure with the same
-   original `tag` against that volume. Stop when one round raises the mean
-   of `volume_focus_by_z`'s focus over the band `z` by under 0.5% and
-   |`mean_dx_px`| is under 0.3 px.
+   original `tag` against that volume. Stop when a round's smooth curve
+   is within 0.1 px, RMS over frames, of the round before's: the band's
+   focus stops rising rounds before the curve stops moving.
 
 `align_curve_loop(tag, volume, new_tag)` runs steps 2-4 to that rule in one
 job, from the step 1 volume's center, tilt and recipe; read its `rounds` as
@@ -133,13 +133,14 @@ back-projects only the band `z` of them moved by the newest curve (by
 linerec with the recipe's filter, so a recipe with stripe or phase prep is
 refused), writing `new_tag` and `volume_out` once, after the last round. A
 round's `change_px` is how far it still moved the smooth curve, and the loop
-has `converged` only if the round it stopped at moved it under
-`max_change_px` (0.5 px): on the 261003 toothpick volumes the focus stopped
-rising on bands of cc 0.16-0.22 with the curve still moving 1.7-4.1 px, and
-such a curve means nothing. On the 261105 SOC20 step scan the rule stopped
-at round 6 with the curve still moving 0.25 px (5.37 px in round 1); on its
-fly scans, rounds past the third still moved it but matched other scans of
-the region no better.
+has `converged` once a round moved it under `max_change_px` (0.1 px); after
+`max_rounds` it has not. On a half of the 261031 Quartz scan the focus rose
+under 0.5% at round 9 with the curve still moving 0.19 px a round, and
+per-frame rounds never moved it under 0.05 px. On the 261003 toothpick
+volumes the focus stopped rising on bands of cc 0.16-0.22 with the curve
+still moving 1.7-4.1 px, and such a curve means nothing. On the 261105
+SOC20 fly scans, rounds past the third still moved it but matched other
+scans of the region no better.
 
 `align_curve_climb(tag, volume, new_tag)` gets the curve without rounds: from
 the step 1 volume it climbs the curve's harmonics of the stage angle and the

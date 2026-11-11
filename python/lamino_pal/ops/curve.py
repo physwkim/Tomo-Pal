@@ -435,9 +435,7 @@ class LoopParams(OutputParams):
     new_tag: Tag  # the frames moved by the rounds' curve
     z: tuple[int, int] | None = None  # [z0, z1) every round measures; default: the band round 0 picks
     max_rounds: int = Field(12, ge=1)
-    min_gain: float = Field(0.005, ge=0)  # stop once a round raises the band's focus by less
-    max_dx_px: float = Field(0.3, gt=0)  # with |mean_dx_px| under this
-    max_change_px: float = Field(0.5, gt=0)  # converged only if that round moved the curve less
+    max_change_px: float = Field(0.1, gt=0)  # stop once a round moves the smooth curve by less
     per_frame: bool = False  # align.curve_measure's: the frames moved by their own shifts
     seed: OptInPath = None  # an `align.stage_curve`, or any scan's curve, that round 0's band is of
     frames_on_gpu: bool = True  # the whole stack on the GPU; off: in host memory, a chunk of angles uploaded at a time
@@ -458,7 +456,7 @@ class LoopRound(BaseModel):
 
 class LoopResult(Result):
     rounds: list[LoopRound]  # round 0's band is of the frames as they are, or as the seed moves them
-    converged: bool  # a round met the stop rule within max_rounds and moved the curve under max_change_px
+    converged: bool  # a round moved the curve under max_change_px within max_rounds
     z: tuple[int, int]  # the band every round measured
     curve: str  # the last round's: for align.roll_scan and align.roll_apply
     seed_gain: float | None = None  # seeded only: round 0's band_focus over the unmoved frames', less 1
@@ -508,8 +506,8 @@ def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
     against the band's reprojection as `align.curve_measure` does. Round 0's
     band is of the frames as they are at `volume`'s center; `volume` also
     gives the tilt, the recipe and, without `z`, the band. Stops once a
-    round raises the band's mean focus by under `min_gain` with
-    |`mean_dx_px`| under `max_dx_px`, or after `max_rounds`. Then the frames
+    round moves the smooth curve by under `max_change_px` (`change_px`, RMS
+    over frames), `converged`, or after `max_rounds`, not. Then the frames
     moved by the curve the last round's band was made with are written as
     `new_tag` and reconstructed by the recipe at that round's center into
     `volume_out`. The bands are back-projected with the recipe's filter but
@@ -518,12 +516,14 @@ def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
     Each round's curve is kept as artifacts/<new_tag>_curve<round>.h5, and
     `curve` is the one to pass to `align.roll_scan` and `align.roll_apply`.
     Every round measures one band, so their `cc_median` compare; read each
-    as `align.curve_measure`'s. `change_px` is how far a round still moved
-    the smooth curve, and the loop has `converged` only if the round it
-    stopped at moved it under `max_change_px`: on the 261003 toothpick
-    volumes the focus stopped rising on bands of cc 0.16-0.22 with the
-    curve still moving 1.7 and 4.1 px, where the SOC20, Quartz and tape
-    loops ended at 0.19-0.26 px. On the 261105 SOC20 fly scans, rounds past
+    as `align.curve_measure`'s. The band's focus stops rising rounds before
+    the curve stops moving, so the rounds do not stop on it: on a half of
+    the 261031 Quartz scan the focus rose under 0.5% at round 9 with the
+    curve still moving 0.19 px a round, 0.65-0.8 px from `align.curve_climb`'s,
+    and 27 rounds on it was 0.31 px from it, moving 0.05 px a round, which
+    is as still as per-frame rounds got there. On the 261003 toothpick
+    volumes, bands of cc 0.16-0.22, the focus stopped rising with the curve
+    still moving 1.7 and 4.1 px. On the 261105 SOC20 fly scans, rounds past
     the third still moved the curve but matched other scans of the region
     no better. `align.curve_climb` gets the curve without measuring against
     a reprojection, climbing the band's focus instead.
@@ -602,7 +602,7 @@ def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
         )
         moved = "" if change is None else f", curve moved {change:.2f} px"
         ctx.progress(hi, f"round {k}: focus {sharp:.4g}, mean dx {m.mean_dx_px:+.3f} px{moved}")
-        stopped = gain is not None and gain < p.min_gain and abs(m.mean_dx_px) < p.max_dx_px
+        stopped = change is not None and change < p.max_change_px
         if stopped:
             break
         dy, dx, c = m.arrays["dy_px"], m.arrays["dx_px"], m.next_center_px
@@ -615,7 +615,7 @@ def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
     curves = [r.curve for r in rounds]
     return LoopResult(
         rounds=rounds,
-        converged=stopped and change < p.max_change_px,
+        converged=stopped,
         z=z,
         curve=curves[-1],
         seed_gain=seed_gain,

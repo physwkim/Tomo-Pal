@@ -901,7 +901,7 @@ def test_a_curve_loop_shows_each_rounds_focus_and_its_last_curve_feeds_the_roll_
     assert not submitted and "run Auto curve first" in win.statusBar().currentMessage()
     rounds = [
         {"center_px": c, "band_focus": f, "gain": None, "cc_median": 0.9, "mean_dx_px": 0.0, "next_center_px": c,
-         "curve": f"c{k}.h5"}
+         "change_px": 1.7, "curve": f"c{k}.h5"}
         for k, (c, f) in enumerate([(66.0, 1.0), (65.0, 1.5), (64.9, 1.501)])
     ]
     result = {"rounds": rounds, "converged": True, "curve": "c2.h5", "artifacts": []}
@@ -920,10 +920,7 @@ def test_a_curve_loop_shows_each_rounds_focus_and_its_last_curve_feeds_the_roll_
     assert "2 rounds, center 66.00 → 64.90 px, focus +50%" in at.verdict.text()
     assert "; converged" in at.verdict.text()
     at.on_job(done("align.curve_loop", {"tag": "s", "max_rounds": 2}, result | {"converged": False}))
-    assert "not converged within 2 rounds" in at.verdict.text()
-    moving = {"rounds": rounds[:-1] + [rounds[-1] | {"change_px": 1.7}], "converged": False}
-    at.on_job(done("align.curve_loop", {"tag": "s", "max_rounds": 12}, result | moving))
-    assert "not converged: the focus stopped rising with the curve still moving 1.70 px" in at.verdict.text()
+    assert "not converged within 2 rounds: the curve still moving 1.70 px" in at.verdict.text()
     at.rolls.setText("-1 0 1")
     at.roll_scan()
     assert submitted == [("align.roll_scan", {"tag": "s", "curve": "c2.h5", "rolls_deg": [-1.0, 0.0, 1.0]})]
