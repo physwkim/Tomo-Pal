@@ -283,13 +283,15 @@ def valid_fov(ctx: Context, p: FovParams) -> FovResult:
     if rem or not k:
         raise Refused(f"{p.volume} is bin {prov['bin']}, not a multiple of scan {tag}'s bin {scan.bin}")
     nz, ny, nx = data(p.volume).shape
-    want = (fov["depth"] // k, w // k, w // k)
+    # Of recon.run's depth, the scan's own slices from z0 on.
+    z0 = prov.get("z0", 0)
+    want = ((fov["depth"] - 2 * z0) // k, w // k, w // k)
     if (nz, ny, nx) != want:
         made = "x".join(map(str, want))
         raise Refused(f"{p.volume} is {nz}x{ny}x{nx}; scan {tag} reconstructs {made} ({units.beam(t)})")
     # export.bin's k-block means: a slice is as valid as its block's least
     # valid slice.
-    radius = np.array(fov["radius"])[: nz * k].reshape(nz, k).min(1)
+    radius = np.array(fov["radius"])[z0 : z0 + nz * k].reshape(nz, k).min(1)
     full = np.flatnonzero(radius >= fov["r_lateral"])
     return FovResult(
         tag=tag,

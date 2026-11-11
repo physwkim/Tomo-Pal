@@ -369,7 +369,10 @@ def split(ctx: Context, p: SplitParams) -> SplitResult:
 class RunParams(Setup, OutputParams):
     # tilt_deg defaults to the project's decided tilt only: a final volume is
     # not made at a guessed one.
-    out: OptOutPath = None  # default final_<tag>_bin<b>_c<center>[_t<tilt>]_<algorithm>_<filter>.h5
+    # Only this many slices about the middle of the whole volume (tomoxide's
+    # --lamino_rh): an even number, so they are the whole volume's own.
+    depth: int | None = Field(None, gt=0)
+    out: OptOutPath = None  # default final_<tag>_bin<b>_c<center>[_t<tilt>][_d<depth>]_<algorithm>_<filter>.h5
 
 
 class RunResult(Result):
@@ -380,14 +383,29 @@ class RunResult(Result):
     secs: float  # the reconstruction's own wall clock
 
 
+def whole_depth(project: Project, tag: str, center_px: float, tilt_deg: float) -> int:
+    """The slices a whole reconstruction of scan `tag` at `tilt_deg` holds."""
+    scan, path = scans.find(project, tag)
+    with h5py.File(path, "r") as f:
+        _, rows, cols = f["exchange/data"].shape
+    return json.loads(_core.valid_fov(cols, rows, units.center_for_scan(scan, center_px), tilt_deg))["depth"]
+
+
 def _bind_run(p: RunParams, project: Project) -> RunParams:
-    return _bind(p, project, tilt_decided=True)
+    p = _bind(p, project, tilt_decided=True)
+    if p.depth is not None:
+        whole = whole_depth(project, p.tag, p.center_px, p.tilt_deg)
+        if p.depth % 2 or p.depth > whole:
+            raise Refused(f"depth {p.depth}: an even number of slices, at most the whole volume's {whole}")
+    return p
 
 
 def _final_out(p: RunParams, project: Project) -> dict[str, str]:
     scan, _ = scans.find(project, p.tag)
     c = json.loads(_core.recipe_config(json.dumps(p.recipe)))
     name = f"final_{p.tag}_bin{scan.bin}_c{_stem(p.center_px)}{_t(p.tilt_deg)}"
+    if p.depth is not None:
+        name += f"_d{p.depth}"
     return {"out": f"{name}_{c['algorithm']}_{c['filter_name']}.h5"}
 
 
@@ -472,7 +490,10 @@ def run(ctx: Context, p: RunParams) -> RunResult:
     h5 volume `out` (`exchange/data` [z, y, x]) with its provenance in
     `/lamino_pal/provenance`: geometry kind, center, tilt (lamino), recipe,
     source, tomoxide commit and command line. A tomo project's is in
-    parallel beam."""
+    parallel beam. With `depth`, only that many slices about the middle,
+    which `z0` and `whole_depth` in the provenance place in the whole
+    volume: a smaller file in nearly the same time, and not a volume to
+    measure a curve on (align.curve_measure refuses it)."""
     scan, path = scans.find(ctx.project, p.tag)
     exe = tomoxide_cli()
     # The job's out.log names the build that ran.
@@ -487,6 +508,8 @@ def run(ctx: Context, p: RunParams) -> RunResult:
         if p.tilt_deg is not None:
             argv += ["--lamino_angle", repr(p.tilt_deg)]
         argv += ["--save_format", "h5", "--output", str(part), "--progress_json"]
+        if p.depth is not None:
+            argv += ["--lamino_rh", str(p.depth)]
         config.write_text(tomli_w.dumps(p.recipe), encoding="utf-8")
         proc = subprocess.Popen(
             argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8"
@@ -524,6 +547,9 @@ def run(ctx: Context, p: RunParams) -> RunResult:
             )
             if p.tilt_deg is not None:
                 prov.attrs["tilt_deg"] = p.tilt_deg
+            if p.depth is not None:
+                whole = whole_depth(ctx.project, p.tag, p.center_px, p.tilt_deg)
+                prov.attrs.update(z0=(whole - p.depth) // 2, whole_depth=whole)
     return RunResult(
         center_px=p.center_px,
         tilt_deg=p.tilt_deg,

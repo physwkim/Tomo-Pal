@@ -97,6 +97,16 @@ def _refuse_corrected(path: Path, tag: str) -> None:
         raise Refused(f"scan {tag} is already moved: use the scan it was made from, {source}")
 
 
+def _refuse_part(volume: str, prov: dict[str, Any]) -> None:
+    # z0 is 0 only for a depth that is the whole volume's, which is no part.
+    if prov.get("z0"):
+        z0, whole = prov["z0"], prov["whole_depth"]
+        raise Refused(
+            f"{volume} holds slices {z0}-{whole - z0 - 1} of the whole volume's {whole} (recon.run's depth): "
+            "a curve's band is rows of the whole volume"
+        )
+
+
 class MeasureParams(OutputParams):
     tag: str  # the scan with the original frames
     volume: InPath  # a reconstruction of this scan or of one moved from it
@@ -208,6 +218,7 @@ def _sight(project: Project, p: MeasureParams) -> tuple[_Sight, float]:
     prov = provenance(p.volume)
     if prov.get("bin", scan.bin) != scan.bin:
         raise Refused(f"{p.volume} is bin {prov['bin']}; scan {p.tag} is bin {scan.bin}")
+    _refuse_part(p.volume, prov)
     center = p.center_px if p.center_px is not None else prov.get("center_px")
     tilt = p.tilt_deg if p.tilt_deg is not None else prov.get("tilt_deg")
     if center is None or tilt is None:
@@ -899,6 +910,7 @@ def curve_climb(ctx: Context, p: ClimbParams) -> ClimbResult:
     prov = provenance(p.volume)
     if prov.get("bin", scan.bin) != scan.bin:
         raise Refused(f"{p.volume} is bin {prov['bin']}; scan {p.tag} is bin {scan.bin}")
+    _refuse_part(p.volume, prov)
     if "center_px" not in prov or "tilt_deg" not in prov:
         raise Refused(f"{p.volume} has no provenance: the climb starts at its center and tilt")
     center, tilt = float(prov["center_px"]), float(prov["tilt_deg"])

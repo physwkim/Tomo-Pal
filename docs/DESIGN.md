@@ -261,7 +261,9 @@ MCP 서버와 `lamino-pal run`의 interactive 호출은 도는 동안 `work_dir/
   tomoxide 버전, 명령줄)를 쓴다.
 - 출력 이름 규칙은 기존 것을 따른다:
   `final_<tag>_bin<b>_c<center>_t<tilt>_<alg>_<filter>.h5`. `<center>`는 bin과
-  상관없이 full-res `center_px`이다(`c1008p5`).
+  상관없이 full-res `center_px`이다(`c1008p5`). `recon.run`에 `depth`를 주면
+  전체 volume의 가운데 그만큼의 slice만 재구성한다(`--lamino_rh`): 이름은
+  `_t<tilt>` 뒤에 `_d<depth>`가 붙고, provenance에 `z0`와 `whole_depth`를 적는다.
 
 **GPU.** GPU마다 `$XDG_RUNTIME_DIR/lamino-pal/gpu<N>.lock`을 exclusive flock으로
 잡는다. 기본값은 interactive = GPU 0, batch = GPU 1–3이고, 설정으로 바꾼다.

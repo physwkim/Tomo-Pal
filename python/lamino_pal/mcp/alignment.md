@@ -95,6 +95,10 @@ citing the figure.
   (Fourier z is periodic): texture there is not sample to widen the band to.
   Decide `z_band` with the bin, tilt and depth (slices) of the volume it was
   read from; an op at another tilt carries it there.
+- `recon_run`'s `depth` keeps only that many slices about the middle: a
+  smaller file in nearly the same time. `align_curve_measure`,
+  `align_curve_loop` and `align_curve_climb` refuse such a volume, as a
+  curve's band is rows of the whole.
 - `recon_split(tag)`: what both halves of the projections show is the sample;
   what one shows is noise or artifact. A step scan's closing projection at
   first + 360° is left out (`left_out`), as it repeats the first's angle.

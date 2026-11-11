@@ -755,6 +755,37 @@ def test_a_seeded_curve_climb_climbs_from_the_stage_curve(project, run_job):
         run_job(project, "align.curve_climb", {"tag": "m", "volume": v, "new_tag": "m4", "seed": stage})
 
 
+@pytest.mark.gpu
+def test_a_reconstruction_of_fewer_slices_is_the_middle_of_the_whole(project, run_job):
+    _, c, _, tilt, _, _ = _curve_scan(project)
+    whole = run_job(project, "recon.run", {"tag": "m", "center_px": c, "tilt_deg": tilt}).artifacts[0]
+    part = run_job(project, "recon.run", {"tag": "m", "center_px": c, "tilt_deg": tilt, "depth": 60}).artifacts[0]
+    assert "_d60_" in Path(part).name
+    with h5py.File(whole) as f, h5py.File(part) as g:
+        a, b = f["exchange/data"][()], g["exchange/data"][()]
+        prov = dict(g["lamino_pal/provenance"].attrs)
+    assert a.shape[0] == 138 and b.shape[0] == 60 and (prov["z0"], prov["whole_depth"]) == (39, 138)
+    mid = a[39:99]
+    assert np.sqrt(np.mean((b - mid) ** 2)) < 1e-3 * np.sqrt(np.mean(mid**2))
+    with pytest.raises(Refused, match="depth 61: an even number of slices, at most the whole volume's 138"):
+        run_job(project, "recon.run", {"tag": "m", "center_px": c, "tilt_deg": tilt, "depth": 61})
+    # A curve's band is rows of the whole volume: no curve op takes the part.
+    why = r"_d60_.* holds slices 39-98 of the whole volume's 138 \(recon.run's depth\): a curve's band is rows of"
+    new = {"new_tag": "m2"}
+    for op, own in [
+        ("curve_measure", {}),
+        ("curve_loop", new),
+        ("curve_climb", new),
+    ]:
+        with pytest.raises(Refused, match=why):
+            run_job(project, f"align.{op}", {"tag": "m", "volume": part} | own)
+    assert [s.tag for s in project.reload().scan] == ["m"]
+    # A depth that is the whole volume's makes the whole volume, which a curve op takes.
+    every = run_job(project, "recon.run", {"tag": "m", "center_px": c, "tilt_deg": tilt, "depth": 138}).artifacts[0]
+    assert "_d138_" in Path(every).name
+    run_job(project, "align.curve_measure", {"tag": "m", "volume": every})
+
+
 def _roll_curve(project, tag, theta, c, tilt, dy, dx):
     meta = {"tag": tag, "next_center_px": c, "tilt_deg": tilt}
     save_h5(project.work_dir / "c.h5", meta, theta_deg=np.asarray(theta, "f4").astype("f8"), dy_px=dy, dx_px=dx)
