@@ -23,7 +23,7 @@ ACTIONS = {
     "scan.adopt": "Data",
     "scan.assign_group": "Data",
     "energy.series": "Data",
-    "energy.reference": "Data",
+    "energy.reference": "Energy",
     "project.workflow": "Data",
     "raw.frame": "Raw",
     "raw.mean_projection": "Raw",

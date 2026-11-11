@@ -325,7 +325,7 @@ group·scan·volume을 클릭처럼 고르고, viewer camera와 graph 범위를 
 **레이아웃.**
 
 - 왼쪽: project tree (group → scan → 볼륨/artifact).
-- 가운데: workflow 탭 7개.
+- 가운데: workflow 탭 8개. 프로젝트가 op을 하나도 쓰지 못하는 탭은 숨는다(Energy는 XANES만).
 - 오른쪽 dock: 현재 탭 parameter (project에 binding).
 - 아래 dock: job과 MCP·CLI의 interactive 호출 (진행, ETA, 취소)과 처리 로그.
 
@@ -344,6 +344,7 @@ tilt ✓, z-band ✓, 재구성 n/m. 상태는 project에서 계산하고 따로
    - raw root 선택 → `scan.discover` 표: tag, kind, N, R, speed, exptime, E,
      import 여부, group.
    - 다중 선택 → import(bin, 이름) job, 또는 group 지정.
+   - XANES: 다중 선택 → energy series에 넣기(E는 import가 기록한 값, 또는 직접) / 빼기.
    - 기존 h5 adopt.
 2. **Raw**
    - napari: −log projection stack(θ 축 slider)과 θ readout.
@@ -415,7 +416,11 @@ tilt ✓, z-band ✓, 재구성 n/m. 상태는 project에서 계산하고 따로
      (`<new tag>_roll`)을 낸다. job 하나가 프로젝트 roll로 frame을 옮기고 돌려
      쓰고, 그 curve의 next center와 tilt로 재구성한다: loop의 다음 round에
      roll을 더한 것이다.
-4. **Preview**
+4. **Energy** (XANES)
+   - series 선택 → 그 scan들을 E 순으로: E, tag, kind, bin, group, 기준 표시.
+   - 선택한 E를 기준 에너지로(`energy.reference`), 또는 미정으로. center와 sample
+     band는 기준 에너지에서 정하고 다른 E는 그것에 맞춘다.
+5. **Preview**
    - algorithm/filter/stripe/phase로 단일 slice와 ortho를 미리 본다. algorithm은
      CUDA laminography가 받는 fourierrec, fbp, linerec 셋뿐이다.
    - slider로 바꿀 때는 latest-wins다: 시작 전에 밀린 요청은 건너뛰고, 밀린
@@ -424,12 +429,12 @@ tilt ✓, z-band ✓, 재구성 n/m. 상태는 project에서 계산하고 따로
      noise σ; TXM-Pal `roiTableWidget` 방식)를 보여준다. ROI는 Shapes layer
      하나를 모든 variant에 공유한다.
    - even/odd split 버튼.
-5. **Batch**
+6. **Batch**
    - group 결정 × scan 선택으로 계획된 명령 목록을 만든다(CLI 그대로 복사 가능).
    - batch GPU lock 상태, 실행/취소. 실행은 scan마다 job 하나이고 GPU는 제출 때
      자동으로 고른다(§5). GPU 선택은 복사하는 명령의 `TOMOXIDE_CUDA_DEVICES`에만
      쓰인다.
-6. **Volume**
+7. **Volume**
    - h5를 dask로 lazy하게 열어 napari에 올린다(z slider). xz/yz ortho는 보조
      `QtViewer` 두 개로 보여 주고, `dims.events.current_step`으로 crosshair를
      연동한다. 보조 viewer는 볼륨을 transpose해서 올리므로 slider가 곧 자기
@@ -448,7 +453,7 @@ tilt ✓, z-band ✓, 재구성 n/m. 상태는 project에서 계산하고 따로
      scale 2로 올린다(이미 bin된 볼륨이면 그 자신을 그대로). 없으면 "Bin 2×2×2
      for 3D"가 그 job을 낸다. rendering은 mip / attenuated_mip / translucent / iso / average /
      minip로, cut plane은 `depiction = "plane"`으로 고른다.
-7. **Export**
+8. **Export**
    - z 범위 기본값은 group z-band이다. 16-bit window histogram 미리보기(silx),
      bin 출력.
 

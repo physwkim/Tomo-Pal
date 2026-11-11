@@ -51,6 +51,7 @@ from lamino_pal.gui.runner import Runner, by_hand
 from lamino_pal.gui.table import fill
 from lamino_pal.gui.tabs.base import WARN
 from lamino_pal.gui.tabs.batch import COLUMNS
+from lamino_pal.gui.tabs.data import COLUMNS as DATA_COLUMNS
 from lamino_pal.gui.tabs.export import MIPS
 from lamino_pal.gui.tree import _key
 from lamino_pal.gui.viewer import Viewer
@@ -328,6 +329,45 @@ def test_a_tomo_project_hides_what_only_a_tilted_axis_has_and_empties_its_tilts(
     assert not energy & set(RunOpDialog(win, None)._names)
     dispatch.run("project.workflow", {"kind": "lamino", "xanes": True}, project=win.project, caller="gui")
     assert energy <= set(RunOpDialog(win, None)._names)
+
+
+def test_a_xanes_project_puts_scans_in_a_series_in_data_and_picks_the_reference_in_energy(app, win):
+    tabs, data, energy = win.tabWidget, win.tabs["Data"], win.tabs["Energy"]
+    page, col, box = tabs.indexOf(win.tabEnergy), DATA_COLUMNS.index("series"), data.series.parentWidget()
+    g = win.project.data.group[0]
+
+    def shown() -> list[bool]:
+        return [tabs.isTabVisible(page), not box.isHidden(), not data.table.isColumnHidden(col)]
+
+    assert not any(shown()) and "Energy" not in _remote(app, win, "state")["tabs"]
+    with pytest.raises(LaminoPalError, match="^tab Energy is hidden: the project offers none of its ops$"):
+        _remote(app, win, "show_tab", tab="Energy")
+    dispatch.run("project.workflow", {"kind": "lamino", "xanes": True}, project=win.project, caller="gui")
+    win.on_project()
+    assert all(shown()) and _remote(app, win, "show_tab", tab="Energy")["tab"] == "Energy"
+    st = status.status(win.project, g)
+    assert (st.next_tab, st.next_why) == ("Data", "put the scans in an energy series")
+    keys = ("raw", "tag", "kind", "n", "frames_per_angle", "n_flat", "range_deg", "speed_dps", "exptime_s", "energy_ev")
+    data._found = [{**dict.fromkeys(keys), "raw": "s", "tag": "s", "imported": ["s"]}]
+    data._fill()
+    data.table.selectRow(0)
+    data.series.setText("x")
+    data.energies.setText("8333")
+    by_hand(data.put_in_series)
+    assert pump(app, 10, lambda: win.project.reload().find_scan("s").series == "x")
+    win.on_project()
+    assert data.table.item(0, col).text() == "x"
+    assert [energy.table.item(0, c).text() for c in range(energy.table.columnCount())] == [
+        "8333.00", "s", "step", "2", "m", "",
+    ]
+    st = status.status(win.project, g)
+    assert (st.next_tab, st.next_why) == ("Energy", "pick the reference energy")
+    energy.table.selectRow(0)
+    by_hand(energy.make_reference)
+    assert pump(app, 10, lambda: win.project.reload().energy.ref_ev == 8333.0)
+    win.on_project()
+    assert energy.table.item(0, 5).text() == "reference" and "8333.00 eV" in energy.ref.text()
+    assert status.status(win.project, g).next_tab != "Energy"
 
 
 def test_the_center_estimate_offers_the_kinds_methods_and_its_center_starts_the_sweep(app, win):

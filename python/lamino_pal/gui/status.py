@@ -71,10 +71,17 @@ def status(project: Project, group: Group | None) -> GroupStatus:
     geo = project.data.geometry
     tilt = source(geo, "tilt_deg")
     n, m = finals(project, group)
+    energy = project.data.energy
+    serial = any(s.series is not None for s in project.data.scan if s.group == group.name)
     unset = [("center", s["center_px"] is None), ("tilt", tilt is None and geo.kind in TILTED)]
     undecided = [w for w, none in unset if none]
     if m == 0:
         nxt = "Data", "assign scans"
+    elif energy is not None and not serial:
+        nxt = "Data", "put the scans in an energy series"
+    elif energy is not None and energy.ref_ev is None:
+        # The center and sample band are decided at it.
+        nxt = "Energy", "pick the reference energy"
     elif undecided:
         nxt = "Align", "decide " + " and ".join(undecided)
     elif s["z_band"] is None:

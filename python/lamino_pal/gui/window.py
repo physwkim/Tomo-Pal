@@ -23,6 +23,7 @@ from lamino_pal.gui.docks import JobsWidget, LogWidget
 from lamino_pal.gui.remote import serve
 from lamino_pal.gui.runner import Runner, by_hand, message
 from lamino_pal.gui.tabs import TABS
+from lamino_pal.gui.tabs.base import offers
 from lamino_pal.gui.tree import ProjectTree
 from lamino_pal.gui.workflow import WorkflowBar
 
@@ -232,7 +233,7 @@ class MainWindow(qt.QMainWindow):
         """Another process's result `r` of op `op` on `params` shown in its tab,
         on the volume or scan it was made from; False when no tab shows `op`."""
         tab = self.tabs[ACTIONS[op]]
-        if not tab.shows(op):
+        if not (tab.shows(op) and self.shown(tab.NAME)):
             return False
         if params.get("volume") is not None:
             path, wd = Path(params["volume"]), self.project.work_dir
@@ -249,6 +250,10 @@ class MainWindow(qt.QMainWindow):
         for st in reversed(jobs.list_(self.project)):
             if st.status == "done" and path in [str(Path(a).resolve()) for a in st.result.get("artifacts", [])]:
                 tab = self.tabs[ACTIONS[st.op]]
+                if not self.shown(tab.NAME):
+                    why = f"tab {tab.NAME} is hidden: the project offers none of its ops"
+                    self.statusBar().showMessage(f"{rel}: {why}", 20000)
+                    return
                 self.set_context(tag=st.params.get("tag", self.tag))
                 self.show_tab(tab.NAME)
                 tab.on_job(st)
@@ -260,8 +265,16 @@ class MainWindow(qt.QMainWindow):
     def current_tab(self):
         return list(self.tabs.values())[self.tabWidget.currentIndex()]
 
-    def show_tab(self, name: str) -> None:
+    def show_tab(self, name: str) -> bool:
+        """Tab `name` current; False, and nothing done, when it is hidden."""
+        if not self.shown(name):
+            return False
         self.tabWidget.setCurrentIndex(list(self.tabs).index(name))
+        return True
+
+    def shown(self, name: str) -> bool:
+        """Whether tab `name` shows: the project offers one of its ops."""
+        return self.tabWidget.isTabVisible(list(self.tabs).index(name))
 
     def _tab_changed(self, i: int) -> None:
         self.stackParams.setCurrentIndex(i)
@@ -342,9 +355,12 @@ class MainWindow(qt.QMainWindow):
         self.tree.refresh()
         self.workflow_bar.sync()
         self._status()
-        for tab in self.tabs.values():
-            tab.follow(self.project.data)
+        f = self.project.data
+        for i, (name, tab) in enumerate(self.tabs.items()):
+            tab.follow(f)
             tab.on_project()
+            # A tab shows in a project that offers one of its ops.
+            self.tabWidget.setTabVisible(i, offers(*(o for o, t in ACTIONS.items() if t == name))(f))
 
     def _status(self) -> None:
         g = self.find_group()
