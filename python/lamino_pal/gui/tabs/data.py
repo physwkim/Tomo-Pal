@@ -147,7 +147,11 @@ class DataTab(Tab):
             return
         params = {"tags": tags, "series": series}
         if series is not None and self.energies.text().strip():
-            params["energies_ev"] = floats(self.energies.text())
+            try:
+                params["energies_ev"] = floats(self.energies.text())
+            except ValueError as e:
+                self.say(f"Data: E: {e}")
+                return
         said = f"in series {series}" if series else "out of their series"
         self.run("energy.series", params, lambda r: self.say(f"Data: {len(tags)} scans {said}", 10))
 

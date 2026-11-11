@@ -352,6 +352,9 @@ def test_a_xanes_project_puts_scans_in_a_series_in_data_and_picks_the_reference_
     data._fill()
     data.table.selectRow(0)
     data.series.setText("x")
+    data.energies.setText("8333 eV")
+    by_hand(data.put_in_series)
+    assert win.statusBar().currentMessage() == "Data: E: could not convert string to float: 'eV'"
     data.energies.setText("8333")
     by_hand(data.put_in_series)
     assert pump(app, 10, lambda: win.project.reload().find_scan("s").series == "x")
