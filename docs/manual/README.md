@@ -40,7 +40,8 @@ metadata에 없어서 geometry는 직접 고른다. 띄운 뒤에는 File ▸ Op
   agent가 고른 값이 있으면 **Confirm agent decisions** 버튼이 나타난다.
   `finals n/m`은 group의 scan 중 최종 volume이 있는 수이고, **Next: …** 버튼은
   다음에 할 탭으로 이동한다(center·tilt 미정이면 Align, 최종 volume이 없으면
-  Batch, z band 미정이면 Volume, 다 되면 Export).
+  Batch, z band 미정이면 Volume, 다 되면 Export). 버튼 글자에는 그 탭에서 할
+  일이 붙는다(`Next: Align — decide center and tilt`).
 - **탭**: Data → Raw → Align → Preview → Batch → Volume → Export 순서로
   진행한다.
 - **오른쪽 Parameters**: 현재 탭의 입력과 버튼. 이미지 viewer가 있는 탭에서는
@@ -100,8 +101,8 @@ metadata에 없어서 geometry는 직접 고른다. 띄운 뒤에는 File ▸ Op
 
 3. 가져온 행을 고르고 Mount group의 **group** 칸에 이름(`mount_step`)을 쓴 뒤
    **Assign selected**를 누른다. 표의 `group` 칸이 채워지고, 트리에서 scan이 그
-   group 아래로 들어가며, 상태 줄에 그 group(`finals 0/2`, `Next: Align`)이
-   나온다. 트리에서 group을 누르면 상태 줄이 그 group의 것으로 바뀐다.
+   group 아래로 들어가며, 상태 줄에 그 group(`finals 0/2`,
+   `Next: Align — decide center and tilt`)이 나온다. 트리에서 group을 누르면 상태 줄이 그 group의 것으로 바뀐다.
    **Ungroup selected**는 group에서 뺀다. 이미 만든 h5는 **Adopt an h5…**로
    들인다.
 
@@ -316,7 +317,7 @@ digest라서, ROI·z·후보를 바꿔 다시 돌리면 앞 결과를 덮지 않
    ![실행 중](21-batch-running.png)
 
 3. 끝나면 상태가 `exists`, 상태 줄이 `finals 2/2`가 된다. z band가 아직
-   미정이므로 다음은 `Next: Volume`이다.
+   미정이므로 다음은 `Next: Volume — read the z band`이다.
 
    ![완료](22-batch-done.png)
 
@@ -350,7 +351,7 @@ digest라서, ROI·z·후보를 바꿔 다시 돌리면 앞 결과를 덮지 않
    z wrap(주황)이고, 회색 선은 focus 봉우리(peak), 두 파란 선은 first/last
    slice이며 끌어서 옮길 수 있다. 값을 확인하거나 고친 뒤 **Decide z band**를
    누르면 그 범위(양 끝 포함)가 group의 z band가 되어 상태 줄이 `z band:
-   376–1072 (bin 2) (focus)`, `Next: Export`가 된다.
+   376–1072 (bin 2) (focus)`, `Next: Export — export the finals`가 된다.
 
    ![focus by z](25-focus-by-z.png)
 

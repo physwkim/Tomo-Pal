@@ -61,24 +61,27 @@ class GroupStatus:
     z_band: str | None
     finals: tuple[int, int]
     next_tab: str
+    next_why: str  # what is to be done there
 
 
 def status(project: Project, group: Group | None) -> GroupStatus:
     if group is None:
-        return GroupStatus(None, None, None, None, (0, 0), "Data")
+        return GroupStatus(None, None, None, None, (0, 0), "Data", "pick or make a group")
     s = {f: source(group, f) for f in FIELDS}
     geo = project.data.geometry
     tilt = source(geo, "tilt_deg")
     n, m = finals(project, group)
+    unset = [("center", s["center_px"] is None), ("tilt", tilt is None and geo.kind in TILTED)]
+    undecided = [w for w, none in unset if none]
     if m == 0:
-        nxt = "Data"
-    elif s["center_px"] is None or (tilt is None and geo.kind in TILTED):
-        nxt = "Align"
+        nxt = "Data", "assign scans"
+    elif undecided:
+        nxt = "Align", "decide " + " and ".join(undecided)
     elif s["z_band"] is None:
         # The band is read off a volume at the decided geometry.
-        nxt = "Volume" if n else "Batch"
+        nxt = ("Volume", "read the z band") if n else ("Batch", "reconstruct a volume")
     elif n < m:
-        nxt = "Batch"
+        nxt = "Batch", "reconstruct the finals"
     else:
-        nxt = "Export"
-    return GroupStatus(s["center_px"], tilt, source(geo, "roll_deg"), s["z_band"], (n, m), nxt)
+        nxt = "Export", "export the finals"
+    return GroupStatus(s["center_px"], tilt, source(geo, "roll_deg"), s["z_band"], (n, m), *nxt)

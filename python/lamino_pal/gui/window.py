@@ -377,7 +377,7 @@ class MainWindow(qt.QMainWindow):
             self.labelRecon.setText(f"finals {st.finals[0]}/{st.finals[1]}")
         self.labelTilt.setVisible(geo.kind in TILTED)
         self.pushButtonConfirm.setVisible(bool(g and (status.unconfirmed(g) or status.unconfirmed(geo))))
-        self.pushButtonNext.setText(f"Next: {st.next_tab}")
+        self.pushButtonNext.setText(f"Next: {st.next_tab} — {st.next_why}")
 
     def _next(self) -> None:
         self.show_tab(self._status_now.next_tab)

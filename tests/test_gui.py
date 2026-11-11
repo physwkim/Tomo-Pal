@@ -418,10 +418,12 @@ def test_an_agent_is_refused_a_viewer_or_graph_that_shows_nothing(app, win):
         _remote(app, win, "graph", tab="Align", graph="focus", reset=True)
 
 
-def test_status_names_how_each_field_was_decided_and_the_next_tab(scene):
+def test_status_names_how_each_field_was_decided_and_the_next_tab_and_why(scene):
     g = scene.data.group[0]
-    assert status.status(scene, None).next_tab == "Data"
-    assert status.source(g, "center_px") == "file" and status.status(scene, g).next_tab == "Batch"
+    st = status.status(scene, None)
+    assert (st.next_tab, st.next_why) == ("Data", "pick or make a group")
+    st = status.status(scene, g)
+    assert status.source(g, "center_px") == "file" and (st.next_tab, st.next_why) == ("Batch", "reconstruct a volume")
     (scene.work_dir / "fig.png").write_bytes(b"")
     assert status.status(scene, g).roll is None
     decide = {"field": "roll_deg", "value": -0.2, "evidence": ["fig.png"], "method": "focus"}
@@ -433,14 +435,17 @@ def test_status_names_how_each_field_was_decided_and_the_next_tab(scene):
     geo = scene.data.geometry
     assert status.source(geo, "roll_deg") == "focus" and not status.unconfirmed(geo)
     scene.commit(lambda f: setattr(f.geometry, "tilt_deg", None))
-    assert status.status(scene, scene.data.group[0]).next_tab == "Align"
+    assert status.status(scene, scene.data.group[0]).next_why == "decide tilt"
     # A tomo project has no tilt to wait for.
     scene.commit(lambda f: setattr(f.geometry, "kind", "tomo"))
     assert status.status(scene, scene.data.group[0]).next_tab == "Batch"
     scene.commit(lambda f: setattr(f.geometry, "kind", "lamino"))
     scene.commit(lambda f: setattr(f.geometry, "tilt_deg", 20.0))
     scene.commit(lambda f: setattr(f.group[0], "center_px", None))
-    assert status.status(scene, scene.data.group[0]).next_tab == "Align"
+    assert status.status(scene, scene.data.group[0]).next_why == "decide center"
+    scene.commit(lambda f: setattr(f.geometry, "tilt_deg", None))
+    st = status.status(scene, scene.data.group[0])
+    assert (st.next_tab, st.next_why) == ("Align", "decide center and tilt")
 
 
 def test_the_status_bar_shows_the_projects_roll_and_confirm_decides_it_again(app, win, monkeypatch):
