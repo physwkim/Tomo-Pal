@@ -358,7 +358,7 @@ def test_a_xanes_project_puts_scans_in_a_series_in_data_and_picks_the_reference_
     win.on_project()
     assert data.table.item(0, col).text() == "x"
     assert [energy.table.item(0, c).text() for c in range(energy.table.columnCount())] == [
-        "8333.00", "s", "step", "2", "m", "",
+        "8333.00", "s", "step", "2", "m", "", "",
     ]
     st = status.status(win.project, g)
     assert (st.next_tab, st.next_why) == ("Energy", "pick the reference energy")
@@ -366,8 +366,17 @@ def test_a_xanes_project_puts_scans_in_a_series_in_data_and_picks_the_reference_
     by_hand(energy.make_reference)
     assert pump(app, 10, lambda: win.project.reload().energy.ref_ev == 8333.0)
     win.on_project()
-    assert energy.table.item(0, 5).text() == "reference" and "8333.00 eV" in energy.ref.text()
+    assert energy.table.item(0, 6).text() == "reference" and "8333.00 eV" in energy.ref.text()
     assert status.status(win.project, g).next_tab != "Energy"
+    energy.magnification.setText("x25")
+    by_hand(energy.state_optics)
+    assert win.statusBar().currentMessage() == "Energy: could not convert string to float: 'x25'"
+    energy.magnification.setText("25")
+    energy.axis.setText("499.5 349")
+    by_hand(energy.state_optics)
+    assert pump(app, 10, lambda: win.project.reload().energy.optical_axis_px == (499.5, 349.0))
+    win.on_project()
+    assert (energy.table.item(0, 5).text(), energy.axis.text()) == ("1.00000", "499.5, 349")
 
 
 def test_the_center_estimate_offers_the_kinds_methods_and_its_center_starts_the_sweep(app, win):

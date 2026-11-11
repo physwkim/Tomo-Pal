@@ -420,6 +420,9 @@ tilt ✓, z-band ✓, 재구성 n/m. 상태는 project에서 계산하고 따로
    - series 선택 → 그 scan들을 E 순으로: E, tag, kind, bin, group, 기준 표시.
    - 선택한 E를 기준 에너지로(`energy.reference`), 또는 미정으로. center와 sample
      band는 기준 에너지에서 정하고 다른 E는 그것에 맞춘다.
+   - zone plate 광학(`energy.optics`): 공칭 배율(series의 최저 E 기준)과 광축의
+     detector (x, y). 초점거리가 E에 비례하므로 E마다 배율이 다르다; 표의 scale은
+     기준 E 배율로 맞추는 값(tomoxide 보정계수의 비, 광축 기준).
 5. **Preview**
    - algorithm/filter/stripe/phase로 단일 slice와 ortho를 미리 본다. algorithm은
      CUDA laminography가 받는 fourierrec, fbp, linerec 셋뿐이다.

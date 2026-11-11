@@ -18,6 +18,7 @@ use tomoxide::config::Config;
 use tomoxide::cuda::LaminoTileFn;
 use tomoxide::pipeline::PrepOptions;
 use tomoxide::recon::center::{SampleBand, SweepVerdict, TiltFocus};
+use tomoxide::xanes::{magnification_corr_factors, MagnificationParams};
 use tomoxide::{
     Angles, Beam, Center, CpuBackend, CudaBackend, Detector, Error, Geometry, Layout, PhaseMethod,
     StripeMethod, Tomo, Volume,
@@ -247,6 +248,28 @@ fn move_frames<'py>(
     py.detach(|| tomoxide::prep::alignment::move_frames(&mut t, &dy, &dx, roll_deg))
         .map_err(tomoxide_err)?;
     numpy(py, &t.array)
+}
+
+/// Each of `energies_ev`, sorted ascending, by tomoxide's zone-plate
+/// magnification correction factor at nominal `magnification`: normalised to
+/// the lowest energy, the one the magnification is stated at.
+#[pyfunction]
+fn magnification_factors(energies_ev: Vec<f64>, magnification: f64) -> PyResult<Vec<f64>> {
+    if !magnification.is_finite() || magnification <= 1.0 {
+        return Err(Refused::new_err(format!(
+            "magnification {magnification}: not above 1"
+        )));
+    }
+    if energies_ev.iter().any(|e| !e.is_finite() || *e <= 0.0)
+        || energies_ev.windows(2).any(|w| w[0] >= w[1])
+    {
+        return Err(Refused::new_err("energies_ev: not positive and ascending"));
+    }
+    let p = MagnificationParams {
+        magnification,
+        ..MagnificationParams::default()
+    };
+    Ok(magnification_corr_factors(&energies_ev, &p))
 }
 
 /// `recipe`, JSON of tomoxide `Config` fields, read as `tomoxide recon
@@ -976,5 +999,6 @@ pub(crate) fn add(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(valid_fov, m)?)?;
     m.add_function(wrap_pyfunction!(focus_by_z, m)?)?;
     m.add_function(wrap_pyfunction!(move_frames, m)?)?;
+    m.add_function(wrap_pyfunction!(magnification_factors, m)?)?;
     Ok(())
 }

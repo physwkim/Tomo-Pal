@@ -94,6 +94,12 @@ class Energy(_Model):
     # An energy a series holds: where the center and sample band are decided,
     # and what every other energy is registered to. None: undecided.
     ref_ev: float | None = None
+    # The zone plate's: its focal length grows with energy, so each energy
+    # images the sample at its own scale. The nominal magnification is a
+    # series' at its lowest energy; the optical axis, where the scaling is
+    # about, is a full-resolution detector (x, y). None: unstated.
+    magnification: float | None = Field(default=None, gt=1)
+    optical_axis_px: tuple[float, float] | None = None
 
 
 class Group(_Model):
