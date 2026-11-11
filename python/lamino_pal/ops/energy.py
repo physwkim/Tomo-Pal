@@ -300,11 +300,13 @@ def apply(ctx: Context, p: ApplyParams) -> ApplyResult:
 
 SIDE = 96  # voxels a side a correlation reads at most: the volume coarsely, then windows on the object finer
 UPSAMPLE = 20  # a shift is found to 1/UPSAMPLE of the voxels correlated
+LEVELS = (0.2, 0.3, 0.45)  # object masks where a volume exceeds these fractions of its 99.5th percentile
+AT = 1  # the level the shift is taken at; the others measure its spread
 
 
 class RegisterParams(OutputParams):
     series: Tag
-    residual_limit_vox: float = Field(0.5, gt=0)  # an energy whose residual exceeds it reads "check"
+    residual_limit_vox: float = Field(0.5, gt=0)  # an energy whose residual or spread exceeds it reads "check"
     out: OptOutPath = None  # default artifacts/<series>_register.h5
 
 
@@ -314,7 +316,8 @@ class Registered(BaseModel):
     volume: str  # its final volume
     stamp: tuple[int, int]  # the volume's mtime_ns and size as read
     shift_vox: tuple[float, float, float]  # (x, y, z): the reference's voxel o lies at o + shift in this volume
-    residual_vox: float | None  # RMS of the shifts left at the object's eight corners; None: under four hold it
+    residual_vox: float | None  # RMS of the shifts left at the object's corners; None: under four hold it
+    spread_vox: float | None  # widest range on an axis of the shifts the mask levels find; None: the reference
     state: Literal["reference", "registered", "check"]
 
 
@@ -375,16 +378,12 @@ def _block(d: h5py.Dataset, f: int, box: list[tuple[int, int]]) -> np.ndarray:
     return out
 
 
-def _otsu(v: np.ndarray) -> float:
-    """Otsu's threshold of `v`: the object from what surrounds it."""
-    if not v.max() > v.min():
-        raise Refused("the reference's final volume is uniform: no object to register")
-    h, e = np.histogram(v, 256)
-    c = (e[:-1] + e[1:]) / 2
-    w, m = np.cumsum(h), np.cumsum(h * c)
-    with np.errstate(divide="ignore", invalid="ignore"):
-        between = (m[-1] * w / w[-1] - m) ** 2 / (w * (w[-1] - w))
-    return float(c[np.nanargmax(between[:-1])])
+def _top(v: np.ndarray, whose: str) -> float:
+    """`v`'s 99.5th percentile, what the mask levels are fractions of."""
+    top = float(np.percentile(v, 99.5))
+    if not top > 0:
+        raise Refused(f"{whose} final volume holds no object: its 99.5th percentile is {top:g}")
+    return top
 
 
 def _taper(shape: tuple[int, ...]) -> np.ndarray:
@@ -397,12 +396,12 @@ def _taper(shape: tuple[int, ...]) -> np.ndarray:
     return t
 
 
-def _prep(v: np.ndarray, taper: np.ndarray) -> np.ndarray:
-    """`v`'s structure, band-passed between 1 and 3 voxels, tapered: a
-    window's edges and the object's mean, which change with the window and
-    the energy, leave no peak of their own."""
-    v = ndimage.gaussian_filter(v, 1.0) - ndimage.gaussian_filter(v, 3.0)
-    return (v - v.mean()) * taper
+def _mask(v: np.ndarray, level: float, taper: np.ndarray) -> np.ndarray:
+    """Where `v` exceeds `level`, smoothed by a voxel, mean removed and
+    tapered: the object's outline, which an absorption edge leaves in place
+    while it changes the values, with no peak of the window's edges."""
+    m = ndimage.gaussian_filter((v > level).astype(np.float32), 1.0)
+    return (m - m.mean()) * taper
 
 
 def _shift(a: np.ndarray, b: np.ndarray, pad: bool = False) -> np.ndarray:
@@ -424,58 +423,76 @@ def _shift(a: np.ndarray, b: np.ndarray, pad: bool = False) -> np.ndarray:
 
 
 class _Reference:
-    """The reference volume's side of every correlation, read once: its
-    sample band whole at f, and windows at g = f/4 on its object's middle and
-    at the object's eight corners."""
+    """The reference volume's side of every correlation, read once: masks of
+    its sample band whole at f, of a window on its object's middle at
+    g = f/4 at each level, and of windows at the object's corners."""
 
     def __init__(self, d: h5py.Dataset, z: tuple[int, int]):
         self.box = [(z[0], z[1] + 1), (0, d.shape[1]), (0, d.shape[2])]
         ext = np.array([b - a for a, b in self.box])
         self.f = max(1, min(math.ceil(ext.max() / SIDE), ext.min()))
         coarse = _block(d, self.f, self.box)
+        top = _top(coarse, "the reference's")
         self.taper = _taper(coarse.shape)
-        self.coarse = _prep(coarse, self.taper)
-        thr = _otsu(coarse)
-        obj = np.argwhere(coarse > thr)
+        self.coarse = _mask(coarse, LEVELS[AT] * top, self.taper)
+        obj = np.argwhere(coarse > LEVELS[AT] * top)
         lo = np.array([a for a, _ in self.box]) + obj.min(0) * self.f
         hi = np.array([a for a, _ in self.box]) + (obj.max(0) + 1) * self.f
         self.g = g = max(1, self.f // 4)
         mid, ext = (lo + hi) // 2, hi - lo
-        self.middle, _ = self._window(d, thr, mid, np.minimum(ext // 2 + np.maximum(4 * g, ext // 4), SIDE * g // 2))
+        half = np.minimum(ext // 2 + np.maximum(4 * g, ext // 4), SIDE * g // 2)
+        self.middle, _ = self._window(d, top, mid, half, LEVELS)
         half = np.minimum(ext // 4 + np.maximum(2 * g, ext // 8), SIDE * g // 4)
-        corners = (self._window(d, thr, mid + (2 * np.array(s) - 1) * (ext // 4), half) for s in np.ndindex(2, 2, 2))
+        corners = (
+            self._window(d, top, mid + (2 * np.array(s) - 1) * (ext // 4), half, LEVELS[AT : AT + 1])
+            for s in np.ndindex(2, 2, 2)
+        )
         # A corner the object leaves almost empty has nothing to register.
         self.corners = [w for w, full in corners if full >= 0.02]
 
-    def _window(self, d: h5py.Dataset, thr: float, mid: np.ndarray, half: np.ndarray) -> tuple[tuple, float]:
-        """The window of half-sides `half` about `mid`, prepared, and the
-        fraction of it the object fills."""
+    def _window(self, d: h5py.Dataset, top: float, mid: np.ndarray, half: np.ndarray, levels) -> tuple[tuple, float]:
+        """The window of half-sides `half` about `mid`, its masks at
+        `levels`, and the fraction of it the object fills."""
         box = [(int(c - h), int(c + h)) for c, h in zip(mid, half)]
         v = _block(d, self.g, box)
         taper = _taper(v.shape)
-        return (box, _prep(v, taper), taper), float((v > thr).mean())
+        masks = [_mask(v, k * top, taper) for k in levels]
+        return (box, levels, masks, taper), float((v > LEVELS[AT] * top).mean())
 
-    def _left(self, d: h5py.Dataset, window, t: np.ndarray) -> np.ndarray:
+    def _left(self, d: h5py.Dataset, top: float, window, t: np.ndarray, i: int, read: dict) -> np.ndarray:
         """The shift, voxels, left between the reference's `window` and `d`'s
-        read at it moved by `t`."""
-        box, a, taper = window
+        read at it moved by `t`, both masked at the window's level `i`;
+        `read` keeps the blocks read."""
+        box, levels, masks, taper = window
         r = np.round(t).astype(int)
-        b = _block(d, self.g, [(lo + k, hi + k) for (lo, hi), k in zip(box, r)])
-        b = ndimage.shift(b, -(t - r) / self.g, order=3, mode="nearest")
-        return _shift(a, _prep(b, taper)) * self.g
+        at = tuple((lo + k, hi + k) for (lo, hi), k in zip(box, r))
+        if at not in read:
+            read[at] = _block(d, self.g, list(at))
+        b = ndimage.shift(read[at], -(t - r) / self.g, order=3, mode="nearest")
+        return _shift(masks[i], _mask(b, levels[i] * top, taper)) * self.g
 
-    def register(self, d: h5py.Dataset) -> tuple[np.ndarray, float | None]:
-        """The (z, y, x) voxels the reference's object lies moved by in `d`,
-        and the RMS of what the corners still find after it, None for under
-        four corners."""
-        t = _shift(self.coarse, _prep(_block(d, self.f, self.box), self.taper), pad=True) * self.f
-        for _ in range(4):
-            dt = self._left(d, self.middle, t)
-            t = t + dt
-            if np.all(np.abs(dt) < 0.02 * self.g):
-                break
-        left = [self._left(d, w, t) for w in self.corners]
-        return t, None if len(left) < 4 else float(np.sqrt(np.mean(np.sum(np.square(left), 1))))
+    def register(self, d: h5py.Dataset, whose: str) -> tuple[np.ndarray, float | None, float]:
+        """The (z, y, x) voxels the reference's object lies moved by in `d`
+        at the level AT, the RMS of what the corners still find after it
+        (None for under four corners), and the widest range on an axis of
+        what the levels find."""
+        coarse = _block(d, self.f, self.box)
+        top = _top(coarse, whose)
+        t = _shift(self.coarse, _mask(coarse, LEVELS[AT] * top, self.taper), pad=True) * self.f
+        read: dict = {}
+        found = {}
+        for i in sorted(range(len(LEVELS)), key=lambda i: i != AT):
+            ti = found.get(AT, t)
+            for _ in range(4):
+                dt = self._left(d, top, self.middle, ti, i, read)
+                ti = ti + dt
+                if np.all(np.abs(dt) < 0.02 * self.g):
+                    break
+            found[i] = ti
+        t = found[AT]
+        left = [self._left(d, top, w, t, 0, read) for w in self.corners]
+        res = None if len(left) < 4 else float(np.sqrt(np.mean(np.sum(np.square(left), 1))))
+        return t, res, float(np.ptp(list(found.values()), 0).max())
 
 
 @op(
@@ -491,11 +508,14 @@ def register(ctx: Context, p: RegisterParams) -> RegisterResult:
     """Register every energy of series `series` to the reference energy in
     3D, final volume to final volume, over the reference group's sample band
     once decided: the translation that carries the reference's object onto
-    each. It is found on the band whole, coarsely, then on a window about the
-    object's middle to 1/20 voxel. Windows at the object's eight corners
-    measure what that translation leaves: their RMS, `residual_vox`, at most
-    `residual_limit_vox` reads "registered", more or unmeasured "check" (a
-    magnification, turn or deformation left)."""
+    each. Both are read as object masks where each exceeds 0.2, 0.3 and 0.45
+    of its own 99.5th percentile (an absorption edge changes the values, not
+    the outline). The shift is found at 0.3 on the band whole, coarsely, then
+    on a window about the object's middle to 1/20 voxel. `spread_vox`, the
+    widest range on an axis of what the three levels find, shows a phase
+    that moved apart; `residual_vox`, the RMS of what windows at the object's
+    corners still find, a magnification, turn or deformation left. Both at
+    most `residual_limit_vox` read "registered", more or unmeasured "check"."""
     f = ctx.project.reload()
     members = sorted((s for s in f.scan if s.series == p.series), key=lambda s: s.energy_ev)
     if not members:
@@ -518,14 +538,14 @@ def register(ctx: Context, p: RegisterParams) -> RegisterResult:
         reference = _Reference(d, z)
     out = []
     for i, s in enumerate(members):
-        t, res = np.zeros(3), None
+        t, res, spread = np.zeros(3), None, None
         if s is not ref:
             with h5py.File(vols[s.tag], "r") as h:
                 d = h["exchange/data"]
                 if d.shape != shape:
                     raise Refused(f"scan {s.tag}'s final volume is {d.shape}; the reference's is {shape}")
-                t, res = reference.register(d)
-        held = res is not None and res <= p.residual_limit_vox
+                t, res, spread = reference.register(d, f"scan {s.tag}'s")
+        held = res is not None and max(res, spread) <= p.residual_limit_vox
         state = "reference" if s is ref else "registered" if held else "check"
         out.append(
             Registered(
@@ -535,6 +555,7 @@ def register(ctx: Context, p: RegisterParams) -> RegisterResult:
                 stamp=stamps[s.tag],
                 shift_vox=(float(t[2]), float(t[1]), float(t[0])),
                 residual_vox=res,
+                spread_vox=spread,
                 state=state,
             )
         )

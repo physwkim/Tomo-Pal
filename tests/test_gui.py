@@ -433,6 +433,8 @@ def test_energy_registers_a_series_to_the_reference_and_shows_what_each_energy_m
     assert row[0] == ["", "", "reference"]
     assert [float(v) for v in row[1][0].split(",")] == pytest.approx([-1.5, 2.0, 0.5], abs=0.05)
     assert float(row[1][1]) < 0.1 and row[1][2] == "registered"
+    spread = energy.table.item(1, at + 1).toolTip()
+    assert spread.startswith("spread of the mask levels ") and float(spread.split()[-2]) <= 0.1
     assert status.status(p, g).next_tab == "Export"
     # A final volume made again leaves its registration stale.
     _final(p, "t", _sample((0.5, 2.0, -1.5), seed=3))

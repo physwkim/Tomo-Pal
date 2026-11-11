@@ -36,7 +36,10 @@ class EnergyTab(Tab):
         self.table.horizontalHeaderItem(COLUMNS.index("scale")).setToolTip(tip)
         tip = "where the reference's voxel lies in this energy's final volume, as energy.register found it"
         self.table.horizontalHeaderItem(COLUMNS.index("shift x, y, z (vox)")).setToolTip(tip)
-        tip = "RMS of the shifts the object's corners still find after it: a scale or turn left shows here"
+        tip = (
+            "RMS of the shifts the object's corners still find after it: a scale or turn left shows here; "
+            "its tooltip holds the spread of the mask levels, a phase that moved apart"
+        )
         self.table.horizontalHeaderItem(COLUMNS.index("residual")).setToolTip(tip)
         top = qt.QHBoxLayout()
         top.addWidget(qt.QLabel("series"))
@@ -80,9 +83,12 @@ class EnergyTab(Tab):
 
         reg = self.section("3D registration to reference", "energy.register")
         self.limit = qt.QLineEdit(placeholderText="0.5")
-        self.limit.setToolTip("voxels: an energy whose residual exceeds it reads check")
+        self.limit.setToolTip("voxels: an energy whose residual or spread exceeds it reads check")
         reg.addRow("residual limit vox", self.limit)
-        tip = "each energy's final volume translated onto the reference's, over the group's sample band once decided"
+        tip = (
+            "each energy's final volume translated onto the reference's by object masks, "
+            "over the group's sample band once decided"
+        )
         self.register_all = button("Register all to the reference", self.register, tip)
         reg.addRow(self.register_all)
         self.panel.addStretch(1)
@@ -114,6 +120,8 @@ class EnergyTab(Tab):
             state = ", ".join(w for w, on in marks if on)
             cells = (f"{s.energy_ev:.2f}", s.tag, s.kind, str(s.bin), s.group or "", sc, shift, res, state)
             items = [qt.QTableWidgetItem(text) for text in cells]
+            if e is not None:
+                items[COLUMNS.index("residual")].setToolTip(f"spread of the mask levels {e.spread_vox:.2f} vox")
             if s.tag in stale or (e is not None and e.state == "check"):
                 items[-1].setForeground(qt.QColor(WARN))
             elif s.energy_ev == ref:

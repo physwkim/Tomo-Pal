@@ -431,10 +431,13 @@ tilt ✓, z-band ✓, 재구성 n/m. 상태는 project에서 계산하고 따로
      넘겨받는다(원본은 series에서 빠진다). shift curve를 주면 frame마다 옮기고
      curve의 축을 group center에 맞춘다. 표의 state에 corrected로 보인다.
    - 3D 정합(`energy.register`): E마다 최종 볼륨을 기준 E 볼륨에 평행이동으로
-     맞춘다(group sample band가 정해졌으면 그 band에서). 물체 모서리 8곳의 남은
-     이동 RMS가 residual이고, limit을 넘으면 check(배율·회전이 남은 것). 표에
-     shift x, y, z와 residual을 보이고, 최종 볼륨이 다시 만들어지거나 기준이
-     바뀌면 registration stale로 보인다.
+     맞춘다(group sample band가 정해졌으면 그 band에서). 두 볼륨을 각자 99.5
+     백분위의 0.2, 0.3, 0.45를 넘는 물체 mask로 보고(흡수단은 값을 바꿔도 윤곽은
+     옮기지 않는다) 0.3 mask에서 이동을 찾는다. 세 mask가 찾은 이동의 축별 최대
+     차가 spread(다르게 움직인 상), 물체 모서리 창들의 남은 이동 RMS가
+     residual(배율·회전이 남은 것)이고, 어느 쪽이든 limit을 넘으면 check. 표에
+     shift x, y, z와 residual(spread는 그 tooltip)을 보이고, 최종 볼륨이 다시
+     만들어지거나 기준이 바뀌면 registration stale로 보인다.
 5. **Preview**
    - algorithm/filter/stripe/phase로 단일 slice와 ortho를 미리 본다. algorithm은
      CUDA laminography가 받는 fourierrec, fbp, linerec 셋뿐이다.

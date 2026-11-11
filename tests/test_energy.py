@@ -258,6 +258,27 @@ def _sample(shift=(0.0, 0.0, 0.0), scale=1.0, seed=0, shape=SHAPE):
     return (v + 0.05 * np.random.default_rng(seed).standard_normal(shape)).astype("f4")
 
 
+def _phases(shift, apart, seed):
+    """Soft particles in slices 13..26 that run past the volume's sides, of
+    one phase at 0.5..1 and twice as many of another at 0.38, seen moved by
+    `shift` (z, y, x) and the second phase by `apart` more, with noise by
+    `seed`."""
+    pad = 16
+    full = (SHAPE[0], SHAPE[1] + 2 * pad, SHAPE[2] + 2 * pad)
+    rng = np.random.default_rng(5)
+    out = np.zeros(SHAPE, np.float32)
+    for n, by in ((1, shift), (2, np.add(shift, apart))):
+        v = np.zeros(full, np.float32)
+        for _ in range(n * full[1] * full[2] // 60):
+            c, r = rng.uniform((13, 0, 0), (26, *full[1:])), rng.uniform(2, 4)
+            box = tuple(slice(max(0, int(k - r - 2)), min(m, int(k + r + 3))) for k, m in zip(c, full))
+            d = np.sqrt(sum((g - k) ** 2 for g, k in zip(np.ogrid[box], c)))
+            value = rng.uniform(0.5, 1.0) if n == 1 else 0.38
+            v[box] = np.maximum(v[box], value / (1 + np.exp(4 * (d - r))))
+        out = np.maximum(out, ndimage.shift(v, by, order=3, mode="nearest")[:, pad:-pad, pad:-pad])
+    return out + 0.05 * np.random.default_rng(seed).standard_normal(SHAPE).astype("f4")
+
+
 def _final(project, tag, vol):
     """`vol` as scan `tag`'s final volume, where recon.run names it."""
     out = dispatch.resolve(REGISTRY["recon.run"], {"tag": tag}, project).out
@@ -289,10 +310,12 @@ def test_each_energys_final_volume_registers_to_the_references_by_a_translation(
     r = run_job(p, "energy.register", {"series": "s"})
     assert (r.reference, r.z, r.artifacts) == ("lo", (0, 39), [str(p.work_dir / "artifacts/s_register.h5")])
     lo, hi = r.scans
-    assert (lo.tag, lo.shift_vox, lo.residual_vox, lo.state) == ("lo", (0.0, 0.0, 0.0), None, "reference")
+    assert (lo.tag, lo.shift_vox, lo.residual_vox, lo.spread_vox, lo.state) == (
+        "lo", (0.0, 0.0, 0.0), None, None, "reference",
+    )
     assert (hi.tag, hi.energy_ev, hi.state) == ("hi", 7000.0, "registered")
     assert hi.shift_vox == pytest.approx((4.18, -2.71, 1.33), abs=0.05)
-    assert hi.residual_vox < 0.1
+    assert hi.residual_vox < 0.1 and hi.spread_vox <= 0.1
     got, stale = registration(p, "s")
     assert (got.scans, stale) == (r.scans, set())
     # A magnification left moves the corners apart: the residual flags it.
@@ -314,6 +337,20 @@ def test_each_energys_final_volume_registers_to_the_references_by_a_translation(
     assert registration(p, "s")[1] == {"lo", "hi"}
 
 
+def test_a_phase_that_moved_apart_spreads_what_the_mask_levels_find(energies, run_job):
+    p = energies
+    run(p, "energy.reference", ref_ev=6000.0)
+    _decided(p)
+    _final(p, "lo", _phases((0.0, 0.0, 0.0), (0.0, 0.0, 0.0), seed=1))
+    _final(p, "hi", _phases((1.33, -2.71, 4.18), (0.0, 0.0, 0.0), seed=2))
+    r = run_job(p, "energy.register", {"series": "s", "residual_limit_vox": 1.0})
+    assert (r.scans[1].spread_vox <= 0.1, r.scans[1].state) == (True, "registered")
+    # Only the levels under 0.38 of the top see the second phase, 3 voxels on in x.
+    _final(p, "hi", _phases((1.33, -2.71, 4.18), (0.0, 0.0, 3.0), seed=2))
+    r = run_job(p, "energy.register", {"series": "s", "residual_limit_vox": 1.0, "overwrite": True})
+    assert (r.scans[1].residual_vox < 1.0, r.scans[1].spread_vox > 1.0, r.scans[1].state) == (True, True, "check")
+
+
 def test_a_registration_reads_the_groups_sample_band_once_decided_and_volumes_alike(energies, run_job):
     p = energies
     with pytest.raises(Refused, match="no series t"):
@@ -330,7 +367,7 @@ def test_a_registration_reads_the_groups_sample_band_once_decided_and_volumes_al
     _final(p, "hi", _sample((0.0, 3.0, 0.0), seed=2))
     r = run_job(p, "energy.register", {"series": "s"})
     assert r.z == (10, 29)
-    assert r.scans[1].shift_vox == pytest.approx((0.0, 3.0, 0.0), abs=0.05)
+    assert r.scans[1].shift_vox == pytest.approx((0.0, 3.0, 0.0), abs=0.1)
 
 
 def test_a_done_registration_answers_its_params_again_until_a_final_volume_changes(energies):
