@@ -919,6 +919,10 @@ def test_a_curve_loop_shows_each_rounds_focus_and_its_last_curve_feeds_the_roll_
     assert list(x) == [0, 1, 2] and list(y) == [1.0, 1.5, 1.501]
     assert "2 rounds, center 66.00 → 64.90 px, focus +50%" in at.verdict.text()
     assert "; converged" in at.verdict.text()
+    # The frames are moved by the last round's curve: its center and band's focus end the line.
+    at.on_job(done("align.curve_loop", {"tag": "s", "max_rounds": 12}, result | {"center_px": 64.8, "band_focus": 1.6}))
+    assert list(at.plot.getCurve("focus").getData()[1]) == [1.0, 1.5, 1.501, 1.6]
+    assert "2 rounds, center 66.00 → 64.80 px, focus +60%" in at.verdict.text()
     at.on_job(done("align.curve_loop", {"tag": "s", "max_rounds": 2}, result | {"converged": False}))
     assert "not converged within 2 rounds: the curve still moving 1.70 px" in at.verdict.text()
     at.rolls.setText("-1 0 1")

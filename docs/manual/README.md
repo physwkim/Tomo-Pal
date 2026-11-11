@@ -201,7 +201,8 @@ tilt가 붙는다. 아래 그래프의 tilt별 focus는 회색의 참고값이�
      곡선을 보관함에 넣는다. 보관함은 프로젝트 밖
      (`~/.local/share/lamino-pal/stage`)이라 다음 빔타임에도 쓴다. 곡선을
      빼려면 그 폴더에서 파일을 지운다.
-2. 끝나면 아래 그래프에 round별 띠 평균 focus가 그려진다. 위 글줄에는 몇 round를
+2. 끝나면 아래 그래프에 round별 띠 평균 focus가 그려진다. 마지막 점은 마지막
+   round의 곡선으로 옮긴 frame, 곧 저장된 scan의 것이다. 위 글줄에는 몇 round를
    돌았는지와 center 변화(`center 1055.76 → 1047.00 px`), focus 증가율, 수렴
    여부가 나온다. round는 곡선이 0.1 px 미만으로 움직이면 멈춘다. `not converged
    within 12 rounds: the curve still moving 1.70 px`처럼 끝까지 곡선이 크게

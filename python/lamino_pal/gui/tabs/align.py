@@ -526,13 +526,15 @@ class AlignTab(Tab):
         self._loop = st
         self._show_mode("loop")
         rounds = st.result["rounds"]
-        focus = [r["band_focus"] for r in rounds]
-        self.plot.addCurve(list(range(len(rounds))), focus, legend="focus", symbol="o", color="black")
+        first, last = rounds[0], rounds[-1]
+        # A job from before the frames were moved by the last round's curve has neither.
+        center = st.result.get("center_px", last["center_px"])
+        focus = [r["band_focus"] for r in rounds] + ([st.result["band_focus"]] if "band_focus" in st.result else [])
+        self.plot.addCurve(list(range(len(focus))), focus, legend="focus", symbol="o", color="black")
         self.plot.setGraphTitle("each round's mean focus over the band, round 0 the volume it started from")
         self.plot.getXAxis().setLabel("round")
-        first, last = rounds[0], rounds[-1]
         head = (
-            f"job {st.id}: {len(rounds) - 1} rounds, center {first['center_px']:.2f} → {last['center_px']:.2f} px,"
+            f"job {st.id}: {len(rounds) - 1} rounds, center {first['center_px']:.2f} → {center:.2f} px,"
             f" focus {focus[-1] / focus[0] - 1:+.0%}; Roll scan and Apply roll apply its last curve"
         )
         if st.result.get("seed_gain") is not None:

@@ -413,17 +413,18 @@ def test_curve_loop_rounds_until_the_curve_stops_moving(project, run_job):
     # Each round's curve is nearer the one the frames were moved by.
     err = [np.sqrt(np.mean((load_h5(q.curve)[1]["dx_px"] - (dx - dx.mean())) ** 2)) for q in r.rounds]
     assert err[-1] < err[0] / 2
-    # One moved scan, holding the curve of the round before the last.
+    # One moved scan, holding the last round's curve; its band's focus is no round's.
+    assert r.center_px == r.rounds[-1].next_center_px and r.band_focus > r.rounds[0].band_focus
     assert [s.tag for s in project.reload().scan] == ["m", "m2"]
     # The frames kept off the GPU round the same.
     host = run_job(project, "align.curve_loop", {"tag": "m", "volume": v, "new_tag": "m3", "frames_on_gpu": False})
     assert [q.center_px for q in host.rounds] == pytest.approx([q.center_px for q in r.rounds], abs=1e-3)
     with h5py.File(r.artifacts[0]) as f:
-        assert json.loads(f["lamino_pal"].attrs["curve"])["curve"] == f"artifacts/m2_curve{len(r.rounds) - 2}.h5"
+        assert json.loads(f["lamino_pal"].attrs["curve"])["curve"] == f"artifacts/m2_curve{len(r.rounds) - 1}.h5"
     with h5py.File(r.artifacts[1]) as f:
         assert (f["lamino_pal/provenance"].attrs["tag"], f["lamino_pal/provenance"].attrs["center_px"]) == (
             "m2",
-            r.rounds[-1].center_px,
+            r.center_px,
         )
     params = {"tag": "m", "volume": v, "new_tag": "m2", "max_rounds": 2, "max_change_px": 1e-3}
     with pytest.raises(Refused, match="out: .*m2_bin2.h5 exists"):

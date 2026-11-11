@@ -131,7 +131,9 @@ off, in host memory, for a GPU the scan does not fit: the rounds take as
 long) and each round
 back-projects only the band `z` of them moved by the newest curve (by
 linerec with the recipe's filter, so a recipe with stripe or phase prep is
-refused), writing `new_tag` and `volume_out` once, after the last round. A
+refused), writing `new_tag`, the frames moved by the last round's curve,
+and `volume_out`, at its `next_center_px`, once; `band_focus` is the focus
+of their band, to read against the rounds'. A
 round's `change_px` is how far it still moved the smooth curve, and the loop
 has `converged` once a round moved it under `max_change_px` (0.1 px); after
 `max_rounds` it has not. On a half of the 261031 Quartz scan the focus rose

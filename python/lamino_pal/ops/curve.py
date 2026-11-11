@@ -458,7 +458,9 @@ class LoopResult(Result):
     rounds: list[LoopRound]  # round 0's band is of the frames as they are, or as the seed moves them
     converged: bool  # a round moved the curve under max_change_px within max_rounds
     z: tuple[int, int]  # the band every round measured
-    curve: str  # the last round's: for align.roll_scan and align.roll_apply
+    curve: str  # the last round's, which the frames were moved by: for align.roll_scan and align.roll_apply
+    center_px: float  # the last round's next_center_px, which volume_out is at
+    band_focus: float  # the mean slice focus of the band of the frames so moved, at center_px
     seed_gain: float | None = None  # seeded only: round 0's band_focus over the unmoved frames', less 1
 
 
@@ -508,9 +510,10 @@ def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
     gives the tilt, the recipe and, without `z`, the band. Stops once a
     round moves the smooth curve by under `max_change_px` (`change_px`, RMS
     over frames), `converged`, or after `max_rounds`, not. Then the frames
-    moved by the curve the last round's band was made with are written as
-    `new_tag` and reconstructed by the recipe at that round's center into
-    `volume_out`. The bands are back-projected with the recipe's filter but
+    moved by the last round's curve are written as `new_tag` and
+    reconstructed by the recipe at that round's `next_center_px` into
+    `volume_out`; `band_focus` is their band's, to read against the
+    rounds'. The bands are back-projected with the recipe's filter but
     by linerec, whatever the recipe's algorithm; refused for a recipe with
     stripe or phase prep, which the band's back-projection does not apply.
     Each round's curve is kept as artifacts/<new_tag>_curve<round>.h5, and
@@ -603,14 +606,14 @@ def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
         moved = "" if change is None else f", curve moved {change:.2f} px"
         ctx.progress(hi, f"round {k}: focus {sharp:.4g}, mean dx {m.mean_dx_px:+.3f} px{moved}")
         stopped = change is not None and change < p.max_change_px
+        dy, dx, c = m.arrays["dy_px"], m.arrays["dx_px"], m.next_center_px
         if stopped:
             break
-        dy, dx, c = m.arrays["dy_px"], m.arrays["dx_px"], m.next_center_px
+    sharp = focus(band(dy, dx, c))
     del bf, stack
-    # The last round's band: the curve of the round before, at the last's center.
-    last = {"tag": p.tag, "curve": rounds[-2].curve, "new_tag": p.new_tag, "out": p.out, "overwrite": p.overwrite}
+    last = {"tag": p.tag, "curve": rounds[-1].curve, "new_tag": p.new_tag, "out": p.out, "overwrite": p.overwrite}
     _within(ctx, "align.curve_apply", last, (0.7, 0.85), "moving the frames")
-    run = {"tag": p.new_tag, "center_px": rounds[-1].center_px, "tilt_deg": s.tilt, "recipe": recipe, "out": p.volume_out}
+    run = {"tag": p.new_tag, "center_px": c, "tilt_deg": s.tilt, "recipe": recipe, "out": p.volume_out}
     _within(ctx, "recon.run", run | {"overwrite": p.overwrite}, (0.85, 1.0), "reconstructing")
     curves = [r.curve for r in rounds]
     return LoopResult(
@@ -618,6 +621,8 @@ def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
         converged=stopped,
         z=z,
         curve=curves[-1],
+        center_px=c,
+        band_focus=sharp,
         seed_gain=seed_gain,
         artifacts=[p.out, p.volume_out, *curves],
     )
