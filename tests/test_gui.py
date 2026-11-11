@@ -37,6 +37,7 @@ from PIL import Image as PILImage
 from silx.gui import qt
 from silx.gui.plot import Plot1D
 from silx.gui.plot.items import MarkerBase, Shape
+from test_energy import _final, _sample
 from test_recon import _scan
 from test_scan import _frames
 from vispy.app.canvas import MouseEvent
@@ -52,6 +53,7 @@ from lamino_pal.gui.table import fill
 from lamino_pal.gui.tabs.base import WARN
 from lamino_pal.gui.tabs.batch import COLUMNS
 from lamino_pal.gui.tabs.data import COLUMNS as DATA_COLUMNS
+from lamino_pal.gui.tabs.energy import COLUMNS as ENERGY_COLUMNS
 from lamino_pal.gui.tabs.export import MIPS
 from lamino_pal.gui.tree import _key
 from lamino_pal.gui.viewer import Viewer
@@ -61,7 +63,7 @@ from lamino_pal.ops import REGISTRY, volume
 from lamino_pal.ops.align import Rival, SweepResult, Verdict
 from lamino_pal.ops.raw import RangeResult, TiltFlowResult
 from lamino_pal.ops.volume import FocusResult
-from lamino_pal.project import Energy
+from lamino_pal.project import Energy, ZBand
 from lamino_pal.render import to_u8, window
 
 
@@ -361,7 +363,7 @@ def test_a_xanes_project_puts_scans_in_a_series_in_data_and_picks_the_reference_
     win.on_project()
     assert data.table.item(0, col).text() == "x"
     assert [energy.table.item(0, c).text() for c in range(energy.table.columnCount())] == [
-        "8333.00", "s", "step", "2", "m", "", "",
+        "8333.00", "s", "step", "2", "m", "", "", "", "",
     ]
     st = status.status(win.project, g)
     assert (st.next_tab, st.next_why) == ("Energy", "pick the reference energy")
@@ -369,7 +371,8 @@ def test_a_xanes_project_puts_scans_in_a_series_in_data_and_picks_the_reference_
     by_hand(energy.make_reference)
     assert pump(app, 10, lambda: win.project.reload().energy.ref_ev == 8333.0)
     win.on_project()
-    assert energy.table.item(0, 6).text() == "reference" and "8333.00 eV" in energy.ref.text()
+    state = ENERGY_COLUMNS.index("state")
+    assert energy.table.item(0, state).text() == "reference" and "8333.00 eV" in energy.ref.text()
     assert status.status(win.project, g).next_tab != "Energy"
     energy.magnification.setText("x25")
     by_hand(energy.state_optics)
@@ -393,7 +396,50 @@ def test_a_xanes_project_puts_scans_in_a_series_in_data_and_picks_the_reference_
     assert pump(app, 5, lambda: win.statusBar().currentMessage() == said)
     assert pump(app, 10, lambda: win.project.reload().find_scan("s").series is None)
     win.on_project()
-    assert [energy.table.item(0, c).text() for c in (1, 6)] == ["s_m", "reference, corrected"]
+    assert [energy.table.item(0, c).text() for c in (1, state)] == ["s_m", "reference, corrected"]
+
+
+def test_energy_registers_a_series_to_the_reference_and_shows_what_each_energy_moved(app, win):
+    p, energy = win.project, win.tabs["Energy"]
+    dispatch.run("project.workflow", {"kind": "lamino", "xanes": True}, project=p, caller="gui")
+    _scan(p, "t", shape=(32, 64))
+    dispatch.run("scan.assign_group", {"tags": ["t"], "group": "m"}, project=p, caller="gui")
+    dispatch.run("energy.series", {"tags": ["s", "t"], "series": "x", "energies_ev": [8333.0, 8350.0]}, project=p,
+                 caller="gui")
+    dispatch.run("energy.reference", {"ref_ev": 8333.0}, project=p, caller="gui")
+    p.commit(lambda f: setattr(f.group[0], "z_band", ZBand(z=(10, 29), bin=2, tilt_deg=20.0, depth=40)))
+    _final(p, "s", _sample(seed=1))
+    _final(p, "t", _sample((0.5, 2.0, -1.5), seed=2))
+    win.on_project()
+    g = p.data.group[0]
+    assert (status.status(p, g).next_tab, status.status(p, g).next_why) == (
+        "Energy", "register the energies to the reference",
+    )
+    assert energy.register_all.text() == "Register all to 8333.00 eV"
+    energy.limit.setText("x")
+    by_hand(energy.register)
+    assert win.statusBar().currentMessage() == "Energy: could not convert string to float: 'x'"
+    energy.limit.setText("0.5")
+    ended = []
+    win.jobs.ended.connect(ended.append)
+    by_hand(energy.register)
+    assert pump(app, 60, lambda: ended) and ended[0].status == "done", ended and ended[0].error
+    sent = {k: ended[0].params[k] for k in ("series", "residual_limit_vox", "overwrite")}
+    assert sent == {"series": "x", "residual_limit_vox": 0.5, "overwrite": True}
+    said = f"Energy: job {ended[0].id}: 1 of 1 energies registered to s"
+    assert pump(app, 5, lambda: win.statusBar().currentMessage() == said)
+    at = ENERGY_COLUMNS.index("shift x, y, z (vox)")
+    row = [[energy.table.item(r, c).text() for c in range(at, len(ENERGY_COLUMNS))] for r in (0, 1)]
+    assert row[0] == ["", "", "reference"]
+    assert [float(v) for v in row[1][0].split(",")] == pytest.approx([-1.5, 2.0, 0.5], abs=0.05)
+    assert float(row[1][1]) < 0.1 and row[1][2] == "registered"
+    assert status.status(p, g).next_tab == "Export"
+    # A final volume made again leaves its registration stale.
+    _final(p, "t", _sample((0.5, 2.0, -1.5), seed=3))
+    win.on_project()
+    assert [energy.table.item(1, c).text() for c in range(at, len(ENERGY_COLUMNS))] == ["", "", "registration stale"]
+    assert energy.table.item(1, len(ENERGY_COLUMNS) - 1).foreground().color() == qt.QColor(WARN)
+    assert status.status(p, g).next_tab == "Energy"
 
 
 def test_the_center_estimate_offers_the_kinds_methods_and_its_center_starts_the_sweep(app, win):

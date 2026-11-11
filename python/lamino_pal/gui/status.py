@@ -8,6 +8,7 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from lamino_pal import LaminoPalError, dispatch
+from lamino_pal.ops.energy import registration
 from lamino_pal.ops.registry import REGISTRY
 from lamino_pal.project import TILTED, Decision, Geometry, Group, Project
 
@@ -53,6 +54,18 @@ def finals(project: Project, group: Group) -> tuple[int, int]:
     return done, len(tags)
 
 
+def registered(project: Project, group: Group) -> bool:
+    """Whether every energy series of the group's scans is registered whole,
+    and its registration still holds."""
+    scans = project.data.scan
+    for series in {s.series for s in scans if s.group == group.name and s.series is not None}:
+        reg = registration(project, series)
+        held = set() if reg is None else {e.tag for e in reg[0].scans} - reg[1]
+        if {s.tag for s in scans if s.series == series} - held:
+            return False
+    return True
+
+
 @dataclass(frozen=True)
 class GroupStatus:
     center: str | None
@@ -89,6 +102,8 @@ def status(project: Project, group: Group | None) -> GroupStatus:
         nxt = ("Volume", "read the z band") if n else ("Batch", "reconstruct a volume")
     elif n < m:
         nxt = "Batch", "reconstruct the finals"
+    elif energy is not None and not registered(project, group):
+        nxt = "Energy", "register the energies to the reference"
     else:
         nxt = "Export", "export the finals"
     return GroupStatus(s["center_px"], tilt, source(geo, "roll_deg"), s["z_band"], (n, m), *nxt)

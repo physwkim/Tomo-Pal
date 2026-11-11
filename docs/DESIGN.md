@@ -339,7 +339,7 @@ tilt는 metadata에 없어 geometry는 제안하지 않는다.
 
 그 아래 bar는 선택한 group 상태를 보여준다: center ✓(rings/sweep/eye/agent),
 tilt ✓, z-band ✓, 재구성 n/m. 상태는 project에서 계산하고 따로 저장하지 않는다.
-다음 단계 버튼이 강조된다.
+다음 단계 버튼이 강조된다. XANES는 재구성 뒤 Export 전에 Energy의 정합이 온다.
 
 **탭.**
 
@@ -430,6 +430,11 @@ tilt ✓, z-band ✓, 재구성 n/m. 상태는 project에서 계산하고 따로
      resample해 새 scan(`<scan>_m`)으로 쓰고, 그 scan이 series에서 그 E 자리를
      넘겨받는다(원본은 series에서 빠진다). shift curve를 주면 frame마다 옮기고
      curve의 축을 group center에 맞춘다. 표의 state에 corrected로 보인다.
+   - 3D 정합(`energy.register`): E마다 최종 볼륨을 기준 E 볼륨에 평행이동으로
+     맞춘다(group sample band가 정해졌으면 그 band에서). 물체 모서리 8곳의 남은
+     이동 RMS가 residual이고, limit을 넘으면 check(배율·회전이 남은 것). 표에
+     shift x, y, z와 residual을 보이고, 최종 볼륨이 다시 만들어지거나 기준이
+     바뀌면 registration stale로 보인다.
 5. **Preview**
    - algorithm/filter/stripe/phase로 단일 slice와 ortho를 미리 본다. algorithm은
      CUDA laminography가 받는 fourierrec, fbp, linerec 셋뿐이다.
