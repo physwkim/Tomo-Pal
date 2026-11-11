@@ -487,11 +487,37 @@ def test_curve_loop_rounds_until_the_curve_stops_moving(project, run_job):
             "m2",
             r.center_px,
         )
+        volume = f["exchange/data"][()]
+    # A layer and an xz plane of each round's band and, last, of the moved frames' band, to show the rounds by.
+    whole, planes = load_h5(r.planes)
+    bands = len(r.rounds) + 1
+    assert r.artifacts[2] == r.planes and Path(r.planes).name == "m2_rounds.h5"
+    assert planes["layer"].shape == (bands, *volume.shape[1:])
+    assert planes["xz"].shape == (bands, r.z[1] - r.z[0], volume.shape[2]) and tuple(whole["z"]) == r.z
+    assert whole["center_px"] == [q.center_px for q in r.rounds] + [r.center_px]
+    assert whole["band_focus"] == [q.band_focus for q in r.rounds] + [r.band_focus]
+    # The layer is one row of the volume in every round, which the rounds sharpen.
+    assert np.argmax([np.corrcoef(planes["layer"][-1].ravel(), a.ravel())[0, 1] for a in volume]) == whole["slice"]
+    focus = _core.focus_by_z(planes["layer"])
+    assert focus[-1] > focus[0]
+    # A loop stopped in a round leaves the bands of the rounds it began, here the same row of a narrower band,
+    # and they are not replaced without overwrite.
+    cancel = _core.CancelToken()
+    narrow = {"tag": "m", "volume": v, "new_tag": "m5", "z": (40, 100)}
+    stop = lambda _, m: cancel.cancel() if m.startswith("round 1: reconstructing") else None
+    with pytest.raises(dispatch.Cancelled):
+        run_job(project, "align.curve_loop", narrow, progress=stop, cancel=cancel)
+    meta, planes = load_h5(project.work_dir / "artifacts/m5_rounds.h5")
+    assert planes["layer"].shape[0] == 2 and planes["xz"].shape[1] == 60 and meta["slice"] == whole["slice"]
+    (project.work_dir / "artifacts/m5_curve0.h5").unlink()
+    with pytest.raises(Refused, match="m5_rounds.h5 exists; pass overwrite"):
+        run_job(project, "align.curve_loop", narrow)
     params = {"tag": "m", "volume": v, "new_tag": "m2", "max_rounds": 2, "max_change_px": 1e-3}
     with pytest.raises(Refused, match="out: .*m2_bin2.h5 exists"):
         run_job(project, "align.curve_loop", params)
     r = run_job(project, "align.curve_loop", params | {"overwrite": True})
     assert len(r.rounds) == 3 and r.rounds[-1].change_px >= 1e-3 and not r.converged
+    assert len(load_h5(r.planes)[1]["layer"]) == 4
 
 
 

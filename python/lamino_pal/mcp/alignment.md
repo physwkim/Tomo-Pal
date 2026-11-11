@@ -151,6 +151,12 @@ volumes the focus stopped rising on bands of cc 0.16-0.22 with the curve
 still moving 1.7-4.1 px, and such a curve means nothing. On the 261105
 SOC20 fly scans, rounds past the third still moved it but matched other
 scans of the region no better.
+Each round's band leaves a layer and an xz plane in `planes`,
+artifacts/<new_tag>_rounds.h5: `layer`, the row round 0's band is sharpest
+at, and `xz`, the band's rows through the middle row, the last of each from
+the band `band_focus` is of. They are the bands' back-projections, not
+slices of `volume_out`, and a loop that stops early leaves those of the
+rounds it began: show them when asked how the rounds went.
 
 `align_curve_climb(tag, volume, new_tag)` gets the curve without rounds: from
 the step 1 volume it climbs the curve's harmonics of the stage angle and the

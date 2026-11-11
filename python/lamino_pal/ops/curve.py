@@ -521,6 +521,7 @@ class LoopResult(Result):
     curve: str  # the last round's, which the frames were moved by: for align.roll_scan and align.roll_apply
     center_px: float  # the last round's next_center_px, which volume_out is at
     band_focus: float  # the mean slice focus of the band of the frames so moved, at center_px
+    planes: str  # artifacts/<new_tag>_rounds.h5: a layer and an xz plane of each round's band, then of band_focus's
     seed_gain: float | None = None  # seeded only: round 0's band_focus over the unmoved frames', less 1
 
 
@@ -583,6 +584,11 @@ def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
     stripe or phase prep, which the band's back-projection does not apply.
     Each round's curve is kept as artifacts/<new_tag>_curve<round>.h5, and
     `curve` is the one to pass to `align.roll_scan` and `align.roll_apply`.
+    `planes` holds a layer and an xz plane of each round's band and, last,
+    of the band `band_focus` is of: `layer` [round, y, x], the row round
+    0's band is sharpest at, and `xz` [round, z, x], the band's rows
+    through the middle row. It is written again at every band, so a loop
+    that stops early leaves those of the rounds it began.
     Every round measures one band, so their `cc_median` compare; read each
     as `align.curve_measure`'s. The band's focus stops rising rounds before
     the curve stops moving, so the rounds do not stop on it: on a half of
@@ -614,6 +620,9 @@ def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
         return validate(measure, own | {"overwrite": p.overwrite, "per_frame": p.per_frame}, ctx.project)
 
     s, c = _sight(ctx.project, params(0, p.z))
+    planes = str((ctx.project.work_dir / f"artifacts/{p.new_tag}_rounds.h5").resolve())
+    if Path(planes).exists() and not p.overwrite:
+        raise Refused(f"{planes} exists; pass overwrite to replace it")
     z = p.z or _best_band(ctx, p.volume, s.depth, s.path, s.index, s.theta, s.geometry(c))
     _inside(z, s.depth)
     ctx.progress(0.0, f"loading scan {p.tag}")
@@ -639,6 +648,22 @@ def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
         reach = near - CENTER_REACH_PX, near + CENTER_REACH_PX
         return float(minimize_scalar(blur, bounds=reach, method="bounded", options={"xatol": CENTER_TOL_PX}).x)
 
+    layers: list[np.ndarray] = []
+    xz: list[np.ndarray] = []
+    shown: dict[str, Any] = {"tag": p.tag, "new_tag": p.new_tag, "z": z, "center_px": [], "band_focus": []}
+
+    def keep(slices: np.ndarray, center: float, sharp: float) -> None:
+        """A band's layer and xz plane added to `planes`: the row round 0's
+        band is sharpest at, so every round shows one layer, and the band's
+        rows through the middle row. Copies: a view would hold the band."""
+        if not layers:
+            shown["slice"] = z[0] + int(np.argmax(_core.focus_by_z(slices)))
+        layers.append(slices[shown["slice"] - z[0]].copy())
+        xz.append(slices[:, slices.shape[1] // 2].copy())
+        shown["center_px"].append(center)
+        shown["band_focus"].append(sharp)
+        save_h5(planes, shown, layer=np.stack(layers), xz=np.stack(xz))
+
     n = p.max_rounds + 1
     dy = dx = np.zeros(s.theta.size)
     seed_gain = None
@@ -653,6 +678,7 @@ def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
         ctx.progress(lo, f"round {k}: reconstructing slices {z[0]}-{z[1]}")
         slices = band(dy, dx, c)
         sharp = focus(slices)
+        keep(slices, c, sharp)
         rp = _core.LaminoReprojector(slices - slices.mean(axis=(1, 2), keepdims=True), z[0], s.depth, *s.geometry(c))
         del slices
         sub = replace(ctx, progress=lambda f, m, lo=lo, hi=hi, k=k: ctx.progress(lo + (hi - lo) * f, f"round {k}: {m}"))
@@ -682,8 +708,10 @@ def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
         dy, dx, c = m.arrays["dy_px"], m.arrays["dx_px"], m.next_center_px
         if stopped:
             break
-    sharp = focus(band(dy, dx, c))
-    del bf, stack
+    slices = band(dy, dx, c)
+    sharp = focus(slices)
+    keep(slices, c, sharp)
+    del slices, bf, stack
     last = {"tag": p.tag, "curve": rounds[-1].curve, "new_tag": p.new_tag, "out": p.out, "overwrite": p.overwrite}
     _within(ctx, "align.curve_apply", last, (0.7, 0.85), "moving the frames")
     run = {"tag": p.new_tag, "center_px": c, "tilt_deg": s.tilt, "recipe": recipe, "out": p.volume_out}
@@ -696,8 +724,9 @@ def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
         curve=curves[-1],
         center_px=c,
         band_focus=sharp,
+        planes=planes,
         seed_gain=seed_gain,
-        artifacts=[p.out, p.volume_out, *curves],
+        artifacts=[p.out, p.volume_out, planes, *curves],
     )
 
 

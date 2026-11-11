@@ -1310,6 +1310,18 @@ def test_a_curve_loop_shows_each_rounds_focus_and_its_last_curve_feeds_the_roll_
     assert "2 rounds, center 66.00 → 64.80 px, focus +60%" in at.verdict.text()
     at.on_job(done("align.curve_loop", {"tag": "s", "max_rounds": 2}, result | {"converged": False}))
     assert "not converged within 2 rounds: the curve still moving 1.70 px" in at.verdict.text()
+    # The bands' layers in the top row, their xz planes under them, while the loop's file of them is there.
+    kept = win.project.work_dir / "s2_rounds.h5"
+    rng = np.random.default_rng(1)
+    save_h5(kept, {}, layer=rng.random((4, 8, 8), dtype="f4"), xz=rng.random((4, 9, 8), dtype="f4"))
+    shown = done("align.curve_loop", {"tag": "s", "max_rounds": 12}, result | {"band_focus": 1.6, "planes": str(kept)})
+    at.on_job(shown)
+    pump(app, 0.1)
+    assert names(at.view) == ["loop", "frames", "labels"] and at._values == [0, 1, 2, 3, 0, 1, 2, 3]
+    assert list(at.view.model.layers["labels"].features["label"]) == [f"{row} {k}" for row in ("round", "xz") for k in range(4)]
+    kept.unlink()
+    at.on_job(shown)
+    assert names(at.view) == []
     at.rolls.setText("-1 0 1")
     at.roll_scan()
     assert submitted == [("align.roll_scan", {"tag": "s", "curve": "c2.h5", "rolls_deg": [-1.0, 0.0, 1.0]})]

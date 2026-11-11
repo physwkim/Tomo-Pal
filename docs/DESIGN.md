@@ -409,7 +409,12 @@ Chemistry의 피팅이 온다.
      artifact를 stage curve 칸에 넣는다. 보관함에서 빼는 것은 파일을 지운다.
      rounds가 끝나면 round별 띠 평균 focus curve와 center 변화, 수렴 여부를
      보인다. focus가 멈췄는데 수렴하지 않았으면 마지막 round의 `change_px`를
-     적는다. climb이 끝나면 단계(bin과 harmonics 또는 frames)별로 각 평가의
+     적는다. loop의 `planes` 파일(`artifacts/<new_tag>_rounds.h5`)이 있으면
+     viewer에 round별 띠의 층을 한 줄로(`round k`), 그 아래 줄에 띠의 xz
+     단면을(`xz k`) montage로 보인다. 띠의 back-projection이지 `volume_out`의
+     slice가 아니고, 마지막 쌍은 마지막 curve로 옮긴 frame의 띠, 곧
+     `band_focus`를 잰 띠의 것이다.
+     climb이 끝나면 단계(bin과 harmonics 또는 frames)별로 각 평가의
      band focus를 그 단계 시작값에 대한 비로 이어 그리고, 오른 center와
      focus 변화, 수렴 여부를 보인다. 수렴하지 않았으면 경계에 닿은
      parameter를(셋이 넘으면 앞의 셋과 나머지 개수), 없으면 L-BFGS-B의
