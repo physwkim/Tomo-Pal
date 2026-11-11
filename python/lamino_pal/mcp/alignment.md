@@ -164,6 +164,24 @@ from the harmonics' curve). On the 261031 Quartz scan the harmonics raised the f
 center 1046.76 in 7 minutes and the frames' own shifts to +83% in 14,
 against the loop's +74% in 24. A recipe with stripe or phase prep is refused.
 
+A sharper band does not say the curve is the stage's: a curve can also fit
+the noise of the frames it was made on. `align_curve_holdout(tag, volume,
+new_tag)` tests that. It writes the even and the odd frames as scans
+`<new_tag>_even` and `<new_tag>_odd`, aligns each on its own from the step 1
+volume (`method` "climb", or "loop" with `per_frame`), and scores each
+half's curve on the other half, at that half's angles. Each of `halves` has
+`own_gain`, the focus of the band of the half the curve was made on over
+its unmoved frames at the volume's center, `held_gain`, the same on the
+half it never saw, and `center_gain`, that half with the curve's center
+alone. Trust the method on this sample when `held_gain` is near `own_gain`
+and well over `center_gain`; a `held_gain` down at `center_gain` is a curve
+fitted to noise. On the 261031 Quartz scan the climb's curves had
+`own_gain` +56.8%, `held_gain` +56.1% and `center_gain` -5.2% in 15
+minutes; the per-frame loop's +58.5-58.8%, +56.0% and -5.2% in 28: its
+frames' own shifts carry noise the other half does not share, and held out
+it is no sharper than the climb. It runs both alignments, so it takes about
+as long as one on the whole scan, and writes about twice the scan's size.
+
 The rotation stage's runout repeats from scan to scan, so the loop can start
 with it taken out. `align_stage_curve(curves)` averages the last curves of
 converged loops on other scans, any mount or energy, into one curve over the

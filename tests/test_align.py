@@ -478,6 +478,30 @@ def test_curve_climb_climbs_the_curve_the_frames_were_moved_by(project, run_job)
         run_job(project, "align.curve_climb", {"tag": "m", "volume": v, "new_tag": "m2"})
 
 
+@pytest.mark.gpu
+def test_curve_holdout_scores_each_halfs_curve_on_the_half_it_never_saw(project, run_job):
+    _, c, _, tilt, _, _ = _curve_scan(project, n=180)
+    v = run_job(project, "recon.run", {"tag": "m", "center_px": c, "tilt_deg": tilt}).artifacts[0]
+    r = run_job(project, "align.curve_holdout", {"tag": "m", "volume": v, "new_tag": "h"})
+    assert [(h.tag, h.held) for h in r.halves] == [("h_even", "h_odd"), ("h_odd", "h_even")]
+    assert [s.tag for s in project.reload().scan] == ["m", "h_even", "h_odd", "h_even_moved", "h_odd_moved"]
+    with h5py.File(project.work_dir / "h5/h_odd_bin2.h5") as f, h5py.File(project.work_dir / "m.h5") as g:
+        np.testing.assert_array_equal(f["exchange/theta"][()], g["exchange/theta"][1::2])
+        np.testing.assert_array_equal(f["exchange/data"][()], g["exchange/data"][1::2])
+        assert f["exchange/data_white"].shape == g["exchange/data_white"].shape
+    # The scan's curve is the stage's alone: it sharpens the frames it was
+    # not made on as it does its own, and by more than its center does.
+    for h in r.halves:
+        assert h.converged and h.center_px == pytest.approx(c, abs=0.5)
+        assert h.held_gain == pytest.approx(h.own_gain, rel=0.1) and h.held_gain > h.center_gain + 0.1
+    with pytest.raises(Refused, match="new_tag: scan h_even exists; pass overwrite"):
+        run_job(project, "align.curve_holdout", {"tag": "m", "volume": v, "new_tag": "h"})
+    again = {"tag": "m", "volume": v, "new_tag": "h", "method": "loop", "overwrite": True}
+    r = run_job(project, "align.curve_holdout", again)
+    assert r.method == "loop" and all(h.converged and h.held_gain > h.center_gain + 0.1 for h in r.halves)
+    assert len(project.reload().scan) == 5
+
+
 def test_a_frames_own_shift_keeps_what_its_even_and_odd_frames_share():
     from lamino_pal.ops.curve import _agreed
 
