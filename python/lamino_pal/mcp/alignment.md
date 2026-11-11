@@ -133,7 +133,11 @@ back-projects only the band `z` of them moved by the newest curve (by
 linerec with the recipe's filter, so a recipe with stripe or phase prep is
 refused), writing `new_tag`, the frames moved by the last round's curve,
 and `volume_out`, at its `next_center_px`, once; `band_focus` is the focus
-of their band, to read against the rounds'. A
+of their band, to read against the rounds'. A round's `next_center_px` is
+not step 4's: it is the center, within 2 px of that, at which the band of
+the frames moved by its curve has the most focus (on a half of the 261031
+Quartz scan the mean dx came to zero at 1047.00 with the band sharpest at
+1046.77). A
 round's `change_px` is how far it still moved the smooth curve, and the loop
 has `converged` once a round moved it under `max_change_px` (0.1 px); after
 `max_rounds` it has not. On a half of the 261031 Quartz scan the focus rose
