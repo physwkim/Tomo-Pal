@@ -13,11 +13,10 @@ from silx.gui import qt
 from lamino_pal import LaminoPalError, _core, dispatch, jobs
 from lamino_pal.gui.runner import message
 from lamino_pal.gui.table import fill
-from lamino_pal.gui.tabs.base import BAD, GOOD, Tab, badge, button
+from lamino_pal.gui.tabs.base import BAD, GOOD, Tab, badge, button, tilted
 from lamino_pal.jobs import JobState
 from lamino_pal.launch import ENV
 from lamino_pal.ops.registry import REGISTRY
-from lamino_pal.project import TILTED
 
 COLUMNS = ("scan", "center px", "tilt °", "algorithm", "filter", "output", "state")
 
@@ -37,7 +36,7 @@ class BatchTab(Tab):
         self.table.horizontalHeader().setSectionResizeMode(qt.QHeaderView.ResizeToContents)
         self.table.horizontalHeader().setStretchLastSection(True)
         tilt = COLUMNS.index("tilt °")
-        self.gate(lambda on: self.table.setColumnHidden(tilt, not on), TILTED)
+        self.gate(lambda on: self.table.setColumnHidden(tilt, not on), tilted)
         self.head = qt.QLabel(wordWrap=True)
         self.gpus = qt.QLabel()
         layout = qt.QVBoxLayout(self)

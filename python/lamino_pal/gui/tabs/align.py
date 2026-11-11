@@ -23,7 +23,7 @@ from lamino_pal.mcp import figures
 from lamino_pal.ops.curve import runout, stage_mean
 from lamino_pal.ops.registry import REGISTRY, Result
 from lamino_pal.ops.volume import provenance
-from lamino_pal.project import Kind
+from lamino_pal.project import ProjectFile
 from lamino_pal.render import GAP, grid, origins, png, to_u8, window
 
 TRUSTWORTHY = 8.0  # ring prominence, `align.rings`
@@ -196,9 +196,9 @@ class AlignTab(Tab):
 
     # Context ---------------------------------------------------------------
 
-    def follow(self, kind: Kind) -> None:
-        super().follow(kind)
-        names = [n for n, (op, _) in ESTIMATES.items() if kind in REGISTRY[op].kinds]
+    def follow(self, f: ProjectFile) -> None:
+        super().follow(f)
+        names = [n for n, (op, _) in ESTIMATES.items() if REGISTRY[op].refusal(f) is None]
         # Every project.toml change calls this: the method picked stays.
         if names != [self.estimator.itemText(i) for i in range(self.estimator.count())]:
             self.estimator.clear()

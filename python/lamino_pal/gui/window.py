@@ -342,9 +342,8 @@ class MainWindow(qt.QMainWindow):
         self.tree.refresh()
         self.workflow_bar.sync()
         self._status()
-        kind = self.project.data.geometry.kind
         for tab in self.tabs.values():
-            tab.follow(kind)
+            tab.follow(self.project.data)
             tab.on_project()
 
     def _status(self) -> None:
