@@ -380,6 +380,20 @@ def test_a_xanes_project_puts_scans_in_a_series_in_data_and_picks_the_reference_
     assert pump(app, 10, lambda: win.project.reload().energy.optical_axis_px == (499.5, 349.0))
     win.on_project()
     assert (energy.table.item(0, 5).text(), energy.axis.text()) == ("1.00000", "499.5, 349")
+    energy.table.clearSelection()
+    by_hand(energy.correct)
+    assert win.statusBar().currentMessage() == "Energy: select an energy"
+    ended = []
+    win.jobs.ended.connect(ended.append)
+    energy.table.selectRow(0)
+    by_hand(energy.correct)
+    assert pump(app, 60, lambda: ended) and ended[0].status == "done", ended and ended[0].error
+    assert (ended[0].params["new_tag"], ended[0].params["curve"]) == ("s_m", None)
+    said = f"Energy: job {ended[0].id} corrected s as s_m, scale 1.00000, shifted +0.00 px"
+    assert pump(app, 5, lambda: win.statusBar().currentMessage() == said)
+    assert pump(app, 10, lambda: win.project.reload().find_scan("s").series is None)
+    win.on_project()
+    assert [energy.table.item(0, c).text() for c in (1, 6)] == ["s_m", "reference, corrected"]
 
 
 def test_the_center_estimate_offers_the_kinds_methods_and_its_center_starts_the_sweep(app, win):

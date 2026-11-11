@@ -425,6 +425,10 @@ tilt ✓, z-band ✓, 재구성 n/m. 상태는 project에서 계산하고 따로
    - zone plate 광학(`energy.optics`): 공칭 배율(series의 최저 E 기준)과 광축의
      detector (x, y). 초점거리가 E에 비례하므로 E마다 배율이 다르다; 표의 scale은
      기준 E 배율로 맞추는 값(tomoxide 보정계수의 비, 광축 기준).
+   - 배율 보정(`energy.apply`): 선택한 E의 원본 frame을 광축 기준 scale로 한 번
+     resample해 새 scan(`<scan>_m`)으로 쓰고, 그 scan이 series에서 그 E 자리를
+     넘겨받는다(원본은 series에서 빠진다). shift curve를 주면 frame마다 옮기고
+     curve의 축을 group center에 맞춘다. 표의 state에 corrected로 보인다.
 5. **Preview**
    - algorithm/filter/stripe/phase로 단일 slice와 ortho를 미리 본다. algorithm은
      CUDA laminography가 받는 fourierrec, fbp, linerec 셋뿐이다.

@@ -3,10 +3,15 @@ absorption edge, and the reference energy the others are registered to."""
 
 from __future__ import annotations
 
+import itertools
+from pathlib import Path
+
 from silx.gui import qt
 
 from lamino_pal.gui.table import fill
 from lamino_pal.gui.tabs.base import BAD, GOOD, Tab, badge, button, floats
+from lamino_pal.jobs import JobState
+from lamino_pal.ops.curve import _moved_from
 from lamino_pal.ops.energy import scales
 
 COLUMNS = ("E (eV)", "tag", "kind", "bin", "group", "scale", "state")
@@ -47,11 +52,27 @@ class EnergyTab(Tab):
         self.magnification = qt.QLineEdit(placeholderText="unstated")
         self.magnification.setToolTip("nominal, at a series' lowest energy")
         opt.addRow("magnification", self.magnification)
-        self.axis = qt.QLineEdit(placeholderText="unstated")
+        self.axis = qt.QLineEdit(placeholderText="detector middle")
         self.axis.setToolTip("x, y where the optical axis meets the detector, full-resolution px")
         opt.addRow("optical axis px", self.axis)
         tip = "the focal length grows with energy: each energy is scaled about the axis to the reference's"
         opt.addRow(button("State the optics", self.state_optics, tip))
+
+        mag = self.section("Magnification correction", "energy.apply")
+        self.new_tag = qt.QLineEdit(placeholderText="<scan>_m, the first free")
+        self.new_tag.setToolTip("the corrected frames take the energy's place in the series; the original leaves it")
+        mag.addRow("new tag", self.new_tag)
+        self.curve = qt.QLineEdit(placeholderText="none: no shift curve")
+        tip = "an align.curve_measure of the original frames: each frame moved too, its axis to the group's center"
+        self.curve.setToolTip(tip)
+        pick = button("…", self._pick_curve, "pick the scan's shift curve")
+        pick.setMaximumWidth(32)
+        curve = qt.QHBoxLayout()
+        curve.addWidget(self.curve, 1)
+        curve.addWidget(pick)
+        mag.addRow("shift curve", curve)
+        tip = "the selected energy's frames scaled about the optical axis to the reference's magnification (job)"
+        mag.addRow(button("Correct selected", self.correct, tip))
         self.panel.addStretch(1)
 
     def _fill(self) -> None:
@@ -62,10 +83,12 @@ class EnergyTab(Tab):
         rows = []
         for s in scans:
             sc = f"{scale[s.tag]:.5f}" if s.tag in scale else ""
-            cells = (f"{s.energy_ev:.2f}", s.tag, s.kind, str(s.bin), s.group or "", sc, "")
+            h5 = self.project.work_dir / s.h5
+            moved = h5.is_file() and _moved_from(h5) is not None
+            state = ", ".join(w for w, on in (("reference", s.energy_ev == ref), ("corrected", moved)) if on)
+            cells = (f"{s.energy_ev:.2f}", s.tag, s.kind, str(s.bin), s.group or "", sc, state)
             items = [qt.QTableWidgetItem(text) for text in cells]
             if s.energy_ev == ref:
-                items[-1].setText("reference")
                 items[-1].setForeground(qt.QColor(GOOD))
             rows.append(items)
         fill(self.table, rows)
@@ -75,13 +98,17 @@ class EnergyTab(Tab):
         else:
             badge(self.ref, f"reference: {ref:.2f} eV", GOOD)
 
-    def make_reference(self) -> None:
+    def _selected(self) -> str | None:
+        """The selected energy's scan tag; None, said, for none."""
         rows = {i.row() for i in self.table.selectedIndexes()}
         if not rows:
             self.say("Energy: select an energy")
-            return
-        s = self.project.data.find_scan(self.table.item(rows.pop(), 1).text())
-        self.reference(s.energy_ev)
+            return None
+        return self.table.item(rows.pop(), 1).text()
+
+    def make_reference(self) -> None:
+        if tag := self._selected():
+            self.reference(self.project.data.find_scan(tag).energy_ev)
 
     def reference(self, ev: float | None) -> None:
         said = "undecided" if ev is None else f"{ev:.2f} eV"
@@ -95,6 +122,30 @@ class EnergyTab(Tab):
             self.say(f"Energy: {e}")
             return
         self.run("energy.optics", params, lambda r: self.say("Energy: optics stated", 10))
+
+    def correct(self) -> None:
+        tag = self._selected()
+        if not tag:
+            return
+        names = (f"{tag}_m{n if n > 1 else ''}" for n in itertools.count(1))
+        new = self.new_tag.text().strip() or next(t for t in names if self.project.data.find_scan(t) is None)
+        params = {"tag": tag, "new_tag": new}
+        if curve := self.curve.text().strip():
+            params["curve"] = curve
+        self.submit("energy.apply", params)
+
+    def _pick_curve(self) -> None:
+        start = str(self.project.work_dir / "artifacts")
+        path, _ = qt.QFileDialog.getOpenFileName(self, "Shift curve", start, "curves (*.h5)")
+        if path:
+            p, wd = Path(path).resolve(), self.project.work_dir.resolve()
+            self.curve.setText(p.relative_to(wd).as_posix() if p.is_relative_to(wd) else str(p))
+
+    def on_job(self, st: JobState) -> None:
+        if st.status == "done" and st.op == "energy.apply":
+            r = st.result
+            said = f"{r['source']} as {r['tag']}, scale {r['scale']:.5f}, shifted {r['shift_px']:+.2f} px"
+            self.say(f"Energy: job {st.id} corrected {said}", 10)
 
     def on_project(self) -> None:
         e = self.project.data.energy
