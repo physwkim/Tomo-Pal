@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
@@ -29,7 +30,7 @@ from scipy.optimize import minimize, minimize_scalar
 from lamino_pal import Refused, _core, scans, units
 from lamino_pal.artifacts import load_h5, save_h5, written
 from lamino_pal.dispatch import Context, refuse_scan_file, validate
-from lamino_pal.ops.align import _band_as_read, _digest, _stem
+from lamino_pal.ops.align import TiltFocus, TiltScanResult, _band_as_read, _digest, _padded, _stem
 from lamino_pal.ops.recon import Recipe, _build_cli, _checked
 from lamino_pal.ops.registry import LAMINO, REGISTRY, InPath, OptInPath, OptOutPath, OutputParams, Params, Result, op
 from lamino_pal.ops.scan import _import_lock, _put, _relative
@@ -569,7 +570,7 @@ class LoopResult(Result):
     seed_gain: float | None = None  # seeded only: round 0's band_focus over the unmoved frames', less 1
 
 
-def _loop_out(p: LoopParams | ClimbParams | RollApplyParams, project: Project) -> dict[str, str]:
+def _loop_out(p: LoopParams | ClimbParams | RollApplyParams | GeometryParams, project: Project) -> dict[str, str]:
     s = project.reload().find_scan(p.tag)
     if s is None:
         raise Refused(f"no scan {p.tag}")
@@ -1449,6 +1450,453 @@ def roll_scan(ctx: Context, p: RollParams) -> RollScanResult:
     arrays = {"layer": np.stack(layers), "xz": np.stack(xz), "focus_by_z": np.stack(curves)}
     save_h5(p.out, r.model_dump(mode="json", exclude={"artifacts"}) | {"tag": p.tag}, **arrays)
     return r.with_arrays(**arrays)
+
+
+class GeometryParams(OutputParams):
+    tag: str  # the scan with the original frames
+    volume: InPath  # a reconstruction of it turned by `roll_deg`: the center, tilt and recipe cycle 1 starts at
+    new_tag: Tag  # the frames moved by the newest cycle's curve and turned by its roll
+    method: Literal["climb", "rounds"] = "climb"  # each cycle's curve: align.curve_climb's or align.curve_loop's
+    z: tuple[int, int] | None = None  # [z0, z1) of `volume` every cycle's curve sharpens; default: the band cycle 1 picks
+    roll_deg: float = 0.0  # the roll cycle 1 runs at
+    max_cycles: int = Field(4, ge=1)
+    max_rounds: int = Field(12, ge=1)  # align.curve_loop's, as the next two: only method rounds reads them
+    max_change_px: float = Field(0.1, gt=0)
+    per_frame: bool = False
+    seed: OptInPath = None  # cycle 1's; a later cycle's is the curve of the cycle before
+    frames_on_gpu: bool = True  # align.curve_climb's and align.curve_loop's
+    roll_step_deg: float = Field(0.2, gt=0)  # rolls scanned: the cycle's own and `points // 2` either side
+    tilt_step_deg: float | None = Field(None, gt=0)  # tilts likewise; default: no tilt scan, the tilt stays `volume`'s
+    points: int = Field(5, ge=3)  # odd
+    roll_tol_deg: float = Field(0.02, ge=0)  # a cycle that moves the roll by no more than this
+    tilt_tol_deg: float = Field(0.05, ge=0)  # and a scanned tilt by no more than this ends the loop
+    max_moves: int = Field(2, ge=0)  # a railed scan's range moved to around its best value at most this often
+    min_move_gain: float = Field(0.005, ge=0)  # a roll or tilt moves only if its best focus beats the cycle's own by this
+    out: OptOutPath = None  # default h5/<new_tag>_bin<bin>.h5
+    volume_out: OptOutPath = None  # default final_<new_tag>_bin<bin>.h5
+
+
+class GeometryScan(BaseModel):
+    values_deg: list[float]  # the last range scanned
+    focus: list[float]
+    verdict: Literal["resolved", "railed", "ambiguous", "flat"]
+    found_deg: float | None  # resolved only: the vertex through the best value and its neighbours
+    moves: int  # how often a railed range was moved
+    gain: float  # the best focus scanned over the cycle's own value's, less 1
+    moved: bool  # resolved, with gain at least min_move_gain
+    reconstructed: int  # reconstructions this scan ran, every range's
+    reused: int  # values it took from a reconstruction the cycle had already made
+    artifact: str
+
+
+class GeometryCycle(BaseModel):
+    tilt_deg: float  # this cycle's curve was found at these
+    roll_deg: float
+    z: tuple[int, int]  # the band its curve sharpened, in rows of the volume at its tilt
+    center_px: float  # its curve's next_center_px
+    curve_converged: bool  # align.curve_climb's or align.curve_loop's `converged`
+    band_focus: float  # of the frames moved by its curve: align.curve_climb's end_focus, align.curve_loop's band_focus
+    seed_gain: float | None  # its curve step's: for a cycle after the first, what the curve of the cycle before gave it
+    curve: str  # artifacts/<new_tag>_cycle<k>_curve.h5
+    planes: str | None  # method rounds only: align.curve_loop's `planes`, kept as artifacts/<new_tag>_cycle<k>_rounds.h5
+    tilt: GeometryScan | None  # None without tilt_step_deg
+    roll: GeometryScan
+    next_tilt_deg: float  # the found_deg of a scan that moved, else this cycle's
+    next_roll_deg: float
+
+
+class GeometryResult(Result):
+    cycles: list[GeometryCycle]
+    converged: bool  # the last cycle moved the roll, and a scanned tilt, by no more than the tolerances, no range run out
+    z: tuple[int, int]  # the last cycle's: the band every cycle's curve sharpened, in rows of `volume_out`
+    center_px: float  # the last cycle's, which `volume_out` is at
+    tilt_deg: float  # likewise
+    roll_deg: float  # the last cycle's, which `new_tag` is turned by
+    curve: str  # the last cycle's, which `new_tag` was moved by
+
+
+def _around(x: float, step: float, points: int) -> list[float]:
+    h = points // 2
+    return [round(x + k * step, 6) for k in range(-h, points - h)]
+
+
+def _judged(values: list[float], focus: list[float]) -> tuple[str, int, float | None, list[int]]:
+    """align.center_sweep's verdict on a scan of `values`, a resolved one's
+    vertex, and an ambiguous one's rivals (indices)."""
+    v = json.loads(_core.judge_sweep(values, focus))
+    found = None
+    if v["kind"] == "resolved":
+        k = v["index"]
+        a, b, _ = np.polyfit(values[k - 1 : k + 2], focus[k - 1 : k + 2], 2)
+        found = float(-b / (2 * a))
+    return v["kind"], v["index"], found, [x["index"] for x in v["rivals"]]
+
+
+# One reconstruction of a geometry cycle: its tilt_scan entry less focus_by_z,
+# the layer it is shown at, that layer, its xz plane and its focus_by_z.
+_Recon = tuple[dict, int, np.ndarray, np.ndarray, list[float]]
+
+
+class _Recons:
+    """A geometry cycle's reconstructions by tilt and roll (to 1e-6°), all of
+    `stack`'s frames moved by the cycle's curve (`dy`, `dx`, scan px) and at
+    its center (`center`, scan px). The tilt and roll scans take each value
+    from here: one already made, a moved range's overlap with the range
+    before or, after a tilt scan, the roll scan's middle at a tilt that did
+    not move, is not reconstructed again. The frames turned by the roll last
+    reconstructed at are kept, one turned copy of the scan at a time."""
+
+    def __init__(self, stack: Any, dy: np.ndarray, dx: np.ndarray, center: float, band: Any, cancel: Any) -> None:
+        self.stack, self.dy, self.dx = stack, dy.tolist(), dx.tolist()
+        self.center, self.band, self.cancel = center, band, cancel
+        self.done: dict[tuple[float, float], _Recon] = {}
+        self.turned: tuple[float, Any] | None = None
+
+    def at(
+        self, tilts: list[float], roll: float, on_one: Callable[[float, float, dict, bool], None]
+    ) -> tuple[list[_Recon], int]:
+        """Each of `tilts` at `roll`, and how many of them were reconstructed
+        now. `on_one(tilt, roll, focus, now)` runs for each, those already
+        made first."""
+
+        def key(t: float) -> tuple[float, float]:
+            return round(t, 6), round(roll, 6)
+
+        todo = [t for t in tilts if key(t) not in self.done]
+        for t in tilts:
+            if key(t) in self.done:
+                on_one(t, roll, self.done[key(t)][0], False)
+        if todo:
+            if self.turned is None or self.turned[0] != roll:
+                self.turned = None  # freed before the next is made
+                self.turned = (roll, self.stack.moved(self.dy, self.dx, roll))
+            got: list[tuple[int, np.ndarray, np.ndarray]] = []
+
+            def on_tilt(f: str, z: int, layer: np.ndarray, plane: np.ndarray) -> None:
+                got.append((z, layer, plane))
+                on_one(todo[len(got) - 1], roll, json.loads(f), True)
+
+            foci = json.loads(self.turned[1].tilt_scan(self.center, todo, self.band, self.cancel, on_tilt))
+            for t, f, g in zip(todo, foci, got):
+                by_z = f.pop("focus_by_z")
+                self.done[key(t)] = (f, *g, by_z)
+        return [self.done[key(t)] for t in tilts], len(todo)
+
+
+def _ranged(
+    at: Callable[[list[float]], tuple[list[_Recon], int]], x: float, step: float, p: GeometryParams, artifact: str
+) -> tuple[GeometryScan, list[_Recon], int, list[int]]:
+    """A geometry cycle's scan of the tilt or of the roll: `p.points` values
+    `step` apart around `x`, the cycle's own, each reconstructed by `at`, the
+    range moved to around the value a railed verdict names. One that names
+    the range's own middle moves nothing: the same range would come again.
+    The scan, its last range's reconstructions, and the verdict's index and
+    rivals in it."""
+    values = _around(x, step, p.points)
+    moves = made = 0
+    base = None
+    while True:
+        got, now = at(values)
+        made += now
+        focus = [g[0]["focus"] for g in got]
+        base = focus[p.points // 2] if base is None else base
+        kind, k, found, rivals = _judged(values, focus)
+        if kind != "railed" or moves >= p.max_moves or k == p.points // 2:
+            break
+        moves += 1
+        values = _around(values[k], step, p.points)
+    gain = max(focus) / base - 1
+    scan = GeometryScan(
+        values_deg=values,
+        focus=focus,
+        verdict=kind,
+        found_deg=found,
+        moves=moves,
+        gain=gain,
+        moved=found is not None and gain >= p.min_move_gain,
+        reconstructed=made,
+        reused=len(values) * (moves + 1) - made,
+        artifact=artifact,
+    )
+    return scan, got, k, rivals
+
+
+def _scan_arrays(got: list[_Recon]) -> dict[str, np.ndarray]:
+    """A scan's `layer`, `xz` and `focus_by_z`, as `align.tilt_scan` keeps them."""
+    layers, xz, by_z = zip(*(g[2:] for g in got))
+    return {"layer": np.stack(layers), "xz": _padded(xz), "focus_by_z": _padded(by_z)}
+
+
+@op(
+    "align.geometry_loop",
+    cost="job",
+    params=GeometryParams,
+    result=GeometryResult,
+    gpu=True,
+    default_out=_loop_out,
+    prepare=_build_cli,
+    writes_scan="new_tag",
+)
+def geometry_loop(ctx: Context, p: GeometryParams) -> GeometryResult:
+    """The shift curve, then the roll, until the roll stops moving, in one
+    job. Cycle 1 runs at `volume`'s center, tilt and recipe and at
+    `roll_deg`, `volume` a reconstruction of the frames turned by it, and
+    with `seed` its curve starts from that one. A cycle finds the curve and
+    the center of scan `tag` at its tilt and roll, by `align.curve_climb`
+    or, with method rounds, by `align.curve_loop`; then, on the frames
+    moved by that curve, it reconstructs every roll of `points` around its
+    own (`roll_step_deg` apart), scored as `align.roll_scan` scores them.
+    The roll moves only on a resolved verdict whose best focus beats the
+    cycle's own roll's by `min_move_gain`, to the vertex; a railed range is
+    moved to around its best value, up to `max_moves` times, and an
+    ambiguous or flat one leaves the roll. A cycle's ranges so reach
+    `points // 2` steps times 1 + `max_moves` from its roll, 1.2 degrees at
+    the defaults, and a roll within a step of that end stays railed.
+    A cycle that moves the roll by no more than `roll_tol_deg` ends the
+    loop with `new_tag` and `volume_out` as its curve left them. Otherwise
+    the frames moved by its curve and turned by the new roll are written as
+    `new_tag` and reconstructed at its center into `volume_out`, which the
+    next cycle starts at.
+
+    `converged` is the roll's and, with a tilt scan, the tilt's too: the
+    last cycle left each where it was, neither scan left railed with that
+    gain. A roll scan railed so stopped short of the roll: start again
+    with `roll_deg` the value of `cycles[-1].roll.values_deg` with the
+    best `focus` and `volume` a reconstruction at that roll
+    (`align.roll_apply`'s), or with a wider `roll_step_deg`. Read each
+    cycle's `roll.verdict` before trusting the values. The curve's own
+    stop is the last cycle's `curve_converged`, the climb's or the curve
+    loop's `converged`: read it before keeping `curve` with
+    `align.stage_keep`.
+
+    With `tilt_step_deg` a cycle scans the tilt first: every tilt of
+    `points` around its own, that far apart and at its roll, scored as
+    `align.tilt_scan` scores them. The tilt then moves as the roll does,
+    the roll scan runs at the cycle's `next_tilt_deg`, the next cycle's
+    volume is at it, and the loop ends only once the tilt too moves by no
+    more than `tilt_tol_deg`. That tilt is the focus's pick, not a decision:
+    `align.tilt_scan` says why the focus does not pick a tilt. Read each
+    cycle's `tilt.verdict` too, look at
+    artifacts/<new_tag>_cycle<k>_tilts.h5 as at a tilt scan's `out` and
+    decide the tilt by eye, with `geometry.decide`. Do not follow a railed
+    tilt range. Without `tilt_step_deg` the tilt stays `volume`'s and a
+    cycle's `tilt` is None.
+
+    One pass, the curve, then the roll, keeps a center found at the wrong
+    roll: the center follows the roll it was measured at. A curve found at
+    one roll is a seed at another, not that roll's curve, so every cycle
+    after the first is seeded with the curve of the cycle before
+    (`seed_gain`) and finds its own on the frames turned by its roll. Every
+    cycle's curve sharpens one band of the sample, `z` or the one cycle 1
+    picks, carried to a tilt that moved as `align.tilt_scan` carries a
+    band, so their `band_focus` compare. The scans score the group's z
+    band, or for a group without one that band. Decide the group's band
+    before scanning the tilt if that band is the volume's whole depth: the
+    mean over it steps as a tilt changes the depth, and the tilt scan
+    follows the steps.
+
+    A cycle reconstructs each roll and tilt once (`reconstructed`,
+    `reused`): a moved range's overlap with the range before and, after a
+    tilt scan, the roll scan's own roll at a tilt that did not move are
+    taken from those it made. Each is a full reconstruction and each roll a
+    resampling of the frames besides, with the scan held in memory twice,
+    as loaded and as moved, after the curve has let go of its own.
+
+    Each cycle keeps its curve as artifacts/<new_tag>_cycle<k>_curve.h5, its
+    roll scan as _cycle<k>_rolls.h5 in `align.roll_scan`'s format, a tilt
+    scan as _cycle<k>_tilts.h5 in `align.tilt_scan`'s and, with method
+    rounds, `align.curve_loop`'s planes as _cycle<k>_rounds.h5. The curve
+    loop's own files, artifacts/<new_tag>_curve<round>.h5 and _rounds.h5,
+    stay for the last cycle only, whose `new_tag` names the last of those
+    curves. With `overwrite`, files of these names an earlier run left are
+    removed once cycle 1's curve is found, all but `seed`: a call that
+    curve's op refuses, or a loop cancelled before then, removes none. A
+    cancelled loop leaves those of the steps it finished, and `new_tag`
+    and `volume_out` each as the last step that wrote it left it: a cycle's
+    curve, or the move to the next cycle's tilt and roll. After
+    `max_cycles` without converging, `new_tag` and `volume_out` are the
+    last cycle's, at its `tilt_deg` and `roll_deg`, and its
+    `next_tilt_deg` and `next_roll_deg` say where its scans pointed."""
+    if p.points % 2 == 0:
+        raise Refused("points must be odd: the range is the cycle's value and as many either side")
+    scan, path = scans.find(ctx.project, p.tag)
+    group = scans.group_of(ctx.project, scan)
+    zb = group.z_band if group else None
+    if zb is not None and zb.bin != scan.bin:
+        raise Refused(
+            f"the group's z band was read at bin {zb.bin}; scan {p.tag} is bin {scan.bin}: "
+            f"decide the band on a bin-{scan.bin} volume"
+        )
+    prov = provenance(p.volume)
+    recipe = json.loads(prov["recipe"]) if "recipe" in prov else _checked(dict(ctx.project.data.recon))
+
+    def kept(k: int, what: str) -> str:
+        return str((ctx.project.work_dir / f"artifacts/{p.new_tag}_cycle{k}_{what}.h5").resolve())
+
+    for k in range(1, p.max_cycles + 1):
+        for what in ("curve", "rounds", "tilts", "rolls"):
+            if Path(kept(k, what)).exists() and not p.overwrite:
+                raise Refused(f"{kept(k, what)} exists; pass overwrite to replace it")
+    stale: list[Path] = []
+    if p.overwrite:
+        # A run of more cycles or rounds left files this one may not write over. They go once cycle 1's curve
+        # is found: a call its op refuses removes none.
+        own = re.compile(rf"{re.escape(p.new_tag)}_(cycle\d+_(curve|rounds|tilts|rolls)|curve\d+|rounds)\.h5")
+        given = Path(p.seed) if p.seed else None
+        named = [f.resolve() for f in (ctx.project.work_dir / "artifacts").glob(f"{p.new_tag}_*.h5")]
+        stale = [f for f in named if own.fullmatch(f.name) and f != given]
+    roll, volume, z, seed = p.roll_deg, p.volume, p.z, p.seed
+    cycles: list[GeometryCycle] = []
+    n = p.max_cycles
+    for c in range(n):
+        what = f"cycle {c + 1}"
+
+        def span(a: float, b: float) -> tuple[float, float]:
+            return (c + a) / n, (c + b) / n
+
+        curve = kept(c + 1, "curve")
+        fit = {
+            "tag": p.tag,
+            "volume": volume,
+            "new_tag": p.new_tag,
+            "z": z,
+            "seed": seed,
+            "frames_on_gpu": p.frames_on_gpu,
+            "roll_deg": roll,
+            "out": p.out,
+            "volume_out": p.volume_out,
+            "overwrite": p.overwrite or c > 0,
+        }
+        if p.method == "climb":
+            r = _within(ctx, "align.curve_climb", fit | {"curve_out": curve}, span(0.0, 0.6), what)
+            sharp, planes, inner = r.end_focus, None, []
+        else:
+            rounds = {"max_rounds": p.max_rounds, "max_change_px": p.max_change_px, "per_frame": p.per_frame}
+            r = _within(ctx, "align.curve_loop", fit | rounds, span(0.0, 0.6), what)
+            sharp, planes, inner = r.band_focus, kept(c + 1, "rounds"), [r.planes, *(x.curve for x in r.rounds)]
+            for src, dst in ((r.curve, curve), (r.planes, planes)):
+                meta, arrays = load_h5(src)
+                save_h5(dst, meta, **arrays)
+        if c == 0:
+            mine = {Path(q) for q in (curve, planes, *inner, p.out, p.volume_out) if q}
+            for f in stale:
+                if f not in mine:
+                    f.unlink()
+        z, seed = r.z, curve
+        meta, dy, dx = _shifts(scan, path, curve)
+        center, tilt = float(meta["next_center_px"]), float(meta["tilt_deg"])
+
+        ctx.progress(span(0.6, 0.6)[0], f"{what}: loading scan {p.tag}")
+        stack = _core.Stack(path)
+        band = _band_as_read(stack, scan, group) or ((z[0], z[1] - 1), tilt)
+        recons = _Recons(stack, dy, dx, units.center_for_scan(scan, center), band, ctx.cancel)
+
+        def shown(lo: float, hi: float, by: str) -> Callable[[float, float, dict, bool], None]:
+            """Progress from `lo` to `hi` of the cycle over a scan's at most
+            `points` times 1 + `max_moves` values, each named by its tilt or
+            its roll."""
+            done, of = count(1), p.points * (p.max_moves + 1)
+
+            def on_one(t: float, x: float, f: dict, now: bool) -> None:
+                again = "" if now else ", made already"
+                at = span(lo, lo + (hi - lo) * next(done) / of)[1]
+                ctx.progress(at, f"{what}: {by} {t if by == 'tilt' else x:g}, focus {f['focus']:.4g}{again}")
+
+            return on_one
+
+        tscan, next_tilt, rolls_from = None, tilt, 0.6
+        if p.tilt_step_deg is not None:
+            on_tilt, rolls_from = shown(0.6, 0.75, "tilt"), 0.75
+
+            def tilts_at(tilts: list[float]) -> tuple[list[_Recon], int]:
+                return recons.at(tilts, roll, on_tilt)
+
+            tscan, got, _, _ = _ranged(tilts_at, tilt, p.tilt_step_deg, p, kept(c + 1, "tilts"))
+            tilts = TiltScanResult(center_px=center, tilts=[TiltFocus(**g[0], slice=g[1]) for g in got])
+            about = {"tag": p.tag, "roll_deg": roll}
+            save_h5(tscan.artifact, tilts.model_dump(mode="json", exclude={"artifacts"}) | about, **_scan_arrays(got))
+            if tscan.moved:
+                next_tilt = tscan.found_deg
+        on_roll = shown(rolls_from, 0.9, "roll")
+
+        def rolls_at(rolls: list[float]) -> tuple[list[_Recon], int]:
+            made = [recons.at([next_tilt], x, on_roll) for x in rolls]
+            return [g for (g,), _ in made], sum(now for _, now in made)
+
+        rscan, got, k, rivals = _ranged(rolls_at, roll, p.roll_step_deg, p, kept(c + 1, "rolls"))
+        depth, next_depth = stack.depth(tilt), stack.depth(next_tilt)
+        del recons, stack
+        rolls = RollScanResult(
+            center_px=center,
+            tilt_deg=next_tilt,
+            band=got[0][0]["band"],
+            depth=got[0][0]["depth"],
+            rolls=[
+                RollFocus(roll_deg=x, focus=g[0]["focus"], z_peak=g[0]["z_peak"], slice=g[1])
+                for x, g in zip(rscan.values_deg, got)
+            ],
+            verdict=RollVerdict(kind=rscan.verdict, index=k, rivals=[rscan.values_deg[i] for i in rivals]),
+            roll_deg=rscan.found_deg,
+        )
+        about = {"tag": p.tag}
+        save_h5(rscan.artifact, rolls.model_dump(mode="json", exclude={"artifacts"}) | about, **_scan_arrays(got))
+        next_roll = rscan.found_deg if rscan.moved else roll
+        cycles.append(
+            GeometryCycle(
+                tilt_deg=tilt,
+                roll_deg=roll,
+                z=z,
+                center_px=center,
+                curve_converged=r.converged,
+                band_focus=sharp,
+                seed_gain=r.seed_gain,
+                curve=curve,
+                planes=planes,
+                tilt=tscan,
+                roll=rscan,
+                next_tilt_deg=next_tilt,
+                next_roll_deg=next_roll,
+            )
+        )
+        to = f"next tilt {next_tilt:.3f}, " if tscan else ""
+        ctx.progress(span(0.9, 0.9)[0], f"{what}: {to}next roll {next_roll:.3f}")
+        settled = abs(next_tilt - tilt) <= p.tilt_tol_deg and abs(next_roll - roll) <= p.roll_tol_deg
+        # A scan left railed with that gain stopped short of its value.
+        ran_out = [s for s in (tscan, rscan) if s and s.verdict == "railed" and s.gain >= p.min_move_gain]
+        converged = settled and not ran_out
+        if settled or c == n - 1:
+            break
+        roll = next_roll
+        # The band's rows in the next cycle's volume, as deep as its tilt makes it.
+        lo, hi = _core.band_at((z[0], z[1] - 1), depth, tilt, next_tilt, next_depth)
+        z = (lo, hi + 1)
+        moved = {"tag": p.tag, "curve": curve, "new_tag": p.new_tag, "roll_deg": roll, "out": p.out}
+        _within(ctx, "align.curve_apply", moved | {"overwrite": True}, span(0.9, 0.93), what)
+        # new_tag names this cycle's curve now, and the next cycle's rounds may be fewer.
+        for f in inner:
+            os.unlink(f)
+        run = {"tag": p.new_tag, "center_px": center, "tilt_deg": next_tilt, "recipe": recipe, "out": p.volume_out}
+        _within(ctx, "recon.run", run | {"overwrite": True}, span(0.93, 1.0), what)
+        volume = p.volume_out
+    last = cycles[-1]
+    return GeometryResult(
+        cycles=cycles,
+        converged=converged,
+        z=z,
+        center_px=last.center_px,
+        tilt_deg=last.tilt_deg,
+        roll_deg=last.roll_deg,
+        curve=last.curve,
+        artifacts=[
+            p.out,
+            p.volume_out,
+            *(x.curve for x in cycles),
+            *(x.planes for x in cycles if x.planes),
+            *(x.tilt.artifact for x in cycles if x.tilt),
+            *(x.roll.artifact for x in cycles),
+            *inner,
+        ],
+    )
 
 
 # Spacing of a stage curve's angles, and the largest gap a curve it is made

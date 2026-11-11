@@ -97,8 +97,8 @@ citing the figure.
   read from; an op at another tilt carries it there.
 - `recon_run`'s `depth` keeps only that many slices about the middle: a
   smaller file in nearly the same time. `align_curve_measure`,
-  `align_curve_loop` and `align_curve_climb` refuse such a volume, as a
-  curve's band is rows of the whole.
+  `align_curve_loop`, `align_curve_climb` and `align_geometry_loop` refuse
+  such a volume, as a curve's band is rows of the whole.
 - `recon_split(tag)`: what both halves of the projections show is the sample;
   what one shows is noise or artifact. A step scan's closing projection at
   first + 360° is left out (`left_out`), as it repeats the first's angle.
@@ -242,6 +242,38 @@ run its loop or climb with `roll_deg` the project's roll, which measures and
 writes the frames turned by it and finds the center at that roll. Decide the
 group's center only for scans the curve
 moved: original frames keep focusing at their old peak.
+That one pass keeps a center found at the wrong roll: the center follows the
+roll its curve was measured at. `align_geometry_loop(tag, volume, new_tag)`
+repeats the curve and the roll scan in one job until the roll stops moving:
+use it when a roll scan finds a roll the curve was not measured at, from a
+volume at a tilt decided by eye, on a group whose z band is decided. After a
+roll scan, start it at the roll found: that roll as `roll_deg`,
+`align_roll_apply`'s `volume_out` as `volume` and the pass's curve as
+`seed`. A cycle is the curve and the center at its roll (`method` climb, or
+rounds), seeded with the curve of the cycle before, then a roll scan on the
+frames moved by it: `points` rolls `roll_step_deg` apart around its own, a
+railed range moved to around its best value up to `max_moves` times. The
+ranges so reach 1.2° from the cycle's roll at the defaults, and a roll
+within a step of that end stays railed. It costs that curve job and a
+full reconstruction of every roll scanned, each a resampling of the frames
+besides. The roll moves only on a resolved verdict that beats the cycle's
+own roll by `min_move_gain`. `cycles` holds each cycle's `center_px`,
+`band_focus` and its `roll` scan with its verdict; `new_tag`, `volume_out`,
+`center_px`, `tilt_deg` and `roll_deg` are the last cycle's. Read each
+cycle's `roll.verdict`, and its `tilt.verdict` when the tilt is scanned,
+before trusting the values. `converged` is the roll's, and a scanned
+tilt's, not the curve's: read the last cycle's `curve_converged` before
+keeping its curve with `align_stage_keep`. Not `converged` with the roll's
+scan left railed means the scan stopped short of the roll: start again with
+`roll_deg` the value of `cycles[-1].roll.values_deg` with the best `focus`
+and a `volume` at that roll (`align_roll_apply`'s), or with a wider
+`roll_step_deg`. Decide the roll it ends at as a roll scan's.
+The loop leaves the tilt at the volume's. With `tilt_step_deg` a cycle also
+scans the tilt, before the roll, and the tilt moves as the roll does, on a
+resolved verdict that beats the cycle's own tilt by `min_move_gain`; the
+next cycle starts there: that is the focus's pick, not a decision (§4). Read
+artifacts/<new_tag>_cycle<k>_tilts.h5 as a tilt scan's and decide the tilt
+by eye, with `geometry_decide`; do not follow a railed tilt range.
 Another scan's curve does not transfer: Quartz's gave Tape +6-12%, Tape's own
 +85%, though the two correlate 0.94 and 0.89.
 

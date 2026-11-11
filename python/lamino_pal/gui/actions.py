@@ -47,6 +47,7 @@ ACTIONS = {
     "align.curve_holdout": "Align",
     "align.roll_scan": "Align",
     "align.roll_apply": "Align",
+    "align.geometry_loop": "Align",
     "align.stage_curve": "Align",
     "align.stage_keep": "Align",
     "align.stage_shelf": "Align",

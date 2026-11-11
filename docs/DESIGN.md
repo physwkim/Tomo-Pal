@@ -438,6 +438,12 @@ Chemistry의 피팅이 온다.
      (`<new tag>_roll`)을 낸다. job 하나가 프로젝트 roll로 frame을 옮기고 돌려
      쓰고, 그 curve의 next center와 tilt로 재구성한다: loop의 다음 round에
      roll을 더한 것이다.
+     `align.geometry_loop`은 버튼이 없다. job 하나가 curve(`method`: climb 또는
+     rounds)와 roll scan을 roll이 멈출 때까지 되풀이한다: center는 curve를 잰
+     roll을 따라가므로, 둘을 한 번만 지나면 틀린 roll에서 잰 center가 남는다.
+     tilt는 volume의 것 그대로다. `tilt_step_deg`를 주면 cycle마다 roll scan
+     앞에 tilt scan을 하지만, 그 tilt는 focus가 고른 것이지 결정이 아니다:
+     cycle의 tilt scan artifact를 눈으로 보고 정한다.
 4. **Energy** (XANES)
    - series 선택 → 그 scan들을 E 순으로: E, tag, kind, bin, group, 기준 표시.
    - 선택한 E를 기준 에너지로(`energy.reference`), 또는 미정으로. center와 sample

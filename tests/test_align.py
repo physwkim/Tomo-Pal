@@ -6,12 +6,12 @@ from pathlib import Path
 import h5py
 import numpy as np
 import pytest
-from conftest import DATA, phantom
+from conftest import DATA, band_at, phantom
 from scipy import ndimage
 
 from lamino_pal import Refused, _core, dispatch, jobs, scans
 from lamino_pal.artifacts import load_h5, save_h5
-from lamino_pal.ops import curve
+from lamino_pal.ops import REGISTRY, curve
 from lamino_pal.project import Project, ZBand
 
 
@@ -60,6 +60,39 @@ def test_sweep_refuses_a_z_band_of_another_binning(project):
     # The slice it asks for stands for the band it cannot carry.
     r = run(project, "align.center_sweep", tag="s", center_px=15.5, slice=3)
     assert (r.slice, r.scored) == (3, (3, 3))
+
+
+def test_geometry_loop_refuses_even_points_and_a_z_band_of_another_binning_before_its_first_curve(project):
+    _scan(project, "s", [0, 90, 180, 270])
+    _group(project, ["s"], z_band=ZBand(z=(2, 6), bin=4, tilt_deg=20.0, depth=10))
+    op = REGISTRY["align.geometry_loop"]
+    ctx = dispatch.Context(project, "cli", lambda f, m: None, _core.CancelToken())
+
+    def loop(**more):
+        # The op itself, as a job runs it once it holds a GPU; s.h5 stands for a volume neither refusal reads.
+        return op.fn(ctx, dispatch.validate(op, {"tag": "s", "volume": "s.h5", "new_tag": "s2", **more}, project))
+
+    with pytest.raises(Refused, match="points must be odd: the range is the cycle's value and as many either side"):
+        loop(points=4)
+    # The scans score the group's band: one they cannot carry is refused here, not after cycle 1's curve.
+    with pytest.raises(Refused, match="z band was read at bin 4; scan s is bin 2: decide the band on a bin-2 volume"):
+        loop()
+    assert project.reload().find_scan("s2") is None and not (project.work_dir / "final_s2_bin2.h5").exists()
+    assert not (project.work_dir / "h5").exists() and not (project.work_dir / "artifacts").exists()
+
+
+def test_an_overwriting_geometry_loop_its_first_curve_refuses_removes_none_of_an_earlier_runs_files(project):
+    _scan(project, "s", [0, 90, 180, 270])
+    earlier = project.work_dir / "artifacts/s2_cycle2_curve.h5"
+    earlier.parent.mkdir()
+    earlier.touch()
+    op = REGISTRY["align.geometry_loop"]
+    ctx = dispatch.Context(project, "cli", lambda f, m: None, _core.CancelToken())
+    # s.h5 stands for a volume without provenance: cycle 1's climb refuses it before it reads a frame.
+    p = dispatch.validate(op, {"tag": "s", "volume": "s.h5", "new_tag": "s2", "overwrite": True}, project)
+    with pytest.raises(Refused, match="s.h5 has no provenance: the climb starts at its center and tilt"):
+        op.fn(ctx, p)
+    assert earlier.exists() and project.reload().find_scan("s2") is None
 
 
 @pytest.mark.gpu
@@ -463,6 +496,7 @@ def test_a_curve_op_refuses_an_existing_new_tag_when_submitted(project, monkeypa
         ("align.curve_apply", {"curve": "c.h5"}),
         ("align.curve_climb", {"volume": "c.h5"}),
         ("align.curve_loop", {"volume": "c.h5"}),
+        ("align.geometry_loop", {"volume": "c.h5"}),
         ("align.roll_apply", {"curve": "c.h5", "roll_deg": 0.0}),
     ]:
         with pytest.raises(Refused, match="new_tag: scan b exists; pass overwrite"):
@@ -823,17 +857,23 @@ def test_a_reconstruction_of_fewer_slices_is_the_middle_of_the_whole(project, ru
     assert np.sqrt(np.mean((b - mid) ** 2)) < 1e-3 * np.sqrt(np.mean(mid**2))
     with pytest.raises(Refused, match="depth 61: an even number of slices, at most the whole volume's 138"):
         run_job(project, "recon.run", {"tag": "m", "center_px": c, "tilt_deg": tilt, "depth": 61})
-    # A curve's band is rows of the whole volume: no curve op takes the part.
+    # A curve's band is rows of the whole volume: no curve op takes the part, and an overwriting geometry loop
+    # so refused removes nothing an earlier run left.
     why = r"_d60_.* holds slices 39-98 of the whole volume's 138 \(recon.run's depth\): a curve's band is rows of"
+    stale = project.work_dir / "artifacts/m2_cycle1_rolls.h5"
+    stale.parent.mkdir(exist_ok=True)
+    stale.touch()
     new = {"new_tag": "m2"}
     for op, own in [
         ("curve_measure", {}),
         ("curve_loop", new),
         ("curve_climb", new),
+        ("geometry_loop", new | {"method": "climb", "overwrite": True}),
+        ("geometry_loop", new | {"method": "rounds", "overwrite": True}),
     ]:
         with pytest.raises(Refused, match=why):
             run_job(project, f"align.{op}", {"tag": "m", "volume": part} | own)
-    assert [s.tag for s in project.reload().scan] == ["m"]
+    assert stale.exists() and [s.tag for s in project.reload().scan] == ["m"]
     # A depth that is the whole volume's makes the whole volume, which a curve op takes.
     every = run_job(project, "recon.run", {"tag": "m", "center_px": c, "tilt_deg": tilt, "depth": 138}).artifacts[0]
     assert "_d138_" in Path(every).name
@@ -981,3 +1021,274 @@ def test_curve_climb_climbs_on_the_frames_turned_by_roll_deg(project, run_job):
     with h5py.File(r.artifacts[0]) as f, h5py.File(once.artifacts[0]) as g:
         assert json.loads(f["lamino_pal"].attrs["curve"])["roll_deg"] == -2.0
         assert np.array_equal(f["exchange/data"][()], g["exchange/data"][()])
+
+
+class _Counted:
+    """A `_core.Stack` that notes each (tilt, roll) its `tilt_scan` reconstructs."""
+
+    def __init__(self, stack, calls, roll=0.0):
+        self.stack, self.calls, self.roll = stack, calls, roll
+
+    def moved(self, dy, dx, roll):
+        return _Counted(self.stack.moved(dy, dx, roll), self.calls, roll)
+
+    def tilt_scan(self, center, tilts, *rest):
+        self.calls += [(t, self.roll) for t in tilts]
+        return self.stack.tilt_scan(center, tilts, *rest)
+
+    def __getattr__(self, name):
+        return getattr(self.stack, name)
+
+
+class _CountedCore:
+    """`_core` as curve.py sees it, its stacks `_Counted`."""
+
+    def __init__(self, calls):
+        self.calls = calls
+
+    def Stack(self, path):
+        return _Counted(_core.Stack(path), self.calls)
+
+    def __getattr__(self, name):
+        return getattr(_core, name)
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("method", ["climb", "rounds"])
+def test_geometry_loop_finds_the_roll_and_its_curve_again_at_it(project, run_job, monkeypatch, method):
+    _, c, _, tilt, _, _ = _curve_scan(project, roll=2.0)
+    # The scans score the group's band, inside the sample; every curve sharpens the band cycle 1 picks.
+    _group(project, ["m"], z_band=ZBand(z=(40, 99), bin=2, tilt_deg=tilt, depth=138))
+    v = run_job(project, "recon.run", {"tag": "m", "center_px": c, "tilt_deg": tilt}).artifacts[0]
+    calls = []  # every (tilt, roll) the scans reconstruct, in order
+    monkeypatch.setattr(curve, "_core", _CountedCore(calls))
+    params = {"tag": "m", "volume": v, "new_tag": "m2", "method": method, "roll_step_deg": 0.5}
+    shown = []  # the job's progress, as its bar shows it
+    r = run_job(project, "align.geometry_loop", params, progress=lambda at, _: shown.append(at))
+    first, second = r.cycles
+    # Cycle 1 ran at roll 0: its roll scan railed twice toward the roll that undoes the detector's and resolved
+    # around it. No tilt scan unless asked for: the tilt stays the volume's.
+    assert (first.roll_deg, first.tilt_deg, first.z, first.seed_gain) == (0.0, tilt, r.z, None)
+    assert first.roll.verdict == "resolved" and first.roll.moves == 2 and first.roll.moved
+    assert first.next_roll_deg == first.roll.found_deg == pytest.approx(-2.0, abs=0.15)
+    assert first.tilt is None and first.next_tilt_deg == tilt
+    # Cycle 2 found its curve at that roll, from cycle 1's: on a sharper band, at the scan's center, which one
+    # pass, cycle 1's curve with the roll its scan found, is not at.
+    assert (second.roll_deg, second.tilt_deg, second.z) == (first.next_roll_deg, tilt, r.z)
+    assert [load_h5(x.curve)[0]["roll_deg"] for x in r.cycles] == [0.0, second.roll_deg]
+    assert second.seed_gain > 0 and second.band_focus > 1.04 * first.band_focus
+    assert abs(first.center_px - c) > 0.05 and abs(second.center_px - c) < 0.02
+    # Its scan did not move the roll: converged, the scan and the volume as its curve left them.
+    assert second.tilt is None and not second.roll.moved and second.roll.moves == 0
+    assert r.converged and (r.roll_deg, r.tilt_deg, r.center_px) == (second.roll_deg, tilt, second.center_px)
+    assert r.curve == second.curve and [Path(a).name for a in r.artifacts[:2]] == ["m2_bin2.h5", "final_m2_bin2.h5"]
+    with h5py.File(r.artifacts[0]) as f, h5py.File(r.artifacts[1]) as g:
+        prov = g["lamino_pal/provenance"].attrs
+        assert json.loads(f["lamino_pal"].attrs["curve"])["roll_deg"] == r.roll_deg
+        assert (prov["center_px"], prov["tilt_deg"]) == (r.center_px, tilt)
+    # Each cycle keeps its curve, its roll scan as align.roll_scan's and, of the rounds, their planes.
+    for k, x in enumerate(r.cycles, 1):
+        names = [Path(q).name for q in (x.curve, x.roll.artifact)]
+        assert names == [f"m2_cycle{k}_curve.h5", f"m2_cycle{k}_rolls.h5"]
+        meta, a = load_h5(x.roll.artifact)
+        assert (meta["tag"], meta["center_px"], meta["tilt_deg"]) == ("m", x.center_px, tilt)
+        assert [(q["roll_deg"], q["focus"]) for q in meta["rolls"]] == list(zip(x.roll.values_deg, x.roll.focus))
+        assert (meta["verdict"]["kind"], meta["roll_deg"], meta["band"]) == ("resolved", x.roll.found_deg, [40, 99])
+        assert a["layer"].shape == (5, 128, 128) and a["focus_by_z"].shape == (5, meta["depth"])
+        if method == "climb":
+            assert x.planes is None
+        else:
+            assert Path(x.planes).name == f"m2_cycle{k}_rounds.h5"
+            assert load_h5(x.planes)[0]["band_focus"][-1] == x.band_focus
+    kept = [x.curve for x in r.cycles] + [x.planes for x in r.cycles if x.planes]
+    # The rounds' own files are the last cycle's only, the last of its curves the one the scan's mark names.
+    artifacts = project.work_dir / "artifacts"
+    inner = [str(q) for q in [*artifacts.glob("m2_rounds.h5"), *sorted(artifacts.glob("m2_curve*.h5"))]]
+    with h5py.File(r.artifacts[0]) as f:
+        marked = json.loads(f["lamino_pal"].attrs["curve"])["curve"]
+    if method == "climb":
+        assert inner == [] and marked == "artifacts/m2_cycle2_curve.h5"
+    else:
+        rounds = len(load_h5(second.planes)[0]["band_focus"]) - 1
+        assert [Path(q).name for q in inner] == ["m2_rounds.h5"] + [f"m2_curve{k}.h5" for k in range(rounds)]
+        assert marked == f"artifacts/m2_curve{rounds - 1}.h5"
+        assert [load_h5(q)[0]["roll_deg"] for q in inner[1:]] == [second.roll_deg] * rounds
+    assert r.artifacts[2:] == kept + [x.roll.artifact for x in r.cycles] + inner
+    assert not list(artifacts.glob("m2_cycle*_tilts.h5"))
+    # A cycle reconstructs each roll once, at its tilt: a moved range takes what it has in common with the range
+    # before, 3 values or 4.
+    k = 0
+    for x in r.cycles:
+        assert x.roll.reused >= 3 * x.roll.moves and x.roll.reconstructed + x.roll.reused == 5 * (x.roll.moves + 1)
+        n = x.roll.reconstructed
+        assert len(set(calls[k : k + n])) == n and {t for t, _ in calls[k : k + n]} == {tilt}
+        k += n
+    assert k == len(calls)
+    # The bar never steps back: a moved range's values are counted on from the range before.
+    assert shown == sorted(shown) and shown[-1] <= 1
+
+
+@pytest.mark.gpu
+def test_a_geometry_cycle_that_moves_the_tilt_scans_the_roll_and_starts_the_next_cycle_at_the_tilt_found(
+    project, run_job, monkeypatch
+):
+    _, c, _, tilt, _, _ = _curve_scan(project)
+    d19, d20 = _core.lamino_depth(128, 19.0), _core.lamino_depth(128, tilt)
+    _group(project, ["m"], z_band=ZBand(z=(40, 99), bin=2, tilt_deg=tilt, depth=d20))
+    # A volume a depth step from the frames' tilt, so the band's rows differ at the tilt the scan finds.
+    v = run_job(project, "recon.run", {"tag": "m", "center_px": c, "tilt_deg": 19.0}).artifacts[0]
+    calls = []
+    monkeypatch.setattr(curve, "_core", _CountedCore(calls))
+    params = {"tag": "m", "volume": v, "new_tag": "m2", "z": (20, 120), "tilt_step_deg": 0.5, "min_move_gain": 0.0}
+    r = run_job(project, "align.geometry_loop", params | {"max_cycles": 2})
+    first, second = r.cycles
+    # Cycle 1's tilt scan railed twice and resolved: the focus's pick, most of a degree past the frames' tilt.
+    assert (first.tilt_deg, first.z, first.tilt.verdict, first.tilt.moves) == (19.0, (20, 120), "resolved", 2)
+    assert first.tilt.moved and first.next_tilt_deg == first.tilt.found_deg == pytest.approx(20.9, abs=0.15)
+    assert first.tilt.values_deg == [20.0, 20.5, 21.0, 21.5, 22.0]
+    assert (first.tilt.reconstructed, first.tilt.reused) == (9, 6)
+    assert calls[:9] == [(t, 0.0) for t in (18.0, 18.5, 19.0, 19.5, 20.0, 20.5, 21.0, 21.5, 22.0)]
+    # Its roll scan ran at that tilt, its own roll reconstructed again there.
+    assert (first.roll.moves, first.roll.reconstructed, first.roll.reused) == (0, 5, 0)
+    assert calls[9:14] == [(first.next_tilt_deg, x) for x in first.roll.values_deg]
+    assert load_h5(first.roll.artifact)[0]["tilt_deg"] == first.next_tilt_deg
+    # The tilt scan is kept as align.tilt_scan's.
+    meta, a = load_h5(first.tilt.artifact)
+    assert Path(first.tilt.artifact).name == "m2_cycle1_tilts.h5" and first.tilt.artifact in r.artifacts
+    assert (meta["tag"], meta["center_px"], meta["roll_deg"]) == ("m", first.center_px, 0.0)
+    assert [(q["tilt_deg"], q["focus"]) for q in meta["tilts"]] == list(zip(first.tilt.values_deg, first.tilt.focus))
+    assert a["layer"].shape == (5, 128, 128) and a["xz"].shape[0] == a["focus_by_z"].shape[0] == 5
+    # Cycle 2 ran at the tilt found, on a volume at it, its curve on the band carried to it: rows 20-121 there,
+    # which the tilts taken the other way round (22-119) or the depths alone (21-120) do not give.
+    lo, hi = band_at((20, 119), d19, 19.0, first.next_tilt_deg, _core.lamino_depth(128, first.next_tilt_deg))
+    assert (lo, hi) == (20, 121)
+    assert (second.tilt_deg, second.z, r.z) == (first.next_tilt_deg, (lo, hi + 1), (lo, hi + 1))
+    assert load_h5(second.curve)[0]["tilt_deg"] == second.tilt_deg
+    with h5py.File(r.artifacts[1]) as g:
+        assert g["lamino_pal/provenance"].attrs["tilt_deg"] == r.tilt_deg == second.tilt_deg
+
+
+def test_a_geometry_cycle_reconstructs_each_tilt_and_roll_once():
+    calls, turns = [], []  # each (tilt, roll) reconstructed; how many turned copies were alive as each was made
+
+    class Frames:
+        """A stack and its turned copies; each focus is the tilt plus 10 times the roll."""
+
+        alive = 0
+
+        def __init__(self, roll=None):
+            self.roll = roll
+            Frames.alive += roll is not None
+
+        def __del__(self):
+            Frames.alive -= self.roll is not None
+
+        def moved(self, dy, dx, roll):
+            turns.append(Frames.alive)
+            return Frames(roll)
+
+        def tilt_scan(self, center, tilts, band, cancel, on_tilt):
+            out = []
+            for t in tilts:
+                calls.append((t, self.roll))
+                f = {"tilt_deg": t, "focus": t + 10 * self.roll, "z_peak": 2, "band": None, "depth": 4}
+                out.append(f | {"focus_by_z": [0.0] * 4})
+                on_tilt(json.dumps(out[-1]), 1, np.full((2, 2), t), np.zeros((4, 2)))
+            return json.dumps(out)
+
+    made = curve._Recons(Frames(), np.zeros(3), np.zeros(3), 66.0, None, None)
+    seen = []
+
+    def note(t, roll, f, now):
+        seen.append((t, roll, f["focus"], now))
+
+    got, n = made.at([19.5, 20.0, 20.5], 0.0, note)
+    assert n == 3 and [g[0]["focus"] for g in got] == [19.5, 20.0, 20.5] and [g[1] for g in got] == [1, 1, 1]
+    # A range moved toward its edge: only the new value is reconstructed, on the frames already turned.
+    got, n = made.at([20.0, 20.5, 21.0], 0.0, note)
+    assert n == 1 and calls[-1] == (21.0, 0.0) and len(turns) == 1
+    assert seen[-3:] == [(20.0, 0.0, 20.0, False), (20.5, 0.0, 20.5, False), (21.0, 0.0, 21.0, True)]
+    assert np.array_equal(got[0][2], np.full((2, 2), 20.0)) and "focus_by_z" not in got[0][0] and len(got[0][4]) == 4
+    # A roll scan at that tilt: its middle, roll 0 to 1e-6°, is the tilt scan's; each other roll turns the frames
+    # again, the copy before freed first.
+    for roll in (-0.1, 1e-9, 0.1):
+        made.at([20.0], roll, note)
+    assert calls[-2:] == [(20.0, -0.1), (20.0, 0.1)] and seen[-2] == (20.0, 1e-9, 20.0, False)
+    assert len(calls) == len(set(calls)) == 6 and turns == [0, 0, 0]
+
+
+def test_a_geometry_scan_railed_at_the_middle_of_its_range_moves_no_further():
+    def scanned(focus):
+        """A scan of 5 values 1 apart around 2, `focus` by value, and the values it reconstructed."""
+        made = []
+
+        def at(values):
+            new = [x for x in values if x not in made]
+            made.extend(new)
+            return [({"focus": focus[x]}, 0, None, None, []) for x in values], len(new)
+
+        p = curve.GeometryParams(tag="s", volume="v.h5", new_tag="s2")
+        return curve._ranged(at, 2.0, 1.0, p, "a.h5")[0], made
+
+    # A top too flat to resolve, one step off the middle: the range moves to around it once. There the verdict
+    # names the middle, the same range again: one move, not max_moves, and nothing counted as taken twice.
+    s, made = scanned({0.0: 1.0, 1.0: 1.03, 2.0: 1.06, 3.0: 1.09, 4.0: 1.089, 5.0: 1.085})
+    assert (s.verdict, s.values_deg, s.moves) == ("railed", [1.0, 2.0, 3.0, 4.0, 5.0], 1)
+    assert (s.reconstructed, s.reused, made) == (6, 4, [0.0, 1.0, 2.0, 3.0, 4.0, 5.0])
+    assert s.found_deg is None and not s.moved
+    # Such a top at the cycle's own value: no move.
+    s, made = scanned({0.0: 1.0, 1.0: 1.03, 2.0: 1.06, 3.0: 1.058, 4.0: 1.057})
+    assert (s.verdict, s.moves, s.reconstructed, s.reused, s.gain) == ("railed", 0, 5, 0, 0.0)
+
+
+@pytest.mark.gpu
+def test_a_geometry_loop_out_of_cycles_out_of_range_or_cancelled_leaves_its_last_steps_scan(project, run_job):
+    _, c, _, tilt, _, _ = _curve_scan(project, roll=2.0)
+    v = run_job(project, "recon.run", {"tag": "m", "center_px": c, "tilt_deg": tilt}).artifacts[0]
+    # No group band: the scans score the band the curves sharpen.
+    params = {"tag": "m", "volume": v, "new_tag": "m2", "z": (40, 100), "roll_step_deg": 0.5}
+
+    def left(tag):
+        """The roll scan `tag` is turned by, and its volume's center and tilt."""
+        work = project.work_dir
+        with h5py.File(work / f"h5/{tag}_bin2.h5") as f, h5py.File(work / f"final_{tag}_bin2.h5") as g:
+            prov = g["lamino_pal/provenance"].attrs
+            return json.loads(f["lamino_pal"].attrs["curve"])["roll_deg"], prov["center_px"], prov["tilt_deg"]
+
+    # Out of cycles: the scan and the volume are the last cycle's curve's, and its scans say where they pointed.
+    r = run_job(project, "align.geometry_loop", params | {"max_cycles": 1})
+    (only,) = r.cycles
+    assert not r.converged and (r.roll_deg, r.tilt_deg, r.z) == (0.0, tilt, (40, 100))
+    assert only.roll.moved and only.next_roll_deg == pytest.approx(-2.0, abs=0.15) and only.next_tilt_deg == tilt
+    assert left("m2") == (0.0, r.center_px, tilt) and load_h5(only.roll.artifact)[0]["band"] == [40, 99]
+    # A range still railed after its moves, the focus still rising: nothing moves, which is not converged.
+    r = run_job(project, "align.geometry_loop", params | {"new_tag": "m3", "roll_step_deg": 0.1})
+    (only,) = r.cycles
+    assert only.roll.verdict == "railed" and only.roll.moves == 2 and only.roll.gain > 0.005 and not only.roll.moved
+    assert not r.converged and only.next_roll_deg == 0.0 and left("m3") == (0.0, r.center_px, tilt)
+    # Cancelled in cycle 2's roll scan, or as its curve starts: what the steps before kept, and the scan and
+    # the volume at the roll cycle 1 found, as cycle 2's curve left them or the move to that roll.
+    for new, at, last in (("m4", "cycle 2: roll", 2), ("m6", "cycle 2, align.curve_climb", 1)):
+        cancel = _core.CancelToken()
+        stop = lambda _, m: cancel.cancel() if m.startswith(at) else None
+        with pytest.raises(dispatch.Cancelled):
+            run_job(project, "align.geometry_loop", params | {"new_tag": new}, progress=stop, cancel=cancel)
+        kept = sorted(q.name for q in (project.work_dir / "artifacts").glob(f"{new}_cycle*"))
+        assert kept == [f"{new}_cycle1_curve.h5", f"{new}_cycle1_rolls.h5", f"{new}_cycle2_curve.h5"][: last + 1]
+        found = load_h5(project.work_dir / f"artifacts/{new}_cycle1_rolls.h5")[0]["roll_deg"]
+        meta, _ = load_h5(project.work_dir / f"artifacts/{new}_cycle{last}_curve.h5")
+        assert found == pytest.approx(-2.0, abs=0.15) and left(new) == (found, meta["next_center_px"], tilt)
+    # A cycle's kept files are not replaced without overwrite.
+    (project.work_dir / "artifacts/m5_cycle3_rolls.h5").touch()
+    with pytest.raises(Refused, match="m5_cycle3_rolls.h5 exists; pass overwrite"):
+        run_job(project, "align.geometry_loop", params | {"new_tag": "m5"})
+    # With overwrite, what an earlier run of more cycles or rounds left under this loop's names goes once cycle
+    # 1's curve is found, and nothing else: a later cycle's files and the rounds' would read as this run's.
+    artifacts = project.work_dir / "artifacts"
+    stale = ["m2_cycle2_curve.h5", "m2_cycle3_rolls.h5", "m2_cycle3_tilts.h5", "m2_curve7.h5", "m2_rounds.h5"]
+    others = ["m2_curve.h5", "m2_cycle1_notes.h5", "m20_cycle1_curve.h5", "m3_cycle1_curve.h5"]
+    for name in stale + others[:3]:
+        (artifacts / name).touch()
+    run_job(project, "align.geometry_loop", params | {"max_cycles": 1, "overwrite": True})
+    assert not any((artifacts / q).exists() for q in stale) and all((artifacts / q).exists() for q in others)
+    assert {q.name for q in artifacts.glob("m2_*")} - set(others) == {"m2_cycle1_curve.h5", "m2_cycle1_rolls.h5"}
