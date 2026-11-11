@@ -768,7 +768,7 @@ def test_roll_scan_finds_the_roll_that_undoes_the_detectors(project, run_job):
     assert r.verdict.kind == "resolved" and r.verdict.index == 2
     assert r.roll_deg == pytest.approx(-2.0, abs=0.3)
     assert (r.center_px, r.tilt_deg) == (c, tilt)
-    assert re.search(r"/artifacts/m_roll_rm4-0_[0-9a-f]{6}\.h5$", r.artifacts[0])
+    assert re.search(r"/artifacts/m_roll_rm4-0_[0-9a-f]{6}\.h5$", Path(r.artifacts[0]).as_posix())
     meta, a = load_h5(r.artifacts[0])
     assert meta["tag"] == "m" and meta["roll_deg"] == r.roll_deg
     assert a["layer"].shape == (5, 128, 128) and a["xz"].shape[0] == 5 and a["focus_by_z"].shape == (5, r.depth)

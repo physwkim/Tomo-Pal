@@ -246,6 +246,14 @@ def test_frc_is_one_for_the_same_image_and_none_for_independent_noise():
 
 
 def _fake_cli(tmp_path, body):
+    if os.name == "nt":
+        # Windows runs no script by its #! line, and a .cmd by cmd.exe, which
+        # reads it in the OEM code page.
+        script = tmp_path / "tomoxide.py"
+        script.write_text(body, encoding="utf-8")
+        exe = tmp_path / "tomoxide.cmd"
+        exe.write_text(f'@"{sys.executable}" "{script}" %*\n', encoding="oem")
+        return exe
     exe = tmp_path / "tomoxide"
     exe.write_text(f"#!{sys.executable}\n{body}")
     exe.chmod(0o755)
