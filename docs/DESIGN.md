@@ -47,6 +47,7 @@ tomoxide `docs/LAMINOGRAPHY_ALIGNMENT.md`.
 | proj0 vs proj@360 drift (−6 px) | `raw.drift` | interactive | tomoxide `register_shift` |
 | 인접 projection flow tilt (τ = 19.4 ± 1.5°) | `raw.tilt_flow` | interactive | tomoxide `estimate_tilt_flow` |
 | `ring_center.py`, `align --rings_only` | `align.rings` | interactive | tomoxide `find_center_rings_from_mean` |
+| tomopy `find_center_vo`/`find_center`/`find_center_pc` (tomo) | `align.center_estimate` | interactive | tomoxide 같은 이름 |
 | `align` center sweep | `align.center_sweep` | interactive | tomoxide align (T1) |
 | `align --tilt_width`, `compare_tilts.py` | `align.tilt_scan` | job | tomoxide `lamino_tilt_scan` |
 | `compare_centers.py` | `align.center_compare` | job | tomoxide recon + Python montage |

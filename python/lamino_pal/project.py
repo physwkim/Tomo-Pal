@@ -52,7 +52,7 @@ class ZBand(_Model):
 
 
 # How a value was read off its evidence.
-Method = Literal["rings", "sweep", "eye", "focus"]
+Method = Literal["rings", "vo", "entropy", "pc", "sweep", "eye", "focus"]
 
 
 class Decision(_Model):

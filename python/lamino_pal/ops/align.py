@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from pathlib import Path
 from typing import Any, Callable, Literal
 
 import numpy as np
@@ -17,7 +18,7 @@ from pydantic import BaseModel, Field
 from lamino_pal import Refused, _core, scans, units
 from lamino_pal.artifacts import save_h5
 from lamino_pal.dispatch import Context
-from lamino_pal.ops.registry import LAMINO, OptOutPath, OutputParams, Params, Result, op
+from lamino_pal.ops.registry import LAMINO, TOMO, OptOutPath, OutputParams, Params, Result, op
 from lamino_pal.project import Group, Project, Scan
 
 DEFAULT_TILT_DEG = 20.0
@@ -121,9 +122,65 @@ def rings(ctx: Context, p: RingsParams) -> RingsResult:
     ).with_arrays(mean=mean)
 
 
+Estimator = Literal["vo", "entropy", "pc"]
+
+
+class EstimateParams(Params):
+    tag: str
+    method: Estimator = "vo"
+    slices: tuple[int, int] | None = None  # vo, entropy: inclusive; default: the group's z band, else the middle 10
+    search_px: float = Field(50.0, gt=0)  # vo: the coarse search about the middle column
+
+
+class EstimateResult(Result):
+    method: Estimator
+    center_px: float
+    slices: tuple[int, int] | None  # the slices read (vo, entropy), inclusive
+    pair_deg: tuple[float, float] | None  # pc: the angles of the projections registered
+
+
+def _opposite(tag: str, path: Path) -> tuple[int, int]:
+    """The first projection and the one nearest 180 deg from it."""
+    t, step = scans.theta_deg(path), scans.turn(path).step_deg
+    j = int(np.argmin(np.abs(t - (t[0] + 180))))
+    if abs(t[j] - t[0] - 180) > 1.5 * step:
+        raise Refused(f"scan {tag} has no projection 180° from its first ({t[0]:g}°): the nearest is {t[j]:g}°")
+    return 0, j
+
+
+@op("align.center_estimate", cost="interactive", params=EstimateParams, result=EstimateResult, kinds=TOMO)
+def center_estimate(ctx: Context, p: EstimateParams) -> EstimateResult:
+    """The rotation axis of scan `tag` without a reconstruction, in parallel
+    beam: `vo` (Vo's sinogram Fourier method, the workhorse; its coarse pass
+    searches ±search_px about the middle column), `entropy` (the entropy
+    minimum of the gridrec slice, Nelder-Mead from the middle column) or `pc`
+    (phase correlation of the first projection with the mirror of the one
+    180° from it). vo and entropy read the mean sinogram of `slices`. A first
+    estimate for the center sweep, not a decision. pc is refused for a scan
+    with no projection within a step and a half of 180° from its first."""
+    scan, path = scans.find(ctx.project, p.tag)
+    ctx.progress(0.0, f"{p.method} estimate")
+    pair = _opposite(p.tag, path) if p.method == "pc" else None
+    stack = scans.stack(path)
+    if pair is not None:
+        t = scans.theta_deg(path)
+        return EstimateResult(
+            method="pc",
+            center_px=units.center_full(scan, stack.center_pc(pair)),
+            slices=None,
+            pair_deg=(float(t[pair[0]]), float(t[pair[1]])),
+        )
+    z = p.slices or _band(stack, scan, scans.group_of(ctx.project, scan), None)
+    if z is None:
+        mid, nz = stack.default_slice(None, None), stack.depth(None)
+        z = (max(0, mid - 5), min(nz - 1, mid + 4))
+    c = stack.center_vo(z, p.search_px / scan.bin) if p.method == "vo" else stack.center_entropy(z)
+    return EstimateResult(method=p.method, center_px=units.center_full(scan, c), slices=z, pair_deg=None)
+
+
 class SweepParams(Params):
     tag: str
-    center_px: float | None = None  # default: the group's, else the rings estimate (lamino)
+    center_px: float | None = None  # default: the group's, else the rings (lamino) or vo (tomo) estimate
     half_width_px: float = Field(24.0, ge=0)
     step_px: float = Field(1.0, gt=0)
     tilt_deg: float | None = None  # default: the project's, else 20; none in tomo
@@ -145,7 +202,7 @@ class Verdict(BaseModel):
 
 
 class SweepResult(Result):
-    center_from: Literal["params", "group", "rings"]
+    center_from: Literal["params", "group", "rings", "vo"]
     tilt_deg: float | None  # None: in parallel beam
     slice: int  # the slice of `frames`
     scored: tuple[int, int]  # the slices `focus` is the mean over, inclusive
@@ -177,9 +234,8 @@ def center_sweep(ctx: Context, p: SweepParams) -> SweepResult:
     behind: compare them by eye) or flat (the slices hold no sample: check the
     z band). A band takes minutes: one back-projection of it per candidate.
     Centers are full-resolution columns; the grid is cut in the scan's own
-    pixels. A tomo project sweeps in parallel beam and has no rings estimate:
-    pass center_px without a group center. Array: `frames`, slice `slice`
-    per candidate."""
+    pixels. A tomo project sweeps in parallel beam about Vo's estimate
+    without a group center. Array: `frames`, slice `slice` per candidate."""
     scan, path = scans.find(ctx.project, p.tag)
     group = scans.group_of(ctx.project, scan)
     tilt = _tilt(ctx.project, p.tilt_deg)
@@ -188,7 +244,7 @@ def center_sweep(ctx: Context, p: SweepParams) -> SweepResult:
     elif group is not None and group.center_px is not None:
         c, src = group.center_px, "group"
     elif tilt is None:
-        raise Refused(f"scan {p.tag} has no group center and a tomo project no rings estimate: pass center_px")
+        c, src = center_estimate(ctx, EstimateParams(tag=p.tag)).center_px, "vo"
     else:
         ctx.progress(0.0, "rings estimate")
         c, src = rings(ctx, RingsParams(tag=p.tag)).center_px, "rings"

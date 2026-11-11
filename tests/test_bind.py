@@ -4,6 +4,8 @@ import h5py
 import numpy as np
 import pytest
 
+from conftest import phantom
+
 from lamino_pal import LaminoPalError, Refused, _core
 
 
@@ -65,6 +67,29 @@ def test_register_shift_moves_moving_onto_reference():
     blob = lambda cy, cx: np.exp(-((y - cy) ** 2 + (x - cx) ** 2) / 20).astype("f4")  # noqa: E731
     dy, dx = _core.register_shift(blob(30, 30), blob(27, 35), 10.0)
     assert (dy, dx) == pytest.approx((3.0, -5.0), abs=0.11)
+
+
+@pytest.mark.parametrize("turn_deg", [180, 360])
+def test_the_center_estimates_find_a_phantoms_axis(tmp_path, turn_deg):
+    theta = np.arange(180) * turn_deg / 180
+    st = _core.Stack(phantom(tmp_path / "p.h5", theta, 66.25))
+    assert st.center_vo((2, 5), 20.0) == pytest.approx(66.25, abs=0.01)
+    assert st.center_entropy((2, 5)) == pytest.approx(66.25, abs=0.25)
+    # Phase correlation lands on a quarter pixel.
+    assert st.center_pc((0, int(np.argmin(np.abs(theta - 180))))) == pytest.approx(66.25, abs=0.25)
+
+
+def test_a_center_estimate_refuses_rows_off_the_detector_and_a_short_turn(tmp_path):
+    st = _core.Stack(phantom(tmp_path / "p.h5", np.arange(180) * 1.0, 60.5))
+    with pytest.raises(Refused, match=r"rows \(6, 8\) are not within the 8 detector rows"):
+        st.center_vo((6, 8), 20.0)
+    with pytest.raises(Refused, match=r"rows \(5, 4\) are not within"):
+        st.center_entropy((5, 4))
+    with pytest.raises(Refused, match=r"projection 180 out of range \(nproj 180\)"):
+        st.center_pc((0, 180))
+    short = _core.Stack(phantom(tmp_path / "q.h5", np.arange(170) * 1.0, 60.5))
+    with pytest.raises(Refused, match="the scan covers 169.0°, short of the half turn Vo reads"):
+        short.center_vo((2, 5), 20.0)
 
 
 def test_grid_and_judge_sweep():

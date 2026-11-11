@@ -492,6 +492,64 @@ impl Stack {
         Ok((numpy(py, &s.frames)?, s.focus, s.scored))
     }
 
+    /// The rotation axis by Vo's sinogram Fourier method on the mean
+    /// sinogram of the detector rows `band` (inclusive) over the first half
+    /// turn, its coarse pass searching ±`search` px about the middle column.
+    /// Parallel beam only.
+    fn center_vo(&self, py: Python<'_>, band: (usize, usize), search: f32) -> PyResult<f32> {
+        py.detach(|| {
+            let sino = self.sinogram(band, self.half_turn()?)?;
+            // tomopy's fine radius and step, mask ratio and DC drop.
+            tomoxide::recon::center::find_center_vo(
+                &sino,
+                &CpuBackend,
+                Some(0),
+                -search,
+                search,
+                6.0,
+                0.25,
+                0.5,
+                20,
+            )
+        })
+        .map_err(tomoxide_err)
+    }
+
+    /// The rotation axis at the entropy minimum of the gridrec slice of the
+    /// mean sinogram of the rows `band` (inclusive), Nelder-Mead from the
+    /// middle column. Parallel beam only.
+    fn center_entropy(&self, py: Python<'_>, band: (usize, usize)) -> PyResult<f32> {
+        py.detach(|| {
+            let sino = self.sinogram(band, self.0.shape().0)?;
+            let theta = self.0.geometry(0.0, None).angles.0;
+            tomoxide::recon::center::find_center(&sino, &theta, &CpuBackend, Some(0), None, 0.5)
+        })
+        .map_err(tomoxide_err)
+    }
+
+    /// The rotation axis registering projection `pair.0` against the mirror
+    /// of `pair.1`, 180° from it, by phase correlation to half a pixel.
+    fn center_pc(&self, py: Python<'_>, pair: (usize, usize)) -> PyResult<f32> {
+        py.detach(|| {
+            let (nproj, _, _) = self.0.shape();
+            if let Some(i) = [pair.0, pair.1].into_iter().find(|&i| i >= nproj) {
+                return Err(Error::InvalidParam(format!(
+                    "projection {i} out of range (nproj {nproj})"
+                )));
+            }
+            let proj = self.0.data().as_layout(Layout::Projection);
+            let at = |i| proj.array.index_axis(Axis(0), i).to_owned();
+            tomoxide::recon::center::find_center_pc(
+                &at(pair.0),
+                &at(pair.1),
+                &CpuBackend,
+                0.5,
+                None,
+            )
+        })
+        .map_err(tomoxide_err)
+    }
+
     /// The stack of projections `indices` only, in that order.
     fn select(&self, py: Python<'_>, indices: Vec<usize>) -> PyResult<Stack> {
         py.detach(|| self.0.select(&indices))
@@ -736,6 +794,49 @@ impl Stack {
 }
 
 impl Stack {
+    /// How many projections from the first make its half turn, [θ0, θ0 +
+    /// 180°). Vo's method reads a half turn: given a full one, it reads a
+    /// phantom's axis 3.25 px low.
+    fn half_turn(&self) -> Result<usize, Error> {
+        let theta = self.0.geometry(0.0, None).angles.0;
+        let pi = std::f32::consts::PI;
+        let span = match theta.as_slice() {
+            [first, .., last] => last - first,
+            _ => 0.0,
+        };
+        let step = span / (theta.len().max(2) - 1) as f32;
+        if span < pi - 1.5 * step {
+            return Err(Error::InvalidParam(format!(
+                "the scan covers {:.1}°, short of the half turn Vo reads",
+                span.to_degrees()
+            )));
+        }
+        Ok(theta
+            .iter()
+            .take_while(|&&t| t - theta[0] < pi - step / 2.0)
+            .count())
+    }
+
+    /// The mean sinogram of the detector rows `band` (inclusive) over the
+    /// first `nproj` projections, a one-row stack: the center finders read
+    /// one row, and the whole stack in sinogram layout would be a copy of
+    /// all of it.
+    fn sinogram(&self, (z0, z1): (usize, usize), nproj: usize) -> Result<Tomo<f32>, Error> {
+        let (_, nz, _) = self.0.shape();
+        if z0 > z1 || z1 >= nz {
+            return Err(Error::InvalidParam(format!(
+                "rows ({z0}, {z1}) are not within the {nz} detector rows"
+            )));
+        }
+        let proj = self.0.data().as_layout(Layout::Projection);
+        let mean = proj
+            .array
+            .slice(s![..nproj, z0..=z1, ..])
+            .mean_axis(Axis(1))
+            .expect("z0 <= z1");
+        Ok(Tomo::new(mean.insert_axis(Axis(0)), Layout::Sinogram))
+    }
+
     /// The reconstruction `planes` and `band` keep from: each block of output
     /// rows to `keep(z0, rows)` in ascending order, then `on_rows(done,
     /// total)` as `planes` says. A laminography reconstruction makes every row,

@@ -13,6 +13,8 @@ os.environ.setdefault("TOMOXIDE_CUDA_DEVICES", "0")
 from functools import cache
 from pathlib import Path
 
+import h5py
+import numpy as np
 import pytest
 
 from lamino_pal import dispatch
@@ -126,6 +128,23 @@ def band_at(z, depth_from, tilt_from, tilt_to, depth_to):
         return min(max(round(r / math.cos(math.radians(tilt_to)) + depth_to / 2), 0), depth_to - 1)
 
     return row(z[0]), row(z[1])
+
+
+def phantom(path, theta, center, shape=(8, 128)):
+    """A parallel-beam scan of gaussian blobs about axis column `center`,
+    every row alike, its line integrals analytic so the axis is exact."""
+    s = np.arange(shape[1])[None, :]
+    th = np.deg2rad(np.asarray(theta, "f8"))[:, None]
+    p = np.zeros((th.shape[0], shape[1]))
+    for x, y, sigma, peak in ((-14.0, 6.0, 4.0, 0.05), (9.0, -11.0, 3.0, 0.07), (3.0, 17.0, 2.5, 0.04)):
+        s0 = center + x * np.cos(th) - y * np.sin(th)
+        p += peak * sigma * np.sqrt(2 * np.pi) * np.exp(-((s - s0) ** 2) / (2 * sigma**2))
+    with h5py.File(path, "w") as f:
+        f["exchange/data"] = np.repeat(np.rint(10000 * np.exp(-p)).astype("u2")[:, None, :], shape[0], axis=1)
+        f["exchange/data_white"] = np.full((1, *shape), 10000, "u2")
+        f["exchange/data_dark"] = np.zeros((1, *shape), "u2")
+        f["exchange/theta"] = np.asarray(theta, "f4")
+    return path
 
 
 def pump(app, seconds, until=None):

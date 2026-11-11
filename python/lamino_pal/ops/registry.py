@@ -21,6 +21,7 @@ Cost = Literal["instant", "interactive", "job"]
 Kinds = tuple[Kind, ...]
 BOTH: Kinds = ("tomo", "lamino")
 LAMINO: Kinds = ("lamino",)
+TOMO: Kinds = ("tomo",)
 
 
 class _Out:

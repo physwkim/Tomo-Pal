@@ -6,7 +6,7 @@ from pathlib import Path
 import h5py
 import numpy as np
 import pytest
-from conftest import DATA
+from conftest import DATA, phantom
 from scipy import ndimage
 
 from lamino_pal import Refused, _core, dispatch, jobs, scans
@@ -23,6 +23,11 @@ def _scan(project, tag, theta, shape=(8, 16)):
         f["exchange/data_white"] = np.full((1, *shape), 1000, "u2")
         f["exchange/data_dark"] = np.zeros((1, *shape), "u2")
         f["exchange/theta"] = np.asarray(theta, "f4")
+    run(project, "scan.adopt", tag=tag, h5=str(path), bin=2, kind="step")
+
+
+def _phantom_scan(project, tag, theta, center):
+    path = phantom(project.work_dir / f"{tag}.h5", theta, center)
     run(project, "scan.adopt", tag=tag, h5=str(path), bin=2, kind="step")
 
 
@@ -73,13 +78,39 @@ def test_sweep_scores_the_z_band_by_its_mean(project):
 
 
 @pytest.mark.gpu
-def test_a_tomo_sweep_needs_a_center_and_scores_in_parallel_beam(project):
-    _scan(project, "s", [0, 90, 180, 270])
+def test_a_tomo_sweep_without_a_center_sweeps_about_vos_estimate_in_parallel_beam(project):
+    # Axis at column 60.5 of the bin-2 h5: full-resolution 121.5.
+    _phantom_scan(project, "s", np.arange(180) * 2.0, 60.5)
     run(project, "project.workflow", kind="tomo", xanes=False)
-    with pytest.raises(Refused, match="scan s has no group center and a tomo project no rings estimate"):
-        run(project, "align.center_sweep", tag="s")
-    r = run(project, "align.center_sweep", tag="s", center_px=15.5, half_width_px=2)
-    assert (r.tilt_deg, r.depth, r.slice, r.scored) == (None, 8, 4, (4, 4))
+    r = run(project, "align.center_sweep", tag="s", half_width_px=4)
+    assert (r.center_from, r.tilt_deg, r.depth, r.slice, r.scored) == ("vo", None, 8, 4, (4, 4))
+    assert r.candidates_px[len(r.candidates_px) // 2] == pytest.approx(121.5, abs=0.02)
+    assert run(project, "align.center_sweep", tag="s", center_px=15.5, half_width_px=2).center_from == "params"
+
+
+def test_a_tomo_center_estimate_reads_the_axis_in_full_resolution_columns(project):
+    _phantom_scan(project, "s", np.arange(180) * 2.0, 60.5)
+    run(project, "project.workflow", kind="tomo", xanes=False)
+    vo = run(project, "align.center_estimate", tag="s")
+    assert (vo.method, vo.slices, vo.pair_deg) == ("vo", (0, 7), None)
+    assert vo.center_px == pytest.approx(121.5, abs=0.02)
+    _group(project, ["s"], z_band=ZBand(z=(2, 5), bin=2, depth=8))
+    entropy = run(project, "align.center_estimate", tag="s", method="entropy")
+    assert entropy.slices == (2, 5) and entropy.center_px == pytest.approx(121.5, abs=0.5)
+    pc = run(project, "align.center_estimate", tag="s", method="pc")
+    assert (pc.slices, pc.pair_deg) == (None, (0.0, 180.0)) and pc.center_px == pytest.approx(121.5, abs=0.5)
+
+
+def test_a_center_estimate_is_for_tomo_and_pc_needs_a_projection_opposite_the_first(project):
+    # A step and a half of 180° is near enough: 170° is, 160° is not.
+    _phantom_scan(project, "near", np.arange(18) * 10.0, 60.5)
+    _phantom_scan(project, "far", np.arange(17) * 10.0, 60.5)
+    with pytest.raises(Refused, match="align.center_estimate is for a tomo project; this one is lamino"):
+        run(project, "align.center_estimate", tag="near")
+    run(project, "project.workflow", kind="tomo", xanes=False)
+    assert run(project, "align.center_estimate", tag="near", method="pc").pair_deg == (0.0, 170.0)
+    with pytest.raises(Refused, match="scan far has no projection 180° from its first \\(0°\\): the nearest is 160°"):
+        run(project, "align.center_estimate", tag="far", method="pc")
 
 
 @pytest.mark.gpu
