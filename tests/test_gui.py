@@ -37,6 +37,8 @@ from PIL import Image as PILImage
 from silx.gui import qt
 from silx.gui.plot import Plot1D
 from silx.gui.plot.items import MarkerBase, Shape
+from silx.gui.plot.PlotEvents import prepareMarkerSignal, prepareMouseSignal
+from test_chem import EV, FIT, stacked  # noqa: F401  # stacked: a fixture
 from test_energy import _final, _sample
 from test_recon import _scan
 from test_scan import _frames
@@ -435,13 +437,127 @@ def test_energy_registers_a_series_to_the_reference_and_shows_what_each_energy_m
     assert float(row[1][1]) < 0.1 and row[1][2] == "registered"
     spread = energy.table.item(1, at + 1).toolTip()
     assert spread.startswith("spread of the mask levels ") and float(spread.split()[-2]) <= 0.1
-    assert status.status(p, g).next_tab == "Export"
+    assert (status.status(p, g).next_tab, status.status(p, g).next_why) == ("Chemistry", "fit the spectra")
     # A final volume made again leaves its registration stale.
     _final(p, "t", _sample((0.5, 2.0, -1.5), seed=3))
     win.on_project()
     assert [energy.table.item(1, c).text() for c in range(at, len(ENERGY_COLUMNS))] == ["", "", "registration stale"]
     assert energy.table.item(1, len(ENERGY_COLUMNS) - 1).foreground().color() == qt.QColor(WARN)
     assert status.status(p, g).next_tab == "Energy"
+
+
+@pytest.fixture
+def chem_win(app, stacked):
+    from lamino_pal.gui.window import MainWindow
+
+    w = MainWindow(stacked[0])
+    w.show()
+    pump(app, 0.2)
+    yield w
+    w.close()
+    pump(app, 0.2)
+
+
+def test_chemistry_fits_a_series_and_shows_its_maps_a_clicked_spectrum_and_the_white_line_split(
+    app, chem_win, monkeypatch, tmp_path
+):
+    win = chem_win
+    p, ch, says = win.project, win.tabs["Chemistry"], win.statusBar().currentMessage
+    g, art = p.data.group[0], p.work_dir / "artifacts"
+    fit, stack = art / "s_chem_fit_wl_quad5.h5", art / "s_stack.h5"
+    assert win.shown("Chemistry") and ACTIONS["chem.fit"] == ACTIONS["energy.stack"] == "Chemistry"
+    win.on_project()
+    assert (ch.series.currentText(), ch.info.text()) == ("s", "Series s has no fit yet: state its edge and Run fit.")
+    assert not status.fitted(p, g)
+    by_hand(ch.fit)
+    assert says() == "Chemistry: state the pre-edge, the post-edge and the WL range"
+    ch.pre.setText("8334")
+    ch.post.setText("8370")
+    ch.wl_range.setText("8344, 8356")
+    ended = []
+    win.jobs.ended.connect(ended.append)
+    by_hand(ch.fit)
+    assert pump(app, 60, lambda: ended) and ended[0].status == "done", ended and ended[0].error
+    sent = {k: ended[0].params[k] for k in (*FIT, "smooth", "wl", "overwrite")}
+    assert sent == {**FIT, "wl_range_ev": [8344.0, 8356.0], "smooth": "gaussian", "wl": "quadratic", "overwrite": True}
+    r = ended[0].result
+    lo, mid, hi = r["white_line_ev"]
+    said = f"Chemistry: job {ended[0].id} fit {r['voxels']} voxels; white line median {mid:.1f} eV"
+    assert pump(app, 5, lambda: says() == said)
+    assert ch.path == fit and "of the stack as it stands" in ch.held.text() and status.fitted(p, g)
+    with h5py.File(fit, "r") as h:
+        z = h["mask"].shape[0] // 2
+        wl, e50 = h["peak_energies"][z], h["e50"][z]
+        counts, edges = h["histogram"][()], h["histogram_edges"][()]
+    image = ch.image.getImage("map")
+    np.testing.assert_array_equal(image.getData(copy=False), wl)
+    cmap = image.getColormap()
+    assert (cmap.getName(), cmap.getVMin(), cmap.getVMax(), ch.image.getGraphTitle()) == (
+        "coolwarm", lo, hi, f"White-line energy, z {z}",
+    )
+    # The split at the median halves the voxels; dragged, it counts off the histogram.
+    cum = np.concatenate([[0], np.cumsum(counts)])
+
+    def split(at):
+        below = np.interp(at, edges, cum) / cum[-1]
+        return f"{below:.0%} below {at:.1f} eV, {1 - below:.0%} above, of the mask's {cum[-1]} voxels with a white line"
+
+    assert ch.split.text() == split(mid) and ch.split.text().startswith("50% below")
+    def drag(label, at):
+        ch.hist.sigPlotSignal.emit(prepareMarkerSignal("markerMoved", "left", label, "marker", True, False, (at, 0)))
+
+    drag("split", 8352.0)
+    assert ch.split.text() == split(8352.0)
+    drag("start", 8345.0)
+    assert ch.image.getImage("map").getColormap().getVMin() == 8345.0
+    # A click: the stack's spectrum about it, normalised by its own edge jump.
+    ys, xs = np.nonzero(np.isfinite(wl))
+    y, x = ys[len(ys) // 2], xs[len(xs) // 2]
+
+    def click():
+        at = (x + 0.4, y + 0.7)
+        ch.image.sigPlotSignal.emit(prepareMouseSignal("mouseClicked", "left", *at, *ch.image.dataToPixel(*at)))
+
+    click()
+    with h5py.File(stack, "r") as h:
+        about = (slice(z - 1, z + 2), slice(y - 1, y + 2), slice(x - 1, x + 2))
+        mu = np.array([h[f"reconstructions/{e:.2f}"][about].mean(dtype=np.float64) for e in EV])
+    E = np.array(EV)
+    pre, post = mu[E < 8334].mean(), mu[E > 8370].mean()
+    np.testing.assert_allclose(ch.spectrum.getCurve("cursor").getYData(), (mu - pre) / (post - pre), 1e-6)
+    assert ch.spectrum.getCurve("mask mean") is not None
+    assert [m.getXPosition() for m in ch.spectrum.getItems() if isinstance(m, MarkerBase)] == [wl[y, x]]
+    title = f"x {x}, y {y}, z {z} (cube r 1): white line {wl[y, x]:.1f} eV, e50 {e50[y, x]:.1f} eV"
+    assert ch.spectrum.getGraphTitle().startswith(title)
+    ch.map.setCurrentText("Absorbance at one energy")
+    ch.energy.setCurrentText("8350.00")
+    with h5py.File(stack, "r") as h:
+        np.testing.assert_array_equal(ch.image.getImage("map").getData(copy=False), h["reconstructions/8350.00"][z])
+    assert not ch.energy.isHidden() and ch.image.getGraphTitle() == f"absorbance at 8350.00 eV, z {z}"
+    # Saved elsewhere, the copy still finds the stack.
+    dest = tmp_path / "out/copy.h5"
+    dest.parent.mkdir()
+    monkeypatch.setattr(qt.QFileDialog, "getSaveFileName", lambda *_: (str(dest), "HDF5 (*.h5)"))
+    by_hand(ch.save)
+    assert says() == f"Chemistry: saved {dest}"
+    with h5py.File(dest, "r") as h:
+        assert (dest.parent / h.attrs["input_file"]).resolve() == stack.resolve()
+    # Picked in the tree, the fit shows with the parameters it ran with.
+    ch.pre.setText("1")
+    win.show_tab("Data")
+    win._artifact("artifacts/s_chem_fit_wl_quad5.h5")
+    assert win.current_tab() is ch and ch.pre.text() == "8334"
+    # Without its stack, the fit is of an earlier one; Run fit stacks first.
+    stack.unlink()
+    win.on_project()
+    assert "of an earlier stack or registration: Run fit again" in ch.held.text() and not status.fitted(p, g)
+    click()
+    assert says() == "Chemistry: s_stack.h5 is not the stack this fit read: Run fit again"
+    ended.clear()
+    by_hand(ch.fit)
+    assert pump(app, 120, lambda: len(ended) == 2), [(e.op, e.status, e.error) for e in ended]
+    assert [(e.op, e.status) for e in ended] == [("energy.stack", "done"), ("chem.fit", "done")]
+    assert pump(app, 5, lambda: "of the stack as it stands" in ch.held.text()) and status.fitted(p, g)
 
 
 def test_the_center_estimate_offers_the_kinds_methods_and_its_center_starts_the_sweep(app, win):
@@ -836,7 +952,7 @@ def test_every_graph_names_its_axes_before_its_first_result(win):
 def test_a_curve_s_peaks_and_ends_sit_inside_its_graph_s_frame(win):
     """On the frame, a peak or an end point is hidden under it."""
     curves = [p for tab in win.tabs.values() for p in tab.graphs.values() if isinstance(p, Plot1D)]
-    assert len(curves) == 4
+    assert len(curves) == 6
     for p in curves:
         p.addCurve([0, 1], [0, 1], legend="c")
         (x0, x1), (y0, y1) = p.getXAxis().getLimits(), p.getYAxis().getLimits()
@@ -872,6 +988,13 @@ def test_a_graph_at_its_least_size_wraps_its_title_and_keeps_a_plot(app, win):
     p.close()
 
 
+def _every_tab_shown(win) -> None:
+    """The XANES tabs too, hidden in this project: a hidden tab's page is
+    neither current nor laid out."""
+    for i in range(win.tabWidget.count()):
+        win.tabWidget.setTabVisible(i, True)
+
+
 def test_a_graph_at_the_windows_least_size_draws_all_its_text_and_a_plot(app, win):
     from lamino_pal.gui.tabs.align import PICKED, TILT_FOCUS
     from lamino_pal.ops.export import WindowResult
@@ -896,6 +1019,7 @@ def test_a_graph_at_the_windows_least_size_draws_all_its_text_and_a_plot(app, wi
     pt = win.tabs["Preview"]
     pt.frc.addCurve(np.arange(256) / 512, np.linspace(1, 0, 256), legend="FRC")
     pt._result(pt.frc)
+    _every_tab_shown(win)
     for tab in win.tabs.values():
         win.show_tab(tab.NAME)
         pump(app, 0.2)
@@ -1801,6 +1925,7 @@ def test_a_tab_scrolls_only_when_shorter_than_its_least_height(app, win):
     for width, which the scroll area reads as the least."""
     win.resize(1600, 1000)
     win._select("volume", "v.h5")
+    _every_tab_shown(win)
     for tab in win.tabs.values():
         win.show_tab(tab.NAME)
         pump(app, 0.2)

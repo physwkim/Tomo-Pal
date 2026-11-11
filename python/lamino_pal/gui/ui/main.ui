@@ -122,6 +122,12 @@
         </attribute>
         <layout class="QVBoxLayout" name="layoutVolume"/>
        </widget>
+       <widget class="QWidget" name="tabChemistry">
+        <attribute name="title">
+         <string>Chemistry</string>
+        </attribute>
+        <layout class="QVBoxLayout" name="layoutChemistry"/>
+       </widget>
        <widget class="QWidget" name="tabExport">
         <attribute name="title">
          <string>Export</string>

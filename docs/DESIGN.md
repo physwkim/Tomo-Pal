@@ -330,7 +330,7 @@ group·scan·volume을 클릭처럼 고르고, viewer camera와 graph 범위를 
 **레이아웃.**
 
 - 왼쪽: project tree (group → scan → 볼륨/artifact).
-- 가운데: workflow 탭 8개. 프로젝트가 op을 하나도 쓰지 못하는 탭은 숨는다(Energy는 XANES만).
+- 가운데: workflow 탭 9개. 프로젝트가 op을 하나도 쓰지 못하는 탭은 숨는다(Energy, Chemistry는 XANES만).
 - 오른쪽 dock: 현재 탭 parameter (project에 binding).
 - 아래 dock: job과 MCP·CLI의 interactive 호출 (진행, ETA, 취소)과 처리 로그.
 
@@ -341,7 +341,8 @@ tilt는 metadata에 없어 geometry는 제안하지 않는다.
 
 그 아래 bar는 선택한 group 상태를 보여준다: center ✓(rings/sweep/eye/agent),
 tilt ✓, z-band ✓, 재구성 n/m. 상태는 project에서 계산하고 따로 저장하지 않는다.
-다음 단계 버튼이 강조된다. XANES는 재구성 뒤 Export 전에 Energy의 정합이 온다.
+다음 단계 버튼이 강조된다. XANES는 재구성 뒤 Export 전에 Energy의 정합과
+Chemistry의 피팅이 온다.
 
 **탭.**
 
@@ -489,7 +490,20 @@ tilt ✓, z-band ✓, 재구성 n/m. 상태는 project에서 계산하고 따로
      scale 2로 올린다(이미 bin된 볼륨이면 그 자신을 그대로). 없으면 "Bin 2×2×2
      for 3D"가 그 job을 낸다. rendering은 mip / attenuated_mip / translucent / iso / average /
      minip로, cut plane은 `depiction = "plane"`으로 고른다.
-8. **Export**
+8. **Chemistry** (XANES)
+   - series의 최신 fit(`chem.fit`)을 보인다. 지금 stack의 fit인지 badge로
+     보이고, 파라미터 칸은 그 fit을 실행한 값으로 채운다. tree에서 고른 fit도
+     같은 식으로 보인다. Run fit은 stack이 없거나 지금 정합의 것이 아니면
+     `energy.stack` job을 먼저 내고, 그 job이 끝나면 `chem.fit`을 낸다.
+   - map(silx Plot2D): white line, e50, edge jump, 한 E의 흡수를 z slice 하나씩
+     그린다. mask 밖의 white line과 e50은 투명하다. 클릭하면 그 둘레 3×3×3
+     voxel 평균 스펙트럼을 stack에서 읽어 자기 edge jump로 정규화하고, mask
+     평균 스펙트럼과 그 voxel의 white line을 함께 그린다.
+   - white line histogram에 start/split/stop marker를 끌어 놓는다. start와
+     stop은 white line map의 색 범위이고, split 아래·위 voxel 비율을 보인다.
+   - Save results h5는 fit을 복사하고 attr `input_file`을 새 위치 기준으로
+     다시 쓴다.
+9. **Export**
    - z 범위 기본값은 group z-band이다. 16-bit window histogram 미리보기(silx),
      bin 출력.
 

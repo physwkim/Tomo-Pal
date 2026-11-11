@@ -40,10 +40,11 @@ metadata에 없어서 geometry는 직접 고른다. 띄운 뒤에는 File ▸ Op
   agent가 고른 값이 있으면 **Confirm agent decisions** 버튼이 나타난다.
   `finals n/m`은 group의 scan 중 최종 volume이 있는 수이고, **Next: …** 버튼은
   다음에 할 탭으로 이동한다(center·tilt 미정이면 Align, 최종 volume이 없으면
-  Batch, z band 미정이면 Volume, 다 되면 Export). 버튼 글자에는 그 탭에서 할
+  Batch, z band 미정이면 Volume, XANES에서 정합이 없으면 Energy, 피팅이 없으면
+  Chemistry, 다 되면 Export). 버튼 글자에는 그 탭에서 할
   일이 붙는다(`Next: Align — decide center and tilt`).
-- **탭**: Data → Raw → Align → Preview → Batch → Volume → Export 순서로
-  진행한다.
+- **탭**: Data → Raw → Align → Energy → Preview → Batch → Volume → Chemistry →
+  Export 순서로 진행한다. Energy와 Chemistry는 XANES 프로젝트에만 보인다.
 - **오른쪽 Parameters**: 현재 탭의 입력과 버튼. 이미지 viewer가 있는 탭에서는
   그 아래에 napari의 **layer controls**(선택한 레이어의 도구·contrast·색)와
   **layer list**(레이어 목록, 눈 아이콘으로 표시/숨김, 휴지통 버튼으로 삭제, 맨

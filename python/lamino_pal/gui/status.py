@@ -8,6 +8,7 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from lamino_pal import LaminoPalError, dispatch
+from lamino_pal.ops.chem import fit_holds, fits
 from lamino_pal.ops.energy import registration
 from lamino_pal.ops.registry import REGISTRY
 from lamino_pal.project import TILTED, Decision, Geometry, Group, Project
@@ -66,6 +67,14 @@ def registered(project: Project, group: Group) -> bool:
     return True
 
 
+def fitted(project: Project, group: Group) -> bool:
+    """Whether every energy series of the group's scans has a fit of its
+    stack as that stands."""
+    scans = project.data.scan
+    series = {s.series for s in scans if s.group == group.name and s.series is not None}
+    return all(any(fit_holds(project, f) for f in fits(project, s)) for s in series)
+
+
 @dataclass(frozen=True)
 class GroupStatus:
     center: str | None
@@ -104,6 +113,8 @@ def status(project: Project, group: Group | None) -> GroupStatus:
         nxt = "Batch", "reconstruct the finals"
     elif energy is not None and not registered(project, group):
         nxt = "Energy", "register the energies to the reference"
+    elif energy is not None and not fitted(project, group):
+        nxt = "Chemistry", "fit the spectra"
     else:
         nxt = "Export", "export the finals"
     return GroupStatus(s["center_px"], tilt, source(geo, "roll_deg"), s["z_band"], (n, m), *nxt)
