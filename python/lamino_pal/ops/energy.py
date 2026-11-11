@@ -3,6 +3,7 @@ absorption edge, and the reference energy among them."""
 
 from __future__ import annotations
 
+import json
 import math
 from pathlib import Path
 from typing import Literal
@@ -386,6 +387,21 @@ def _top(v: np.ndarray, whose: str) -> float:
     return top
 
 
+def _object(
+    d: h5py.Dataset, box: list[tuple[int, int]], whose: str
+) -> tuple[int, np.ndarray, float, np.ndarray, np.ndarray]:
+    """Volume `d` over `box` in f-voxel cubes, f the fewest that keep SIDE a
+    side; their 99.5th percentile; and the (z, y, x) [lo, hi) voxels of the
+    cubes over LEVELS[AT] of it: the object."""
+    ext = np.array([b - a for a, b in box])
+    f = max(1, min(math.ceil(ext.max() / SIDE), ext.min()))
+    coarse = _block(d, f, box)
+    top = _top(coarse, whose)
+    obj = np.argwhere(coarse > LEVELS[AT] * top)
+    start = np.array([a for a, _ in box])
+    return f, coarse, top, start + obj.min(0) * f, start + (obj.max(0) + 1) * f
+
+
 def _taper(shape: tuple[int, ...]) -> np.ndarray:
     """1 over the middle half of each axis, falling to 0 at its ends."""
     t = np.ones(shape, np.float32)
@@ -429,15 +445,9 @@ class _Reference:
 
     def __init__(self, d: h5py.Dataset, z: tuple[int, int]):
         self.box = [(z[0], z[1] + 1), (0, d.shape[1]), (0, d.shape[2])]
-        ext = np.array([b - a for a, b in self.box])
-        self.f = max(1, min(math.ceil(ext.max() / SIDE), ext.min()))
-        coarse = _block(d, self.f, self.box)
-        top = _top(coarse, "the reference's")
+        self.f, coarse, top, lo, hi = _object(d, self.box, "the reference's")
         self.taper = _taper(coarse.shape)
         self.coarse = _mask(coarse, LEVELS[AT] * top, self.taper)
-        obj = np.argwhere(coarse > LEVELS[AT] * top)
-        lo = np.array([a for a, _ in self.box]) + obj.min(0) * self.f
-        hi = np.array([a for a, _ in self.box]) + (obj.max(0) + 1) * self.f
         self.g = g = max(1, self.f // 4)
         mid, ext = (lo + hi) // 2, hi - lo
         half = np.minimum(ext // 2 + np.maximum(4 * g, ext // 4), SIDE * g // 2)
@@ -590,3 +600,110 @@ def registration(project: Project, series: str) -> tuple[RegisterResult, set[str
         if final is None or now[e.tag].energy_ev != e.energy_ev or final != vol.resolve() or _stamp(vol) != e.stamp:
             stale.add(e.tag)
     return r, stale
+
+
+STACK_ROWS = 32  # slices of an energy moved and written at a time
+HALO = 8  # voxels read past a block on each side for the spline: its prefilter's tail is below 3e-5 there
+MARGIN = 24  # full-resolution voxels the stack keeps about the reference's object
+
+
+class StackParams(OutputParams):
+    series: Tag
+    out: OptOutPath = None  # default artifacts/<series>_stack.h5
+
+
+class Stacked(BaseModel):
+    tag: str
+    energy_ev: float
+    shift_vox: tuple[float, float, float]  # (x, y, z): its final volume was read at the reference's voxels + this
+
+
+class StackResult(Result):
+    series: str
+    reference: str
+    box: tuple[tuple[int, int], tuple[int, int], tuple[int, int]]  # (z, y, x) [start, stop) of the reference's voxels
+    registration: tuple[int, int]  # the registration file's mtime_ns and size as read
+    scans: list[Stacked]  # in energy order
+
+
+def _stack_out(p: StackParams, _: Project) -> dict[str, str]:
+    return {"out": f"artifacts/{p.series}_stack.h5"}
+
+
+def _stack_reads(p: StackParams, project: Project) -> list[str]:
+    """The final volumes of series `series` there are now and its registration."""
+    reg = RegisterParams(series=p.series)
+    return [*_register_reads(reg, project), str(project.work_dir / _register_out(reg, project)["out"])]
+
+
+@op(
+    "energy.stack",
+    cost="job",
+    params=StackParams,
+    result=StackResult,
+    default_out=_stack_out,
+    xanes=True,
+    reads=_stack_reads,
+)
+def stack(ctx: Context, p: StackParams) -> StackResult:
+    """Every energy of series `series` moved onto the reference's voxels by
+    its registration, by one cubic spline, and written as
+    reconstructions/<energy eV> beside `energies` (the xanes_tools layout):
+    what chem.fit reads. It keeps the reference's object in the registered
+    band and 24 full-resolution voxels about it, and only voxels every
+    energy's volume holds. Refused while the registration is missing, does
+    not hold for a scan of the series, or reads check for one."""
+    f = ctx.project.reload()
+    reg = registration(ctx.project, p.series)
+    if reg is None:
+        raise Refused(f"series {p.series} is not registered: register it with energy.register")
+    r, stale = reg
+    left = sorted(stale | ({s.tag for s in f.scan if s.series == p.series} - {e.tag for e in r.scans}))
+    if left:
+        raise Refused(f"series {p.series}'s registration does not hold for {', '.join(left)}: register it again")
+    check = [e.tag for e in r.scans if e.state == "check"]
+    if check:
+        raise Refused(
+            f"{', '.join(check)} of series {p.series} read check: register again with a larger residual_limit_vox"
+        )
+    stamp = _stamp(ctx.project.work_dir / _register_out(RegisterParams(series=p.series), ctx.project)["out"])
+    vol = ctx.project.work_dir / next(e.volume for e in r.scans if e.tag == r.reference)
+    with h5py.File(vol, "r") as h:
+        n = h["exchange/data"].shape
+        band = [(r.z[0], r.z[1] + 1), (0, n[1]), (0, n[2])]
+        *_, lo, hi = _object(h["exchange/data"], band, "the reference's")
+    m = round(MARGIN / provenance(vol).get("bin", f.find_scan(r.reference).bin))
+    ts = np.array([e.shift_vox[::-1] for e in r.scans])
+    # A voxel o of the stack reads o + t of each energy's volume.
+    inside = zip(np.ceil(-ts.min(0)), n - np.ceil(ts.max(0)))
+    box = [(int(max(a, u - m, i)), int(min(b, v + m, j))) for (a, b), u, v, (i, j) in zip(band, lo, hi, inside)]
+    if any(b <= a for a, b in box):
+        raise Refused(f"series {p.series}'s shifts leave no voxel of the reference's object in every volume")
+    shape = tuple(b - a for a, b in box)
+    with written(p.out) as part, h5py.File(part, "w") as out:
+        g = out.create_group("reconstructions")
+        for i, (e, t) in enumerate(zip(r.scans, ts)):
+            k = np.round(t).astype(int)
+            ds = g.create_dataset(f"{e.energy_ev:.2f}", shape, np.float32, compression="lzf", chunks=True)
+            with h5py.File(ctx.project.work_dir / e.volume, "r") as h:
+                d = h["exchange/data"]
+                for a in range(0, shape[0], STACK_ROWS):
+                    b = min(shape[0], a + STACK_ROWS)
+                    rows = [(box[0][0] + a, box[0][0] + b), *box[1:]]
+                    if np.array_equal(t, k):
+                        ds[a:b] = _block(d, 1, [(s0 + j, s1 + j) for (s0, s1), j in zip(rows, k)])
+                    else:
+                        v = _block(d, 1, [(s0 + j - HALO, s1 + j + HALO) for (s0, s1), j in zip(rows, k)])
+                        ds[a:b] = ndimage.shift(v, k - t, order=3, mode="nearest")[(slice(HALO, -HALO),) * 3]
+                    ctx.progress((i * shape[0] + b) / (len(ts) * shape[0]), f"{e.tag} at {e.energy_ev:g} eV")
+        out["energies"] = np.array([e.energy_ev for e in r.scans])
+        res = StackResult(
+            series=p.series,
+            reference=r.reference,
+            box=tuple(box),
+            registration=stamp,
+            scans=[Stacked(tag=e.tag, energy_ev=e.energy_ev, shift_vox=e.shift_vox) for e in r.scans],
+            artifacts=[p.out],
+        )
+        out.attrs["meta"] = json.dumps(res.model_dump(mode="json", exclude={"artifacts"}))
+    return res

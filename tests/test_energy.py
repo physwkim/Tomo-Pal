@@ -43,6 +43,7 @@ def test_the_energy_ops_are_refused_in_a_project_without_energy_series(project):
         "energy.optics",
         "energy.apply",
         "energy.register",
+        "energy.stack",
     }
     with pytest.raises(Refused, match="energy.reference is for a XANES project; this one has no \\[energy\\]"):
         run(project, "energy.reference", ref_ev=None)
@@ -383,3 +384,56 @@ def test_a_done_registration_answers_its_params_again_until_a_final_volume_chang
     assert jobs.answering(p, "energy.register", {"series": "s"}).id == done.id
     _final(p, "hi", _sample((0.5, 0.0, 0.0), seed=3))
     assert jobs.answering(p, "energy.register", {"series": "s"}) is None
+
+
+def _stack(path):
+    with h5py.File(path, "r") as f:
+        return f["energies"][()], {k: v[()] for k, v in f["reconstructions"].items()}
+
+
+def test_the_stack_moves_each_energy_onto_the_references_voxels_about_its_object(energies, run_job):
+    p = energies
+    run(p, "energy.reference", ref_ev=6000.0)
+    _decided(p)
+    with pytest.raises(Refused, match="series s is not registered: register it with energy.register"):
+        run_job(p, "energy.stack", {"series": "s"})
+    tall = (64, 128, 128)
+    _final(p, "lo", _sample(seed=1, shape=tall))
+    _final(p, "hi", _sample((1.33, -2.71, 4.18), seed=2, shape=tall))
+    run_job(p, "energy.register", {"series": "s"})
+    r = run_job(p, "energy.stack", {"series": "s"})
+    assert (r.reference, r.artifacts) == ("lo", [str(p.work_dir / "artifacts/s_stack.h5")])
+    # The plate's slices 12..27 and 12 voxels (24 at bin 1) about them; laterally what both volumes hold.
+    assert r.box == ((0, 40), (3, 128), (0, 123))
+    ev, rec = _stack(r.artifacts[0])
+    assert (list(ev), sorted(rec)) == ([6000.0, 7000.0], ["6000.00", "7000.00"])
+    box = tuple(slice(a, b) for a, b in r.box)
+    np.testing.assert_array_equal(rec["6000.00"], _sample(seed=1, shape=tall)[box])
+    clean = _sample(seed=1, shape=tall) - 0.05 * np.random.default_rng(1).standard_normal(tall).astype("f4")
+    inner = (slice(13, 27), slice(8, -8), slice(8, -8))
+    moved = np.sqrt(np.mean((rec["7000.00"] - clean[box])[inner] ** 2))
+    unmoved = np.sqrt(np.mean((_sample((1.33, -2.71, 4.18), seed=2, shape=tall)[box] - clean[box])[inner] ** 2))
+    assert moved < 0.05 < 0.2 < unmoved
+    # The band registered bounds it.
+    p.commit(lambda f: setattr(f.group[0], "z_band", ZBand(z=(4, 50), bin=2, tilt_deg=20.0, depth=64)))
+    run_job(p, "energy.register", {"series": "s", "overwrite": True})
+    assert run_job(p, "energy.stack", {"series": "s", "overwrite": True}).box[0] == (4, 40)
+
+
+def test_the_stack_is_refused_while_the_registration_does_not_hold_or_reads_check(energies, run_job):
+    p = energies
+    run(p, "energy.reference", ref_ev=6000.0)
+    _decided(p)
+    _final(p, "lo", _sample(seed=1))
+    _final(p, "hi", _sample((1.33, -2.71, 4.18), scale=1.03, seed=2))
+    run_job(p, "energy.register", {"series": "s"})
+    with pytest.raises(Refused, match="hi of series s read check: register again with a larger residual_limit_vox"):
+        run_job(p, "energy.stack", {"series": "s"})
+    _final(p, "hi", _sample((1.33, -2.71, 4.18), seed=2))
+    with pytest.raises(Refused, match="series s's registration does not hold for hi: register it again"):
+        run_job(p, "energy.stack", {"series": "s"})
+    run_job(p, "energy.register", {"series": "s", "overwrite": True})
+    _scan(p, "mid")
+    run(p, "energy.series", tags=["mid"], series="s", energies_ev=[6500.0])
+    with pytest.raises(Refused, match="series s's registration does not hold for mid: register it again"):
+        run_job(p, "energy.stack", {"series": "s"})

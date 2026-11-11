@@ -46,6 +46,7 @@ tomoxide `docs/LAMINOGRAPHY_ALIGNMENT.md`.
 | zone plate 배율, 광축 | `energy.optics` | instant | Python |
 | E별 frame을 기준 E 배율로 | `energy.apply` | job | tomoxide `warp_frames` |
 | E별 최종 볼륨을 기준 E 볼륨에 3D 정합 | `energy.register` | job | Python |
+| 정합된 E별 볼륨 stack(`final_recon.py` 출력) | `energy.stack` | job | Python |
 | 원본 projection 확인 | `raw.frame` | instant | tomoxide `read_h5_frame` |
 | 360° 평균 projection | `raw.mean_projection` | interactive | tomoxide `mean_projection` |
 | ALIGNMENT §5 각도 범위 확인 | `raw.range_check` | instant | Python |
@@ -438,6 +439,11 @@ tilt ✓, z-band ✓, 재구성 n/m. 상태는 project에서 계산하고 따로
      residual(배율·회전이 남은 것)이고, 어느 쪽이든 limit을 넘으면 check. 표에
      shift x, y, z와 residual(spread는 그 tooltip)을 보이고, 최종 볼륨이 다시
      만들어지거나 기준이 바뀌면 registration stale로 보인다.
+   - 정합 stack(`energy.stack`): E마다 최종 볼륨을 정합 이동만큼 cubic spline으로
+     한 번 옮겨 기준 E의 voxel에 놓고, xanes_tools 배치(`reconstructions/<E>`,
+     `energies`)로 쓴다. 범위는 정합한 band 안의 기준 E 물체 box와 그 둘레
+     full-resolution 24 voxel이고, 모든 E 볼륨이 가진 voxel만 둔다. 정합이 없거나
+     어느 E에 더는 맞지 않거나 check인 E가 있으면 거절한다. chem.fit이 읽는다.
 5. **Preview**
    - algorithm/filter/stripe/phase로 단일 slice와 ortho를 미리 본다. algorithm은
      CUDA laminography가 받는 fourierrec, fbp, linerec 셋뿐이다.
