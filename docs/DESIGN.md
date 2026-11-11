@@ -47,6 +47,7 @@ tomoxide `docs/LAMINOGRAPHY_ALIGNMENT.md`.
 | E별 frame을 기준 E 배율로 | `energy.apply` | job | tomoxide `warp_frames` |
 | E별 최종 볼륨을 기준 E 볼륨에 3D 정합 | `energy.register` | job | Python |
 | 정합된 E별 볼륨 stack(`final_recon.py` 출력) | `energy.stack` | job | Python |
+| voxel별 edge jump, e50, white line, 농도(`xanes_fit.py`) | `chem.fit` | job | Python |
 | 원본 projection 확인 | `raw.frame` | instant | tomoxide `read_h5_frame` |
 | 360° 평균 projection | `raw.mean_projection` | interactive | tomoxide `mean_projection` |
 | ALIGNMENT §5 각도 범위 확인 | `raw.range_check` | instant | Python |
@@ -444,6 +445,17 @@ tilt ✓, z-band ✓, 재구성 n/m. 상태는 project에서 계산하고 따로
      `energies`)로 쓴다. 범위는 정합한 band 안의 기준 E 물체 box와 그 둘레
      full-resolution 24 voxel이고, 모든 E 볼륨이 가진 voxel만 둔다. 정합이 없거나
      어느 E에 더는 맞지 않거나 check인 E가 있으면 거절한다. chem.fit이 읽는다.
+   - XANES 피팅(`chem.fit`): stack의 voxel마다 post-edge 평균에서 pre-edge 평균을
+     뺀 edge jump로 스펙트럼을 정규화해 e50(pre-edge 위에서 처음 0.5를 넘는 E),
+     white line(범위 안 최대: 최대 표본 둘레 quadratic, 또는 Gaussian kernel
+     국소 회귀), 농도(white line의 범위 안 위치)를 구한다. mask는 edge jump가
+     99.5 백분위의 비율을 넘는 곳의 구멍을 메우고 가장 큰 물체만 둔다. smoothing은
+     E마다 3D gaussian, 또는 스펙트럼마다 Savitzky–Golay·median. xanes_tools 배치
+     (`energies`, `edge_jump`, `e50`, `peak_energies`, `concentration`, `mask`)와
+     `xanes_fit.py`의 attrs로 쓴다. Chemistry 탭이 볼륨 전체를 읽지 않도록 z slice
+     하나를 chunk로 두고 white line histogram(`histogram`, `histogram_edges`)과
+     mask 평균 정규화 스펙트럼(`mean_spectrum`), 실행 파라미터(attr `params`)도
+     쓴다. stack이 없거나 그 정합이 더는 맞지 않으면 거절한다.
 5. **Preview**
    - algorithm/filter/stripe/phase로 단일 slice와 ortho를 미리 본다. algorithm은
      CUDA laminography가 받는 fourierrec, fbp, linerec 셋뿐이다.

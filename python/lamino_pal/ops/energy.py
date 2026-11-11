@@ -626,6 +626,24 @@ class StackResult(Result):
     scans: list[Stacked]  # in energy order
 
 
+def _held(project: Project, series: str) -> tuple[RegisterResult, tuple[int, int]]:
+    """Series `series`' registration and its file's stamp, while it holds for
+    every scan of the series and reads check for none; refused otherwise."""
+    reg = registration(project, series)
+    if reg is None:
+        raise Refused(f"series {series} is not registered: register it with energy.register")
+    r, stale = reg
+    left = sorted(stale | ({s.tag for s in project.data.scan if s.series == series} - {e.tag for e in r.scans}))
+    if left:
+        raise Refused(f"series {series}'s registration does not hold for {', '.join(left)}: register it again")
+    check = [e.tag for e in r.scans if e.state == "check"]
+    if check:
+        raise Refused(
+            f"{', '.join(check)} of series {series} read check: register again with a larger residual_limit_vox"
+        )
+    return r, _stamp(project.work_dir / _register_out(RegisterParams(series=series), project)["out"])
+
+
 def _stack_out(p: StackParams, _: Project) -> dict[str, str]:
     return {"out": f"artifacts/{p.series}_stack.h5"}
 
@@ -654,19 +672,7 @@ def stack(ctx: Context, p: StackParams) -> StackResult:
     energy's volume holds. Refused while the registration is missing, does
     not hold for a scan of the series, or reads check for one."""
     f = ctx.project.reload()
-    reg = registration(ctx.project, p.series)
-    if reg is None:
-        raise Refused(f"series {p.series} is not registered: register it with energy.register")
-    r, stale = reg
-    left = sorted(stale | ({s.tag for s in f.scan if s.series == p.series} - {e.tag for e in r.scans}))
-    if left:
-        raise Refused(f"series {p.series}'s registration does not hold for {', '.join(left)}: register it again")
-    check = [e.tag for e in r.scans if e.state == "check"]
-    if check:
-        raise Refused(
-            f"{', '.join(check)} of series {p.series} read check: register again with a larger residual_limit_vox"
-        )
-    stamp = _stamp(ctx.project.work_dir / _register_out(RegisterParams(series=p.series), ctx.project)["out"])
+    r, stamp = _held(ctx.project, p.series)
     vol = ctx.project.work_dir / next(e.volume for e in r.scans if e.tag == r.reference)
     with h5py.File(vol, "r") as h:
         n = h["exchange/data"].shape
@@ -707,3 +713,18 @@ def stack(ctx: Context, p: StackParams) -> StackResult:
         )
         out.attrs["meta"] = json.dumps(res.model_dump(mode="json", exclude={"artifacts"}))
     return res
+
+
+def stacked(project: Project, series: str) -> tuple[StackResult, Path]:
+    """Series `series`' stack as `energy.stack` last wrote it to its default
+    out, and its path; refused while there is none, the registration does not
+    hold, or the stack was written from another registration file."""
+    path = project.work_dir / _stack_out(StackParams(series=series), project)["out"]
+    if not path.is_file():
+        raise Refused(f"series {series} has no stack: stack it with energy.stack")
+    _, stamp = _held(project, series)
+    with h5py.File(path, "r") as h:
+        s = StackResult.model_validate_json(h.attrs["meta"])
+    if s.registration != stamp:
+        raise Refused(f"series {series}'s stack is of an earlier registration: stack it again with energy.stack")
+    return s, path

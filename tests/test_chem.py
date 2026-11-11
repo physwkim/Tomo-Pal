@@ -1,0 +1,151 @@
+from pathlib import Path
+
+import h5py
+import numpy as np
+import pytest
+from pydantic import ValidationError
+from test_energy import _blob, _decided, _final, _frames, run
+
+from lamino_pal import Refused
+from lamino_pal.ops.chem import FitParams, fit_holds, fits
+
+EV = [8300.0, 8320.0, *np.arange(8336.0, 8365.0, 2.0), 8380.0, 8420.0, 8460.0]
+SHAPE = (32, 64, 64)
+FIT = {"series": "s", "pre_below_ev": 8334.0, "post_above_ev": 8370.0, "wl_range_ev": (8344.0, 8356.0)}
+
+
+def _mu(e, wl):
+    """An edge 8 eV below a white line at `wl`, over a background of 0.3."""
+    return 0.3 + 1 / (1 + np.exp(-(e - (wl - 8)) / 2.2)) + 0.5 * np.exp(-(((e - wl) / 5.5) ** 2))
+
+
+def _model():
+    """The distance from the ball's middle, about the bead apart, the
+    density of the ball of radius 11 with a void of radius 3 and of the bead,
+    and the white line: rising by 6 eV from the ball's middle to its rim, the
+    bead's at 8350 eV."""
+    z, y, x = np.indices(SHAPE)
+    r = np.sqrt((z - 16) ** 2 + (y - 32) ** 2 + (x - 26) ** 2)
+    rb = np.sqrt((z - 16) ** 2 + (y - 32) ** 2 + (x - 52) ** 2)
+    density = 1 / (1 + np.exp(2 * (r - 11))) - 1 / (1 + np.exp(2 * (r - 3))) + 1 / (1 + np.exp(2 * (rb - 3)))
+    return r, rb < 6, density, np.where(rb < 6, 8350.0, 8347 + 6 * np.minimum(r / 11, 1) ** 2)
+
+
+@pytest.fixture
+def stacked(project, run_job):
+    """Series s at EV, the reference at 8350 eV, registered and stacked; the
+    stack's (z, y, x) box of the volumes."""
+    run(project, "project.workflow", kind="lamino", xanes=True)
+    tags = [f"e{i}" for i in range(len(EV))]
+    for t in tags:
+        _frames(project, t, np.stack([_blob((24, 20))] * 4))
+    run(project, "scan.assign_group", tags=tags, group="g")
+    run(project, "energy.series", tags=tags, series="s", energies_ev=EV)
+    run(project, "energy.reference", ref_ev=8350.0)
+    _decided(project)
+    *_, density, wl = _model()
+    for i, (t, e) in enumerate(zip(tags, EV)):
+        _final(project, t, (density * _mu(e, wl) + 0.01 * np.random.default_rng(i).standard_normal(SHAPE)).astype("f4"))
+    run_job(project, "energy.register", {"series": "s", "residual_limit_vox": 5.0})
+    return project, run_job(project, "energy.stack", {"series": "s"}).box
+
+
+def _maps(path):
+    with h5py.File(path, "r") as f:
+        return {k: v[()] for k, v in f.items()}, dict(f.attrs)
+
+
+def test_the_fit_finds_each_voxels_white_line_and_e50_over_the_largest_object(stacked, run_job):
+    p, box = stacked
+    r = run_job(p, "chem.fit", {**FIT, "sigma_vox": 0.0})
+    assert (r.energies_ev, r.objects, r.artifacts) == (EV, 2, [str(p.work_dir / "artifacts/s_chem_fit_wl_quad5.h5")])
+    got, attrs = _maps(r.artifacts[0])
+    assert sorted(got) == [
+        "concentration", "e50", "edge_jump", "energies", "histogram", "histogram_edges", "mask", "mean_spectrum",
+        "peak_energies",
+    ]
+    with h5py.File(r.artifacts[0], "r") as f:
+        assert {f[k].chunks for k in ("edge_jump", "mask", "peak_energies")} == {(1, *f["mask"].shape[1:])}
+    assert FitParams.model_validate_json(attrs["params"]) == FitParams(**FIT, sigma_vox=0.0)
+    assert {k: np.asarray(v).tolist() for k, v in attrs.items() if k not in ("meta", "params")} == {
+        "pre_max": 8334.0, "post_min": 8370.0, "wl_range": [8344.0, 8356.0], "sigma": 0.0, "mask_frac": 0.25,
+        "wl_method": "quad5", "wl_sigma": 0.0, "input_file": "s_stack.h5",
+    }
+    dist, bead, _, wl = (v[tuple(slice(a, b) for a, b in box)] for v in _model())
+    mask = got["mask"] > 0
+    assert r.voxels == mask.sum()
+    # The void is filled in; the bead is another object.
+    assert (mask[dist < 2].all(), mask[(dist > 4.5) & (dist < 9)].all(), mask[bead].any()) == (True, True, False)
+    assert np.isnan(got["peak_energies"][~mask]).all() and np.isnan(got["e50"][~mask]).all()
+    lo, hi = FIT["wl_range_ev"]
+    np.testing.assert_array_equal(got["concentration"], np.clip((got["peak_energies"] - lo) / (hi - lo), 0, 1))
+    found = got["peak_energies"][np.isfinite(got["peak_energies"])]
+    assert found.size > 0.99 * r.voxels
+    np.testing.assert_array_equal(got["histogram"], np.histogram(found, 400, (lo, hi))[0])
+    np.testing.assert_array_equal(got["histogram_edges"], np.linspace(lo, hi, 401))
+    with h5py.File(p.work_dir / "artifacts/s_stack.h5", "r") as f:
+        v = np.stack([f[f"reconstructions/{e:.2f}"][()][mask] for e in EV])
+    E = np.array(EV)
+    pre = E < FIT["pre_below_ev"]
+    np.testing.assert_allclose(got["mean_spectrum"], ((v - v[pre].mean(0)) / got["edge_jump"][mask]).mean(1), 1e-5)
+    # Against the noiseless spectra: the white line is their maximum, 0.3 eV above `wl` where the edge still rises.
+    inner = (dist > 4.5) & (dist < 9)
+    dense = np.arange(8330.0, 8370.0, 0.001)
+    top = dense[np.argmax(_mu(dense, 8350.0))] - 8350.0
+    error = got["peak_energies"][inner] - (wl[inner] + top)
+    assert np.sqrt(np.mean(error**2)) < 0.4 < wl[inner].std()
+    post = E > FIT["post_above_ev"]
+    e50 = []
+    for w in wl[inner]:
+        m = _mu(E, w)
+        n = (m - m[pre].mean()) / (m[post].mean() - m[pre].mean())
+        k = next(i for i in range(len(E)) if E[i] > FIT["pre_below_ev"] and n[i] >= 0.5)
+        e50.append(E[k - 1] + (0.5 - n[k - 1]) * (E[k] - E[k - 1]) / (n[k] - n[k - 1]))
+    assert np.sqrt(np.mean((got["e50"][inner] - np.array(e50)) ** 2)) < 0.15
+    r = run_job(p, "chem.fit", {**FIT, "wl": "kernel"})
+    assert r.artifacts == [str(p.work_dir / "artifacts/s_chem_fit_wl_kernel.h5")]
+    got, attrs = _maps(r.artifacts[0])
+    assert (attrs["wl_method"], attrs["wl_sigma"], attrs["sigma"]) == ("kernel", 1.5, 1.0)
+    assert np.sqrt(np.mean((got["peak_energies"][inner] - (wl[inner] + top)) ** 2)) < 0.3
+    r = run_job(p, "chem.fit", {**FIT, "largest": False, "overwrite": True})
+    assert _maps(r.artifacts[0])[0]["mask"][bead].any()
+    assert fits(p, "s") == [p.work_dir / f"artifacts/s_chem_fit_wl_{k}.h5" for k in ("quad5", "kernel")]
+
+
+def test_the_fit_is_refused_while_the_stack_does_not_hold_or_an_edge_side_has_no_energy(stacked, run_job):
+    p, _ = stacked
+    with pytest.raises(Refused, match="series s has no energy below pre_below_ev: its energies run 8300..8460 eV"):
+        run_job(p, "chem.fit", {**FIT, "pre_below_ev": 8300.0})
+    with pytest.raises(Refused, match="series s has no energy above post_above_ev"):
+        run_job(p, "chem.fit", {**FIT, "post_above_ev": 8460.0})
+    with pytest.raises(Refused, match="series s has 20 energies; a window of 21 needs as many"):
+        run_job(p, "chem.fit", {**FIT, "smooth": "savgol", "width": 21})
+    fit = Path(run_job(p, "chem.fit", FIT).artifacts[0])
+    assert fits(p, "s") == [fit] and fit_holds(p, fit)
+    run_job(p, "energy.register", {"series": "s", "residual_limit_vox": 5.0, "overwrite": True})
+    assert not fit_holds(p, fit)
+    with pytest.raises(Refused, match="series s's stack is of an earlier registration: stack it again"):
+        run_job(p, "chem.fit", {**FIT, "overwrite": True})
+    _final(p, "e3", np.zeros(SHAPE, "f4"))
+    with pytest.raises(Refused, match="series s's registration does not hold for e3: register it again"):
+        run_job(p, "chem.fit", {**FIT, "overwrite": True})
+    # Every energy alike: no edge. Two energies each side keep their means exact.
+    flat = (_model()[2] + 0.01 * np.random.default_rng(0).standard_normal(SHAPE)).astype("f4")
+    for i in range(len(EV)):
+        _final(p, f"e{i}", flat)
+    run_job(p, "energy.register", {"series": "s", "overwrite": True})
+    run_job(p, "energy.stack", {"series": "s", "overwrite": True})
+    with pytest.raises(Refused, match="series s shows no edge: its edge jump's 99.5th percentile is 0"):
+        run_job(p, "chem.fit", {**FIT, "post_above_ev": 8400.0, "overwrite": True})
+    (p.work_dir / "artifacts/s_stack.h5").unlink()
+    with pytest.raises(Refused, match="series s has no stack: stack it with energy.stack"):
+        run_job(p, "chem.fit", {**FIT, "overwrite": True})
+
+
+def test_the_fits_ranges_are_ordered_and_its_windows_odd():
+    with pytest.raises(ValidationError, match="pre_below_ev is above post_above_ev"):
+        FitParams(**{**FIT, "pre_below_ev": 8380.0})
+    with pytest.raises(ValidationError, match="wl_range_ev is empty"):
+        FitParams(**{**FIT, "wl_range_ev": (8350.0, 8350.0)})
+    with pytest.raises(ValidationError, match="width and points are odd"):
+        FitParams(**{**FIT, "points": 4})

@@ -44,6 +44,7 @@ def test_the_energy_ops_are_refused_in_a_project_without_energy_series(project):
         "energy.apply",
         "energy.register",
         "energy.stack",
+        "chem.fit",
     }
     with pytest.raises(Refused, match="energy.reference is for a XANES project; this one has no \\[energy\\]"):
         run(project, "energy.reference", ref_ev=None)

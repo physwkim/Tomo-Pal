@@ -1,0 +1,289 @@
+"""Chemistry (XANES): per-voxel edge metrics of a series' registered stack,
+as the reference xanes_fit.py fits them."""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+from typing import Literal
+
+import h5py
+import numpy as np
+from pydantic import Field, model_validator
+from scipy import ndimage, signal
+
+from lamino_pal import Refused
+from lamino_pal.artifacts import written
+from lamino_pal.dispatch import Context
+from lamino_pal.ops.energy import StackParams, _stack_out, _stack_reads, _stamp, stacked
+from lamino_pal.ops.registry import OptOutPath, OutputParams, Result, op
+from lamino_pal.project import Project, Tag
+
+BUDGET = 512 << 20  # bytes of every energy's slices held at a time
+KERNEL_STEP = 0.01  # eV between the points a kernel-smoothed spectrum is evaluated at
+HIST_BINS = 400  # of the white line's histogram, across wl_range_ev
+
+
+class FitParams(OutputParams):
+    series: Tag
+    pre_below_ev: float  # the pre-edge: the energies below it, averaged
+    post_above_ev: float  # the post-edge: the energies above it, averaged
+    wl_range_ev: tuple[float, float]  # where the white line is looked for; concentration runs 0..1 across it
+    mask_fraction: float = Field(0.25, gt=0, lt=1)  # of the edge jump's 99.5th percentile
+    largest: bool = True  # only the mask's largest connected object
+    smooth: Literal["gaussian", "savgol", "median"] = "gaussian"  # each energy in 3D, or each spectrum
+    sigma_vox: float = Field(1.0, ge=0)  # gaussian
+    width: int = Field(5, ge=3)  # savgol, median: energies in the window, odd
+    wl: Literal["quadratic", "kernel"] = "quadratic"
+    points: int = Field(5, ge=3)  # quadratic: energies fitted about the maximum, odd
+    kernel_sigma_ev: float = Field(1.5, gt=0)  # kernel
+    out: OptOutPath = None  # default artifacts/<series>_chem_fit_wl_quad<points>.h5 or _chem_fit_wl_kernel.h5
+
+    @model_validator(mode="after")
+    def _ordered(self) -> FitParams:
+        if not self.pre_below_ev <= self.post_above_ev:
+            raise ValueError("pre_below_ev is above post_above_ev")
+        if not self.wl_range_ev[0] < self.wl_range_ev[1]:
+            raise ValueError("wl_range_ev is empty")
+        if self.width % 2 == 0 or self.points % 2 == 0:
+            raise ValueError("width and points are odd")
+        return self
+
+
+class FitResult(Result):
+    series: str
+    energies_ev: list[float]
+    stack: tuple[int, int]  # the stack file's mtime_ns and size as read
+    voxels: int  # in the mask
+    objects: int  # connected objects over the mask's threshold, holes filled
+    white_line_ev: tuple[float, float, float] | None  # 1st percentile, median, 99th of the mask's; None: none found
+    e50_ev: tuple[float, float, float] | None
+
+
+def _fit_out(p: FitParams, _: Project) -> dict[str, str]:
+    how = f"quad{p.points}" if p.wl == "quadratic" else "kernel"
+    return {"out": f"artifacts/{p.series}_chem_fit_wl_{how}.h5"}
+
+
+def _fit_reads(p: FitParams, project: Project) -> list[str]:
+    """The stack of series `series` and what it holds by."""
+    s = StackParams(series=p.series)
+    return [*_stack_reads(s, project), str(project.work_dir / _stack_out(s, project)["out"])]
+
+
+def e50(E: np.ndarray, mun: np.ndarray, pre_below: float) -> np.ndarray:
+    """[nE, N] normalised spectra -> where each first rises through 0.5 above
+    `pre_below`, linear between the bracketing energies; NaN for none."""
+    k0 = int(np.searchsorted(E, pre_below))
+    above = mun[k0:] >= 0.5
+    k = np.argmax(above, 0) + k0
+    ok = above.any(0) & (k > k0)
+    cols = np.arange(mun.shape[1])
+    kk = np.where(ok, k, k0 + 1)
+    a, b = mun[kk - 1, cols], mun[kk, cols]
+    out = E[kk - 1] + (0.5 - a) * (E[kk] - E[kk - 1]) / np.where(b > a, b - a, np.nan)
+    return np.where(ok, out, np.nan).astype(np.float32)
+
+
+def white_line_quadratic(E: np.ndarray, mu: np.ndarray, wl: tuple[float, float], points: int) -> np.ndarray:
+    """Vertex of the least-squares quadratic through each spectrum's maximum
+    in `wl` and `points` // 2 energies each side, the window cut at the first
+    energy and before the last (xanes_tools quadfit_mc_3d); NaN outside `wl`.
+    Energies are taken from the maximum's, which keeps the system well
+    conditioned."""
+    i0, i1 = np.searchsorted(E, wl)
+    h = points // 2
+    k = i0 + np.argmax(mu[i0:i1], 0)
+    out = np.full(mu.shape[1], np.nan, np.float32)
+    for kk in np.unique(k):
+        sel = k == kk
+        w = slice(max(kk - h, 0), min(kk + h + 1, len(E) - 1))
+        x = E[w] - E[kk]
+        a, b, _ = np.linalg.pinv(np.c_[x * x, x, np.ones_like(x)]) @ mu[w][:, sel].astype(np.float64)
+        out[sel] = E[kk] - b / (2 * a)
+    return np.where((out >= wl[0]) & (out <= wl[1]), out, np.nan).astype(np.float32)
+
+
+def white_line_kernel(E: np.ndarray, mu: np.ndarray, wl: tuple[float, float], sigma: float) -> np.ndarray:
+    """Maximum over `wl` of each spectrum's Gaussian-kernel local quadratic
+    regression (weights exp(-(E - c)^2 / 2 sigma^2), its value at c), on a
+    10 meV grid refined by a parabola; NaN where it sits on a grid end.
+    Unlike a window about the largest sample it does not jump when noise
+    moves that sample."""
+    grid = np.arange(wl[0], wl[1], KERNEL_STEP)
+    L = np.empty((len(grid), len(E)))
+    for g, c in enumerate(grid):
+        x = E - c
+        w = np.exp(-0.5 * (x / sigma) ** 2)
+        X = np.c_[x * x, x, np.ones_like(x)]
+        L[g] = (np.linalg.pinv(X.T @ (w[:, None] * X)) @ (X.T * w))[2]
+    out = np.empty(mu.shape[1], np.float32)
+    per = max(1, (256 << 20) // (8 * len(grid)))
+    for s in range(0, mu.shape[1], per):
+        f = L @ mu[:, s : s + per].astype(np.float64)
+        k = np.argmax(f, 0)
+        kk = np.clip(k, 1, len(grid) - 2)
+        cols = np.arange(f.shape[1])
+        a, b, c = f[kk - 1, cols], f[kk, cols], f[kk + 1, cols]
+        d = (a - c) / (2 * (a - 2 * b + c)) * KERNEL_STEP
+        v = grid[kk] + np.where(np.isfinite(d), d, 0.0)
+        v[(k == 0) | (k == len(grid) - 1)] = np.nan
+        out[s : s + per] = v
+    return out
+
+
+def _smoothed(V: list[h5py.Dataset], rows: tuple[int, int], p: FitParams) -> np.ndarray:
+    """[nE, rows, y, x] of the stack's energies `V`, smoothed as `p` says. A
+    gaussian reads past the rows by its reach, so the rows come out as the
+    whole volume's filtered would."""
+    gauss = p.smooth == "gaussian" and p.sigma_vox > 0
+    reach = int(4 * p.sigma_vox + 0.5) if gauss else 0
+    a, b = max(0, rows[0] - reach), min(V[0].shape[0], rows[1] + reach)
+    out = np.empty((len(V), rows[1] - rows[0], *V[0].shape[1:]), np.float32)
+    for i, d in enumerate(V):
+        v = np.asarray(d[a:b], np.float32)
+        out[i] = (ndimage.gaussian_filter(v, p.sigma_vox) if gauss else v)[rows[0] - a : rows[1] - a]
+    if p.smooth == "savgol":
+        return signal.savgol_filter(out, p.width, 2, axis=0, mode="interp").astype(np.float32)
+    if p.smooth == "median":
+        return ndimage.median_filter(out, (p.width, 1, 1, 1), mode="nearest")
+    return out
+
+
+def _spread(v: np.ndarray) -> tuple[float, float, float] | None:
+    v = v[np.isfinite(v)]
+    return None if v.size == 0 else tuple(float(x) for x in np.percentile(v, (1, 50, 99)))
+
+
+@op(
+    "chem.fit",
+    cost="job",
+    params=FitParams,
+    result=FitResult,
+    default_out=_fit_out,
+    xanes=True,
+    reads=_fit_reads,
+)
+def fit(ctx: Context, p: FitParams) -> FitResult:
+    """Per voxel of series `series`' stack: the edge jump J (post-edge mean
+    less pre-edge mean), the spectrum normalised by it, e50 (where it first
+    rises through 0.5 above the pre-edge) and the white line (the maximum in
+    `wl_range_ev`, by a quadratic about the largest sample or a kernel
+    regression), and the concentration, the white line's place across
+    `wl_range_ev`, all over the mask: J over `mask_fraction` of its 99.5th
+    percentile, holes filled, its largest object. Written in the xanes_tools
+    fitted layout with e50, the white line's histogram across `wl_range_ev`
+    and the mask's mean normalised spectrum. Refused while the stack does
+    not hold."""
+    ctx.project.reload()
+    _, path = stacked(ctx.project, p.series)
+    stamp = _stamp(path)
+    with h5py.File(path, "r") as h:
+        E = h["energies"][()]
+        V = [h[f"reconstructions/{e:.2f}"] for e in E]
+        pre, post = E < p.pre_below_ev, E > p.post_above_ev
+        if not pre.any() or not post.any():
+            side = "below pre_below_ev" if not pre.any() else "above post_above_ev"
+            raise Refused(f"series {p.series} has no energy {side}: its energies run {E[0]:g}..{E[-1]:g} eV")
+        if p.smooth != "gaussian" and len(E) < p.width:
+            raise Refused(f"series {p.series} has {len(E)} energies; a window of {p.width} needs as many")
+        shape = V[0].shape
+        rows = max(1, BUDGET // (4 * len(E) * shape[1] * shape[2]))
+        J = np.empty(shape, np.float32)
+        for a in range(0, shape[0], rows):
+            b = min(shape[0], a + rows)
+            v = _smoothed(V, (a, b), p)
+            J[a:b] = v[post].mean(0) - v[pre].mean(0)
+            ctx.progress(b / shape[0] / 2, "edge jump")
+        top = float(np.percentile(J, 99.5))
+        if not top > 0:
+            raise Refused(f"series {p.series} shows no edge: its edge jump's 99.5th percentile is {top:g}")
+        mask = ndimage.binary_fill_holes(J > p.mask_fraction * top)
+        lab, n = ndimage.label(mask)
+        if p.largest:
+            mask = lab == 1 + int(np.argmax(np.bincount(lab.ravel())[1:]))
+        del lab
+        # A z slice a chunk: what the Chemistry tab reads.
+        chunk = (1, *shape[1:])
+        with written(p.out) as part, h5py.File(part, "w") as out:
+            out["energies"] = E
+            out.create_dataset("edge_jump", data=J, compression="lzf", chunks=chunk)
+            out.create_dataset("mask", data=mask.astype(np.uint8), compression="lzf", chunks=chunk)
+            maps = {
+                k: out.create_dataset(k, shape, np.float32, fillvalue=np.nan, compression="lzf", chunks=chunk)
+                for k in ("e50", "peak_energies", "concentration")
+            }
+            found = {"e50": [], "peak_energies": []}
+            lo, hi = p.wl_range_ev
+            hist = np.zeros(HIST_BINS, np.int64)
+            total = np.zeros(len(E))
+            for a in range(0, shape[0], rows):
+                b = min(shape[0], a + rows)
+                idx = np.flatnonzero(mask[a:b])
+                if idx.size:
+                    v = _smoothed(V, (a, b), p).reshape(len(E), -1)[:, idx]
+                    base = v[pre].mean(0)
+                    with np.errstate(divide="ignore", invalid="ignore"):
+                        mun = (v - base) / J[a:b].ravel()[idx]
+                        got = {
+                            "e50": e50(E, mun, p.pre_below_ev),
+                            "peak_energies": white_line_quadratic(E, mun, p.wl_range_ev, p.points)
+                            if p.wl == "quadratic"
+                            else white_line_kernel(E, mun, p.wl_range_ev, p.kernel_sigma_ev),
+                        }
+                    got["concentration"] = np.clip((got["peak_energies"] - lo) / (hi - lo), 0, 1)
+                    wl = got["peak_energies"]
+                    hist += np.histogram(wl[np.isfinite(wl)], HIST_BINS, p.wl_range_ev)[0]
+                    total += mun.sum(1, np.float64)
+                    for k, x in got.items():
+                        m = np.full((b - a) * shape[1] * shape[2], np.nan, np.float32)
+                        m[idx] = x
+                        maps[k][a:b] = m.reshape(b - a, *shape[1:])
+                        if k in found:
+                            found[k].append(x)
+                ctx.progress(0.5 + b / shape[0] / 2, "e50 and white line")
+            res = FitResult(
+                series=p.series,
+                energies_ev=E.tolist(),
+                stack=stamp,
+                voxels=int(mask.sum()),
+                objects=n,
+                white_line_ev=_spread(np.concatenate(found["peak_energies"])),
+                e50_ev=_spread(np.concatenate(found["e50"])),
+                artifacts=[p.out],
+            )
+            out["histogram"] = hist
+            out["histogram_edges"] = np.linspace(lo, hi, HIST_BINS + 1)
+            out["mean_spectrum"] = total / res.voxels
+            out.attrs.update(
+                pre_max=p.pre_below_ev,
+                post_min=p.post_above_ev,
+                wl_range=p.wl_range_ev,
+                sigma=p.sigma_vox if p.smooth == "gaussian" else 0.0,
+                mask_frac=p.mask_fraction,
+                wl_method=f"quad{p.points}" if p.wl == "quadratic" else "kernel",
+                wl_sigma=p.kernel_sigma_ev if p.wl == "kernel" else 0.0,
+                input_file=os.path.relpath(path, Path(p.out).parent),
+                meta=json.dumps(res.model_dump(mode="json", exclude={"artifacts"})),
+                params=p.model_dump_json(exclude={"out", "overwrite"}),
+            )
+    return res
+
+
+def fits(project: Project, series: str) -> list[Path]:
+    """Series `series`' fits at their default outs, newest first."""
+    found = (project.work_dir / "artifacts").glob(f"{series}_chem_fit_wl_*.h5")
+    return sorted(found, key=lambda q: q.stat().st_mtime_ns, reverse=True)
+
+
+def fit_holds(project: Project, path: Path) -> bool:
+    """Whether fit `path` is of its series' stack as that stands, and the
+    stack holds."""
+    with h5py.File(path, "r") as h:
+        r = FitResult.model_validate_json(h.attrs["meta"])
+    try:
+        _, stack = stacked(project, r.series)
+    except Refused:
+        return False
+    return _stamp(stack) == r.stack

@@ -28,6 +28,7 @@ ACTIONS = {
     "energy.apply": "Energy",
     "energy.register": "Energy",
     "energy.stack": "Energy",
+    "chem.fit": "Energy",
     "project.workflow": "Data",
     "raw.frame": "Raw",
     "raw.mean_projection": "Raw",
