@@ -344,8 +344,10 @@ tilt ✓, z-band ✓, 재구성 n/m. 상태는 project에서 계산하고 따로
    - range check 배지, drift 버튼, tilt-flow 버튼(결과 수치와 프로젝트 tilt 비교).
      drift와 tilt-flow 결과는 배지 없이 수치만 적는다.
 3. **Align**, 네 단계를 세로로:
-   - **Rings.** ring center 선과 band별 marker를 그린다. prominence 배지는
-     ≥ 8이면 녹색, 미만이면 황색이다. R = 180 scan은 비활성화하고 "open arcs —
+   - **Center estimate.** method는 lamino가 Rings, tomo가 Vo/Entropy/Phase
+     correlation이고, 어림값은 sweep의 center 칸에 채운다. Rings는 ring center
+     선과 band별 marker를 그린다. prominence 배지는 ≥ 8이면 녹색, 미만이면
+     황색이다. R = 180 scan은 비활성화하고 "open arcs —
      the rings center is invalid (README: 462–467, 40 px off)"를 표시한 뒤
      같은 group의 center를 쓰자고 제안한다.
    - **Center.** sweep 결과의 score curve(silx)와 verdict 배지를 보여준다.

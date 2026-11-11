@@ -1,6 +1,7 @@
-"""Align, in the guide's order: the rings estimate, the center sweep, the
-tilt by eye, then the frames' shift curve and the detector's roll. Each
-decision cites the figure it was read from."""
+"""Align, in the guide's order: the center estimate (rings; a tomo project's
+by Vo, entropy or phase correlation), the center sweep, the tilt by eye, then
+the frames' shift curve and the detector's roll. Each decision cites the
+figure it was read from."""
 
 from __future__ import annotations
 
@@ -20,8 +21,9 @@ from lamino_pal.gui.tabs.base import BAD, GOOD, WARN, Tab, badge, button, dspin,
 from lamino_pal.jobs import JobState
 from lamino_pal.mcp import figures
 from lamino_pal.ops.curve import runout, stage_mean
-from lamino_pal.ops.registry import Result
+from lamino_pal.ops.registry import REGISTRY, Result
 from lamino_pal.ops.volume import provenance
+from lamino_pal.project import Kind
 from lamino_pal.render import GAP, grid, origins, png, to_u8, window
 
 TRUSTWORTHY = 8.0  # ring prominence, `align.rings`
@@ -39,6 +41,15 @@ def _opt(edit: qt.QLineEdit) -> float | None:
     return float(t) if t else None
 
 
+# Center estimate's methods: the op each runs and its method. A kind's first
+# is the one align.center_sweep estimates by when given no center.
+ESTIMATES = {
+    "Vo": ("align.center_estimate", "vo"),
+    "Entropy": ("align.center_estimate", "entropy"),
+    "Phase correlation": ("align.center_estimate", "pc"),
+    "Rings": ("align.rings", "rings"),
+}
+
 # Auto curve's methods: the op each submits, the first the default.
 CURVE_METHODS = {"focus climb": "align.curve_climb", "reprojection rounds": "align.curve_loop"}
 
@@ -50,6 +61,7 @@ class AlignTab(Tab):
     def __init__(self, win):
         super().__init__(win)
         self.on_result("align.rings", lambda p, r: self._show_rings(p["tag"], r))
+        self.on_result("align.center_estimate", lambda p, r: self._show_estimate(r))
         self.on_result("align.center_sweep", lambda p, r: self._show_sweep(r), channel="align-sweep")
         self.view = self.viewer("align")
         self.plot = self.graph(
@@ -85,19 +97,28 @@ class AlignTab(Tab):
         self._loop: JobState | None = None  # the curve loop shown last: Roll scan and Apply roll apply its curve
         self._stage: StageDialog | None = None
         self._tag: str | None = None
+        self._turn: str | None = None  # the scan in view's, `raw.range_check`
 
-        rings = self.section("1. Rings", "align.rings")
+        self.estimates = self.section("1. Center estimate", "align.rings", "align.center_estimate")
+        self.estimator = qt.QComboBox()
+        self.estimator.setToolTip(
+            "Vo: the sinogram's Fourier symmetry; entropy: the slice's least entropy; phase correlation: the first"
+            " projection against the mirror of the one 180° from it; rings: the mean projection's over a full turn"
+        )
+        self.estimates.addRow("method", self.estimator)
         self.ring_step = spin(1, 1000, 10)
         self.ring_bands = spin(1, 16, 4)
-        rings.addRow("every n-th", self.ring_step)
-        rings.addRow("row bands", self.ring_bands)
-        self.rings_button = button("Rings", self.rings)
-        rings.addRow(self.rings_button, button("Decide center (rings)", self.decide_rings))
-        self.rings_out = qt.QLabel(wordWrap=True)
-        rings.addRow(self.rings_out)
+        self.estimates.addRow("every n-th", self.ring_step)
+        self.estimates.addRow("row bands", self.ring_bands)
+        self.estimate_button = button("Estimate center", self.estimate, "the sweep's center, not a decision")
+        self.decide_rings_button = button("Decide center (rings)", self.decide_rings)
+        self.estimates.addRow(self.estimate_button, self.decide_rings_button)
+        self.estimate_out = qt.QLabel(wordWrap=True)
+        self.estimates.addRow(self.estimate_out)
+        self.estimator.currentTextChanged.connect(self._estimator)
 
         sweep = self.section("2. Center sweep")
-        self.center = qt.QLineEdit(placeholderText="group's, else rings")
+        self.center = qt.QLineEdit()
         self.half = dspin(0, 2000, 24, 1)
         self.cstep = dspin(0.05, 100, 1, 2, 0.5)
         self.tilt = qt.QLineEdit(placeholderText="project's, else 20")
@@ -175,28 +196,57 @@ class AlignTab(Tab):
 
     # Context ---------------------------------------------------------------
 
+    def follow(self, kind: Kind) -> None:
+        super().follow(kind)
+        names = [n for n, (op, _) in ESTIMATES.items() if kind in REGISTRY[op].kinds]
+        # Every project.toml change calls this: the method picked stays.
+        if names != [self.estimator.itemText(i) for i in range(self.estimator.count())]:
+            self.estimator.clear()
+            self.estimator.addItems(names)
+        # A choice of one is not offered: the panel fits a 1000 px window.
+        self.estimates.setRowVisible(self.estimator, len(names) > 1)
+        self.center.setPlaceholderText(f"group's, else {names[0]}")
+
     def on_context(self) -> None:
         if self.win.tag == self._tag:
             return
         self._tag = self.win.tag
         self._show_mode(None)
         self.verdict.clear()
-        self.rings_out.clear()
-        self.rings_button.setEnabled(True)
+        # The center stated, or estimated, is the last scan's.
+        self.center.clear()
+        self.estimate_out.clear()
+        self._turn = None
+        self._open_arc()
         if self._tag is not None:
             self.run("raw.range_check", {"tag": self._tag}, self._range, channel="align-range")
 
     def _range(self, r: Result) -> None:
-        if r.kind == "full":
+        self._turn = r.kind
+        self._open_arc()
+
+    def _estimator(self, name: str) -> None:
+        """The rows of the method picked: rings has its own."""
+        rings = name == "Rings"
+        for w in (self.ring_step, self.ring_bands):
+            self.estimates.setRowVisible(w, rings)
+        self.decide_rings_button.setVisible(rings)
+        self.estimate_out.clear()
+        self._open_arc()
+
+    def _open_arc(self) -> None:
+        """Rings, which refuses a scan short of a full turn, not offered on one."""
+        if self.estimator.currentText() != "Rings" or self._turn in (None, "full"):
+            self.estimate_button.setEnabled(True)
             return
-        self.rings_button.setEnabled(False)
+        self.estimate_button.setEnabled(False)
         g = self.win.find_group()
         hint = (
             f"use group {g.name}'s center {g.center_px:.2f} px"
             if g is not None and g.center_px is not None
             else "use the center of a full-turn scan of this mount"
         )
-        badge(self.rings_out, f"{r.kind} turn: {OPEN_ARC}; {hint}", BAD)
+        badge(self.estimate_out, f"{self._turn} turn: {OPEN_ARC}; {hint}", BAD)
 
     def _show_mode(self, mode: str | None) -> None:
         self.mode = mode
@@ -287,13 +337,27 @@ class AlignTab(Tab):
             return None
         return self._pick
 
-    # Rings -----------------------------------------------------------------
+    # Center estimate -------------------------------------------------------
 
-    def rings(self) -> None:
+    def estimate(self) -> None:
         tag = self.need("tag")
-        if tag:
+        if not tag:
+            return
+        op, method = ESTIMATES[self.estimator.currentText()]
+        if op == "align.rings":
             params = {"tag": tag, "step": self.ring_step.value(), "bands": self.ring_bands.value()}
-            self.run("align.rings", params, failed=self.rings_out.setText)
+        else:
+            params = {"tag": tag, "method": method}
+        self.run(op, params, failed=self.estimate_out.setText)
+
+    def _show_estimate(self, r: Result) -> None:
+        name = next(n for n, (_, m) in ESTIMATES.items() if m == r.method)
+        if r.slices is not None:
+            on = f"slices {r.slices[0]}–{r.slices[1]}"
+        else:
+            on = "projections {:g}° and {:g}°".format(*r.pair_deg)
+        badge(self.estimate_out, f"{name}: center {r.center_px:.2f} px on {on}, the sweep's center", GOOD)
+        self.center.setText(f"{r.center_px:.2f}")
 
     def _show_rings(self, tag: str, r: Result) -> None:
         self._rings = r
@@ -317,11 +381,12 @@ class AlignTab(Tab):
         color = GOOD if r.prominence >= TRUSTWORTHY else WARN
         bands = ", ".join(f"{b.center_px:.1f}" for b in r.bands)
         badge(
-            self.rings_out,
+            self.estimate_out,
             f"center {r.center_px:.2f} px, prominence {r.prominence:.1f}; bands {bands} "
-            f"(spread {r.band_spread_px:.1f} px)",
+            f"(spread {r.band_spread_px:.1f} px), the sweep's center",
             color,
         )
+        self.center.setText(f"{r.center_px:.2f}")
 
     def decide_rings(self) -> None:
         r = self._rings

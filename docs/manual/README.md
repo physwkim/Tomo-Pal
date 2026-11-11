@@ -118,11 +118,19 @@ project…로 바꾼다. GUI는 그 프로젝트의 GPU에 묶여 다시 실행�
 
 ## 3. Align: 회전 중심과 tilt 결정
 
-### 3.1 Rings
+### 3.1 Center estimate
 
-**every n-th**(10)와 **row bands**(4)를 정하고 **Rings**를 누른다. 투영의
-링에서 중심을 어림해 `center 992.11 px, prominence 3.1; bands 987.4, 991.5,
-989.3, 996.8 (spread 9.4 px)`처럼 보여 준다. prominence가 8 미만이면 주황
+**Estimate center**를 누른다. tomo 프로젝트는 먼저 **method**에서 **Vo**(sinogram의
+Fourier 대칭), **Entropy**(slice의 entropy 최소), **Phase correlation**(첫 투영과
+180° 반대편 투영의 거울상) 중 하나를 고른다. lamino 프로젝트는 **Rings**뿐이라
+method 줄이 없다. 어림한 중심은
+3.2의 **center px**에 채워지고, 다른 scan을 고르면 지워진다. Vo·Entropy·Phase
+correlation은 `Vo: center 1009.11 px on slices 540–549, the sweep's center`처럼
+보여 주며, 그림이 없으므로 결정은 sweep에서 한다.
+
+**Rings**는 **every n-th**(10)와 **row bands**(4)를 정해 투영의 링에서 중심을
+어림하고 `center 992.11 px, prominence 3.1; bands 987.4, 991.5, 989.3, 996.8
+(spread 9.4 px), the sweep's center`처럼 보여 준다. prominence가 8 미만이면 주황
 글씨다(믿기 어려움). 이 값을 쓰려면 **Decide center (rings)**를 누른다. viewer는
 평균 투영 위에 전체 중심(노랑)과 band별 중심(청록) 선을 그린다.
 
@@ -130,7 +138,7 @@ project…로 바꾼다. GUI는 그 프로젝트의 GPU에 묶여 다시 실행�
 
 ### 3.2 Center sweep
 
-1. **center px**(비우면 group 값, 없으면 rings 값), **± px**, **step px**,
+1. **center px**(비우면 group 값, 없으면 rings 값, tomo는 Vo 값), **± px**, **step px**,
    **tilt °**(비우면 프로젝트 값, 없으면 20), **slice**(viewer에 보일 slice,
    비우면 z band 가운데)를 정하고 **Sweep**을 누른다. group에 z band가 있으면
    focus는 그 band 전체 slice의 평균이고(slice마다 봉우리 중심이 달라서다.

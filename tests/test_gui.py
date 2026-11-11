@@ -21,6 +21,7 @@ import sys
 import threading
 import time
 import warnings
+from types import SimpleNamespace
 
 import h5py
 import matplotlib
@@ -295,7 +296,7 @@ def test_each_tab_shows_ops_whose_action_is_on_it(win):
 def test_a_tomo_project_hides_what_only_a_tilted_axis_has_and_empties_its_tilts(app, win):
     align, raw, preview, batch = (win.tabs[n] for n in ("Align", "Raw", "Preview", "Batch"))
     sweep, geo = align.tilt.parentWidget().layout(), preview.tilt.parentWidget().layout()
-    boxes = [w.parentWidget() for w in (align.ring_step, align.tilts, align.method, raw.flow_out)]
+    boxes = [w.parentWidget() for w in (align.tilts, align.method, raw.flow_out)]
     tilt_col = COLUMNS.index("tilt °")
 
     def shown() -> list[bool]:
@@ -320,6 +321,39 @@ def test_a_tomo_project_hides_what_only_a_tilted_axis_has_and_empties_its_tilts(
     dispatch.run("project.workflow", {**workflow, "kind": "lamino"}, project=win.project, caller="gui")
     win.on_project()
     assert all(shown()) and "align.center_estimate" not in RunOpDialog(win, None)._names
+
+
+def test_the_center_estimate_offers_the_kinds_methods_and_its_center_starts_the_sweep(app, win):
+    align = win.tabs["Align"]
+
+    def methods() -> list[str]:
+        return [align.estimator.itemText(i) for i in range(align.estimator.count())]
+
+    win.set_context(tag="s")
+    assert methods() == ["Rings"] and align.center.placeholderText() == "group's, else Rings"
+    assert not align.estimates.isRowVisible(align.estimator)
+    assert align.estimates.isRowVisible(align.ring_step) and not align.decide_rings_button.isHidden()
+    # Rings is not offered on a scan short of a full turn; another method is.
+    align._range(SimpleNamespace(kind="half"))
+    assert not align.estimate_button.isEnabled() and "open arcs" in align.estimate_out.text()
+    workflow = {"kind": "tomo", "xanes": False}
+    dispatch.run("project.workflow", workflow, project=win.project, caller="gui")
+    win.on_project()
+    assert methods() == ["Vo", "Entropy", "Phase correlation"] and align.center.placeholderText() == "group's, else Vo"
+    assert align.estimates.isRowVisible(align.estimator)
+    assert not align.estimates.isRowVisible(align.ring_step) and align.decide_rings_button.isHidden()
+    assert align.estimate_button.isEnabled() and align.estimate_out.text() == ""
+    align.estimator.setCurrentText("Entropy")
+    win.on_project()
+    assert align.estimator.currentText() == "Entropy"
+    align.estimate()
+    assert pump(app, 30, lambda: align.center.text() != "")
+    r = dispatch.run("align.center_estimate", {"tag": "s", "method": "entropy"}, project=win.project, caller="cli")
+    assert align.center.text() == f"{r.center_px:.2f}"
+    assert f"Entropy: center {r.center_px:.2f} px on slices {r.slices[0]}–{r.slices[1]}" in align.estimate_out.text()
+    # The center estimated is the scan's: another scan's sweep does not start from it.
+    win.set_context(tag=None)
+    assert align.center.text() == "" == align.estimate_out.text()
 
 
 def test_a_closed_window_is_deleted_as_app_exec_returns(app, scene):
