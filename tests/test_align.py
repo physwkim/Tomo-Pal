@@ -303,7 +303,7 @@ def test_curve_measure_recovers_a_known_curve_and_apply_removes_it(project, run_
     for r, g in zip(ref, np.asarray(_core.prep_frames(path, at))):
         y, x, cc = curve.register(curve._halved(r), curve._halved(g))
         assert abs(y + dy.mean() / 4) * 4 < 1.0 and abs(x + dx.mean() / 4) * 4 < 1.0 and cc > 0.8
-    with pytest.raises(Refused, match="already moved by a curve"):
+    with pytest.raises(Refused, match="already moved: use the scan it was made from"):
         run_job(project, "align.curve_measure", params | {"tag": "m2"})
 
 
@@ -766,5 +766,5 @@ def test_roll_scan_refuses_rolls_out_of_order_another_scans_curve_and_a_moved_sc
     with pytest.raises(Refused, match="measured on scan a, not b"):
         run_job(project, "align.roll_scan", {"tag": "b", "curve": "c.h5"})
     run_job(project, "align.curve_apply", {"tag": "a", "curve": "c.h5", "new_tag": "a2"})
-    with pytest.raises(Refused, match="already moved by a curve"):
+    with pytest.raises(Refused, match="already moved: use the scan it was made from"):
         run_job(project, "align.roll_scan", {"tag": "a2", "curve": "c.h5"})

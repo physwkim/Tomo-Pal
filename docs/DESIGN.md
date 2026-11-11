@@ -43,6 +43,8 @@ tomoxide `docs/LAMINOGRAPHY_ALIGNMENT.md`.
 | mount 분류(f360 ≠ step/f180) | `scan.assign_group` | instant | Python |
 | XANES 에너지별 scan 묶기 | `energy.series` | instant | Python |
 | 기준 에너지(REF) 결정 | `energy.reference` | instant | Python |
+| zone plate 배율, 광축 | `energy.optics` | instant | Python |
+| E별 frame을 기준 E 배율로 | `energy.apply` | job | tomoxide `warp_frames` |
 | 원본 projection 확인 | `raw.frame` | instant | tomoxide `read_h5_frame` |
 | 360° 평균 projection | `raw.mean_projection` | interactive | tomoxide `mean_projection` |
 | ALIGNMENT §5 각도 범위 확인 | `raw.range_check` | instant | Python |

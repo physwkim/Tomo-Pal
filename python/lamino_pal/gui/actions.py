@@ -25,6 +25,7 @@ ACTIONS = {
     "energy.series": "Data",
     "energy.reference": "Energy",
     "energy.optics": "Energy",
+    "energy.apply": "Energy",
     "project.workflow": "Data",
     "raw.frame": "Raw",
     "raw.mean_projection": "Raw",

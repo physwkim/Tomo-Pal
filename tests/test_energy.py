@@ -1,8 +1,12 @@
+import json
+
 import h5py
+import numpy as np
 import pytest
 from pydantic import ValidationError
 
-from lamino_pal import Refused, _core, dispatch
+from lamino_pal import Refused, _core, dispatch, scans
+from lamino_pal.artifacts import save_h5
 from lamino_pal.ops.energy import scales
 from lamino_pal.ops.registry import REGISTRY
 from lamino_pal.project import Scan
@@ -30,7 +34,12 @@ def xanes(project):
 
 
 def test_the_energy_ops_are_refused_in_a_project_without_energy_series(project):
-    assert {n for n, o in REGISTRY.items() if o.xanes} == {"energy.series", "energy.reference", "energy.optics"}
+    assert {n for n, o in REGISTRY.items() if o.xanes} == {
+        "energy.series",
+        "energy.reference",
+        "energy.optics",
+        "energy.apply",
+    }
     with pytest.raises(Refused, match="energy.reference is for a XANES project; this one has no \\[energy\\]"):
         run(project, "energy.reference", ref_ev=None)
 
@@ -98,3 +107,130 @@ def test_each_energy_is_scaled_to_the_references_magnification_by_the_series_low
         run(xanes, "energy.optics", magnification=0.5, optical_axis_px=None)
     r = run(xanes, "energy.optics", magnification=None, optical_axis_px=None)
     assert (r.previous_magnification, r.previous_optical_axis_px) == (25.0, (499.5, 349.5))
+
+
+THETA = np.array([0.0, 45.0, 90.0, 135.0], "f4")
+DARK, SPAN = 100.0, 1000.0
+
+
+def _blob(at, shape=(40, 56), sigma=1.5):
+    r, c = np.indices(shape)
+    return 0.1 + 0.8 * np.exp(-((r - at[0]) ** 2 + (c - at[1]) ** 2) / (2 * sigma**2))
+
+
+def _frames(project, tag, transmission):
+    """Bin-2 step scan `tag` of `transmission` [n, rows, cols] at THETA."""
+    path = project.work_dir / f"{tag}.h5"
+    with h5py.File(path, "w") as f:
+        f["exchange/data"] = np.rint(transmission * SPAN + DARK).astype("u2")
+        f["exchange/data_white"] = np.full((1, *transmission.shape[1:]), DARK + SPAN, "u2")
+        f["exchange/data_dark"] = np.full((1, *transmission.shape[1:]), DARK, "u2")
+        f["exchange/theta"] = THETA
+    run(project, "scan.adopt", tag=tag, h5=str(path), bin=2, kind="step")
+
+
+def _transmission(project, tag):
+    with h5py.File(scans.find(project, tag)[1], "r") as f:
+        return (f["exchange/data"][()].astype("f8") - DARK) / SPAN
+
+
+def _centroid(t):
+    w = np.clip(t - 0.1, 0, None)
+    r, c = np.indices(t.shape)
+    return (w * r).sum() / w.sum(), (w * c).sum() / w.sum()
+
+
+def _curve(project, tag, next_center_px, dy, dx):
+    meta = {"tag": tag, "next_center_px": next_center_px, "tilt_deg": 20.0}
+    save_h5(project.work_dir / f"{tag}_c.h5", meta, theta_deg=THETA.astype("f8"), dy_px=dy, dx_px=dx)
+    return str(project.work_dir / f"{tag}_c.h5")
+
+
+@pytest.fixture
+def energies(project):
+    """Series s: `lo` at 6000 eV, the reference, and `hi` at 7000 eV, both in
+    group g centered at full-resolution column 54.5 (scan column 27); the
+    optical axis at full-resolution (70.5, 30.5), scan (row 15, column 35)."""
+    run(project, "project.workflow", kind="lamino", xanes=True)
+    _frames(project, "lo", np.stack([_blob((24, 20))] * 4))
+    _frames(project, "hi", np.stack([_blob((24, 30))] * 4))
+    run(project, "scan.assign_group", tags=["lo", "hi"], group="g")
+    run(project, "energy.series", tags=["lo", "hi"], series="s", energies_ev=[6000.0, 7000.0])
+    return project
+
+
+def test_an_energy_is_written_at_the_references_magnification_about_the_optical_axis(energies, run_job):
+    p = energies
+    with pytest.raises(Refused, match="magnification is unstated: state it with energy.optics"):
+        run_job(p, "energy.apply", {"tag": "hi", "new_tag": "hi_m"})
+    run(p, "energy.optics", magnification=25.0, optical_axis_px=(70.5, 30.5))
+    with pytest.raises(Refused, match="reference energy is undecided"):
+        run_job(p, "energy.apply", {"tag": "hi", "new_tag": "hi_m"})
+    run(p, "energy.reference", ref_ev=6000.0)
+    s = scales(p.reload(), "s")["hi"]
+    assert s == pytest.approx((26 * 6000 / 7000 - 1) / 25, rel=1e-12)
+    r = run_job(p, "energy.apply", {"tag": "hi", "new_tag": "hi_m"})
+    assert (r.source, r.scale, r.roll_deg, r.shift_px) == ("hi", s, 0.0, 0.0)
+    # What sat at p lands at c + (p - c) / s: below 1, s enlarges about c.
+    c = np.array([15.0, 35.0])
+    got = _transmission(p, "hi_m")
+    for t in got:
+        assert _centroid(t) == pytest.approx(c + (np.array([24.0, 30.0]) - c) / s, abs=0.02)
+    # The moved scan takes the energy's place in the series; the original leaves it.
+    f = p.reload()
+    assert [(q.tag, q.group, q.series, q.energy_ev) for q in f.scan] == [
+        ("lo", "g", "s", 6000.0),
+        ("hi", "g", None, None),
+        ("hi_m", "g", "s", 7000.0),
+    ]
+    with h5py.File(scans.find(p, "hi_m")[1], "r") as h:
+        mark = json.loads(h["lamino_pal"].attrs["curve"])
+    assert mark == {
+        "source": "hi",
+        "curve": None,
+        "roll_deg": 0.0,
+        "energy_ev": 7000.0,
+        "scale": s,
+        "optical_axis_px": [70.5, 30.5],
+        "shift_px": 0.0,
+    }
+    # Applied again it reads the original frames, not the moved ones.
+    r = run_job(p, "energy.apply", {"tag": "hi_m", "new_tag": "hi_m", "overwrite": True})
+    assert r.source == "hi"
+    assert np.abs(_transmission(p, "hi_m") - got).max() < 1e-12
+    with pytest.raises(Refused, match="scan hi is in no energy series"):
+        run_job(p, "energy.apply", {"tag": "hi", "new_tag": "hi_2"})
+    with pytest.raises(Refused, match="new_tag: scan hi keeps the original frames"):
+        run_job(p, "energy.apply", {"tag": "hi_m", "new_tag": "hi", "overwrite": True})
+    with pytest.raises(Refused, match="new_tag: scan lo is series s's at 6000 eV"):
+        run_job(p, "energy.apply", {"tag": "hi_m", "new_tag": "lo", "overwrite": True})
+    with pytest.raises(Refused, match="scan hi_m is already moved: use the scan it was made from, hi"):
+        curve = _curve(p, "hi_m", 60.5, *[np.zeros(4)] * 2)
+        run_job(p, "align.curve_apply", {"tag": "hi_m", "curve": curve, "new_tag": "x"})
+
+
+def test_a_curves_axis_lands_on_the_groups_center_and_at_the_reference_it_is_curve_apply(energies, run_job):
+    p = energies
+    run(p, "energy.optics", magnification=25.0, optical_axis_px=(70.5, 30.5))
+    run(p, "energy.reference", ref_ev=6000.0)
+    s = scales(p.reload(), "s")["hi"]
+    # hi's rotation axis is at full-resolution column 60.5, scan column 30,
+    # where its blob sits.
+    curve = _curve(p, "hi", 60.5, np.zeros(4), np.zeros(4))
+    with pytest.raises(Refused, match="scan hi's group has no center for the curve's axis"):
+        run_job(p, "energy.apply", {"tag": "hi", "new_tag": "hi_m", "curve": curve})
+    p.commit(lambda f: setattr(f.group[0], "center_px", 54.5))
+    r = run_job(p, "energy.apply", {"tag": "hi", "new_tag": "hi_m", "curve": curve})
+    # The axis at c + (30 - c) / s is put on column 27: shift_px is that gap, full resolution.
+    assert r.shift_px == pytest.approx(2 * (35 + (30 - 35) / s - 27), rel=1e-12)
+    for t in _transmission(p, "hi_m"):
+        assert _centroid(t) == pytest.approx((15 + (24 - 15) / s, 27.0), abs=0.02)
+
+    # At the reference, s is 1: with the curve's axis on the center and a
+    # roll, the frames are those align.curve_apply writes.
+    dy, dx = np.array([0.6, -0.4, 1.2, 0.0]), np.array([-1.0, 0.8, 0.3, -0.2])
+    curve = _curve(p, "lo", 54.5, dy, dx)
+    r = run_job(p, "energy.apply", {"tag": "lo", "new_tag": "lo_m", "curve": curve, "roll_deg": 2.0})
+    assert (r.scale, r.shift_px, r.roll_deg) == (1.0, 0.0, 2.0)
+    run_job(p, "align.curve_apply", {"tag": "lo", "curve": curve, "new_tag": "lo_c", "roll_deg": 2.0})
+    assert np.abs(_transmission(p, "lo_m") - _transmission(p, "lo_c")).max() <= 1 / SPAN

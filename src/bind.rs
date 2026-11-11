@@ -17,6 +17,7 @@ use tomoxide::backend::Backend;
 use tomoxide::config::Config;
 use tomoxide::cuda::LaminoTileFn;
 use tomoxide::pipeline::PrepOptions;
+use tomoxide::prep::alignment::{warp_frames as warp, FrameAffine};
 use tomoxide::recon::center::{SampleBand, SweepVerdict, TiltFocus};
 use tomoxide::xanes::{magnification_corr_factors, MagnificationParams};
 use tomoxide::{
@@ -248,6 +249,37 @@ fn move_frames<'py>(
     py.detach(|| tomoxide::prep::alignment::move_frames(&mut t, &dy, &dx, roll_deg))
         .map_err(tomoxide_err)?;
     numpy(py, &t.array)
+}
+
+/// `frames` each resampled by its own affine map, `out[o] = in[a[k]·o + t[k]]`
+/// on (row, col): tomoxide's `warp_frames`, scipy's `affine_transform` with
+/// `order=3, mode='nearest'`. `a` is `[k, 2, 2]`, `t` `[k, 2]`.
+#[pyfunction]
+fn warp_frames<'py>(
+    py: Python<'py>,
+    frames: PyReadonlyArray3<f32>,
+    a: PyReadonlyArray3<f64>,
+    t: PyReadonlyArray2<f64>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let (a, t) = (a.as_array(), t.as_array());
+    if a.shape()[1..] != [2, 2] || t.shape()[1] != 2 || a.shape()[0] != t.shape()[0] {
+        return Err(Refused::new_err(format!(
+            "warp_frames: a {:?} and t {:?}, not [k, 2, 2] and [k, 2]",
+            a.shape(),
+            t.shape()
+        )));
+    }
+    let maps: Vec<FrameAffine> = a
+        .outer_iter()
+        .zip(t.outer_iter())
+        .map(|(a, t)| FrameAffine {
+            a: [[a[[0, 0]], a[[0, 1]]], [a[[1, 0]], a[[1, 1]]]],
+            t: [t[0], t[1]],
+        })
+        .collect();
+    let mut f = Tomo::new(array3(&frames), Layout::Projection);
+    py.detach(|| warp(&mut f, &maps)).map_err(tomoxide_err)?;
+    numpy(py, &f.array)
 }
 
 /// Each of `energies_ev`, sorted ascending, by tomoxide's zone-plate
@@ -999,6 +1031,7 @@ pub(crate) fn add(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(valid_fov, m)?)?;
     m.add_function(wrap_pyfunction!(focus_by_z, m)?)?;
     m.add_function(wrap_pyfunction!(move_frames, m)?)?;
+    m.add_function(wrap_pyfunction!(warp_frames, m)?)?;
     m.add_function(wrap_pyfunction!(magnification_factors, m)?)?;
     Ok(())
 }

@@ -96,8 +96,9 @@ class Energy(_Model):
     ref_ev: float | None = None
     # The zone plate's: its focal length grows with energy, so each energy
     # images the sample at its own scale. The nominal magnification is a
-    # series' at its lowest energy; the optical axis, where the scaling is
-    # about, is a full-resolution detector (x, y). None: unstated.
+    # series' at its lowest energy, None: unstated; the optical axis, where
+    # the scaling is about, a full-resolution detector (x, y), None: the
+    # detector middle.
     magnification: float | None = Field(default=None, gt=1)
     optical_axis_px: tuple[float, float] | None = None
 
