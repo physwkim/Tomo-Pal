@@ -91,7 +91,9 @@ class Energy(_Model):
     """Present when the scans form energy series (XANES): each series is one
     sample scanned at every energy across an absorption edge."""
 
-    ref_ev: float | None = None  # where the center and sample band are decided
+    # An energy a series holds: where the center and sample band are decided,
+    # and what every other energy is registered to. None: undecided.
+    ref_ev: float | None = None
 
 
 class Group(_Model):
@@ -182,6 +184,9 @@ class ProjectFile(_Model):
         dup = sorted({a for a in at if at.count(a) > 1})
         if dup:
             raise ValueError(f"series {dup[0][0]} holds {dup[0][1]} eV twice")
+        ref = None if self.energy is None else self.energy.ref_ev
+        if ref is not None and ref not in {e for _, e in at}:
+            raise ValueError(f"ref_ev {ref} eV: no series holds it")
         return self
 
     def find_scan(self, tag: str) -> Scan | None:

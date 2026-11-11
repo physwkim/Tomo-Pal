@@ -182,8 +182,8 @@ def test_an_energy_series_is_xanes_and_holds_each_energy_once(project, xanes, sc
 
 def test_two_series_may_share_an_energy(project):
     def add(f):
-        f.energy = Energy(ref_ev=8350.0)
         f.scan.extend([_series("a", 8350.0), _series("b", 8350.0, series="t"), _scan("c")])
+        f.energy = Energy(ref_ev=8350.0)  # validated on assignment: after the series holding it
 
     f = project.commit(add)
     assert [(s.series, s.energy_ev) for s in f.scan] == [("s", 8350.0), ("t", 8350.0), (None, None)]

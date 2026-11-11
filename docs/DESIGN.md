@@ -41,6 +41,8 @@ tomoxide `docs/LAMINOGRAPHY_ALIGNMENT.md`.
 | `build_step_bin2.py`, `build_step_h5.py`, `build_fly_h5.py` | `scan.import` | job | core `bl7c` |
 | 기존 h5(위 스크립트 산출물) 편입 | `scan.adopt` (bin 명시) | instant | Python |
 | mount 분류(f360 ≠ step/f180) | `scan.assign_group` | instant | Python |
+| XANES 에너지별 scan 묶기 | `energy.series` | instant | Python |
+| 기준 에너지(REF) 결정 | `energy.reference` | instant | Python |
 | 원본 projection 확인 | `raw.frame` | instant | tomoxide `read_h5_frame` |
 | 360° 평균 projection | `raw.mean_projection` | interactive | tomoxide `mean_projection` |
 | ALIGNMENT §5 각도 범위 확인 | `raw.range_check` | instant | Python |

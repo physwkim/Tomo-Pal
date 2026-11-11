@@ -22,6 +22,8 @@ ACTIONS = {
     "scan.import": "Data",
     "scan.adopt": "Data",
     "scan.assign_group": "Data",
+    "energy.series": "Data",
+    "energy.reference": "Data",
     "project.workflow": "Data",
     "raw.frame": "Raw",
     "raw.mean_projection": "Raw",
@@ -102,10 +104,10 @@ class RunOpDialog(qt.QDialog):
         self.forms = qt.QStackedWidget()
         self._names: list[str] = []
         tabs = list(dict.fromkeys(ACTIONS.values()))
-        kind = win.project.data.geometry.kind
+        data = win.project.data
         for tab in tabs:
-            # Only the ops this project's kind has: the rest would be refused.
-            for name in [n for n, t in ACTIONS.items() if t == tab and kind in REGISTRY[n].kinds]:
+            # Only the ops this project has: the rest would be refused.
+            for name in [n for n, t in ACTIONS.items() if t == tab and REGISTRY[n].refusal(data) is None]:
                 o = REGISTRY[name]
                 self.combo.addItem(f"{tab} · {name}  [{o.cost}{', GPU' if o.gpu else ''}]", name)
                 self._names.append(name)

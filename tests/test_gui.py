@@ -324,6 +324,10 @@ def test_a_tomo_project_hides_what_only_a_tilted_axis_has_and_empties_its_tilts(
     dispatch.run("project.workflow", {**workflow, "kind": "lamino"}, project=win.project, caller="gui")
     win.on_project()
     assert all(shown()) and "align.center_estimate" not in RunOpDialog(win, None)._names
+    energy = {"energy.series", "energy.reference"}
+    assert not energy & set(RunOpDialog(win, None)._names)
+    dispatch.run("project.workflow", {"kind": "lamino", "xanes": True}, project=win.project, caller="gui")
+    assert energy <= set(RunOpDialog(win, None)._names)
 
 
 def test_the_center_estimate_offers_the_kinds_methods_and_its_center_starts_the_sweep(app, win):
