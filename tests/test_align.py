@@ -392,11 +392,11 @@ def test_a_curve_op_refuses_an_existing_new_tag_when_submitted(project, monkeypa
 
 
 @pytest.mark.gpu
-def test_curve_loop_rounds_until_the_focus_stops_rising(project, run_job):
+def test_curve_loop_rounds_until_the_curve_stops_moving(project, run_job):
     _, c, _, tilt, dy, dx = _curve_scan(project)
     v = run_job(project, "recon.run", {"tag": "m", "center_px": c, "tilt_deg": tilt}).artifacts[0]
     r = run_job(project, "align.curve_loop", {"tag": "m", "volume": v, "new_tag": "m2"})
-    assert r.converged and len(r.rounds) > 2 and r.curve == r.rounds[-1].curve and r.rounds[-1].change_px < 0.5
+    assert r.converged and len(r.rounds) > 2 and r.curve == r.rounds[-1].curve
     assert r.rounds[0].center_px == c and r.rounds[0].gain is None and r.rounds[0].change_px is None
     for a, b in zip(r.rounds, r.rounds[1:]):
         assert b.center_px == a.next_center_px and b.gain == b.band_focus / a.band_focus - 1
@@ -404,7 +404,7 @@ def test_curve_loop_rounds_until_the_focus_stops_rising(project, run_job):
         d = [moved[1][f"{axis}_smooth"] - moved[0][f"{axis}_smooth"] for axis in ("dy", "dx")]
         assert b.change_px == pytest.approx(np.sqrt(np.mean(d[0] ** 2 + d[1] ** 2)))
     assert r.rounds[-1].change_px < r.rounds[1].change_px
-    assert [b.gain < 0.005 and abs(b.mean_dx_px) < 0.3 for b in r.rounds[1:]] == [False] * (len(r.rounds) - 2) + [True]
+    assert [b.change_px < 0.1 for b in r.rounds[1:]] == [False] * (len(r.rounds) - 2) + [True]
     assert r.rounds[-1].band_focus > r.rounds[0].band_focus
     # The rounds' bands are back-projected by linerec; the recipe's reconstruction of the moved frames is sharper too.
     first, last = (run(project, "volume.focus_by_z", volume=q).arrays["focus"][r.z[0] : r.z[1]].mean() for q in (v, r.artifacts[1]))
@@ -413,28 +413,27 @@ def test_curve_loop_rounds_until_the_focus_stops_rising(project, run_job):
     # Each round's curve is nearer the one the frames were moved by.
     err = [np.sqrt(np.mean((load_h5(q.curve)[1]["dx_px"] - (dx - dx.mean())) ** 2)) for q in r.rounds]
     assert err[-1] < err[0] / 2
-    # One moved scan, holding the curve of the round before the last.
+    # One moved scan, holding the last round's curve; its band's focus is no round's.
+    assert r.center_px == r.rounds[-1].next_center_px and r.band_focus > r.rounds[0].band_focus
+    # A round's next center is where its band is sharpest, the scan's, not where its mean dx puts it.
+    assert r.center_px == pytest.approx(c, abs=0.01)
+    assert all(abs(q.center_px + q.mean_dx_px - c) > 0.01 for q in r.rounds)
     assert [s.tag for s in project.reload().scan] == ["m", "m2"]
     # The frames kept off the GPU round the same.
     host = run_job(project, "align.curve_loop", {"tag": "m", "volume": v, "new_tag": "m3", "frames_on_gpu": False})
     assert [q.center_px for q in host.rounds] == pytest.approx([q.center_px for q in r.rounds], abs=1e-3)
     with h5py.File(r.artifacts[0]) as f:
-        assert json.loads(f["lamino_pal"].attrs["curve"])["curve"] == f"artifacts/m2_curve{len(r.rounds) - 2}.h5"
+        assert json.loads(f["lamino_pal"].attrs["curve"])["curve"] == f"artifacts/m2_curve{len(r.rounds) - 1}.h5"
     with h5py.File(r.artifacts[1]) as f:
         assert (f["lamino_pal/provenance"].attrs["tag"], f["lamino_pal/provenance"].attrs["center_px"]) == (
             "m2",
-            r.rounds[-1].center_px,
+            r.center_px,
         )
-    params = {"tag": "m", "volume": v, "new_tag": "m2", "max_rounds": 2, "max_dx_px": 1e-9}
+    params = {"tag": "m", "volume": v, "new_tag": "m2", "max_rounds": 2, "max_change_px": 1e-3}
     with pytest.raises(Refused, match="out: .*m2_bin2.h5 exists"):
         run_job(project, "align.curve_loop", params)
     r = run_job(project, "align.curve_loop", params | {"overwrite": True})
-    assert len(r.rounds) == 3 and not r.converged
-    # Stopped by the rule with the curve still moving more than max_change_px: not converged.
-    params = {"tag": "m", "volume": v, "new_tag": "m2", "max_change_px": 1e-3, "overwrite": True}
-    r = run_job(project, "align.curve_loop", params)
-    last = r.rounds[-1]
-    assert len(r.rounds) < 13 and last.gain < 0.005 and abs(last.mean_dx_px) < 0.3 and not r.converged
+    assert len(r.rounds) == 3 and r.rounds[-1].change_px >= 1e-3 and not r.converged
 
 
 

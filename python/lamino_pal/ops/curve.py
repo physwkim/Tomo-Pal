@@ -24,7 +24,7 @@ import h5py
 import numpy as np
 from pydantic import BaseModel, Field
 from scipy import ndimage
-from scipy.optimize import minimize
+from scipy.optimize import minimize, minimize_scalar
 
 from lamino_pal import Refused, _core, scans, units
 from lamino_pal.artifacts import load_h5, save_h5, written
@@ -251,9 +251,18 @@ def _registered(ctx: Context, s: _Sight, rp: Any, read: Callable[[list[int]], An
     return m
 
 
-def _fitted(p: MeasureParams, s: _Sight, z: tuple[int, int], center: float, m: np.ndarray) -> MeasureResult:
+def _fitted(
+    p: MeasureParams,
+    s: _Sight,
+    z: tuple[int, int],
+    center: float,
+    m: np.ndarray,
+    sharpest: Callable[[np.ndarray, np.ndarray, float], float] | None = None,
+) -> MeasureResult:
     """`p`'s result of measurements `m` (`_registered`) against a volume at
-    `center`, its curve saved as `p.out`."""
+    `center`, its curve saved as `p.out`. `next_center_px` is `center` moved
+    by the mean dx or, with `sharpest`, what that gives for the frames' dy,
+    dx and that center."""
     theta, th = s.theta, s.theta[s.index]
     own, smooth, far = frame_shifts(th, m[:, :2], p.smooth_deg / (s.stride * s.step), p.far_px)
     keep = ~far
@@ -261,6 +270,7 @@ def _fitted(p: MeasureParams, s: _Sight, z: tuple[int, int], center: float, m: n
     curve = np.column_stack([np.interp(theta, th, smooth[:, i]) for i in (0, 1)])
     shifts = own if p.per_frame else curve
     mean = m[keep, :2].mean(axis=0)
+    by_dx = center + float(mean[1])
     rms = m[keep, :2].std(axis=0)
     off = np.sqrt(np.mean((own - smooth)[keep] ** 2, axis=0))
     r = MeasureResult(
@@ -277,7 +287,7 @@ def _fitted(p: MeasureParams, s: _Sight, z: tuple[int, int], center: float, m: n
         rms_dx_px=float(rms[1]),
         off_curve_dy_px=float(off[0]),
         off_curve_dx_px=float(off[1]),
-        next_center_px=center + float(mean[1]),
+        next_center_px=sharpest(shifts[:, 0], shifts[:, 1], by_dx) if sharpest else by_dx,
         artifacts=[p.out],
     )
     arrays = {
@@ -429,15 +439,19 @@ def curve_apply(ctx: Context, p: ApplyParams) -> ApplyResult:
     return ApplyResult(tag=p.new_tag, h5=h5, shape=shape, artifacts=[p.out])
 
 
+# How far from the center the mean dx gives a round looks for the one its
+# band is sharpest at, and how near it gets (px).
+CENTER_REACH_PX = 2.0
+CENTER_TOL_PX = 0.02
+
+
 class LoopParams(OutputParams):
     tag: str  # the scan with the original frames
     volume: InPath  # a reconstruction of it: the center, tilt and recipe the rounds start at
     new_tag: Tag  # the frames moved by the rounds' curve
     z: tuple[int, int] | None = None  # [z0, z1) every round measures; default: the band round 0 picks
     max_rounds: int = Field(12, ge=1)
-    min_gain: float = Field(0.005, ge=0)  # stop once a round raises the band's focus by less
-    max_dx_px: float = Field(0.3, gt=0)  # with |mean_dx_px| under this
-    max_change_px: float = Field(0.5, gt=0)  # converged only if that round moved the curve less
+    max_change_px: float = Field(0.1, gt=0)  # stop once a round moves the smooth curve by less
     per_frame: bool = False  # align.curve_measure's: the frames moved by their own shifts
     seed: OptInPath = None  # an `align.stage_curve`, or any scan's curve, that round 0's band is of
     frames_on_gpu: bool = True  # the whole stack on the GPU; off: in host memory, a chunk of angles uploaded at a time
@@ -451,16 +465,18 @@ class LoopRound(BaseModel):
     gain: float | None  # band_focus over the round before's, less 1
     cc_median: float
     mean_dx_px: float
-    next_center_px: float
+    next_center_px: float  # where the band of the frames moved by this round's curve is sharpest
     change_px: float | None  # how far the smooth curve moved from the round before's, RMS over frames
     curve: str  # measured against this round's band
 
 
 class LoopResult(Result):
     rounds: list[LoopRound]  # round 0's band is of the frames as they are, or as the seed moves them
-    converged: bool  # a round met the stop rule within max_rounds and moved the curve under max_change_px
+    converged: bool  # a round moved the curve under max_change_px within max_rounds
     z: tuple[int, int]  # the band every round measured
-    curve: str  # the last round's: for align.roll_scan and align.roll_apply
+    curve: str  # the last round's, which the frames were moved by: for align.roll_scan and align.roll_apply
+    center_px: float  # the last round's next_center_px, which volume_out is at
+    band_focus: float  # the mean slice focus of the band of the frames so moved, at center_px
     seed_gain: float | None = None  # seeded only: round 0's band_focus over the unmoved frames', less 1
 
 
@@ -505,25 +521,32 @@ def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
     """The shift curve's rounds in one job, the frames held on the GPU or,
     without `frames_on_gpu`, in host memory: each round back-projects one band of scan `tag`'s frames moved by the newest
     curve, at that curve's `next_center_px`, and measures `tag`'s frames
-    against the band's reprojection as `align.curve_measure` does. Round 0's
+    against the band's reprojection as `align.curve_measure` does. A round's
+    `next_center_px` is the center, within 2 px of where its mean dx puts
+    it, at which the band of the frames moved by its curve has the most
+    focus: on a half of the 261031 Quartz scan the mean dx came to zero at
+    1047.00 with the band sharpest at 1046.77, `align.curve_climb`'s 1046.74. Round 0's
     band is of the frames as they are at `volume`'s center; `volume` also
     gives the tilt, the recipe and, without `z`, the band. Stops once a
-    round raises the band's mean focus by under `min_gain` with
-    |`mean_dx_px`| under `max_dx_px`, or after `max_rounds`. Then the frames
-    moved by the curve the last round's band was made with are written as
-    `new_tag` and reconstructed by the recipe at that round's center into
-    `volume_out`. The bands are back-projected with the recipe's filter but
+    round moves the smooth curve by under `max_change_px` (`change_px`, RMS
+    over frames), `converged`, or after `max_rounds`, not. Then the frames
+    moved by the last round's curve are written as `new_tag` and
+    reconstructed by the recipe at that round's `next_center_px` into
+    `volume_out`; `band_focus` is their band's, to read against the
+    rounds'. The bands are back-projected with the recipe's filter but
     by linerec, whatever the recipe's algorithm; refused for a recipe with
     stripe or phase prep, which the band's back-projection does not apply.
     Each round's curve is kept as artifacts/<new_tag>_curve<round>.h5, and
     `curve` is the one to pass to `align.roll_scan` and `align.roll_apply`.
     Every round measures one band, so their `cc_median` compare; read each
-    as `align.curve_measure`'s. `change_px` is how far a round still moved
-    the smooth curve, and the loop has `converged` only if the round it
-    stopped at moved it under `max_change_px`: on the 261003 toothpick
-    volumes the focus stopped rising on bands of cc 0.16-0.22 with the
-    curve still moving 1.7 and 4.1 px, where the SOC20, Quartz and tape
-    loops ended at 0.19-0.26 px. On the 261105 SOC20 fly scans, rounds past
+    as `align.curve_measure`'s. The band's focus stops rising rounds before
+    the curve stops moving, so the rounds do not stop on it: on a half of
+    the 261031 Quartz scan the focus rose under 0.5% at round 9 with the
+    curve still moving 0.19 px a round, 0.65-0.8 px from `align.curve_climb`'s,
+    and 27 rounds on it was 0.31 px from it, moving 0.05 px a round, which
+    is as still as per-frame rounds got there. On the 261003 toothpick
+    volumes, bands of cc 0.16-0.22, the focus stopped rising with the curve
+    still moving 1.7 and 4.1 px. On the 261105 SOC20 fly scans, rounds past
     the third still moved the curve but matched other scans of the region
     no better. `align.curve_climb` gets the curve without measuring against
     a reprojection, climbing the band's focus instead.
@@ -563,6 +586,14 @@ def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
     def focus(slices: np.ndarray) -> float:
         return float(np.mean(_core.focus_by_z(slices)))
 
+    def sharpest(dy: np.ndarray, dx: np.ndarray, near: float) -> float:
+        """The center within CENTER_REACH_PX of `near` at which the band of
+        the frames moved by (dy, dx) has the most focus."""
+        moved = (dy / s.scan.bin).tolist(), (dx / s.scan.bin).tolist()
+        blur = lambda center: -float(np.mean(bf.profile(*moved, units.center_for_scan(s.scan, center))))
+        reach = near - CENTER_REACH_PX, near + CENTER_REACH_PX
+        return float(minimize_scalar(blur, bounds=reach, method="bounded", options={"xatol": CENTER_TOL_PX}).x)
+
     n = p.max_rounds + 1
     dy = dx = np.zeros(s.theta.size)
     seed_gain = None
@@ -580,7 +611,7 @@ def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
         rp = _core.LaminoReprojector(slices - slices.mean(axis=(1, 2), keepdims=True), z[0], s.depth, *s.geometry(c))
         del slices
         sub = replace(ctx, progress=lambda f, m, lo=lo, hi=hi, k=k: ctx.progress(lo + (hi - lo) * f, f"round {k}: {m}"))
-        m = _fitted(mp, s, z, c, _registered(sub, s, rp, stack.frames))
+        m = _fitted(mp, s, z, c, _registered(sub, s, rp, stack.frames), sharpest)
         del rp
         gain = sharp / rounds[-1].band_focus - 1 if rounds else None
         smooth = np.column_stack([m.arrays["dy_smooth"], m.arrays["dx_smooth"]])
@@ -601,23 +632,25 @@ def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
             )
         )
         moved = "" if change is None else f", curve moved {change:.2f} px"
-        ctx.progress(hi, f"round {k}: focus {sharp:.4g}, mean dx {m.mean_dx_px:+.3f} px{moved}")
-        stopped = gain is not None and gain < p.min_gain and abs(m.mean_dx_px) < p.max_dx_px
+        ctx.progress(hi, f"round {k}: focus {sharp:.4g}, next center {m.next_center_px:.2f} px{moved}")
+        stopped = change is not None and change < p.max_change_px
+        dy, dx, c = m.arrays["dy_px"], m.arrays["dx_px"], m.next_center_px
         if stopped:
             break
-        dy, dx, c = m.arrays["dy_px"], m.arrays["dx_px"], m.next_center_px
+    sharp = focus(band(dy, dx, c))
     del bf, stack
-    # The last round's band: the curve of the round before, at the last's center.
-    last = {"tag": p.tag, "curve": rounds[-2].curve, "new_tag": p.new_tag, "out": p.out, "overwrite": p.overwrite}
+    last = {"tag": p.tag, "curve": rounds[-1].curve, "new_tag": p.new_tag, "out": p.out, "overwrite": p.overwrite}
     _within(ctx, "align.curve_apply", last, (0.7, 0.85), "moving the frames")
-    run = {"tag": p.new_tag, "center_px": rounds[-1].center_px, "tilt_deg": s.tilt, "recipe": recipe, "out": p.volume_out}
+    run = {"tag": p.new_tag, "center_px": c, "tilt_deg": s.tilt, "recipe": recipe, "out": p.volume_out}
     _within(ctx, "recon.run", run | {"overwrite": p.overwrite}, (0.85, 1.0), "reconstructing")
     curves = [r.curve for r in rounds]
     return LoopResult(
         rounds=rounds,
-        converged=stopped and change < p.max_change_px,
+        converged=stopped,
         z=z,
         curve=curves[-1],
+        center_px=c,
+        band_focus=sharp,
         seed_gain=seed_gain,
         artifacts=[p.out, p.volume_out, *curves],
     )

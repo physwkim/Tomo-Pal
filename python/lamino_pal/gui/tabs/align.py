@@ -526,24 +526,24 @@ class AlignTab(Tab):
         self._loop = st
         self._show_mode("loop")
         rounds = st.result["rounds"]
-        focus = [r["band_focus"] for r in rounds]
-        self.plot.addCurve(list(range(len(rounds))), focus, legend="focus", symbol="o", color="black")
+        first, last = rounds[0], rounds[-1]
+        # A job from before the frames were moved by the last round's curve has neither.
+        center = st.result.get("center_px", last["center_px"])
+        focus = [r["band_focus"] for r in rounds] + ([st.result["band_focus"]] if "band_focus" in st.result else [])
+        self.plot.addCurve(list(range(len(focus))), focus, legend="focus", symbol="o", color="black")
         self.plot.setGraphTitle("each round's mean focus over the band, round 0 the volume it started from")
         self.plot.getXAxis().setLabel("round")
-        first, last = rounds[0], rounds[-1]
         head = (
-            f"job {st.id}: {len(rounds) - 1} rounds, center {first['center_px']:.2f} → {last['center_px']:.2f} px,"
+            f"job {st.id}: {len(rounds) - 1} rounds, center {first['center_px']:.2f} → {center:.2f} px,"
             f" focus {focus[-1] / focus[0] - 1:+.0%}; Roll scan and Apply roll apply its last curve"
         )
         if st.result.get("seed_gain") is not None:
             head += f"; the stage curve gave round 0 focus {st.result['seed_gain']:+.0%}"
         if st.result["converged"]:
             badge(self.verdict, f"{head}; converged", GOOD)
-        elif len(rounds) <= st.params["max_rounds"]:
-            moving = f"the focus stopped rising with the curve still moving {last['change_px']:.2f} px"
-            badge(self.verdict, f"{head}; not converged: {moving}", WARN)
         else:
-            badge(self.verdict, f"{head}; not converged within {st.params['max_rounds']} rounds", WARN)
+            moving = f"the curve still moving {last['change_px']:.2f} px"
+            badge(self.verdict, f"{head}; not converged within {st.params['max_rounds']} rounds: {moving}", WARN)
 
     def _show_climb(self, st: JobState) -> None:
         self._loop = st
