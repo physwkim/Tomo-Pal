@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field
 
 from lamino_pal import Refused, _core, scans, units
 from lamino_pal.dispatch import Context
-from lamino_pal.ops.registry import Params, Result, op
+from lamino_pal.ops.registry import LAMINO, Params, Result, op
 from lamino_pal.render import window
 
 
@@ -141,7 +141,7 @@ class TiltFlowResult(Result):
     decided_tilt_deg: float | None  # the project's
 
 
-@op("raw.tilt_flow", cost="interactive", params=TagParams, result=TiltFlowResult)
+@op("raw.tilt_flow", cost="interactive", params=TagParams, result=TiltFlowResult, kinds=LAMINO)
 def tilt_flow(ctx: Context, p: TagParams) -> TiltFlowResult:
     """The axis tilt read off the optical flow between neighbouring
     projections of scan `tag`, with its spread over the projection pairs, and

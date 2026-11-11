@@ -100,6 +100,12 @@ def test_valid_fov_spans_the_reconstruction_depth():
     assert all(r >= v["r_lateral"] for r in v["radius"][z0 : z1 + 1])
 
 
+def test_a_parallel_beam_valid_fov_spans_the_detector_rows():
+    v = json.loads(_core.valid_fov(1024, 64, 504.0))
+    assert (v["depth"], len(v["radius"])) == (64, 64)
+    assert v["full_z"] == [0, 63]
+
+
 def test_focus_by_z_ranks_the_sharp_slice_first():
     rng = np.random.default_rng(2)
     vol = np.zeros((3, 32, 32), "f4")
@@ -189,6 +195,37 @@ def test_band_holds_the_rows_planes_slices(turn):
     for z in ((0, rh), (3, 2)):
         with pytest.raises(Refused, match="not within"):
             s.band(recipe, 16.0, 20.0, z)
+
+
+@pytest.mark.gpu
+def test_a_parallel_beam_band_holds_only_its_rows_planes_slices(turn):
+    # fbp: fourierrec's pair packing and atomic gather tie a row to the
+    # rows reconstructed with it at the 1e-4 level.
+    s = _core.Stack(turn)
+    recipe = json.dumps({"algorithm": "fbp"})
+    assert s.depth(None) == s.depth() == 8
+    rows = []
+    b = s.band(recipe, 16.0, None, (2, 5), lambda done, n: rows.append((done, n)))
+    assert b.shape == (4, 32, 32) and rows[-1] == (4, 4)
+    for z in (2, 5):
+        sl = s.planes(recipe, 16.0, None, (z, 0, 0))[0]
+        np.testing.assert_allclose(b[z - 2], sl, rtol=1e-5, atol=1e-6 * np.abs(sl).max())
+    assert np.abs(b).max() > 0
+
+
+@pytest.mark.parametrize("tilt", [None, 20.0])
+@pytest.mark.gpu
+def test_focus_rows_scores_the_rows_band_reconstructs(turn, tilt):
+    s = _core.Stack(turn)
+    recipe = json.dumps({"algorithm": "fourierrec"})
+    z0, z1 = 2, 5
+    b = s.band(recipe, 16.0, tilt, (z0, z1))
+    focus, z, layer = s.focus_rows(recipe, 16.0, tilt, (z0, z1))
+    np.testing.assert_allclose(focus, _core.focus_by_z(b), rtol=1e-4)
+    assert z == s.default_slice(tilt, (z0, z1))
+    np.testing.assert_allclose(layer, b[z - z0], rtol=1e-5, atol=1e-5 * np.abs(b).max())
+    with pytest.raises(Refused, match="not within"):
+        s.focus_rows(recipe, 16.0, tilt, (z1, z0))
 
 
 @pytest.mark.gpu

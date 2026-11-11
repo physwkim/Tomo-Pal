@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from typing import Any, Literal
+from typing import Any, Callable, Literal
 
 import numpy as np
 from pydantic import BaseModel, Field
@@ -17,13 +17,19 @@ from pydantic import BaseModel, Field
 from lamino_pal import Refused, _core, scans, units
 from lamino_pal.artifacts import save_h5
 from lamino_pal.dispatch import Context
-from lamino_pal.ops.registry import OptOutPath, OutputParams, Params, Result, op
+from lamino_pal.ops.registry import LAMINO, OptOutPath, OutputParams, Params, Result, op
 from lamino_pal.project import Group, Project, Scan
 
 DEFAULT_TILT_DEG = 20.0
 
 
-def _tilt(project: Project, tilt_deg: float | None) -> float:
+def _tilt(project: Project, tilt_deg: float | None) -> float | None:
+    """The tilt to reconstruct at: `tilt_deg`, else the project's, else 20;
+    in a tomo project None, parallel beam, and a stated tilt refused."""
+    if project.data.geometry.kind == "tomo":
+        if tilt_deg is not None:
+            raise Refused("a tomo project reconstructs in parallel beam: drop tilt_deg")
+        return None
     if tilt_deg is not None:
         return tilt_deg
     if project.data.geometry.tilt_deg is not None:
@@ -31,23 +37,30 @@ def _tilt(project: Project, tilt_deg: float | None) -> float:
     return DEFAULT_TILT_DEG
 
 
-def _band(
-    stack: _core.Stack, scan: Scan, group: Group | None, tilt: float | None = None
-) -> tuple[tuple[int, int], float] | None:
-    """The group's sample band as rows of this scan's volume at `tilt`, by
-    default the tilt it was read at, and that tilt."""
+def _band(stack: _core.Stack, scan: Scan, group: Group | None, tilt: float | None) -> tuple[int, int] | None:
+    """The group's sample band as rows of this scan's volume at `tilt` (None:
+    in parallel beam)."""
     zb = group.z_band if group else None
     if zb is None:
         return None
-    t = zb.tilt_deg if tilt is None else tilt
+    return units.band_for(zb, scan.bin, tilt, stack.depth(tilt))
+
+
+def _band_as_read(stack: _core.Stack, scan: Scan, group: Group | None) -> tuple[tuple[int, int], float] | None:
+    """The group's sample band as rows of this scan's volume at the tilt it was
+    read at, and that tilt, for tomoxide's tilt scan to carry to each tilt; a
+    band read in parallel beam at tilt 0, as tomoxide reads a missing tilt."""
+    zb = group.z_band if group else None
+    if zb is None:
+        return None
+    t = 0.0 if zb.tilt_deg is None else zb.tilt_deg
     return units.band_for(zb, scan.bin, t, stack.depth(t)), t
 
 
-def _slice(stack: _core.Stack, scan: Scan, group: Group | None, tilt: float, slice: int | None) -> int:
+def _slice(stack: _core.Stack, scan: Scan, group: Group | None, tilt: float | None, slice: int | None) -> int:
     if slice is not None:
         return slice
-    band = _band(stack, scan, group, tilt)
-    return stack.default_slice(tilt, None if band is None else band[0])
+    return stack.default_slice(tilt, _band(stack, scan, group, tilt))
 
 
 class RingsParams(Params):
@@ -70,7 +83,7 @@ class RingsResult(Result):
     band_spread_px: float  # largest minus smallest band center
 
 
-@op("align.rings", cost="interactive", params=RingsParams, result=RingsResult)
+@op("align.rings", cost="interactive", params=RingsParams, result=RingsResult, kinds=LAMINO)
 def rings(ctx: Context, p: RingsParams) -> RingsResult:
     """The rotation axis read off the rings of the mean projection over one
     full turn, with its prominence (trustworthy at 8 or more) and the center
@@ -110,10 +123,10 @@ def rings(ctx: Context, p: RingsParams) -> RingsResult:
 
 class SweepParams(Params):
     tag: str
-    center_px: float | None = None  # default: the group's, else the rings estimate
+    center_px: float | None = None  # default: the group's, else the rings estimate (lamino)
     half_width_px: float = Field(24.0, ge=0)
     step_px: float = Field(1.0, gt=0)
-    tilt_deg: float | None = None  # default: the project's, else 20
+    tilt_deg: float | None = None  # default: the project's, else 20; none in tomo
     slice: int | None = Field(None, ge=0)  # the slice shown; default: the group's z_band middle
 
 
@@ -133,7 +146,7 @@ class Verdict(BaseModel):
 
 class SweepResult(Result):
     center_from: Literal["params", "group", "rings"]
-    tilt_deg: float
+    tilt_deg: float | None  # None: in parallel beam
     slice: int  # the slice of `frames`
     scored: tuple[int, int]  # the slices `focus` is the mean over, inclusive
     depth: int
@@ -164,7 +177,9 @@ def center_sweep(ctx: Context, p: SweepParams) -> SweepResult:
     behind: compare them by eye) or flat (the slices hold no sample: check the
     z band). A band takes minutes: one back-projection of it per candidate.
     Centers are full-resolution columns; the grid is cut in the scan's own
-    pixels. Array: `frames`, slice `slice` per candidate."""
+    pixels. A tomo project sweeps in parallel beam and has no rings estimate:
+    pass center_px without a group center. Array: `frames`, slice `slice`
+    per candidate."""
     scan, path = scans.find(ctx.project, p.tag)
     group = scans.group_of(ctx.project, scan)
     tilt = _tilt(ctx.project, p.tilt_deg)
@@ -172,6 +187,8 @@ def center_sweep(ctx: Context, p: SweepParams) -> SweepResult:
         c, src = p.center_px, "params"
     elif group is not None and group.center_px is not None:
         c, src = group.center_px, "group"
+    elif tilt is None:
+        raise Refused(f"scan {p.tag} has no group center and a tomo project no rings estimate: pass center_px")
     else:
         ctx.progress(0.0, "rings estimate")
         c, src = rings(ctx, RingsParams(tag=p.tag)).center_px, "rings"
@@ -182,8 +199,7 @@ def center_sweep(ctx: Context, p: SweepParams) -> SweepResult:
     # A band read at another binning cannot be carried: a stated slice then
     # stands for it, as the refusal says.
     zb = group.z_band if group else None
-    band = None if p.slice is not None and zb is not None and zb.bin != b else _band(stack, scan, group, tilt)
-    z = None if band is None else band[0]
+    z = None if p.slice is not None and zb is not None and zb.bin != b else _band(stack, scan, group, tilt)
     s = stack.default_slice(tilt, z) if p.slice is None else p.slice
     lo, hi = z or (s, s)
     ctx.progress(0.3, f"{len(cands)} candidates on slices {lo}..{hi}")
@@ -254,6 +270,7 @@ def _tilt_scan_out(p: TiltScanParams, _: Project) -> dict[str, str]:
     result=TiltScanResult,
     gpu=True,
     default_out=_tilt_scan_out,
+    kinds=LAMINO,
 )
 def tilt_scan(ctx: Context, p: TiltScanParams) -> TiltScanResult:
     """Reconstruct scan `tag` fully at each tilt, score it by the mean slice
@@ -270,7 +287,7 @@ def tilt_scan(ctx: Context, p: TiltScanParams) -> TiltScanResult:
     c = _decided_center(scan, group, p.center_px)
     ctx.progress(0.0, "loading the stack")
     stack = scans.stack(path)
-    band = _band(stack, scan, group)
+    band = _band_as_read(stack, scan, group)
     zs: list[int] = []
     layers: list[np.ndarray] = []
     xz: list[np.ndarray] = []
@@ -302,8 +319,8 @@ def _padded(rows: list[Any]) -> np.ndarray:
 class CompareParams(OutputParams):
     tag: str
     centers_px: list[float] = Field(min_length=2)
-    tilt_deg: float | None = None  # default: the project's, else 20
-    out: OptOutPath = None  # default artifacts/<tag>_centers_<c0>-<c1>_t<tilt>_<digest>.h5
+    tilt_deg: float | None = None  # default: the project's, else 20; none in tomo
+    out: OptOutPath = None  # default artifacts/<tag>_centers_<c0>-<c1>[_t<tilt>]_<digest>.h5
 
 
 class CenterFocus(BaseModel):
@@ -315,14 +332,40 @@ class CenterFocus(BaseModel):
 
 
 class CompareResult(Result):
-    tilt_deg: float
+    tilt_deg: float | None  # None: in parallel beam
     centers: list[CenterFocus]
 
 
-def _compare_out(p: CompareParams, _: Project) -> dict[str, str]:
+def _compare_out(p: CompareParams, project: Project) -> dict[str, str]:
     c = p.centers_px
-    t = "project" if p.tilt_deg is None else _stem(p.tilt_deg)
-    return {"out": f"artifacts/{p.tag}_centers_{_stem(min(c))}-{_stem(max(c))}_t{t}_{_digest(p)}.h5"}
+    t = "" if project.data.geometry.kind == "tomo" else f"_t{'project' if p.tilt_deg is None else _stem(p.tilt_deg)}"
+    return {"out": f"artifacts/{p.tag}_centers_{_stem(min(c))}-{_stem(max(c))}{t}_{_digest(p)}.h5"}
+
+
+# The tilt scan's: the analytic path tomoxide scores a tilt's focus on.
+SCORE_RECIPE = json.dumps({"algorithm": "fourierrec", "filter_name": "parzen"})
+
+
+def _parallel_focus(
+    stack: _core.Stack, center: float, band: tuple[int, int] | None, step: Callable[[float], None]
+) -> tuple[dict[str, Any], int, np.ndarray]:
+    """One center scored in parallel beam as tomoxide's tilt scan scores one
+    tilt: the mean slice focus over `band`, else over every slice, and the
+    sharpest slice; with the slice through its middle and that slice. Only
+    the band's rows are made, so `focus_by_z` is NaN outside them. `step`
+    gets the fraction done after each block of rows."""
+    depth = stack.depth(None)
+    z0, z1 = band or (0, depth - 1)
+    focus, z, layer = stack.focus_rows(SCORE_RECIPE, center, None, (z0, z1), lambda done, total: step(done / total))
+    by_z = np.full(depth, np.nan)
+    by_z[z0 : z1 + 1] = focus
+    f = {
+        "focus": float(np.mean(focus)),
+        "z_peak": z0 + int(np.argmax(focus)),
+        "band": band,
+        "focus_by_z": by_z.tolist(),
+    }
+    return f, z, layer
 
 
 @op(
@@ -337,27 +380,32 @@ def center_compare(ctx: Context, p: CompareParams) -> CompareResult:
     """Reconstruct scan `tag` fully at each center of `centers_px` and keep
     each one's slice through the middle of the group's z band (`slice`, one
     layer for every center), to compare by eye the candidates a sweep left (an
-    ambiguous verdict's rivals), each image on its own p0.5–p99.5 window.
-    Arrays in `out`: `layer` [center, y, x] and `focus_by_z` [center, z]."""
+    ambiguous verdict's rivals), each image on its own p0.5–p99.5 window. A
+    tomo project reconstructs in parallel beam only the band's rows, all of
+    them without a band. Arrays in `out`: `layer` [center, y, x] and
+    `focus_by_z` [center, z]."""
     scan, path = scans.find(ctx.project, p.tag)
     group = scans.group_of(ctx.project, scan)
     tilt = _tilt(ctx.project, p.tilt_deg)
     ctx.progress(0.0, "loading the stack")
     stack = scans.stack(path)
-    band = _band(stack, scan, group)
     shown: list[tuple[int, np.ndarray]] = []
     curves: list[list[float]] = []
     centers = []
-    for c in p.centers_px:
-        f = json.loads(
-            stack.tilt_scan(
-                units.center_for_scan(scan, c), [tilt], band, ctx.cancel, lambda f, z, s, xz: shown.append((z, s))
-            )
-        )[0]
+    n = len(p.centers_px)
+    for i, c in enumerate(p.centers_px):
+        at = units.center_for_scan(scan, c)
+        if tilt is None:
+            band = _band(stack, scan, group, None)
+            f, z, layer = _parallel_focus(stack, at, band, lambda frac: ctx.progress((i + frac) / n, f"center {c:g}"))
+            shown.append((z, layer))
+        else:
+            band = _band_as_read(stack, scan, group)
+            f = json.loads(stack.tilt_scan(at, [tilt], band, ctx.cancel, lambda f, z, s, xz: shown.append((z, s))))[0]
         z = shown[-1][0]
         curves.append(f["focus_by_z"])
         centers.append(CenterFocus(center_px=c, focus=f["focus"], z_peak=f["z_peak"], band=f["band"], slice=z))
-        ctx.progress(len(centers) / len(p.centers_px), f"center {c:g}: slice {z}, peak z {f['z_peak']}")
+        ctx.progress(len(centers) / n, f"center {c:g}: slice {z}, peak z {f['z_peak']}")
     r = CompareResult(tilt_deg=tilt, centers=centers, artifacts=[p.out])
     arrays = {"layer": np.stack([s for _, s in shown]), "focus_by_z": np.array(curves)}
     save_h5(p.out, r.model_dump(mode="json", exclude={"artifacts"}), **arrays)

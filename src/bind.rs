@@ -4,19 +4,23 @@
 //! do). Every call that reads a file or computes releases the GIL. CUDA work
 //! runs on the devices `TOMOXIDE_CUDA_DEVICES` names, read by tomoxide per call.
 
+use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-use ndarray::{s, Array2, Array3, ArrayBase, ArrayView3, Axis, Data, Dimension};
+use ndarray::{s, Array2, Array3, ArrayBase, ArrayView3, Axis, Data, Dimension, Slice};
 use numpy::{PyArray1, PyArrayMethods, PyReadonlyArray2, PyReadonlyArray3};
 use pyo3::prelude::*;
 use serde_json::{json, Value};
 use tomoxide::align::PreppedStack;
+use tomoxide::backend::Backend;
 use tomoxide::config::Config;
+use tomoxide::cuda::LaminoTileFn;
+use tomoxide::pipeline::PrepOptions;
 use tomoxide::recon::center::{SampleBand, SweepVerdict, TiltFocus};
 use tomoxide::{
     Angles, Beam, Center, CpuBackend, CudaBackend, Detector, Error, Geometry, Layout, PhaseMethod,
-    StripeMethod, Tomo,
+    StripeMethod, Tomo, Volume,
 };
 
 use crate::prep;
@@ -284,33 +288,38 @@ fn lamino_depth(height: usize, tilt_deg: f32) -> usize {
 }
 
 /// Rows `z` of a `depth_from`-deep volume at `tilt_from`, carried into the
-/// `depth_to`-deep volume at `tilt_to` through the detector rows.
+/// `depth_to`-deep volume at `tilt_to` through the detector rows. A `None`
+/// tilt is parallel beam, the tilt-0 case.
 #[pyfunction]
 fn band_at(
     z: (usize, usize),
     depth_from: usize,
-    tilt_from: f32,
-    tilt_to: f32,
+    tilt_from: Option<f32>,
+    tilt_to: Option<f32>,
     depth_to: usize,
 ) -> (usize, usize) {
     SampleBand {
         z,
-        tilt_deg: tilt_from,
+        tilt_deg: tilt_from.unwrap_or(0.0),
     }
-    .at(depth_from, tilt_to, depth_to)
+    .at(depth_from, tilt_to.unwrap_or(0.0), depth_to)
 }
 
 /// JSON `{depth, r_lateral, radius, full_z}` of the disk every projection saw
-/// in a laminography reconstruction of a `width` × `height` detector at
-/// `center` and `tilt_deg`: `radius[z]` per output row, `full_z` the
-/// inclusive rows whose whole `r_lateral` disk is valid, or null.
+/// in a reconstruction of a `width` × `height` detector at `center` and
+/// `tilt_deg` (`None` is parallel beam): `radius[z]` per output row, `full_z`
+/// the inclusive rows whose whole `r_lateral` disk is valid, or null.
 #[pyfunction]
-fn valid_fov(width: usize, height: usize, center: f32, tilt_deg: f32) -> PyResult<String> {
-    let depth = lamino_depth(height, tilt_deg);
+#[pyo3(signature = (width, height, center, tilt_deg=None))]
+fn valid_fov(width: usize, height: usize, center: f32, tilt_deg: Option<f32>) -> PyResult<String> {
+    let (depth, beam) = match tilt_deg {
+        Some(t) => (lamino_depth(height, t), Beam::laminography(t)),
+        None => (height, Beam::Parallel),
+    };
     let geom = Geometry {
         angles: Angles(vec![]),
         center: Center::Scalar(center),
-        beam: Beam::laminography(tilt_deg),
+        beam,
         detector: Detector {
             width,
             height,
@@ -516,25 +525,25 @@ impl Stack {
     }
 
     /// Reconstruct with `recipe` (JSON of tomoxide `Config` fields) at
-    /// `center` and `tilt_deg`, keeping the three planes through voxel `(z, y,
-    /// x)`: `(slice z [n, n], xz at row y [rh, n], yz at column x [rh, n])`,
-    /// as `tomoxide recon` writes them for the same recipe. `on_rows(done,
-    /// rh)` runs after each tile; an exception from it stops the
-    /// reconstruction and is raised here.
+    /// `center` and `tilt_deg` (`None` is parallel beam), keeping the three
+    /// planes through voxel `(z, y, x)`: `(slice z [n, n], xz at row y [rh,
+    /// n], yz at column x [rh, n])`, as `tomoxide recon` writes them for the
+    /// same recipe. `on_rows(done, total)` runs after each block of rows; an
+    /// exception from it stops the reconstruction and is raised here.
     #[pyo3(signature = (recipe, center, tilt_deg, at, on_rows=None))]
     fn planes<'py>(
         &self,
         py: Python<'py>,
         recipe: &str,
         center: f32,
-        tilt_deg: f32,
+        tilt_deg: Option<f32>,
         at: (usize, usize, usize),
         on_rows: Option<Py<PyAny>>,
     ) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyAny>, Bound<'py, PyAny>)> {
         let cfg = config(recipe)?;
         let (z, y, x) = at;
         let (_, _, n) = self.0.shape();
-        let rh = self.0.depth(Some(tilt_deg));
+        let rh = self.0.depth(tilt_deg);
         if z >= rh || y >= n || x >= n {
             return Err(Refused::new_err(format!(
                 "plane (z {z}, y {y}, x {x}) is outside the {rh} x {n} x {n} volume"
@@ -545,15 +554,22 @@ impl Stack {
             Array2::zeros((rh, n)),
             Array2::zeros((rh, n)),
         );
-        self.reconstruct(py, &cfg, center, tilt_deg, on_rows, &mut |rh0, t| {
-            let rows = rh0..rh0 + t.len_of(Axis(0));
-            if rows.contains(&z) {
-                slice.assign(&t.index_axis(Axis(0), z - rh0));
-            }
-            xz.slice_mut(s![rows.clone(), ..])
-                .assign(&t.slice(s![.., y, ..]));
-            yz.slice_mut(s![rows, ..]).assign(&t.slice(s![.., .., x]));
-        })?;
+        self.reconstruct(
+            py,
+            &cfg,
+            (center, tilt_deg),
+            0..rh,
+            on_rows,
+            &mut |rh0, t| {
+                let rows = rh0..rh0 + t.len_of(Axis(0));
+                if rows.contains(&z) {
+                    slice.assign(&t.index_axis(Axis(0), z - rh0));
+                }
+                xz.slice_mut(s![rows.clone(), ..])
+                    .assign(&t.slice(s![.., y, ..]));
+                yz.slice_mut(s![rows, ..]).assign(&t.slice(s![.., .., x]));
+            },
+        )?;
         Ok((numpy(py, &slice)?, numpy(py, &xz)?, numpy(py, &yz)?))
     }
 
@@ -565,28 +581,82 @@ impl Stack {
         py: Python<'py>,
         recipe: &str,
         center: f32,
-        tilt_deg: f32,
+        tilt_deg: Option<f32>,
         z: (usize, usize),
         on_rows: Option<Py<PyAny>>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let cfg = config(recipe)?;
         let (z0, z1) = z;
         let (_, _, n) = self.0.shape();
-        let rh = self.0.depth(Some(tilt_deg));
+        let rh = self.0.depth(tilt_deg);
         if z0 > z1 || z1 >= rh {
             return Err(Refused::new_err(format!(
                 "band z ({z0}, {z1}) is not within the {rh} rows of the volume"
             )));
         }
         let mut band = Array3::zeros((z1 - z0 + 1, n, n));
-        self.reconstruct(py, &cfg, center, tilt_deg, on_rows, &mut |rh0, t| {
-            let (a, b) = (rh0.max(z0), (rh0 + t.len_of(Axis(0))).min(z1 + 1));
-            if a < b {
-                band.slice_mut(s![a - z0..b - z0, .., ..])
-                    .assign(&t.slice(s![a - rh0..b - rh0, .., ..]));
-            }
-        })?;
+        self.reconstruct(
+            py,
+            &cfg,
+            (center, tilt_deg),
+            z0..z1 + 1,
+            on_rows,
+            &mut |rh0, t| {
+                let (a, b) = (rh0.max(z0), (rh0 + t.len_of(Axis(0))).min(z1 + 1));
+                if a < b {
+                    band.slice_mut(s![a - z0..b - z0, .., ..])
+                        .assign(&t.slice(s![a - rh0..b - rh0, .., ..]));
+                }
+            },
+        )?;
         numpy(py, &band)
+    }
+
+    /// Output rows `z.0..=z.1` of the reconstruction `planes` makes, scored as
+    /// `focus_by_z` scores them, and their middle slice, `default_slice` of
+    /// them: `(focus per row, that slice's z, the slice [n, n])`. Holds one
+    /// block of rows at a time, not the rows.
+    #[pyo3(signature = (recipe, center, tilt_deg, z, on_rows=None))]
+    fn focus_rows<'py>(
+        &self,
+        py: Python<'py>,
+        recipe: &str,
+        center: f32,
+        tilt_deg: Option<f32>,
+        z: (usize, usize),
+        on_rows: Option<Py<PyAny>>,
+    ) -> PyResult<(Vec<f64>, usize, Bound<'py, PyAny>)> {
+        let cfg = config(recipe)?;
+        let (z0, z1) = z;
+        let (_, _, n) = self.0.shape();
+        let rh = self.0.depth(tilt_deg);
+        if z0 > z1 || z1 >= rh {
+            return Err(Refused::new_err(format!(
+                "rows z ({z0}, {z1}) are not within the {rh} rows of the volume"
+            )));
+        }
+        let mid = self.0.default_slice(tilt_deg, Some(z));
+        let mut focus = vec![f64::NAN; z1 - z0 + 1];
+        let mut layer = Array2::zeros((n, n));
+        self.reconstruct(
+            py,
+            &cfg,
+            (center, tilt_deg),
+            z0..z1 + 1,
+            on_rows,
+            &mut |rh0, t| {
+                let (a, b) = (rh0.max(z0), (rh0 + t.len_of(Axis(0))).min(z1 + 1));
+                if a >= b {
+                    return;
+                }
+                let rows = t.slice(s![a - rh0..b - rh0, .., ..]);
+                focus[a - z0..b - z0].copy_from_slice(&tomoxide::recon::center::focus_by_z(rows));
+                if (a..b).contains(&mid) {
+                    layer.assign(&t.index_axis(Axis(0), mid - rh0));
+                }
+            },
+        )?;
+        Ok((focus, mid, numpy(py, &layer)?))
     }
 
     /// Rows `z.0..=z.1` of the reconstruction at `tilt_deg`, held to score
@@ -666,14 +736,18 @@ impl Stack {
 }
 
 impl Stack {
-    /// The reconstruction `planes` and `band` keep from: each rh-tile to
-    /// `keep(rh0, tile)`, then `on_rows(done, rh)` as `planes` says.
+    /// The reconstruction `planes` and `band` keep from: each block of output
+    /// rows to `keep(z0, rows)` in ascending order, then `on_rows(done,
+    /// total)` as `planes` says. A laminography reconstruction makes every row,
+    /// its rh-tiles spanning the depth; a parallel-beam one only the rows
+    /// `need`, each slice reading only its own sinogram. `axis` is `(center,
+    /// tilt_deg)`.
     fn reconstruct(
         &self,
         py: Python<'_>,
         cfg: &Config,
-        center: f32,
-        tilt_deg: f32,
+        (center, tilt_deg): (f32, Option<f32>),
+        need: Range<usize>,
         on_rows: Option<Py<PyAny>>,
         keep: &mut (dyn FnMut(usize, ArrayView3<f32>) + Send),
     ) -> PyResult<()> {
@@ -683,28 +757,40 @@ impl Stack {
             cfg.prep().map_err(tomoxide_err)?,
         );
         let (_, _, n) = self.0.shape();
-        let rh = self.0.depth(Some(tilt_deg));
-        let geom = self.0.geometry(center, Some(tilt_deg));
+        let rh = self.0.depth(tilt_deg);
+        let geom = self.0.geometry(center, tilt_deg);
+        let made = match tilt_deg {
+            Some(_) => 0..rh,
+            None => need,
+        };
         let mut raised = None;
         let r = py.detach(|| {
             let backend = CudaBackend::new()?;
-            self.0.reconstruct(
-                &backend,
-                &geom,
-                algorithm,
-                &params,
-                &prep,
-                &mut |rh0, tile| {
-                    let t = tile.array.view();
-                    let done = rh0 + t.len_of(Axis(0));
-                    keep(rh0, t);
-                    let Some(cb) = &on_rows else { return Ok(()) };
-                    Python::attach(|py| cb.call1(py, (done, rh)).map(drop)).map_err(|e| {
-                        raised = Some(e);
-                        Error::Backend("on_rows raised".into())
-                    })
-                },
-            )
+            let mut on_tile = |z0: usize, tile: &Volume<f32>| {
+                let t = tile.array.view();
+                let done = z0 + t.len_of(Axis(0)) - made.start;
+                keep(z0, t);
+                let Some(cb) = &on_rows else { return Ok(()) };
+                Python::attach(|py| cb.call1(py, (done, made.len())).map(drop)).map_err(|e| {
+                    raised = Some(e);
+                    Error::Backend("on_rows raised".into())
+                })
+            };
+            match tilt_deg {
+                Some(_) => {
+                    self.0
+                        .reconstruct(&backend, &geom, algorithm, &params, &prep, &mut on_tile)
+                }
+                None => parallel_rows(
+                    self.0.data(),
+                    &backend,
+                    &geom,
+                    (algorithm, &params, &prep),
+                    (made.clone(), cfg.nsino_per_chunk),
+                    &mut on_tile,
+                )
+                .map(|()| (rh, n, n)),
+            }
         });
         if let Some(e) = raised {
             return Err(e);
@@ -717,6 +803,59 @@ impl Stack {
         }
         Ok(())
     }
+}
+
+/// Rows `need` of the parallel-beam reconstruction of `data`, `chunk` rows at
+/// a time to `on_tile(z0, rows)`, prepped as `tomoxide recon` preps it: phase
+/// over the rows and the phase kernel's margin, then stripe per chunk.
+fn parallel_rows(
+    data: &Tomo<f32>,
+    backend: &dyn Backend,
+    geom: &Geometry,
+    (algorithm, params, prep): (tomoxide::Algorithm, &tomoxide::ReconParams, &PrepOptions),
+    (need, chunk): (Range<usize>, usize),
+    on_tile: &mut LaminoTileFn,
+) -> Result<(), Error> {
+    let row_axis = |t: &Tomo<f32>| match t.layout {
+        Layout::Projection => Axis(1),
+        Layout::Sinogram => Axis(0),
+    };
+    let m = tomoxide::prep::phase::margin_rows(&prep.phase);
+    let (a, b) = (
+        need.start.saturating_sub(m),
+        (need.end + m).min(data.n_rows()),
+    );
+    let mut band = Tomo::new(
+        data.array
+            .slice_axis(row_axis(data), Slice::from(a..b))
+            .to_owned(),
+        data.layout,
+    );
+    tomoxide::prep::retrieve_phase(&mut band, prep.phase, backend)?;
+    let axis = row_axis(&band);
+    band.array
+        .slice_axis_inplace(axis, Slice::from(need.start - a..need.end - a));
+    let sino = band.to_layout(Layout::Sinogram);
+    let n = data.n_cols();
+    for r0 in need.clone().step_by(chunk.max(1)) {
+        let r1 = (r0 + chunk.max(1)).min(need.end);
+        let mut sub = Tomo::new(
+            sino.array
+                .slice_axis(Axis(0), Slice::from(r0 - need.start..r1 - need.start))
+                .to_owned(),
+            Layout::Sinogram,
+        );
+        tomoxide::prep::remove_stripe(&mut sub, prep.stripe)?;
+        let vol = tomoxide::recon::recon(&sub, geom, algorithm, params, backend)?;
+        if vol.dims() != (r1 - r0, n, n) {
+            return Err(Error::ShapeMismatch {
+                expected: format!("({}, {n}, {n})", r1 - r0),
+                found: format!("{:?}", vol.dims()),
+            });
+        }
+        on_tile(r0, &vol)?;
+    }
+    Ok(())
 }
 
 pub(crate) fn add(m: &Bound<'_, PyModule>) -> PyResult<()> {

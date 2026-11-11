@@ -114,7 +114,7 @@ class BatchTab(Tab):
                 cells = [
                     tag,
                     f"{p.center_px:.2f}",
-                    f"{p.tilt_deg:g}",
+                    "parallel" if p.tilt_deg is None else f"{p.tilt_deg:g}",
                     c["algorithm"],
                     c["filter_name"],
                     out.name,

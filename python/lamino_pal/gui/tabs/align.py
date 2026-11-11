@@ -376,7 +376,7 @@ class AlignTab(Tab):
         self.plot.getXAxis().setLabel("center px (full resolution)")
         lo, hi = r.scored
         on = f"slice {lo}" if lo == hi else f"slices {lo}-{hi}"
-        head = f"{v.kind}: center {v.center_px:.2f} px on {on} at tilt {r.tilt_deg:g}°"
+        head = f"{v.kind}: center {v.center_px:.2f} px on {on}, {units.beam(r.tilt_deg)}"
         head += f" (center from {r.center_from})"
         if v.kind == "resolved":
             badge(self.verdict, head, GOOD)
@@ -493,7 +493,7 @@ class AlignTab(Tab):
             self.plot.addCurve(x, [c["focus"] for c in rows], legend="focus", symbol="o", color="black")
             self.plot.setGraphTitle(PICKED)
             self.plot.getXAxis().setLabel("center px (full resolution)")
-            self.verdict.setText(f"job {st.id}: each center's band-middle slice at tilt {st.result['tilt_deg']:g}°")
+            self.verdict.setText(f"job {st.id}: each center's band-middle slice, {units.beam(st.result['tilt_deg'])}")
 
     def decide_tilt(self) -> None:
         if self.mode != "tilts" or self._job is None:

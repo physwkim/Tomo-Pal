@@ -23,10 +23,15 @@ def center_full(scan: Scan, c_b: float) -> float:
     return c_b * b + (b - 1) / 2
 
 
-def band_for(zb: ZBand, bin: int, tilt_deg: float, depth: int) -> tuple[int, int]:
+def band_for(zb: ZBand, bin: int, tilt_deg: float | None, depth: int) -> tuple[int, int]:
     """The rows of z band `zb` in a `depth`-deep bin-`bin` volume at
-    `tilt_deg`, carried from the volume it was read from through the detector
-    rows. A band is not carried across binnings."""
+    `tilt_deg` (None: in parallel beam), carried from the volume it was read
+    from through the detector rows. A band is not carried across binnings."""
     if zb.bin != bin:
         raise Refused(f"the z band was read at bin {zb.bin}; this volume is bin {bin}: pass the slices")
     return _core.band_at(tuple(zb.z), zb.depth, zb.tilt_deg, tilt_deg, depth)
+
+
+def beam(tilt_deg: float | None) -> str:
+    """How a reconstruction at `tilt_deg` is named to the user."""
+    return "parallel beam" if tilt_deg is None else f"tilt {tilt_deg:g}°"

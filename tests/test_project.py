@@ -6,7 +6,7 @@ import pytest
 import tomli_w
 
 from lamino_pal import Refused, _core
-from lamino_pal.project import RECIPE, Energy, Group, Project, Scan
+from lamino_pal.project import RECIPE, Energy, Group, Project, Scan, ZBand
 
 
 def test_a_new_project_starts_from_the_recipe_and_tomoxide_reads_it_so(project):
@@ -144,6 +144,14 @@ def test_a_tomo_xanes_project_roundtrips_its_workflow(tmp_path):
     p = Project.create(tmp_path / "w" / "project.toml", str(tmp_path / "raw"), kind="tomo", xanes=True)
     f = Project(p.path).data
     assert (f.geometry.kind, f.energy) == ("tomo", Energy())
+
+
+def test_a_parallel_beam_band_roundtrips_without_a_tilt(tmp_path):
+    (tmp_path / "raw").mkdir()
+    p = Project.create(tmp_path / "w" / "project.toml", str(tmp_path / "raw"), kind="tomo")
+    p.commit(lambda f: f.group.append(Group(name="m", z_band=ZBand(z=(2, 5), bin=2, depth=8))))
+    assert "tilt_deg" not in p.path.read_text()
+    assert Project(p.path).data.group[0].z_band == ZBand(z=(2, 5), bin=2, tilt_deg=None, depth=8)
 
 
 def test_a_tomo_project_holds_no_tilt(tmp_path):

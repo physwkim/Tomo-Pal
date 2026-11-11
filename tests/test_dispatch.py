@@ -9,6 +9,7 @@ from test_jobs import until
 
 from lamino_pal import LaminoPalError, Refused, _core, calls, dispatch, remote
 from lamino_pal.ops.registry import (
+    LAMINO,
     REGISTRY,
     OptOutPath,
     OutPath,
@@ -141,6 +142,31 @@ def test_bind_freezes_project_defaults_before_naming_the_output(project, monkeyp
     project.commit(lambda f: f.recon.update(level=2))
     again = dispatch.validate(o, p.model_dump(mode="json"), project)
     assert (again.level, again.out) == (1, p.out)
+
+
+def _noop(ctx, p):
+    """Nothing."""
+    return Result()
+
+
+def test_an_op_of_one_kind_is_refused_in_a_project_of_the_other(project, monkeypatch):
+    o = build("test.lamino", cost="instant", params=Params, result=Result, fn=_noop, kinds=LAMINO)
+    monkeypatch.setitem(REGISTRY, o.name, o)
+    dispatch.run("test.lamino", {}, project=project, caller="cli")
+    dispatch.run("project.workflow", {"kind": "tomo", "xanes": False}, project=project, caller="cli")
+    with pytest.raises(Refused, match="test.lamino is for a lamino project; this one is tomo"):
+        dispatch.run("test.lamino", {}, project=project, caller="cli")
+    lamino = {n for n, o in REGISTRY.items() if o.kinds == LAMINO} - {o.name}
+    assert lamino == {
+        "raw.tilt_flow",
+        "align.rings",
+        "align.tilt_scan",
+        "align.curve_measure",
+        "align.curve_loop",
+        "align.curve_climb",
+        "align.roll_apply",
+        "align.roll_scan",
+    }
 
 
 def test_registration_requires_default_out_for_an_optional_output():

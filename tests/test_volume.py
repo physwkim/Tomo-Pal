@@ -163,8 +163,25 @@ def test_valid_fov_takes_the_scan_center_and_tilt_from_the_provenance(project):
     assert (r.tag, r.center_px, r.tilt_deg) == ("s", 64.5, 20.0)
     assert (r.r_lateral, r.full_z) == (want["r_lateral"], tuple(want["full_z"]))
     assert r.arrays["radius"].tolist() == want["radius"] and "radius" not in r.model_dump()
-    with pytest.raises(Refused, match=f"is {depth}x64x64; scan s at tilt 30.0 reconstructs"):
+    with pytest.raises(Refused, match=f"is {depth}x64x64; scan s reconstructs .* \\(tilt 30°\\)"):
         run(project, "volume.valid_fov", volume=path, tilt_deg=30.0)
+
+
+def test_valid_fov_of_a_tomo_volume_is_in_parallel_beam(project):
+    _scan(project, "s", shape=(32, 64))
+    path = _volume(project.work_dir / "v.h5", np.zeros((32, 64, 64), np.float32))
+    with h5py.File(path, "r+") as f:
+        f.require_group("lamino_pal/provenance").attrs.update(tag="s", kind="tomo", center_px=64.5)
+    r = run(project, "volume.valid_fov", volume=path)
+    want = json.loads(_core.valid_fov(64, 32, 32.0))
+    assert (r.tilt_deg, r.full_z) == (None, tuple(want["full_z"]))
+    with h5py.File(path, "r+") as f:
+        f["lamino_pal/provenance"].attrs["kind"] = "lamino"
+    with pytest.raises(Refused, match="has no provenance: pass tag, center_px and tilt_deg"):
+        run(project, "volume.valid_fov", volume=path)
+    depth = _core.lamino_depth(32, 20.0)
+    with pytest.raises(Refused, match=f"is 32x64x64; scan s reconstructs {depth}x64x64 \\(tilt 20°\\)"):
+        run(project, "volume.valid_fov", volume=path, tilt_deg=20.0)
 
 
 def test_valid_fov_of_a_binned_volume_is_in_its_voxels(project, run_job):

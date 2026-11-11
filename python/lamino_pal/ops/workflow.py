@@ -3,20 +3,18 @@ form energy series (XANES). The GUI's tabs and Align sections follow it."""
 
 from __future__ import annotations
 
-from typing import Literal
-
 from lamino_pal.dispatch import Context
 from lamino_pal.ops.registry import Params, Result, op
-from lamino_pal.project import Energy, ProjectFile
+from lamino_pal.project import Energy, Kind, ProjectFile
 
 
 class WorkflowParams(Params):
-    kind: Literal["tomo", "lamino"]
+    kind: Kind
     xanes: bool
 
 
 class WorkflowResult(Result):
-    previous_kind: Literal["tomo", "lamino"]
+    previous_kind: Kind
     previous_xanes: bool
 
 
@@ -25,7 +23,7 @@ def workflow(ctx: Context, p: WorkflowParams) -> WorkflowResult:
     """Set the project's geometry `kind` and whether it is XANES. Going to
     tomo clears the tilt; its decisions stay as the record. Leaving XANES is
     invalid while a scan is in an energy series."""
-    previous: tuple[Literal["tomo", "lamino"], bool] = ("lamino", False)
+    previous: tuple[Kind, bool] = ("lamino", False)
 
     def mutate(f: ProjectFile) -> None:
         nonlocal previous

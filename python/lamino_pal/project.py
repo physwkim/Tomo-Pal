@@ -25,6 +25,10 @@ class _Model(BaseModel):
 # A scan tag or group name: it becomes part of file names.
 Tag = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")]
 
+# A project's geometry: tomo's axis is perpendicular to the beam (parallel
+# beam), lamino's tilted toward it.
+Kind = Literal["tomo", "lamino"]
+
 
 class Meta(_Model):
     raw_root: str
@@ -38,11 +42,12 @@ class Gpu(_Model):
 
 class ZBand(_Model):
     """Sample rows `z` of the `depth`-deep bin-`bin` volume reconstructed at
-    `tilt_deg` it was read from; `units.band_for` carries it to another."""
+    `tilt_deg` (None: in parallel beam) it was read from; `units.band_for`
+    carries it to another."""
 
     z: tuple[int, int]
     bin: int = Field(ge=1)
-    tilt_deg: float
+    tilt_deg: float | None = None
     depth: int = Field(ge=1)
 
 
@@ -69,7 +74,7 @@ class Geometry(_Model):
     center goes with the sample (261031: Quartz 1047.00 px, Tape 1047.93).
     A `tomo` project's axis is perpendicular to the beam: it has no tilt."""
 
-    kind: Literal["tomo", "lamino"] = "lamino"
+    kind: Kind = "lamino"
     tilt_deg: float | None = None
     roll_deg: float | None = None  # `align.roll_apply`'s default roll_deg
     decisions: list[GeometryDecision] = []
@@ -199,7 +204,7 @@ class Project:
         cls,
         path: str | os.PathLike[str],
         raw_root: str,
-        kind: Literal["tomo", "lamino"] = "lamino",
+        kind: Kind = "lamino",
         xanes: bool = False,
     ) -> Project:
         path = Path(path).resolve()

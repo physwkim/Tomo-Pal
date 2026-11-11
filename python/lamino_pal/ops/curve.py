@@ -29,9 +29,9 @@ from scipy.optimize import minimize
 from lamino_pal import Refused, _core, scans, units
 from lamino_pal.artifacts import load_h5, save_h5, written
 from lamino_pal.dispatch import Context, refuse_scan_file, validate
-from lamino_pal.ops.align import _band, _digest, _stem
+from lamino_pal.ops.align import _band_as_read, _digest, _stem
 from lamino_pal.ops.recon import Recipe, _build_cli, _checked
-from lamino_pal.ops.registry import REGISTRY, InPath, OptInPath, OptOutPath, OutputParams, Params, Result, op
+from lamino_pal.ops.registry import LAMINO, REGISTRY, InPath, OptInPath, OptOutPath, OutputParams, Params, Result, op
 from lamino_pal.ops.scan import _import_lock, _put, _relative
 from lamino_pal.ops.volume import provenance
 from lamino_pal.project import Project, Scan, Tag
@@ -293,7 +293,15 @@ def _fitted(p: MeasureParams, s: _Sight, z: tuple[int, int], center: float, m: n
     return r.with_arrays(**arrays)
 
 
-@op("align.curve_measure", cost="job", params=MeasureParams, result=MeasureResult, gpu=True, default_out=_measure_out)
+@op(
+    "align.curve_measure",
+    cost="job",
+    params=MeasureParams,
+    result=MeasureResult,
+    gpu=True,
+    default_out=_measure_out,
+    kinds=LAMINO,
+)
 def curve_measure(ctx: Context, p: MeasureParams) -> MeasureResult:
     """Reproject the sample band of `volume` at the angles of scan `tag` and
     register each frame to it: the shift of every frame from where the volume
@@ -500,6 +508,7 @@ def _band_focus(profile: np.ndarray, z: tuple[int, int]) -> float:
     default_out=_loop_out,
     prepare=_build_cli,
     writes_scan="new_tag",
+    kinds=LAMINO,
 )
 def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
     """The shift curve's rounds in one job, the frames held on the GPU or,
@@ -752,6 +761,7 @@ def _climb(
     default_out=_climb_out,
     prepare=_build_cli,
     writes_scan="new_tag",
+    kinds=LAMINO,
 )
 def curve_climb(ctx: Context, p: ClimbParams) -> ClimbResult:
     """The shift curve and the center in one job, climbed on the focus of one
@@ -946,6 +956,7 @@ def _bind_roll(p: RollApplyParams, project: Project) -> RollApplyParams:
     bind=_bind_roll,
     prepare=_build_cli,
     writes_scan="new_tag",
+    kinds=LAMINO,
 )
 def roll_apply(ctx: Context, p: RollApplyParams) -> RollApplyResult:
     """A curve loop's next round with the detector's roll, in one job: write
@@ -1001,7 +1012,15 @@ def _roll_out(p: RollParams, _: Project) -> dict[str, str]:
     return {"out": f"artifacts/{p.tag}_roll_r{_stem(min(r))}-{_stem(max(r))}_{_digest(p)}.h5"}
 
 
-@op("align.roll_scan", cost="job", params=RollParams, result=RollScanResult, gpu=True, default_out=_roll_out)
+@op(
+    "align.roll_scan",
+    cost="job",
+    params=RollParams,
+    result=RollScanResult,
+    gpu=True,
+    default_out=_roll_out,
+    kinds=LAMINO,
+)
 def roll_scan(ctx: Context, p: RollParams) -> RollScanResult:
     """Move the frames of scan `tag` by `curve`, turn them by each roll in
     turn, reconstruct each fully and score it by the mean slice focus over the
@@ -1036,7 +1055,7 @@ def roll_scan(ctx: Context, p: RollParams) -> RollScanResult:
 
     ctx.progress(0.0, f"loading scan {p.tag}")
     stack = _core.Stack(path)
-    band = _band(stack, scan, group)
+    band = _band_as_read(stack, scan, group)
     for i, roll in enumerate(p.rolls_deg):
         ctx.progress(i / n, f"roll {roll:g}: moving the frames")
         moved = stack.moved(dy.tolist(), dx.tolist(), roll)

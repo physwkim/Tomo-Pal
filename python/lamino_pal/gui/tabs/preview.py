@@ -8,7 +8,7 @@ import json
 import numpy as np
 from silx.gui import qt
 
-from lamino_pal import _core
+from lamino_pal import _core, units
 from lamino_pal.artifacts import load_h5
 from lamino_pal.gui.tabs.base import Tab, button, spin
 from lamino_pal.jobs import JobState
@@ -210,7 +210,7 @@ class PreviewTab(Tab):
         c = json.loads(_core.recipe_config(json.dumps(r.recipe)))
         fields = ", ".join(f"{k}={c[k]}" for k in CHOICES)
         self.info.setText(
-            f"center {r.center_px:.2f} px, tilt {r.tilt_deg:g}°, z {z} y {y} x {x} of depth {r.depth}; {fields}"
+            f"center {r.center_px:.2f} px, {units.beam(r.tilt_deg)}, z {z} y {y} x {x} of depth {r.depth}; {fields}"
         )
 
     def show_result(self, op: str, params: dict, r: Result) -> None:

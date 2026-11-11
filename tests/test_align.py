@@ -73,6 +73,33 @@ def test_sweep_scores_the_z_band_by_its_mean(project):
 
 
 @pytest.mark.gpu
+def test_a_tomo_sweep_needs_a_center_and_scores_in_parallel_beam(project):
+    _scan(project, "s", [0, 90, 180, 270])
+    run(project, "project.workflow", kind="tomo", xanes=False)
+    with pytest.raises(Refused, match="scan s has no group center and a tomo project no rings estimate"):
+        run(project, "align.center_sweep", tag="s")
+    r = run(project, "align.center_sweep", tag="s", center_px=15.5, half_width_px=2)
+    assert (r.tilt_deg, r.depth, r.slice, r.scored) == (None, 8, 4, (4, 4))
+
+
+@pytest.mark.gpu
+def test_a_tomo_center_compare_scores_only_the_bands_rows_in_parallel_beam(project, run_job):
+    _scan(project, "s", np.arange(16) * 22.5, shape=(8, 32))
+    run(project, "project.workflow", kind="tomo", xanes=False)
+    _group(project, ["s"], z_band=ZBand(z=(2, 5), bin=2, depth=8))
+    r = run_job(project, "align.center_compare", {"tag": "s", "centers_px": [62.0, 64.0]})
+    assert r.tilt_deg is None
+    assert re.search(r"artifacts/s_centers_62-64_[0-9a-f]{6}\.h5$", r.artifacts[0])
+    assert [(c.band, c.slice) for c in r.centers] == [((2, 5), 3), ((2, 5), 3)]
+    meta, arrays = load_h5(r.artifacts[0])
+    assert meta["tilt_deg"] is None and arrays["layer"].shape == (2, 32, 32)
+    f = arrays["focus_by_z"]
+    assert f.shape == (2, 8) and np.isfinite(f[:, 2:6]).all() and np.isnan(f[:, [0, 1, 6, 7]]).all()
+    for c, by_z in zip(r.centers, f):
+        assert c.focus == pytest.approx(by_z[2:6].mean()) and c.z_peak == 2 + int(np.argmax(by_z[2:6]))
+
+
+@pytest.mark.gpu
 def test_tilt_scan_needs_a_decided_center(project, run_job):
     _scan(project, "s", [0, 90, 180, 270])
     with pytest.raises(Refused, match="s has no decided center"):

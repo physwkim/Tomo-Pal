@@ -20,7 +20,7 @@ from lamino_pal import Refused, scans, units
 from lamino_pal.artifacts import save_h5, written
 from lamino_pal.dispatch import Context
 from lamino_pal.ops.registry import InPath, OptOutPath, OutputParams, Params, Result, op
-from lamino_pal.ops.volume import data, provenance
+from lamino_pal.ops.volume import data, provenance, tilt_of
 from lamino_pal.project import Project
 
 BAND_BYTES = 256 << 20  # float32 read per band
@@ -56,9 +56,10 @@ def _bind_z(p: RangeParams, project: Project) -> RangeParams:
     zb = group.z_band if group else None
     if zb is None:
         raise Refused(f"scan {scan.tag} has no group z_band: pass z")
-    if "bin" not in prov or "tilt_deg" not in prov:
-        raise Refused(f"{p.volume} has no provenance naming its bin and tilt: pass z")
-    z0, z1 = units.band_for(zb, prov["bin"], prov["tilt_deg"], data(path).shape[0])
+    missing = f"{p.volume} has no provenance naming its bin and tilt: pass z"
+    if "bin" not in prov:
+        raise Refused(missing)
+    z0, z1 = units.band_for(zb, prov["bin"], tilt_of(prov, missing), data(path).shape[0])
     # The band is inclusive.
     return p.model_copy(update={"z": (z0, z1 + 1)})
 
