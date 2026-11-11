@@ -6,7 +6,7 @@ import pytest
 import tomli_w
 
 from lamino_pal import Refused, _core
-from lamino_pal.project import RECIPE, Group, Project, Scan
+from lamino_pal.project import RECIPE, Energy, Group, Project, Scan
 
 
 def test_a_new_project_starts_from_the_recipe_and_tomoxide_reads_it_so(project):
@@ -129,3 +129,53 @@ def test_groups_holding_different_tilts_are_refused(project):
     _old(project.path, {"name": "a", "tilt_deg": 20.0}, {"name": "b", "tilt_deg": 19.5})
     with pytest.raises(ValueError, match=r"groups \['a', 'b'\] each hold a tilt"):
         Project(project.path)
+
+
+def test_a_file_without_a_workflow_is_single_energy_lamino(project):
+    data = tomllib.loads(project.path.read_text())
+    del data["geometry"]
+    project.path.write_text(tomli_w.dumps(data))
+    f = Project(project.path).data
+    assert (f.geometry.kind, f.energy) == ("lamino", None)
+
+
+def test_a_tomo_xanes_project_roundtrips_its_workflow(tmp_path):
+    (tmp_path / "raw").mkdir()
+    p = Project.create(tmp_path / "w" / "project.toml", str(tmp_path / "raw"), kind="tomo", xanes=True)
+    f = Project(p.path).data
+    assert (f.geometry.kind, f.energy) == ("tomo", Energy())
+
+
+def test_a_tomo_project_holds_no_tilt(tmp_path):
+    (tmp_path / "raw").mkdir()
+    p = Project.create(tmp_path / "w" / "project.toml", str(tmp_path / "raw"), kind="tomo")
+    with pytest.raises(ValueError, match="a tomo project has no tilt_deg"):
+        p.commit(lambda f: setattr(f.geometry, "tilt_deg", 20.0))
+
+
+def _series(tag, ev, series="s"):
+    return Scan(tag=tag, kind="step", h5=f"{tag}.h5", bin=2, series=series, energy_ev=ev)
+
+
+@pytest.mark.parametrize(
+    "xanes, scans, why",
+    [
+        (False, [_series("a", 8350.0)], r"scans \['a'\] are in energy series; the project has no \[energy\]"),
+        (True, [_series("a", None)], "scan a: in series s without energy_ev"),
+        (True, [_series("a", 8350.0), _series("b", 8350.0)], "series s holds 8350.0 eV twice"),
+    ],
+)
+def test_an_energy_series_is_xanes_and_holds_each_energy_once(project, xanes, scans, why):
+    if xanes:
+        project.commit(lambda f: setattr(f, "energy", Energy()))
+    with pytest.raises(ValueError, match=why):
+        project.commit(lambda f: f.scan.extend(scans))
+
+
+def test_two_series_may_share_an_energy(project):
+    def add(f):
+        f.energy = Energy(ref_ev=8350.0)
+        f.scan.extend([_series("a", 8350.0), _series("b", 8350.0, series="t"), _scan("c")])
+
+    f = project.commit(add)
+    assert [(s.series, s.energy_ev) for s in f.scan] == [("s", 8350.0), ("t", 8350.0), (None, None)]

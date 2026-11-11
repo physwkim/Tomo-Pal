@@ -22,6 +22,7 @@ ACTIONS = {
     "scan.import": "Data",
     "scan.adopt": "Data",
     "scan.assign_group": "Data",
+    "project.workflow": "Data",
     "raw.frame": "Raw",
     "raw.mean_projection": "Raw",
     "raw.range_check": "Raw",

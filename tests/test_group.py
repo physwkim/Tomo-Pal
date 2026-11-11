@@ -2,7 +2,7 @@ import pytest
 from pydantic import ValidationError
 
 from lamino_pal import Refused, dispatch
-from lamino_pal.project import Group, ZBand
+from lamino_pal.project import Energy, Group, Scan, ZBand
 
 
 def run(project, name, caller="cli", **params):
@@ -75,3 +75,24 @@ def test_geometry_decide_refuses_missing_evidence(project):
     with pytest.raises(Refused, match="evidence none.png"):
         run(project, "geometry.decide", field="roll_deg", value=0.1, evidence=["none.png"])
     assert project.reload().geometry.decisions == []
+
+
+def test_workflow_to_tomo_clears_the_tilt_and_keeps_its_decisions(project):
+    ev = project.work_dir / "e.png"
+    ev.write_bytes(b"")
+    run(project, "geometry.decide", field="tilt_deg", value=20.0, evidence=["e.png"])
+    r = run(project, "project.workflow", kind="tomo", xanes=True)
+    assert (r.previous_kind, r.previous_xanes) == ("lamino", False)
+    f = project.reload()
+    assert (f.geometry.kind, f.geometry.tilt_deg, f.energy) == ("tomo", None, Energy())
+    assert [d.value for d in f.geometry.decisions] == [20.0]
+    with pytest.raises(ValidationError, match="a tomo project has no tilt_deg"):
+        run(project, "geometry.decide", field="tilt_deg", value=20.0, evidence=["e.png"])
+
+
+def test_leaving_xanes_is_invalid_while_a_scan_is_in_a_series(project):
+    run(project, "project.workflow", kind="lamino", xanes=True)
+    project.commit(lambda f: f.scan.append(Scan(tag="a", kind="step", h5="a.h5", bin=2, series="s", energy_ev=8350.0)))
+    with pytest.raises(ValidationError, match="are in energy series"):
+        run(project, "project.workflow", kind="lamino", xanes=False)
+    assert project.reload().energy == Energy()
