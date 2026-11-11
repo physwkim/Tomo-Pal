@@ -45,6 +45,7 @@ tomoxide `docs/LAMINOGRAPHY_ALIGNMENT.md`.
 | 기준 에너지(REF) 결정 | `energy.reference` | instant | Python |
 | zone plate 배율, 광축 | `energy.optics` | instant | Python |
 | E별 frame을 기준 E 배율로 | `energy.apply` | job | tomoxide `warp_frames` |
+| E별 최종 볼륨을 기준 E 볼륨에 3D 정합 | `energy.register` | job | Python |
 | 원본 projection 확인 | `raw.frame` | instant | tomoxide `read_h5_frame` |
 | 360° 평균 projection | `raw.mean_projection` | interactive | tomoxide `mean_projection` |
 | ALIGNMENT §5 각도 범위 확인 | `raw.range_check` | instant | Python |

@@ -97,6 +97,9 @@ class Op:
     # The dispatcher refuses the op in a project whose scans form no energy
     # series (no [energy]).
     xanes: bool = False
+    # (params, project) -> the files the op reads beyond its input-path
+    # params and the scan files: `jobs.answering` checks them as it does those.
+    reads: Callable[[Any, Any], list[str]] | None = None
 
     def refusal(self, f: ProjectFile) -> str | None:
         """Why the dispatcher refuses this op in project file `f`; None if not."""
@@ -142,6 +145,7 @@ def build(
     writes_scan: str | None = None,
     kinds: Kinds = BOTH,
     xanes: bool = False,
+    reads: Callable[[Any, Any], list[str]] | None = None,
 ) -> Op:
     if not _NAME.match(name):
         raise ValueError(f"op name {name!r} is not `area.verb`")
@@ -153,7 +157,7 @@ def build(
         for m in (_Out, _In):
             if m not in f.metadata and _buried(f.annotation, m):
                 raise TypeError(f"op {name}: {k} hides its path marker from the dispatcher")
-    o = Op(name, cost, params, result, fn, gpu, default_out, bind, prepare, writes_scan, kinds, xanes)
+    o = Op(name, cost, params, result, fn, gpu, default_out, bind, prepare, writes_scan, kinds, xanes, reads)
     if o.path_fields(_Out) and not issubclass(params, OutputParams):
         raise TypeError(f"op {name} writes files; its params must derive OutputParams")
     optional = [k for k in o.path_fields(_Out) if not params.model_fields[k].is_required()]
@@ -175,6 +179,7 @@ def op(
     writes_scan: str | None = None,
     kinds: Kinds = BOTH,
     xanes: bool = False,
+    reads: Callable[[Any, Any], list[str]] | None = None,
 ) -> Callable[[Callable[..., Result]], Callable[..., Result]]:
     def register(fn: Callable[..., Result]) -> Callable[..., Result]:
         if name in REGISTRY:
@@ -192,6 +197,7 @@ def op(
             writes_scan=writes_scan,
             kinds=kinds,
             xanes=xanes,
+            reads=reads,
         )
         return fn
 

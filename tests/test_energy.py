@@ -1,15 +1,18 @@
 import json
+import os
+import time
 
 import h5py
 import numpy as np
 import pytest
 from pydantic import ValidationError
+from scipy import ndimage
 
-from lamino_pal import Refused, _core, dispatch, scans
+from lamino_pal import Refused, _core, dispatch, jobs, scans
 from lamino_pal.artifacts import save_h5
-from lamino_pal.ops.energy import scales
+from lamino_pal.ops.energy import registration, scales
 from lamino_pal.ops.registry import REGISTRY
-from lamino_pal.project import Scan
+from lamino_pal.project import Scan, ZBand
 
 
 def run(project, name, **params):
@@ -39,6 +42,7 @@ def test_the_energy_ops_are_refused_in_a_project_without_energy_series(project):
         "energy.reference",
         "energy.optics",
         "energy.apply",
+        "energy.register",
     }
     with pytest.raises(Refused, match="energy.reference is for a XANES project; this one has no \\[energy\\]"):
         run(project, "energy.reference", ref_ev=None)
@@ -234,3 +238,111 @@ def test_a_curves_axis_lands_on_the_groups_center_and_at_the_reference_it_is_cur
     assert (r.scale, r.shift_px, r.roll_deg) == (1.0, 0.0, 2.0)
     run_job(p, "align.curve_apply", {"tag": "lo", "curve": curve, "new_tag": "lo_c", "roll_deg": 2.0})
     assert np.abs(_transmission(p, "lo_m") - _transmission(p, "lo_c")).max() <= 1 / SPAN
+
+
+SHAPE = (40, 128, 128)
+
+
+def _sample(shift=(0.0, 0.0, 0.0), scale=1.0, seed=0, shape=SHAPE):
+    """A textured plate in slices 12..27 that runs past the volume's sides,
+    its voxel o seen at the middle + scale (o - middle) + `shift` (z, y, x),
+    with noise by `seed`."""
+    pad = np.array([0, 16, 16])
+    tex = ndimage.gaussian_filter(np.random.default_rng(5).normal(size=np.array(shape) + 2 * pad), 1.5)
+    z = np.arange(shape[0])[:, None, None]
+    plate = (1 + 0.3 * tex / tex.std()) / (1 + np.exp(12 - z)) / (1 + np.exp(z - 27))
+    c = (np.array(shape) - 1) / 2
+    v = ndimage.affine_transform(
+        plate, np.diag(np.full(3, 1 / scale)), c + pad - (np.array(shift) + c) / scale, shape, order=3, mode="nearest"
+    )
+    return (v + 0.05 * np.random.default_rng(seed).standard_normal(shape)).astype("f4")
+
+
+def _final(project, tag, vol):
+    """`vol` as scan `tag`'s final volume, where recon.run names it."""
+    out = dispatch.resolve(REGISTRY["recon.run"], {"tag": tag}, project).out
+    with h5py.File(out, "w") as f:
+        f["exchange/data"] = vol
+        f.create_group("lamino_pal/provenance").attrs.update({"bin": 2, "tilt_deg": 20.0})
+    return out
+
+
+def _decided(project):
+    def set_(f):
+        f.geometry.tilt_deg = 20.0
+        f.group[0].center_px = 54.5
+
+    project.commit(set_)
+
+
+def test_each_energys_final_volume_registers_to_the_references_by_a_translation(energies, run_job):
+    p = energies
+    run(p, "energy.reference", ref_ev=6000.0)
+    with pytest.raises(Refused, match="scan lo has no final volume: .*lo has no decided center"):
+        run_job(p, "energy.register", {"series": "s"})
+    _decided(p)
+    with pytest.raises(Refused, match=r"scan lo has no final volume final_lo_\S+\.h5: reconstruct it with recon.run"):
+        run_job(p, "energy.register", {"series": "s"})
+    _final(p, "lo", _sample(seed=1))
+    _final(p, "hi", _sample((1.33, -2.71, 4.18), seed=2))
+    assert registration(p, "s") is None
+    r = run_job(p, "energy.register", {"series": "s"})
+    assert (r.reference, r.z, r.artifacts) == ("lo", (0, 39), [str(p.work_dir / "artifacts/s_register.h5")])
+    lo, hi = r.scans
+    assert (lo.tag, lo.shift_vox, lo.residual_vox, lo.state) == ("lo", (0.0, 0.0, 0.0), None, "reference")
+    assert (hi.tag, hi.energy_ev, hi.state) == ("hi", 7000.0, "registered")
+    assert hi.shift_vox == pytest.approx((4.18, -2.71, 1.33), abs=0.05)
+    assert hi.residual_vox < 0.1
+    got, stale = registration(p, "s")
+    assert (got.scans, stale) == (r.scans, set())
+    # A magnification left moves the corners apart: the residual flags it.
+    _final(p, "hi", _sample((1.33, -2.71, 4.18), scale=1.03, seed=2))
+    assert registration(p, "s")[1] == {"hi"}
+    r = run_job(p, "energy.register", {"series": "s", "overwrite": True})
+    assert r.scans[1].shift_vox == pytest.approx((4.18, -2.71, 1.33), abs=0.1)
+    assert (r.scans[1].residual_vox > 1, r.scans[1].state) == (True, "check")
+    assert registration(p, "s")[1] == set()
+    r = run_job(p, "energy.register", {"series": "s", "residual_limit_vox": 2.0, "overwrite": True})
+    assert r.scans[1].state == "registered"
+    # Another center names other final volumes: none of it holds.
+    p.commit(lambda f: setattr(f.group[0], "center_px", 55.0))
+    assert registration(p, "s")[1] == {"lo", "hi"}
+    p.commit(lambda f: setattr(f.group[0], "center_px", 54.5))
+    assert registration(p, "s")[1] == set()
+    # Another reference energy: none of it holds.
+    run(p, "energy.reference", ref_ev=7000.0)
+    assert registration(p, "s")[1] == {"lo", "hi"}
+
+
+def test_a_registration_reads_the_groups_sample_band_once_decided_and_volumes_alike(energies, run_job):
+    p = energies
+    with pytest.raises(Refused, match="no series t"):
+        run_job(p, "energy.register", {"series": "t"})
+    with pytest.raises(Refused, match="the reference energy is undecided: decide it with energy.reference"):
+        run_job(p, "energy.register", {"series": "s"})
+    run(p, "energy.reference", ref_ev=6000.0)
+    _decided(p)
+    p.commit(lambda f: setattr(f.group[0], "z_band", ZBand(z=(10, 29), bin=2, tilt_deg=20.0, depth=40)))
+    _final(p, "lo", _sample(seed=1))
+    _final(p, "hi", _sample((0.0, 3.0, 0.0), seed=2)[:, :, 8:])
+    with pytest.raises(Refused, match=r"hi's final volume is \(40, 128, 120\); the reference's is \(40, 128, 128\)"):
+        run_job(p, "energy.register", {"series": "s"})
+    _final(p, "hi", _sample((0.0, 3.0, 0.0), seed=2))
+    r = run_job(p, "energy.register", {"series": "s"})
+    assert r.z == (10, 29)
+    assert r.scans[1].shift_vox == pytest.approx((0.0, 3.0, 0.0), abs=0.05)
+
+
+def test_a_done_registration_answers_its_params_again_until_a_final_volume_changes(energies):
+    p = energies
+    run(p, "energy.reference", ref_ev=6000.0)
+    _decided(p)
+    finals = [_final(p, "lo", _sample(seed=1)), _final(p, "hi", _sample((0.5, 0.0, 0.0), seed=2))]
+    old = time.time() - 60
+    for f in [p.path, *finals, *(p.work_dir / s.h5 for s in p.data.scan)]:
+        os.utime(f, (old, old))
+    done = jobs.wait(p, jobs.submit(p, "energy.register", {"series": "s"}, "cli").id, 30)
+    assert done.status == "done"
+    assert jobs.answering(p, "energy.register", {"series": "s"}).id == done.id
+    _final(p, "hi", _sample((0.5, 0.0, 0.0), seed=3))
+    assert jobs.answering(p, "energy.register", {"series": "s"}) is None

@@ -150,9 +150,9 @@ def submit(
 def answering(project: Project, name: str, params: dict[str, Any]) -> JobState | None:
     """The done job a submit of job op `name` on `params` would only redo: the
     newest job writing its outputs, which still exist, ran these params but
-    overwrite, and nothing an op reads as it runs, the project file and the
-    stacks and input files, changed after that job was submitted. None when a
-    submit is to start a job or be refused."""
+    overwrite, and nothing an op reads as it runs, the project file, the
+    stacks, its input files and what its `reads` names, changed after that job
+    was submitted. None when a submit is to start a job or be refused."""
     try:
         op = dispatch.lookup(name, job=True)
         p = dispatch.resolve(op, params, project)
@@ -168,6 +168,8 @@ def answering(project: Project, name: str, params: dict[str, Any]) -> JobState |
         return None
     reads = {str(project.path), *(getattr(p, k) for k in op.path_fields(_In) if getattr(p, k) is not None)}
     reads |= {str(project.work_dir / s.h5) for s in project.reload().scan}
+    if op.reads is not None:
+        reads |= set(op.reads(p, project))
     # File times lag the clock by up to a kernel tick: a write in the second
     # the job was submitted in counts as after it.
     since = int(datetime.fromisoformat(last.created).timestamp())
