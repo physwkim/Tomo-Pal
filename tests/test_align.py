@@ -466,6 +466,9 @@ def test_curve_climb_climbs_the_curve_the_frames_were_moved_by(project, run_job)
     own_dx, own_dy = a["dx_px"] - a["dx_smooth"], a["dy_px"] - a["dy_smooth"]
     assert np.abs(own_dx).max() > 0 and np.abs(own_dy).max() > 0
     np.testing.assert_allclose([own_dx.sum(), own_dx @ np.cos(t), own_dx @ np.sin(t), own_dy.sum()], 0, atol=1e-9)
+    # The frames were moved by the part of it their even and odd frames share.
+    assert r.kept_px == pytest.approx((np.std(own_dy), np.std(own_dx)))
+    assert all(0 < kept <= own for kept, own in zip(r.kept_px, r.own_px))
     assert [Path(x).name for x in r.artifacts] == ["m2_bin2.h5", "final_m2_bin2.h5", "m2_curve.h5"]
     assert [s.tag for s in project.reload().scan] == ["m", "m2"]
     with h5py.File(r.artifacts[0]) as f:
@@ -474,6 +477,23 @@ def test_curve_climb_climbs_the_curve_the_frames_were_moved_by(project, run_job)
         assert (f["lamino_pal/provenance"].attrs["tag"], f["lamino_pal/provenance"].attrs["center_px"]) == ("m2", r.center_px)
     with pytest.raises(Refused, match="out: .*m2_bin2.h5 exists"):
         run_job(project, "align.curve_climb", {"tag": "m", "volume": v, "new_tag": "m2"})
+
+
+def test_a_frames_own_shift_keeps_what_its_even_and_odd_frames_share():
+    from lamino_pal.ops.curve import _agreed
+
+    rng = np.random.default_rng(0)
+    t = np.arange(1801) * 2 * np.pi / 1800
+    stage = 0.5 * np.sin(40 * t) + 0.3 * np.cos(90 * t + 1)
+    noise = 0.3 * rng.standard_normal(t.size)
+    rms = lambda v: float(np.sqrt(np.mean(v**2)))  # noqa: E731
+    # The stage's motion stays, a frame's own noise goes.
+    assert rms(_agreed(stage) - stage) < 0.01 * rms(stage)
+    assert rms(_agreed(noise)) < 0.1 * rms(noise)
+    # Together: nearer the stage's than as climbed, by most of the noise.
+    assert rms(_agreed(stage + noise) - stage) < 0.4 * rms(noise)
+    # Too few frames to compare: as climbed.
+    np.testing.assert_array_equal(_agreed(noise[:15]), noise[:15])
 
 
 @pytest.mark.gpu
