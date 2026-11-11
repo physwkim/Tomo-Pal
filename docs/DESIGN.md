@@ -327,7 +327,12 @@ group·scan·volume을 클릭처럼 고르고, viewer camera와 graph 범위를 
 - 오른쪽 dock: 현재 탭 parameter (project에 binding).
 - 아래 dock: job과 MCP·CLI의 interactive 호출 (진행, ETA, 취소)과 처리 로그.
 
-상단 bar는 선택한 group 상태를 보여준다: center ✓(rings/sweep/eye/agent),
+맨 위 줄은 프로젝트의 workflow(geometry Tomo|Lamino, energy Single|XANES)를
+보여주고 `project.workflow`로 바꾼다. 새 프로젝트는 New project 창이 네
+workflow 중 하나로 만든다. raw root scan의 energy가 여럿이면 XANES를 제안하고,
+tilt는 metadata에 없어 geometry는 제안하지 않는다.
+
+그 아래 bar는 선택한 group 상태를 보여준다: center ✓(rings/sweep/eye/agent),
 tilt ✓, z-band ✓, 재구성 n/m. 상태는 project에서 계산하고 따로 저장하지 않는다.
 다음 단계 버튼이 강조된다.
 

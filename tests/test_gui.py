@@ -38,6 +38,7 @@ from silx.gui import qt
 from silx.gui.plot import Plot1D
 from silx.gui.plot.items import MarkerBase, Shape
 from test_recon import _scan
+from test_scan import _frames
 from vispy.app.canvas import MouseEvent
 from vispy.gloo.gl import _gl2
 
@@ -53,11 +54,13 @@ from lamino_pal.gui.tabs.batch import COLUMNS
 from lamino_pal.gui.tabs.export import MIPS
 from lamino_pal.gui.tree import _key
 from lamino_pal.gui.viewer import Viewer
+from lamino_pal.gui.workflow import WORKFLOWS, NewProjectDialog, detect
 from lamino_pal.jobs import JobState
 from lamino_pal.ops import REGISTRY, volume
 from lamino_pal.ops.align import Rival, SweepResult, Verdict
 from lamino_pal.ops.raw import RangeResult, TiltFlowResult
 from lamino_pal.ops.volume import FocusResult
+from lamino_pal.project import Energy
 from lamino_pal.render import to_u8, window
 
 
@@ -1577,6 +1580,75 @@ def fitted(app, win):
     can outlast a fixed wait."""
     assert pump(app, 5, until=lambda: not win._fit.isActive())
     pump(app, 0.2)
+
+
+def test_the_header_shows_the_workflow_and_a_click_switches_it(app, win, monkeypatch):
+    bar = win.workflow_bar
+    tomo, lamino = bar.geometry.buttons()
+    single, xanes = bar.energy.buttons()
+    assert lamino.isChecked() and single.isChecked() and "Lamino" in bar.workflow.text()
+    assert 'kind = "lamino"' in bar.hint.text() and "[energy]" not in bar.hint.text()
+    asked = []
+    monkeypatch.setattr(qt.QMessageBox, "question", lambda *a: asked.append(a[2]) or qt.QMessageBox.No)
+    tomo.click()
+    # Tomo clears the tilt, asked first.
+    assert "Clear the tilt 20°" in asked[0] and lamino.isChecked()
+    assert win.project.reload().geometry.kind == "lamino"
+    monkeypatch.setattr(qt.QMessageBox, "question", lambda *a: qt.QMessageBox.Yes)
+    tomo.click()
+    assert pump(app, 10, lambda: win.project.data.geometry.kind == "tomo")
+    assert win.project.data.geometry.tilt_deg is None and win.labelTilt.isHidden()
+    xanes.click()
+    assert pump(app, 10, lambda: "XANES 3D" in bar.workflow.text()) and "[energy]" in bar.hint.text()
+
+    def in_series(f):
+        f.scan[0].series, f.scan[0].energy_ev = "e", 8333.0
+
+    win.project.commit(in_series)
+    win.on_project()
+    # Refused: a scan is in an energy series.
+    single.click()
+    assert pump(app, 10, lambda: xanes.isChecked()) and win.project.reload().energy == Energy()
+    assert "energy series" in win.statusBar().currentMessage()
+
+
+def _fly(root, name, ev):
+    _frames(root / name, [f"TOMO_{i:05}.tif" for i in range(4)] + ["FF_00000.tif"])
+    meta = {"exptime": 0.5, "numprj": 4, "scan_speed": 180.0, "current_energy": ev}
+    (root / name / "metadata.txt").write_text(json.dumps(meta))
+
+
+def test_a_new_project_takes_the_workflow_picked_its_energies_suggested(app, tmp_path):
+    raw = tmp_path / "raw"
+    # A setpoint and its readback are one energy.
+    _fly(raw, "a", 8333.0)
+    _fly(raw, "b", 8332.9)
+    assert detect(str(raw)) == ("2 scans · at 8332.9 eV", False)
+    _fly(raw, "c", 8340.0)
+    assert detect(str(raw)) == ("3 scans · energies 8332.9–8340.0 eV in 2 steps", True)
+    with pytest.raises(LaminoPalError, match="No such file"):
+        detect(str(tmp_path / "none"))
+
+    d = NewProjectDialog()
+    assert d.create_button.text() == "Create Lamino project" and not d.create_button.isEnabled()
+    d.set_raw(str(raw))
+    assert d.detected.text().endswith("→ suggests XANES") and d.create_button.text() == "Create Lamino XANES project"
+    d.cards.button(WORKFLOWS.index(("tomo", True))).click()
+    assert d.create_button.text() == "Create XANES 3D project" and not d.create_button.isEnabled()
+    d.set_work(str(raw / "w"))
+    d.create_button.click()
+    assert "under the raw root" in d.error.text() and d.project is None and not (raw / "w").exists()
+    d.set_work(str(tmp_path / "w"))
+    d.create_button.click()
+    assert d.result() == qt.QDialog.Accepted
+    f = d.project.data
+    assert (f.geometry.kind, f.energy, f.project.raw_root) == ("tomo", Energy(), str(raw))
+    # Given project.toml's path, no work directory is asked.
+    d = NewProjectDialog(str(tmp_path / "v" / "project.toml"))
+    d.set_raw(str(tmp_path / "none"))
+    assert "No such file" in d.detected.text() and d.create_button.isEnabled()
+    d.create_button.click()
+    assert d.project.data.geometry.kind == "lamino" and d.project.data.energy is None
 
 
 def test_a_viewers_docks_leave_the_window_its_size(app, win):

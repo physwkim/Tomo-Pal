@@ -24,6 +24,7 @@ from lamino_pal.gui.remote import serve
 from lamino_pal.gui.runner import Runner, by_hand, message
 from lamino_pal.gui.tabs import TABS
 from lamino_pal.gui.tree import ProjectTree
+from lamino_pal.gui.workflow import WorkflowBar
 
 DEBOUNCE_MS = 200
 
@@ -111,6 +112,8 @@ class MainWindow(qt.QMainWindow):
         qt.loadUi(str(files("lamino_pal.gui") / "ui" / "main.ui"), self)
         self.project = project
         self.setWindowTitle(f"Lamino-Pal — {project.path}")
+        self.workflow_bar = WorkflowBar(self)
+        self.layoutCentral.insertWidget(0, self.workflow_bar)
         self.group: str | None = None
         self.tag: str | None = None
         self.volume: str | None = None
@@ -337,6 +340,7 @@ class MainWindow(qt.QMainWindow):
         if self.tag is not None and self.project.data.find_scan(self.tag) is None:
             self.tag = None
         self.tree.refresh()
+        self.workflow_bar.sync()
         self._status()
         kind = self.project.data.geometry.kind
         for tab in self.tabs.values():

@@ -9,10 +9,14 @@
 lamino-pal-gui --project ~/work/lamino_pal_guide/project.toml
 ```
 
-`--project`의 `project.toml`이 없으면 raw root를 물은 뒤 새로 만든다.
-`--project` 없이 띄우면 **Open…**(기존 `project.toml`)과 **Create…**(작업
-폴더와 raw root를 고름) 중 하나를 묻는다. 띄운 뒤에는 File ▸ Open
-project…로 바꾼다. GUI는 그 프로젝트의 GPU에 묶여 다시 실행된다.
+`--project`의 `project.toml`이 없으면 **New project** 창이 뜬다. `--project`
+없이 띄우면 **Open…**(기존 `project.toml`)과 **Create…**(같은 New project 창)
+중 하나를 묻는다. New project 창에서는 raw root와(Create…에서는 작업 폴더도)
+네 workflow 중 하나를 고른다: Geometry Tomo/Lamino × Energy Single/XANES.
+raw root에서 찾은 scan의 energy가 여럿이면 XANES를 미리 고른다(0.15 eV 안의
+값은 한 energy: step scan의 E0는 설정값, fly scan의 것은 읽은 값이다). tilt는
+metadata에 없어서 geometry는 직접 고른다. 띄운 뒤에는 File ▸ Open project…로
+바꾼다. GUI는 그 프로젝트의 GPU에 묶여 다시 실행된다.
 
 ## 0. 화면 구성
 
@@ -22,7 +26,13 @@ project…로 바꾼다. GUI는 그 프로젝트의 GPU에 묶여 다시 실행�
   프로젝트 폴더의 volume(최종 volume, 3D용 축소판 `_binned.h5`), 그리고
   `Artifacts`(정렬·비교 결과 파일). 항목을 누르면 그 대상이 현재 문맥(context)이 된다. volume은 Volume
   탭에서, artifact는 그 파일을 만든 작업의 탭에서 열린다.
-- **상태 줄**(위): 현재 group과 결정값 `center`, `tilt`, `roll`, `z band`. tilt와
+- **workflow 줄**(맨 위): 작업 폴더 이름(경로는 툴팁), **Geometry**
+  Tomo|Lamino와 **Energy** Single|XANES 버튼, workflow 이름(Tomo, Lamino,
+  XANES 3D, Lamino XANES), 그리고 `project.toml`에 적힌 모양. 버튼을 누르면
+  `project.workflow`로 바뀌고 탭과 Align 구역이 따라 바뀐다. tilt가 정해진 채
+  Tomo로 가면 tilt를 지울지 먼저 묻는다(결정 기록은 남는다). energy series에 든
+  scan이 있으면 Single로 갈 수 없고, 그 이유가 아래 상태 표시줄에 나온다.
+- **상태 줄**(그 아래): 현재 group과 결정값 `center`, `tilt`, `roll`, `z band`. tilt와
   roll은 프로젝트에 하나라 모든 group이 같이 쓴다. roll은 정하지 않아도 되며
   (frame을 돌리지 않는다) 그때는 회색 `undecided`로 나온다. 괄호는 그
   값을 정한 방법이다. `(rings)`·`(sweep)`·`(eye)`·`(focus)`·`(user)`는 사람이 정한
