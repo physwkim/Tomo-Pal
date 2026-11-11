@@ -120,9 +120,13 @@ this motion, as neighbouring frames share it; a half-turn split
    261105 SOC20 scans), which the curve leaves in them, but on the 261003
    and 261031 scans halves aligned apart agreed within 0.02 of mid-band FRC
    either way. `n_far` frames failed to register and are moved by the curve.
+   With `roll_deg` each frame is turned by it about its middle before it is
+   registered, as `align_curve_apply`'s `roll_deg` turns it: for a volume of
+   frames so turned.
 3. `align_curve_apply(tag, curve, new_tag)` writes the moved frames as a new
    scan, always from the original frames. Curves do not accumulate: each is
-   the whole shift against the newest volume.
+   the whole shift against the newest volume. The frames are also turned by
+   the roll the curve was measured at, its `roll_deg`, unless one is given.
 4. `recon_run(new_tag, center_px=next_center_px)`, then measure with the same
    original `tag` against that volume. Stop when a round's smooth curve
    is within 0.1 px, RMS over frames, of the round before's: the band's
@@ -160,6 +164,12 @@ low `match` is a layer not found, not a round that blurred. They are the bands' 
 slices of `volume_out`, and a loop that stops early leaves those of the
 rounds it began. `job_result` of the loop shows the first, the last and
 three between.
+With `roll_deg` the loop turns the frames by it about their middle before
+round 0, as `align_curve_apply` turns them: every round's band is of the
+turned frames and every round measures them, and `new_tag` is the original
+frames turned and moved by the last round's curve in one interpolation. The
+turn resamples every frame, and the scan is held in memory twice while it is
+made.
 
 `align_curve_climb(tag, volume, new_tag)` gets the curve without rounds: from
 the step 1 volume it climbs the curve's harmonics of the stage angle and the
@@ -170,7 +180,7 @@ that own shift their even and odd frames agree on, the stage's and not a
 frame's noise: `kept_px` of the `own_px` climbed. Its `curve` is a step 2 artifact, its
 `dy_smooth` and `dx_smooth` the harmonics' curve, and `volume_out` the moved
 frames reconstructed at the climbed center. It takes the loop's
-`frames_on_gpu`. It has `converged` only if the
+`frames_on_gpu` and `roll_deg`. It has `converged` only if the
 last level's climb converged with nothing in `levels[-1].railed` (the center
 at an edge of the frames, a harmonic 20 px from its start, a frame 20 px
 from the harmonics' curve). On the 261031 Quartz scan the harmonics raised the focus +68% at
@@ -227,8 +237,10 @@ resolved verdict's `roll_deg` is the detector's, decided once for the
 project with `geometry_decide`, and a railed one means moving the range.
 `align_roll_apply(tag, curve, new_tag)` is then the loop's next round with
 that roll, in one job: the moved and turned frames as `new_tag`, reconstructed
-at the curve's `next_center_px` and tilt. Another group needs its own loop
-and this, no roll scan. Decide the group's center only for scans the curve
+at the curve's `next_center_px` and tilt. Another group needs no roll scan:
+run its loop or climb with `roll_deg` the project's roll, which measures and
+writes the frames turned by it and finds the center at that roll. Decide the
+group's center only for scans the curve
 moved: original frames keep focusing at their old peak.
 Another scan's curve does not transfer: Quartz's gave Tape +6-12%, Tape's own
 +85%, though the two correlate 0.94 and 0.89.

@@ -413,6 +413,29 @@ def test_curve_apply_writes_a_float_scan_unrounded(project, run_job):
         np.testing.assert_allclose(f["exchange/data"][()], data, rtol=1e-6)
 
 
+def test_curve_apply_turns_the_frames_by_the_roll_the_curve_was_measured_at(project, run_job):
+    theta = np.array([0.0, 90, 180, 270])
+    _scan(project, "a", theta)
+    still = {"theta_deg": theta, "dy_px": np.zeros(4), "dx_px": np.zeros(4)}
+    save_h5(project.work_dir / "turned.h5", {"tag": "a", "roll_deg": -2.0}, **still)
+    save_h5(project.work_dir / "c.h5", {"tag": "a"}, **still)
+
+    def applied(new_tag, **params):
+        run_job(project, "align.curve_apply", {"tag": "a", "new_tag": new_tag, **params})
+        with h5py.File(project.work_dir / project.reload().find_scan(new_tag).h5) as f:
+            return f["exchange/data"][()], json.loads(f["lamino_pal"].attrs["curve"])["roll_deg"]
+
+    with h5py.File(project.work_dir / "a.h5") as f:
+        original = f["exchange/data"][()]
+    own, roll = applied("own", curve="turned.h5")
+    given, _ = applied("given", curve="turned.h5", roll_deg=-2.0)
+    assert roll == -2.0 and np.array_equal(own, given) and not np.array_equal(own, original)
+    # A roll given is the roll, and a curve that records none turns nothing.
+    for new_tag, params in [("flat", {"curve": "turned.h5", "roll_deg": 0.0}), ("none", {"curve": "c.h5"})]:
+        frames, roll = applied(new_tag, **params)
+        assert roll == 0.0 and np.array_equal(frames, original)
+
+
 def test_curve_apply_keeps_the_scans_it_does_not_write(project, run_job):
     theta = np.array([0.0, 90, 180, 270])
     _scan(project, "a", theta)
@@ -885,3 +908,76 @@ def test_roll_scan_refuses_rolls_out_of_order_another_scans_curve_and_a_moved_sc
     run_job(project, "align.curve_apply", {"tag": "a", "curve": "c.h5", "new_tag": "a2"})
     with pytest.raises(Refused, match="already moved: use the scan it was made from"):
         run_job(project, "align.roll_scan", {"tag": "a2", "curve": "c.h5"})
+
+
+@pytest.mark.gpu
+def test_curve_measure_registers_the_frames_turned_by_roll_deg_as_curve_apply_turns_them(project, run_job):
+    _, c, center_b, tilt, dy, dx = _curve_scan(project, roll=2.0)
+    path, none, at = project.work_dir / "m.h5", [0.0] * 90, [0, 22, 45]
+    _roll_curve(project, "m", np.arange(90) * 4.0, c, tilt, np.zeros(90), np.zeros(90))
+    turned = {"tag": "m", "curve": "c.h5", "new_tag": "m2", "roll_deg": -2.0}
+    want = _core.Stack(run_job(project, "align.curve_apply", turned).artifacts[0])
+    # What it reads is the scan curve_apply writes, to the rounding of that scan's counts,
+    read = curve._prepped(path, at, -2.0)
+    np.testing.assert_allclose(read, want.frames(at), atol=1e-4)
+    # and what the loop and the climb hold: a stack turned in memory bins and scores a band as that scan's.
+    held = _core.Stack(path).moved(none, none, -2.0)
+    np.testing.assert_allclose(held.frames(at), read, atol=1e-5)
+    np.testing.assert_allclose(held.binned(2).frames(at), want.binned(2).frames(at), atol=1e-4)
+    depth = held.depth(tilt)
+    assert depth == want.depth(tilt)
+    recipe = json.dumps({"filter_name": "shepp"})
+    focus = [s.band_focus(recipe, tilt, (1, depth - 2), True).profile(none, none, center_b) for s in (held, want)]
+    np.testing.assert_allclose(*focus, rtol=0, atol=1e-4 * np.max(focus[1]))
+    # Turned by the roll that undoes the detector's, the frames register nearer the curve they were moved by.
+    params = {"tag": "m", "volume": "vol.h5", "center_px": c, "tilt_deg": tilt, "step_deg": 4.0, "smooth_deg": 0.0}
+    r, r0 = (run_job(project, "align.curve_measure", params | {"roll_deg": roll}) for roll in (-2.0, 0.0))
+    a, a0 = (load_h5(project.work_dir / x.artifacts[0]) for x in (r, r0))
+    assert (r.roll_deg, a[0]["roll_deg"], a0[0]["roll_deg"]) == (-2.0, -2.0, 0.0)
+    for axis, moved in (("dy", dy), ("dx", dx)):
+        err = [np.sqrt(np.mean((x[1][f"{axis}_px"] - (moved - moved.mean())) ** 2)) for x in (a, a0)]
+        assert err[0] < err[1]
+
+
+@pytest.mark.gpu
+def test_curve_loop_rounds_on_the_frames_turned_by_roll_deg(project, run_job):
+    _, c, _, tilt, _, _ = _curve_scan(project, roll=2.0)
+    v = run_job(project, "recon.run", {"tag": "m", "center_px": c, "tilt_deg": tilt}).artifacts[0]
+    params = {"tag": "m", "volume": v, "roll_deg": -2.0}
+    r = run_job(project, "align.curve_loop", params | {"new_tag": "m2"})
+    r0 = run_job(project, "align.curve_loop", params | {"new_tag": "m3", "roll_deg": 0.0, "z": r.z})
+    # With the roll that undoes the detector's the rounds end at the scan's center, on a sharper band.
+    assert abs(r.center_px - c) < 0.01 and abs(r0.center_px - c) > 0.05
+    assert r.band_focus > 1.04 * r0.band_focus
+    assert {load_h5(q.curve)[0]["roll_deg"] for q in r.rounds} == {-2.0}
+    # The frames are written turned and moved at once, from the original ones.
+    once = run_job(project, "align.curve_apply", {"tag": "m", "curve": r.curve, "new_tag": "m4", "roll_deg": -2.0})
+    with h5py.File(r.artifacts[0]) as f, h5py.File(once.artifacts[0]) as g:
+        assert json.loads(f["lamino_pal"].attrs["curve"])["roll_deg"] == -2.0
+        assert np.array_equal(f["exchange/data"][()], g["exchange/data"][()])
+    # The frames kept off the GPU are turned and round the same.
+    host = run_job(project, "align.curve_loop", params | {"new_tag": "m5", "frames_on_gpu": False})
+    assert [q.center_px for q in host.rounds] == pytest.approx([q.center_px for q in r.rounds], abs=1e-3)
+
+
+@pytest.mark.gpu
+def test_curve_climb_climbs_on_the_frames_turned_by_roll_deg(project, run_job):
+    _, c, _, tilt, dy, dx = _curve_scan(project, roll=2.0)
+    v = run_job(project, "recon.run", {"tag": "m", "center_px": c, "tilt_deg": tilt}).artifacts[0]
+    params = {"tag": "m", "volume": v, "roll_deg": -2.0}
+    r = run_job(project, "align.curve_climb", params | {"new_tag": "m2"})
+    r0 = run_job(project, "align.curve_climb", params | {"new_tag": "m3", "roll_deg": 0.0, "z": r.z})
+    # With the roll that undoes the detector's it climbs to the scan's center and the curve the frames were
+    # moved by, on a sharper band.
+    assert abs(r.center_px - c) < 0.02 and abs(r0.center_px - c) > 0.05
+    assert r.end_focus > 1.04 * r0.end_focus
+    (meta, a), (_, a0) = load_h5(r.curve), load_h5(r0.curve)
+    assert meta["roll_deg"] == -2.0
+    for axis, moved in (("dy", dy), ("dx", dx)):
+        err = [np.sqrt(np.mean((x[f"{axis}_px"] - (moved - moved.mean())) ** 2)) for x in (a, a0)]
+        assert err[0] < err[1] / 2
+    # The frames are written turned and moved at once, from the original ones.
+    once = run_job(project, "align.curve_apply", {"tag": "m", "curve": r.curve, "new_tag": "m4", "roll_deg": -2.0})
+    with h5py.File(r.artifacts[0]) as f, h5py.File(once.artifacts[0]) as g:
+        assert json.loads(f["lamino_pal"].attrs["curve"])["roll_deg"] == -2.0
+        assert np.array_equal(f["exchange/data"][()], g["exchange/data"][()])
