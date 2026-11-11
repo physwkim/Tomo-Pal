@@ -633,6 +633,9 @@ LEVELS = ((4, 300, "harmonics"), (2, 100, "harmonics"), (1, 30, "harmonics"), (1
 HARMONICS = 32
 HARMONIC_BOUND_PX = 20.0
 FRAME_BOUND_PX = 20.0
+# `_agreed` averages a frequency's signal and noise over those within this
+# share of it.
+AGREE_WINDOW = 0.35
 
 
 class ClimbParams(OutputParams):
@@ -667,6 +670,8 @@ class ClimbResult(Result):
     start_focus: float  # `volume`'s mean slice focus over `z`
     end_focus: float  # `volume_out`'s
     seed_gain: float | None = None  # seeded only: the coarsest level's band focus with the seed over without, less 1
+    own_px: tuple[float, float]  # RMS over frames of the frames' own climbed dy, dx
+    kept_px: tuple[float, float]  # of the part of them the even and odd frames agree on: what the frames were moved by
 
 
 def _climb_out(p: ClimbParams, project: Project) -> dict[str, str]:
@@ -703,6 +708,32 @@ def _fixed(theta: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 def _less(q: np.ndarray, w: np.ndarray) -> np.ndarray:
     """`w` less its part in the span of orthonormal columns `q`."""
     return w - q @ (q.T @ w)
+
+
+def _agreed(w: np.ndarray) -> np.ndarray:
+    """`w`, the frames' own climbed shift in scan order, with each frequency
+    along the scan scaled by the share of it that is the stage's and not the
+    frame's noise: s / (s + n), s the power the even and the odd frames have
+    in common there and n the noise's, from their difference, both averaged
+    over the frequencies within `AGREE_WINDOW` of it. The stage moves both
+    alike; a frame's noise is its own. Nothing is kept past the frequency the
+    even frames alone can carry, where the two cannot be compared. On the
+    261031 Quartz scan's halves the curve of one, so scaled, sharpened the
+    other +50.1%; cut at a harmonic, the best found by trying (256) gave
+    +49.9%, all of it +48.1% and the harmonics alone +46.7%."""
+    n, m = w.size, w.size // 2
+    if m < 8:
+        return w
+    even, odd = np.fft.rfft(w[0 : 2 * m : 2]), np.fft.rfft(w[1 : 2 * m : 2])
+    j = np.arange(even.size)
+    odd = odd * np.exp(-1j * np.pi * j / m)  # half a step back, onto the even frames
+    signal, noise = np.real(even * np.conj(odd)), np.abs(even - odd) ** 2 / 4
+    share = np.zeros(even.size)
+    for i in range(1, even.size):
+        a, b = max(1, int(i * (1 - AGREE_WINDOW))), min(even.size, int(i * (1 + AGREE_WINDOW)) + 2)
+        s = max(float(signal[a:b].mean()), 0.0)
+        share[i] = s / (s + float(noise[a:b].mean()) or 1.0)
+    return np.fft.irfft(np.fft.rfft(w) * np.interp(np.fft.rfftfreq(n), j / (2 * m), share, right=0.0), n)
 
 
 def _rows(z: tuple[int, int], depth: int, f: int, depth_f: int) -> tuple[int, int]:
@@ -767,14 +798,18 @@ def curve_climb(ctx: Context, p: ClimbParams) -> ClimbResult:
     The harmonics are climbed on the frames binned 4, 2 and 1 times over the
     scan's in turn, then each frame's own shift on the scan's, each level
     starting from the best curve of the one before: the coarse levels take
-    the curve far cheaply, the finer sharpen it. `converged` is the last
+    the curve far cheaply, the finer sharpen it. A frame's own climbed shift
+    is the stage's and its own noise's; the frames are moved by the part of
+    it the even and the odd frames agree on (`_agreed`; `own_px` climbed,
+    `kept_px` of it kept), so `volume_out` is a little less sharp than the
+    climb's best and the curve sharpens frames it was not climbed on more. `converged` is the last
     level's climb converging with no parameter at a bound (`railed`: the
     center at an edge of the frames, a harmonic 20 px from where it
     started, a frame 20 px from the harmonics' curve). Refused for a recipe with stripe or phase
     prep, which the band's back-projection does not apply.
 
     `curve_out` is an `align.curve_measure` artifact of `tag` at the climbed
-    center, its `dy_px`, `dx_px` each frame's shift and `dy_smooth`,
+    center, its `dy_px`, `dx_px` each frame's shift as moved and `dy_smooth`,
     `dx_smooth` the harmonics' curve: pass it to `align.roll_scan`,
     `align.roll_apply` and `align.stage_keep`. Without `z` the band is the
     one `align.curve_measure` would pick. On the 261031 Quartz scan the
@@ -886,6 +921,9 @@ def curve_climb(ctx: Context, p: ClimbParams) -> ClimbResult:
         )
     del stack
     c, dy_smooth, dx_smooth, dy, dx = curve(q)
+    own = dy - dy_smooth, dx - dx_smooth
+    kept = _less(qy, _agreed(own[0])), _less(qx, _agreed(own[1]))
+    dy, dx = dy_smooth + kept[0], dx_smooth + kept[1]
     meta = {"tag": p.tag, "center_px": c, "next_center_px": c, "tilt_deg": tilt, "z": z}
     if p.seed:
         meta["seed"] = _relative(ctx, p.seed)
@@ -904,6 +942,8 @@ def curve_climb(ctx: Context, p: ClimbParams) -> ClimbResult:
         start_focus=_band_focus(start, z),
         end_focus=_band_focus(end, z),
         seed_gain=seed_gain,
+        own_px=(float(np.std(own[0])), float(np.std(own[1]))),
+        kept_px=(float(np.std(kept[0])), float(np.std(kept[1]))),
         artifacts=[p.out, p.volume_out, p.curve_out],
     )
 

@@ -145,7 +145,9 @@ the region no better.
 the step 1 volume it climbs the curve's harmonics of the stage angle and the
 center on the focus of one band `z`, back-projecting only that band with the
 exact derivative, on frames binned 4, 2 and 1 times in turn, then each
-frame's own shift past the harmonics. Its `curve` is a step 2 artifact, its
+frame's own shift past the harmonics. The frames are moved by the part of
+that own shift their even and odd frames agree on, the stage's and not a
+frame's noise: `kept_px` of the `own_px` climbed. Its `curve` is a step 2 artifact, its
 `dy_smooth` and `dx_smooth` the harmonics' curve, and `volume_out` the moved
 frames reconstructed at the climbed center. It takes the loop's
 `frames_on_gpu`. It has `converged` only if the
