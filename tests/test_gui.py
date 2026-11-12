@@ -198,8 +198,10 @@ def test_a_click_asks_whether_to_cancel_the_call_running_on_its_channel(app, pro
     assert pump(app, 10, lambda: done)
     pump(app, 0.2)
     runner.shutdown()
-    # Cancelled or run on, 1 was superseded: its failure or result is dropped.
-    assert ran == [1, 2] and done == [2] and failed == [] and not tokens[1].is_cancelled()
+    assert failed == [] and not tokens[-1].is_cancelled()
+    # Cancelled, 1 was superseded and its failure dropped; left to run, it
+    # keeps its result and the click's call is dropped.
+    assert (ran, done) == (([1, 2], [2]) if answer else ([1], [1]))
 
 
 def test_a_call_the_question_starts_does_not_ask(app, project, monkeypatch):

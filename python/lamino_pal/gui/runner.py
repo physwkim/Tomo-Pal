@@ -3,8 +3,9 @@
 GPU ops share one thread, as they share the interactive GPU. Calls on one
 channel are latest-wins: a call superseded before it starts is skipped and a
 superseded call's result dropped. A call a click starts asks whether to
-cancel the one running on its channel; one a slider, an edit or a context
-change starts leaves it running.
+cancel the one running on its channel, and is dropped on a no: the one
+running keeps its result. One a slider, an edit or a context change starts
+leaves it running.
 """
 
 from __future__ import annotations
@@ -72,20 +73,23 @@ class Runner(qt.QObject):
     ) -> None:
         """Run instant or interactive op `name` and call `done` with its result
         on the Qt thread, unless a later call on `channel` (default: the op)
-        superseded it; `failed` also hears a refusal or error."""
+        superseded it; `failed` also hears a refusal or error. A click's call
+        that was answered not to cancel the one running is not run."""
         ch = channel or name
         cancel = _core.CancelToken()
         with self._lock:
-            gen = self._gen[ch] = self._gen.get(ch, 0) + 1
             running = self._running.get(ch)
         if running is not None and _by_hand.get():
             # The question's event loop runs other slots, which no click started.
             t = _by_hand.set(False)
             try:
-                if self._ask(running[0]):
-                    running[1].cancel()
+                if not self._ask(running[0]):
+                    return
+                running[1].cancel()
             finally:
                 _by_hand.reset(t)
+        with self._lock:
+            gen = self._gen[ch] = self._gen.get(ch, 0) + 1
 
         def current() -> bool:
             with self._lock:
