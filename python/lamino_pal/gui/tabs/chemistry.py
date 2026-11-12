@@ -1,0 +1,474 @@
+"""Chemistry: a XANES series' fit by chem.fit, its maps a z slice at a time,
+the spectrum under a click, and the white line's histogram split in two."""
+
+from __future__ import annotations
+
+import os
+import shutil
+from pathlib import Path
+
+import h5py
+import numpy as np
+from silx.gui import qt
+from silx.gui.colors import Colormap
+from silx.gui.plot import Plot2D
+
+from lamino_pal import Refused
+from lamino_pal.gui.tabs.base import GOOD, WARN, Tab, badge, button, dspin, floats, spin
+from lamino_pal.jobs import JobState
+from lamino_pal.ops.chem import FitParams, FitResult, fit_holds, fits
+from lamino_pal.ops.energy import _stamp, stacked
+from lamino_pal.render import window
+
+# Each map's dataset in the fit; None: the stack's, at one energy.
+MAPS = {"White-line energy": "peak_energies", "e50": "e50", "Edge jump": "edge_jump", "Absorbance at one energy": None}
+SMOOTH = {"Gaussian, 3D": "gaussian", "Savitzky–Golay, energy": "savgol", "Median, energy": "median"}
+METRIC = {"White line, quadratic": "quadratic", "White line, Gaussian kernel": "kernel"}
+MARKS = ("start", "split", "stop")
+CUBE = 1  # the spectrum at a click: the mean of the cube of this radius about it
+
+
+class ChemistryTab(Tab):
+    NAME = "Chemistry"
+    default_op = "chem.fit"
+
+    def __init__(self, win):
+        super().__init__(win)
+        self.series = qt.QComboBox()
+        self.series.currentTextChanged.connect(lambda _: self._newest())
+        self.held = qt.QLabel()
+        self.info = qt.QLabel(wordWrap=True)
+        self.map = qt.QComboBox()
+        self.map.addItems(list(MAPS))
+        self.map.currentTextChanged.connect(lambda _: self._draw())
+        self.energy = qt.QComboBox()
+        self.energy.setToolTip("the stack's energy, eV")
+        self.energy.currentTextChanged.connect(lambda _: self._draw())
+        self.energy.hide()
+        self.z = qt.QSlider(qt.Qt.Horizontal)
+        self.z.valueChanged.connect(lambda _: self._moved_z())
+        self.z_at = qt.QLabel()
+        self.image = self.graph("map", "x (vox)", "y (vox)", Plot2D, empty="Run fit draws the series' maps here")
+        self.image.setKeepDataAspectRatio(True)
+        self.image.setYAxisInverted(True)
+        self.image.sigPlotSignal.connect(self._clicked)
+        self.spectrum = self.graph(
+            "spectrum", "energy (eV)", "μ normalized", empty="Run fit, then a click on its map, draws a spectrum here"
+        )
+        self.hist = self.graph(
+            "white-line histogram", "white line (eV)", "voxels", empty="Run fit draws the white line's histogram here"
+        )
+        self.hist.sigPlotSignal.connect(self._marker_moved)
+        self.split = qt.QLabel(wordWrap=True)
+
+        top = qt.QHBoxLayout()
+        top.addWidget(qt.QLabel("series"))
+        top.addWidget(self.series)
+        top.addStretch(1)
+        top.addWidget(self.held)
+        row = qt.QHBoxLayout()
+        row.addWidget(qt.QLabel("map"))
+        row.addWidget(self.map)
+        row.addWidget(self.energy)
+        row.addWidget(qt.QLabel("z"))
+        row.addWidget(self.z, 1)
+        row.addWidget(self.z_at)
+        hist = qt.QWidget()
+        lay = qt.QVBoxLayout(hist)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.addWidget(self.hist, 1)
+        lay.addWidget(self.split)
+        # One row: two graphs stacked hold the tab taller than its page.
+        page = qt.QSplitter(qt.Qt.Horizontal)
+        for w in (self.image, self.spectrum, hist):
+            page.addWidget(w)
+        page.setSizes([600, 400, 400])
+        layout = qt.QVBoxLayout(self)
+        layout.addLayout(top)
+        layout.addWidget(self.info)
+        layout.addLayout(row)
+        layout.addWidget(page, 1)
+
+        edge = self.section("Edge jump", "chem.fit")
+        self.pre = qt.QLineEdit(placeholderText="eV")
+        self.pre.setToolTip("the pre-edge: the energies below it, averaged")
+        edge.addRow("pre-edge below", self.pre)
+        self.post = qt.QLineEdit(placeholderText="eV")
+        self.post.setToolTip("the post-edge: the energies above it, averaged; the jump is its mean less the pre-edge's")
+        edge.addRow("post-edge above", self.post)
+        mask = self.section("Mask", "chem.fit")
+        self.fraction = dspin(0.01, 0.99, 0.25, 2, 0.05)
+        self.fraction.setToolTip("of the edge jump's 99.5th percentile: the voxels over it, holes filled")
+        mask.addRow("jump fraction", self.fraction)
+        self.largest = qt.QCheckBox("Largest connected component")
+        self.largest.setChecked(True)
+        mask.addRow(self.largest)
+        sm = self.section("Smoothing", "chem.fit")
+        self.smooth = qt.QComboBox()
+        self.smooth.addItems(list(SMOOTH))
+        self.smooth.currentTextChanged.connect(lambda _: self._rows())
+        sm.addRow("method", self.smooth)
+        self.sigma = dspin(0.0, 10.0, 1.0, 1, 0.5)
+        self.sigma.setToolTip("of the Gaussian each energy's volume is smoothed by; 0: none")
+        sm.addRow("sigma (voxels)", self.sigma)
+        self.span = spin(3, 99, 5)
+        self.span.setSingleStep(2)
+        self.span.setToolTip("energies in each spectrum's window, odd")
+        sm.addRow("width (energies)", self.span)
+        self._smooth_form = sm
+        fit = self.section("Fit", "chem.fit")
+        self.wl_method = qt.QComboBox()
+        self.wl_method.addItems(list(METRIC))
+        self.wl_method.currentTextChanged.connect(lambda _: self._rows())
+        fit.addRow("metric", self.wl_method)
+        self.points = spin(3, 99, 5)
+        self.points.setSingleStep(2)
+        self.points.setToolTip("energies the quadratic is fitted to about each spectrum's maximum, odd")
+        fit.addRow("fit points", self.points)
+        self.kernel = dspin(0.1, 20.0, 1.5, 2, 0.1)
+        self.kernel.setToolTip("of the Gaussian weights of the kernel regression")
+        fit.addRow("kernel sigma eV", self.kernel)
+        self.wl_range = qt.QLineEdit(placeholderText="from, to eV")
+        self.wl_range.setToolTip("where the white line is looked for; the concentration runs 0..1 across it")
+        fit.addRow("WL range", self.wl_range)
+        self._fit_form = fit
+        tip = "edge jump, mask, e50 and white line of each voxel of the stack (job); stacks the series first if due"
+        fit.addRow(button("Run fit", self.fit, tip))
+        res = self.section("Results", "chem.fit")
+        tip = "a copy of the fit shown: peak_energies, concentration, e50, edge_jump, mask, energies, histogram"
+        res.addRow(button("Save results h5", self.save, tip))
+        self.panel.addStretch(1)
+        self._rows()
+
+        self.path: Path | None = None  # the fit shown
+        self.meta: FitResult | None = None
+        self.attrs: dict = {}
+        self.marks = [0.0, 0.0, 0.0]  # start, split and stop on the histogram, eV
+        self.at: tuple[int, int] | None = None  # the (y, x) clicked
+        self._seen: tuple | None = None  # _newest_of the series when it was last shown
+        self._chain: tuple[str, dict] | None = None  # the stack's job id, and chem.fit's params waiting on it
+
+    def _rows(self) -> None:
+        gauss = SMOOTH[self.smooth.currentText()] == "gaussian"
+        self._smooth_form.setRowVisible(self.sigma, gauss)
+        self._smooth_form.setRowVisible(self.span, not gauss)
+        quad = METRIC[self.wl_method.currentText()] == "quadratic"
+        self._fit_form.setRowVisible(self.points, quad)
+        self._fit_form.setRowVisible(self.kernel, not quad)
+
+    # The fit shown ---------------------------------------------------------
+
+    def _newest_of(self, series: str) -> tuple:
+        """Series `series`, its newest fit and that one's mtime."""
+        found = fits(self.project, series) if series else []
+        return (series, found[0], found[0].stat().st_mtime_ns) if found else (series, None, None)
+
+    def _newest(self) -> None:
+        self._seen = self._newest_of(self.series.currentText())
+        self._show(self._seen[1])
+
+    def _show(self, path: Path | None) -> None:
+        self.path, self.at = path, None
+        self.spectrum.clear()
+        if path is None:
+            self.meta, self.attrs = None, {}
+            self.image.clear()
+            self.hist.clear()
+            self.split.clear()
+            badge(self.held, "")
+            series = self.series.currentText()
+            self.info.setText(
+                f"Series {series} has no fit yet: state its edge and Run fit."
+                if series
+                else "Put scans in an energy series in Data first."
+            )
+            return
+        self.spectrum.setGraphTitle("A click on the map draws the spectrum there")
+        with h5py.File(path, "r") as h:
+            self.meta = FitResult.model_validate_json(h.attrs["meta"])
+            self.attrs = dict(h.attrs)
+            self.shape = h["mask"].shape
+            self.counts, self.edges = h["histogram"][()], h["histogram_edges"][()]
+            self.mean = h["mean_spectrum"][()]
+        self.E = np.array(self.meta.energies_ev)
+        p = FitParams.model_validate_json(self.attrs["params"])
+        self._fill(p)
+        lo, hi = p.wl_range_ev
+        if p.wl == "quadratic":
+            how = f"quadratic vertex, {p.points} points"
+        else:
+            how = f"Gaussian kernel, {p.kernel_sigma_ev:g} eV"
+        m = self.meta
+        self.info.setText(
+            f"<b>{path.name}</b>: {len(m.energies_ev)} energies; white line by {how}, in {lo:g}–{hi:g} eV; "
+            f"{m.voxels} voxels in the mask, of {m.objects} object{'s' if m.objects != 1 else ''}; "
+            "its white line and e50 transparent out of it"
+        )
+        self._badge()
+        self.energy.blockSignals(True)
+        self.energy.clear()
+        self.energy.addItems([f"{e:.2f}" for e in self.E])
+        self.energy.blockSignals(False)
+        self.z.blockSignals(True)
+        self.z.setRange(0, self.shape[0] - 1)
+        self.z.setValue(self.shape[0] // 2)
+        self.z.blockSignals(False)
+        self.marks = list(m.white_line_ev) if m.white_line_ev else [lo, (lo + hi) / 2, hi]
+        self._fresh = True
+        self._draw()
+        self._draw_hist()
+
+    def _fill(self, p: FitParams) -> None:
+        """The parameters as fit `p` was run with."""
+        self.pre.setText(f"{p.pre_below_ev:g}")
+        self.post.setText(f"{p.post_above_ev:g}")
+        self.wl_range.setText(f"{p.wl_range_ev[0]:g}, {p.wl_range_ev[1]:g}")
+        self.fraction.setValue(p.mask_fraction)
+        self.largest.setChecked(p.largest)
+        self.smooth.setCurrentText(next(k for k, v in SMOOTH.items() if v == p.smooth))
+        self.sigma.setValue(p.sigma_vox)
+        self.span.setValue(p.width)
+        self.wl_method.setCurrentText(next(k for k, v in METRIC.items() if v == p.wl))
+        self.points.setValue(p.points)
+        self.kernel.setValue(p.kernel_sigma_ev)
+
+    def _badge(self) -> None:
+        if fit_holds(self.project, self.path):
+            badge(self.held, "of the stack as it stands", GOOD)
+        else:
+            badge(self.held, "of an earlier stack or registration: Run fit again", WARN)
+
+    def _stack(self) -> Path | None:
+        """The stack the fit read, while it is still that file; None, said, once not."""
+        path = (self.path.parent / self.attrs["input_file"]).resolve()
+        if path.is_file() and _stamp(path) == tuple(self.meta.stack):
+            return path
+        self.say(f"Chemistry: {path.name} is not the stack this fit read: Run fit again")
+        return None
+
+    # The map ---------------------------------------------------------------
+
+    def _moved_z(self) -> None:
+        self._draw()
+        if self.at is not None:
+            self._spectrum()
+
+    def _draw(self) -> None:
+        if self.path is None:
+            return
+        z = self.z.value()
+        self.z_at.setText(f"{z} of {self.shape[0]}")
+        name = self.map.currentText()
+        key = MAPS[name]
+        self.energy.setVisible(key is None)
+        if key is None:
+            stack = self._stack()
+            if stack is None:
+                self.image.clear()
+                return
+            with h5py.File(stack, "r") as h:
+                a = h[f"reconstructions/{self.energy.currentText()}"][z]
+            name = f"absorbance at {self.energy.currentText()} eV"
+        else:
+            with h5py.File(self.path, "r") as h:
+                a = h[key][z]
+        if key == "peak_energies":
+            cmap = Colormap("coolwarm", vmin=self.marks[0], vmax=self.marks[2])
+        elif key == "e50" and self.meta.e50_ev:
+            cmap = Colormap("coolwarm", vmin=self.meta.e50_ev[0], vmax=self.meta.e50_ev[2])
+        else:
+            lo, hi = window(a)
+            cmap = Colormap("gray", vmin=lo, vmax=hi)
+        self.image.addImage(a, legend="map", colormap=cmap, resetzoom=self._fresh)
+        self._fresh = False
+        self.image.setGraphTitle(f"{name}, z {z}")
+        self._cursor()
+
+    def _cursor(self) -> None:
+        if self.at is None:
+            self.image.remove("cursor", kind="marker")
+        else:
+            y, x = self.at
+            self.image.addMarker(x + 0.5, y + 0.5, legend="cursor", symbol="+", color="black")
+
+    def _clicked(self, event: dict) -> None:
+        if event.get("event") != "mouseClicked" or self.path is None:
+            return
+        y, x = int(np.floor(event["y"])), int(np.floor(event["x"]))
+        if 0 <= y < self.shape[1] and 0 <= x < self.shape[2]:
+            self.at = (y, x)
+            self._cursor()
+            self._spectrum()
+
+    def _spectrum(self) -> None:
+        """The stack's spectrum at the click, normalised by its own edge jump,
+        over the mask's mean; the white line the fit found there."""
+        stack = self._stack()
+        if stack is None:
+            return
+        z, (y, x) = self.z.value(), self.at
+        cube = tuple(slice(max(0, c - CUBE), c + CUBE + 1) for c in (z, y, x))
+        with h5py.File(stack, "r") as h:
+            s = np.array([h[f"reconstructions/{e:.2f}"][cube].mean(dtype=np.float64) for e in self.E])
+        with h5py.File(self.path, "r") as h:
+            wl, e50, inside = h["peak_energies"][z, y, x], h["e50"][z, y, x], h["mask"][z, y, x]
+        pre, post = self.E < self.attrs["pre_max"], self.E > self.attrs["post_min"]
+        with np.errstate(divide="ignore", invalid="ignore"):
+            mun = (s - s[pre].mean()) / (s[post].mean() - s[pre].mean())
+        self.spectrum.clear()
+        self.spectrum.addCurve(self.E, self.mean, legend="mask mean", color="gray", linestyle="--")
+        self.spectrum.addCurve(self.E, mun, legend="cursor", color="black", symbol="o")
+        if np.isfinite(wl):
+            self.spectrum.addXMarker(float(wl), legend="white line", color="red")
+        if not inside:
+            said = "out of the mask"
+        else:
+            found = (("white line", wl), ("e50", e50))
+            said = ", ".join(f"{what} {v:.1f} eV" if np.isfinite(v) else f"no {what}" for what, v in found)
+        self.spectrum.setGraphTitle(
+            f"x {x}, y {y}, z {z} (cube r {CUBE}): {said}\nblack: here; gray dashed: the mask's mean; red: white line"
+        )
+
+    # The histogram ---------------------------------------------------------
+
+    def _draw_hist(self) -> None:
+        self.hist.clear()
+        self.hist.addHistogram(self.counts, self.edges, legend="voxels", color="gray")
+        for name, x in zip(MARKS, self.marks):
+            color = "black" if name == "split" else "blue"
+            self.hist.addXMarker(x, legend=name, text=name, color=color, draggable=True)
+        self.hist.setGraphTitle("drag the three lines: start and stop color the white-line map, split divides it")
+        self._said_split()
+
+    def _marker_moved(self, event: dict) -> None:
+        if event.get("event") != "markerMoved" or event.get("label") not in MARKS:
+            return
+        self.marks[MARKS.index(event["label"])] = float(event["x"])
+        self._said_split()
+        if MAPS[self.map.currentText()] == "peak_energies":
+            self._draw()
+
+    def _said_split(self) -> None:
+        cum = np.concatenate([[0], np.cumsum(self.counts)])
+        if cum[-1] == 0:
+            self.split.setText("No voxel of the mask has a white line in the range.")
+            return
+        split = self.marks[1]
+        below = float(np.interp(split, self.edges, cum)) / cum[-1]
+        self.split.setText(
+            f"{below:.0%} below {split:.1f} eV, {1 - below:.0%} above, "
+            f"of the mask's {cum[-1]} voxels with a white line"
+        )
+
+    # Running ---------------------------------------------------------------
+
+    def _params(self) -> dict | None:
+        series = self.series.currentText()
+        if not series:
+            self.say("Chemistry: put scans in an energy series first")
+            return None
+        texts = [w.text().strip() for w in (self.pre, self.post, self.wl_range)]
+        if not all(texts):
+            self.say("Chemistry: state the pre-edge, the post-edge and the WL range")
+            return None
+        try:
+            pre, post, wl = float(texts[0]), float(texts[1]), floats(texts[2])
+        except ValueError as e:
+            self.say(f"Chemistry: {e}")
+            return None
+        return {
+            "series": series,
+            "pre_below_ev": pre,
+            "post_above_ev": post,
+            "wl_range_ev": wl,
+            "mask_fraction": self.fraction.value(),
+            "largest": self.largest.isChecked(),
+            "smooth": SMOOTH[self.smooth.currentText()],
+            "sigma_vox": self.sigma.value(),
+            "width": self.span.value(),
+            "wl": METRIC[self.wl_method.currentText()],
+            "points": self.points.value(),
+            "kernel_sigma_ev": self.kernel.value(),
+            "overwrite": True,
+        }
+
+    def fit(self) -> None:
+        p = self._params()
+        if p is None:
+            return
+        try:
+            stacked(self.project, p["series"])
+        except Refused:
+            # The stack first, the fit once it is written; its refusal, the
+            # registration's, ends the job and the chain.
+            st = self.submit("energy.stack", {"series": p["series"], "overwrite": True})
+            self._chain = None if st is None else (st.id, p)
+            return
+        self._chain = None
+        self.submit("chem.fit", p)
+
+    def save(self) -> None:
+        if self.path is None:
+            self.say("Chemistry: no fit to save: Run fit first")
+            return
+        start = str(self.project.work_dir / self.path.name)
+        dest, _ = qt.QFileDialog.getSaveFileName(self, "Save results h5", start, "HDF5 (*.h5)")
+        if not dest:
+            return
+        try:
+            shutil.copyfile(self.path, dest)
+            # Where the stack is, from the copy's place.
+            stack = (self.path.parent / self.attrs["input_file"]).resolve()
+            try:
+                where = os.path.relpath(stack, Path(dest).resolve().parent)
+            except ValueError:  # on another drive
+                where = str(stack)
+            with h5py.File(dest, "r+") as h:
+                h.attrs["input_file"] = where
+        except OSError as e:
+            self.say(f"Chemistry: {e}")
+            return
+        self.say(f"Chemistry: saved {dest}", 10)
+
+    def on_job(self, st: JobState) -> None:
+        if self._chain is not None and st.id == self._chain[0] and not st.active:
+            params, self._chain = self._chain[1], None
+            if st.status == "done":
+                self.submit("chem.fit", params)
+        if st.status != "done" or st.op not in ("energy.stack", "chem.fit"):
+            return
+        if st.op == "energy.stack":
+            # Its series' fit shows, now of an earlier stack.
+            self.series.setCurrentText(st.params["series"])
+            self._refresh()
+            return
+        r, series = st.result, st.params["series"]
+        self.series.blockSignals(True)
+        self.series.setCurrentText(series)
+        self.series.blockSignals(False)
+        self._seen = self._newest_of(series)
+        self._show(Path(r["artifacts"][0]))
+        wl = "none" if r["white_line_ev"] is None else f"median {r['white_line_ev'][1]:.1f} eV"
+        self.say(f"Chemistry: job {st.id} fit {r['voxels']} voxels; white line {wl}", 10)
+
+    def on_project(self) -> None:
+        names = sorted({s.series for s in self.project.data.scan if s.series is not None})
+        if names != [self.series.itemText(i) for i in range(self.series.count())]:
+            current = self.series.currentText()
+            self.series.blockSignals(True)
+            self.series.clear()
+            self.series.addItems(names)
+            self.series.setCurrentText(current)
+            self.series.blockSignals(False)
+        self._refresh()
+
+    def _refresh(self) -> None:
+        """A new fit of the series shows; one picked from the tree stays
+        until then, its badge read again."""
+        if self._newest_of(self.series.currentText()) != self._seen:
+            self._newest()
+        elif self.path is not None:
+            if self.path.is_file():
+                self._badge()
+            else:
+                self._newest()

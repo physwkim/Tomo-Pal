@@ -243,7 +243,10 @@ def refuse_scan_file(project: Project, field: str, path: Path, mine: str | None)
 
 def resolve(op: Op, params: dict[str, Any] | Params, project: Project) -> Params:
     """`params` checked against `op`, with its paths resolved and checked, an
-    output that exists allowed."""
+    output that exists allowed. Refused in a project `op` is not for."""
+    why = op.refusal(project.data)
+    if why is not None:
+        raise Refused(why)
     if isinstance(params, BaseModel):
         params = params.model_dump()
     p = op.params.model_validate(params)

@@ -90,6 +90,17 @@ def provenance(path: str | Path) -> dict[str, Any]:
         return {} if g is None else {k: v.item() if hasattr(v, "item") else v for k, v in g.attrs.items()}
 
 
+def tilt_of(prov: dict[str, Any], refusal: str = "the volume's provenance names no tilt") -> float | None:
+    """The tilt volume provenance `prov` names, None for a tomo volume (made
+    in parallel beam); refused with `refusal` when it names neither. A volume
+    from before tomo projects names no kind and is lamino."""
+    if prov.get("kind") == "tomo":
+        return None
+    if "tilt_deg" not in prov:
+        raise Refused(refusal)
+    return float(prov["tilt_deg"])
+
+
 def _within(what: str, i: int | None, n: int, of: str) -> int:
     if i is None:
         return n // 2
@@ -246,7 +257,7 @@ class FovParams(VolumeParams):
 class FovResult(Result):
     tag: str
     center_px: float
-    tilt_deg: float
+    tilt_deg: float | None  # None: in parallel beam
     r_lateral: float  # the radius the detector width allows
     full_z: tuple[int, int] | None  # the slices whose whole r_lateral disk is valid
 
@@ -260,9 +271,10 @@ def valid_fov(ctx: Context, p: FovParams) -> FovResult:
     prov = provenance(p.volume)
     tag = p.tag if p.tag is not None else prov.get("tag")
     c = p.center_px if p.center_px is not None else prov.get("center_px")
-    t = p.tilt_deg if p.tilt_deg is not None else prov.get("tilt_deg")
-    if tag is None or c is None or t is None:
-        raise Refused(f"{p.volume} has no provenance: pass tag, center_px and tilt_deg")
+    missing = f"{p.volume} has no provenance: pass tag, center_px and tilt_deg"
+    t = p.tilt_deg if p.tilt_deg is not None else tilt_of(prov, missing)
+    if tag is None or c is None:
+        raise Refused(missing)
     scan, path = scans.find(ctx.project, tag)
     with h5py.File(path, "r") as f:
         _, h, w = f["exchange/data"].shape
@@ -273,7 +285,8 @@ def valid_fov(ctx: Context, p: FovParams) -> FovResult:
     nz, ny, nx = data(p.volume).shape
     want = (fov["depth"] // k, w // k, w // k)
     if (nz, ny, nx) != want:
-        raise Refused(f"{p.volume} is {nz}x{ny}x{nx}; scan {tag} at tilt {t} reconstructs {'x'.join(map(str, want))}")
+        made = "x".join(map(str, want))
+        raise Refused(f"{p.volume} is {nz}x{ny}x{nx}; scan {tag} reconstructs {made} ({units.beam(t)})")
     # export.bin's k-block means: a slice is as valid as its block's least
     # valid slice.
     radius = np.array(fov["radius"])[: nz * k].reshape(nz, k).min(1)

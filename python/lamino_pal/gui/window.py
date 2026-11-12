@@ -16,14 +16,16 @@ from lamino_pal.jobs import JobState
 from lamino_pal.launch import ENV
 from lamino_pal.ops.registry import REGISTRY, Result
 from lamino_pal.ops.volume import provenance
-from lamino_pal.project import Group, Project, is_under
+from lamino_pal.project import TILTED, Group, Project, is_under
 from lamino_pal.gui import status
 from lamino_pal.gui.actions import ACTIONS, RunOpDialog
 from lamino_pal.gui.docks import JobsWidget, LogWidget
 from lamino_pal.gui.remote import serve
 from lamino_pal.gui.runner import Runner, by_hand, message
 from lamino_pal.gui.tabs import TABS
+from lamino_pal.gui.tabs.base import offers
 from lamino_pal.gui.tree import ProjectTree
+from lamino_pal.gui.workflow import WorkflowBar
 
 DEBOUNCE_MS = 200
 
@@ -111,6 +113,8 @@ class MainWindow(qt.QMainWindow):
         qt.loadUi(str(files("lamino_pal.gui") / "ui" / "main.ui"), self)
         self.project = project
         self.setWindowTitle(f"Lamino-Pal — {project.path}")
+        self.workflow_bar = WorkflowBar(self)
+        self.layoutCentral.insertWidget(0, self.workflow_bar)
         self.group: str | None = None
         self.tag: str | None = None
         self.volume: str | None = None
@@ -118,6 +122,8 @@ class MainWindow(qt.QMainWindow):
         self.runner = Runner(project, self._cancel_running, self)
         self.runner.failed.connect(lambda op, msg: self.statusBar().showMessage(f"{op}: {msg}", 20000))
         self.runner.progressed.connect(self._progress)
+        self.runner.ended.connect(self._progress_ended)
+        self._progress_said: dict[str, str] = {}  # channel: its call's last progress line
         self.jobs = JobsWidget(project)
         self.layoutJobs.addWidget(self.jobs)
         self.runner.submitted.connect(self.jobs.track)
@@ -229,7 +235,7 @@ class MainWindow(qt.QMainWindow):
         """Another process's result `r` of op `op` on `params` shown in its tab,
         on the volume or scan it was made from; False when no tab shows `op`."""
         tab = self.tabs[ACTIONS[op]]
-        if not tab.shows(op):
+        if not (tab.shows(op) and self.shown(tab.NAME)):
             return False
         if params.get("volume") is not None:
             path, wd = Path(params["volume"]), self.project.work_dir
@@ -246,6 +252,10 @@ class MainWindow(qt.QMainWindow):
         for st in reversed(jobs.list_(self.project)):
             if st.status == "done" and path in [str(Path(a).resolve()) for a in st.result.get("artifacts", [])]:
                 tab = self.tabs[ACTIONS[st.op]]
+                if not self.shown(tab.NAME):
+                    why = f"tab {tab.NAME} is hidden: the project offers none of its ops"
+                    self.statusBar().showMessage(f"{rel}: {why}", 20000)
+                    return
                 self.set_context(tag=st.params.get("tag", self.tag))
                 self.show_tab(tab.NAME)
                 tab.on_job(st)
@@ -257,8 +267,16 @@ class MainWindow(qt.QMainWindow):
     def current_tab(self):
         return list(self.tabs.values())[self.tabWidget.currentIndex()]
 
-    def show_tab(self, name: str) -> None:
+    def show_tab(self, name: str) -> bool:
+        """Tab `name` current; False, and nothing done, when it is hidden."""
+        if not self.shown(name):
+            return False
         self.tabWidget.setCurrentIndex(list(self.tabs).index(name))
+        return True
+
+    def shown(self, name: str) -> bool:
+        """Whether tab `name` shows: the project offers one of its ops."""
+        return self.tabWidget.isTabVisible(list(self.tabs).index(name))
 
     def _tab_changed(self, i: int) -> None:
         self.stackParams.setCurrentIndex(i)
@@ -312,7 +330,13 @@ class MainWindow(qt.QMainWindow):
             tab.on_job(st)
 
     def _progress(self, channel: str, frac: float, msg: str) -> None:
-        self.statusBar().showMessage(f"{channel}: {frac:.0%} {msg}", 5000)
+        # Until the call ends: a step may take minutes and say nothing more.
+        self._progress_said[channel] = f"{channel}: {frac:.0%} {msg}"
+        self.statusBar().showMessage(self._progress_said[channel])
+
+    def _progress_ended(self, channel: str) -> None:
+        if self.statusBar().currentMessage() == self._progress_said.pop(channel, None):
+            self.statusBar().clearMessage()
 
     # Project ---------------------------------------------------------------
 
@@ -337,9 +361,14 @@ class MainWindow(qt.QMainWindow):
         if self.tag is not None and self.project.data.find_scan(self.tag) is None:
             self.tag = None
         self.tree.refresh()
+        self.workflow_bar.sync()
         self._status()
-        for tab in self.tabs.values():
+        f = self.project.data
+        for i, (name, tab) in enumerate(self.tabs.items()):
+            tab.follow(f)
             tab.on_project()
+            # A tab shows in a project that offers one of its ops.
+            self.tabWidget.setTabVisible(i, offers(*(o for o, t in ACTIONS.items() if t == name))(f))
 
     def _status(self) -> None:
         g = self.find_group()
@@ -369,8 +398,9 @@ class MainWindow(qt.QMainWindow):
             zb = g.z_band
             show(self.labelZBand, "z band", None if zb is None else f"{zb.z[0]}–{zb.z[1]} (bin {zb.bin})", st.z_band)
             self.labelRecon.setText(f"finals {st.finals[0]}/{st.finals[1]}")
+        self.labelTilt.setVisible(geo.kind in TILTED)
         self.pushButtonConfirm.setVisible(bool(g and (status.unconfirmed(g) or status.unconfirmed(geo))))
-        self.pushButtonNext.setText(f"Next: {st.next_tab}")
+        self.pushButtonNext.setText(f"Next: {st.next_tab} — {st.next_why}")
 
     def _next(self) -> None:
         self.show_tab(self._status_now.next_tab)

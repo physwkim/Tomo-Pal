@@ -6,7 +6,7 @@ from pathlib import Path
 import h5py
 import numpy as np
 import pytest
-from conftest import DATA
+from conftest import DATA, phantom
 from scipy import ndimage
 
 from lamino_pal import Refused, _core, dispatch, jobs, scans
@@ -23,6 +23,11 @@ def _scan(project, tag, theta, shape=(8, 16)):
         f["exchange/data_white"] = np.full((1, *shape), 1000, "u2")
         f["exchange/data_dark"] = np.zeros((1, *shape), "u2")
         f["exchange/theta"] = np.asarray(theta, "f4")
+    run(project, "scan.adopt", tag=tag, h5=str(path), bin=2, kind="step")
+
+
+def _phantom_scan(project, tag, theta, center):
+    path = phantom(project.work_dir / f"{tag}.h5", theta, center)
     run(project, "scan.adopt", tag=tag, h5=str(path), bin=2, kind="step")
 
 
@@ -70,6 +75,59 @@ def test_sweep_scores_the_z_band_by_its_mean(project):
     assert by_slice[0].focus == pytest.approx(r.focus, rel=1e-6)
     assert not np.allclose(by_slice[0].arrays["frames"], by_slice[2].arrays["frames"])
     assert r.focus != pytest.approx(one.focus, rel=1e-3)
+
+
+@pytest.mark.gpu
+def test_a_tomo_sweep_without_a_center_sweeps_about_vos_estimate_in_parallel_beam(project):
+    # Axis at column 60.5 of the bin-2 h5: full-resolution 121.5.
+    _phantom_scan(project, "s", np.arange(180) * 2.0, 60.5)
+    run(project, "project.workflow", kind="tomo", xanes=False)
+    r = run(project, "align.center_sweep", tag="s", half_width_px=4)
+    assert (r.center_from, r.tilt_deg, r.depth, r.slice, r.scored) == ("vo", None, 8, 4, (4, 4))
+    assert r.candidates_px[len(r.candidates_px) // 2] == pytest.approx(121.5, abs=0.02)
+    assert run(project, "align.center_sweep", tag="s", center_px=15.5, half_width_px=2).center_from == "params"
+
+
+def test_a_tomo_center_estimate_reads_the_axis_in_full_resolution_columns(project):
+    _phantom_scan(project, "s", np.arange(180) * 2.0, 60.5)
+    run(project, "project.workflow", kind="tomo", xanes=False)
+    vo = run(project, "align.center_estimate", tag="s")
+    assert (vo.method, vo.slices, vo.pair_deg) == ("vo", (0, 7), None)
+    assert vo.center_px == pytest.approx(121.5, abs=0.02)
+    _group(project, ["s"], z_band=ZBand(z=(2, 5), bin=2, depth=8))
+    entropy = run(project, "align.center_estimate", tag="s", method="entropy")
+    assert entropy.slices == (2, 5) and entropy.center_px == pytest.approx(121.5, abs=0.5)
+    pc = run(project, "align.center_estimate", tag="s", method="pc")
+    assert (pc.slices, pc.pair_deg) == (None, (0.0, 180.0)) and pc.center_px == pytest.approx(121.5, abs=0.5)
+
+
+def test_a_center_estimate_is_for_tomo_and_pc_needs_a_projection_opposite_the_first(project):
+    # A step and a half of 180° is near enough: 170° is, 160° is not.
+    _phantom_scan(project, "near", np.arange(18) * 10.0, 60.5)
+    _phantom_scan(project, "far", np.arange(17) * 10.0, 60.5)
+    with pytest.raises(Refused, match="align.center_estimate is for a tomo project; this one is lamino"):
+        run(project, "align.center_estimate", tag="near")
+    run(project, "project.workflow", kind="tomo", xanes=False)
+    assert run(project, "align.center_estimate", tag="near", method="pc").pair_deg == (0.0, 170.0)
+    with pytest.raises(Refused, match="scan far has no projection 180° from its first \\(0°\\): the nearest is 160°"):
+        run(project, "align.center_estimate", tag="far", method="pc")
+
+
+@pytest.mark.gpu
+def test_a_tomo_center_compare_scores_only_the_bands_rows_in_parallel_beam(project, run_job):
+    _scan(project, "s", np.arange(16) * 22.5, shape=(8, 32))
+    run(project, "project.workflow", kind="tomo", xanes=False)
+    _group(project, ["s"], z_band=ZBand(z=(2, 5), bin=2, depth=8))
+    r = run_job(project, "align.center_compare", {"tag": "s", "centers_px": [62.0, 64.0]})
+    assert r.tilt_deg is None
+    assert re.search(r"artifacts/s_centers_62-64_[0-9a-f]{6}\.h5$", r.artifacts[0])
+    assert [(c.band, c.slice) for c in r.centers] == [((2, 5), 3), ((2, 5), 3)]
+    meta, arrays = load_h5(r.artifacts[0])
+    assert meta["tilt_deg"] is None and arrays["layer"].shape == (2, 32, 32)
+    f = arrays["focus_by_z"]
+    assert f.shape == (2, 8) and np.isfinite(f[:, 2:6]).all() and np.isnan(f[:, [0, 1, 6, 7]]).all()
+    for c, by_z in zip(r.centers, f):
+        assert c.focus == pytest.approx(by_z[2:6].mean()) and c.z_peak == 2 + int(np.argmax(by_z[2:6]))
 
 
 @pytest.mark.gpu
@@ -245,7 +303,7 @@ def test_curve_measure_recovers_a_known_curve_and_apply_removes_it(project, run_
     for r, g in zip(ref, np.asarray(_core.prep_frames(path, at))):
         y, x, cc = curve.register(curve._halved(r), curve._halved(g))
         assert abs(y + dy.mean() / 4) * 4 < 1.0 and abs(x + dx.mean() / 4) * 4 < 1.0 and cc > 0.8
-    with pytest.raises(Refused, match="already moved by a curve"):
+    with pytest.raises(Refused, match="already moved: use the scan it was made from"):
         run_job(project, "align.curve_measure", params | {"tag": "m2"})
 
 
@@ -751,5 +809,5 @@ def test_roll_scan_refuses_rolls_out_of_order_another_scans_curve_and_a_moved_sc
     with pytest.raises(Refused, match="measured on scan a, not b"):
         run_job(project, "align.roll_scan", {"tag": "b", "curve": "c.h5"})
     run_job(project, "align.curve_apply", {"tag": "a", "curve": "c.h5", "new_tag": "a2"})
-    with pytest.raises(Refused, match="already moved by a curve"):
+    with pytest.raises(Refused, match="already moved: use the scan it was made from"):
         run_job(project, "align.roll_scan", {"tag": "a2", "curve": "c.h5"})

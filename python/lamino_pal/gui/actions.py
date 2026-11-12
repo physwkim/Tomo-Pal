@@ -22,12 +22,21 @@ ACTIONS = {
     "scan.import": "Data",
     "scan.adopt": "Data",
     "scan.assign_group": "Data",
+    "energy.series": "Data",
+    "energy.reference": "Energy",
+    "energy.optics": "Energy",
+    "energy.apply": "Energy",
+    "energy.register": "Energy",
+    "energy.stack": "Chemistry",
+    "chem.fit": "Chemistry",
+    "project.workflow": "Data",
     "raw.frame": "Raw",
     "raw.mean_projection": "Raw",
     "raw.range_check": "Raw",
     "raw.drift": "Raw",
     "raw.tilt_flow": "Raw",
     "align.rings": "Align",
+    "align.center_estimate": "Align",
     "align.center_sweep": "Align",
     "align.tilt_scan": "Align",
     "align.center_compare": "Align",
@@ -101,8 +110,10 @@ class RunOpDialog(qt.QDialog):
         self.forms = qt.QStackedWidget()
         self._names: list[str] = []
         tabs = list(dict.fromkeys(ACTIONS.values()))
+        data = win.project.data
         for tab in tabs:
-            for name in [n for n, t in ACTIONS.items() if t == tab]:
+            # Only the ops this project has: the rest would be refused.
+            for name in [n for n, t in ACTIONS.items() if t == tab and REGISTRY[n].refusal(data) is None]:
                 o = REGISTRY[name]
                 self.combo.addItem(f"{tab} · {name}  [{o.cost}{', GPU' if o.gpu else ''}]", name)
                 self._names.append(name)

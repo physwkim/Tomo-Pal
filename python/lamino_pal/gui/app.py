@@ -7,14 +7,14 @@ import argparse
 import os
 import sys
 
-from lamino_pal import Refused, launch
+from lamino_pal import launch
 
 
 def _choose():
     """A project opened or created by hand; None when cancelled."""
     from silx.gui import qt
 
-    from lamino_pal.project import Project
+    from lamino_pal.gui.workflow import NewProjectDialog
 
     while True:
         box = qt.QMessageBox(qt.QMessageBox.Question, "Lamino-Pal", "Open a project or create one?")
@@ -27,13 +27,9 @@ def _choose():
             if path:
                 return path
         elif box.clickedButton() is created:
-            work = qt.QFileDialog.getExistingDirectory(None, "Work directory (project.toml goes here)")
-            raw = work and qt.QFileDialog.getExistingDirectory(None, "Raw data root (read only)")
-            if work and raw:
-                try:
-                    return Project.create(os.path.join(work, "project.toml"), raw).path
-                except (Refused, OSError) as e:
-                    qt.QMessageBox.warning(None, "Lamino-Pal", str(e))
+            dialog = NewProjectDialog()
+            if dialog.exec() == qt.QDialog.Accepted:
+                return dialog.project.path
         else:
             return None
 
@@ -52,8 +48,8 @@ def main(argv: list[str] | None = None) -> int:
     from silx.gui import qt
 
     from lamino_pal.gui.window import MainWindow, _relaunch
+    from lamino_pal.gui.workflow import NewProjectDialog
     from lamino_pal.ops import load_all
-    from lamino_pal.project import Project
 
     app = qt.QApplication.instance() or qt.QApplication(sys.argv[:1])
     app.setApplicationName("Lamino-Pal")
@@ -64,14 +60,10 @@ def main(argv: list[str] | None = None) -> int:
             _relaunch(path)
         return 1
     if project is None:
-        raw = qt.QFileDialog.getExistingDirectory(None, f"Raw data root for the new {a.project}")
-        if not raw:
+        dialog = NewProjectDialog(a.project)
+        if dialog.exec() != qt.QDialog.Accepted:
             return 1
-        try:
-            project = Project.create(a.project, raw)
-        except (Refused, OSError) as e:
-            qt.QMessageBox.warning(None, "Lamino-Pal", str(e))
-            return 1
+        project = dialog.project
     load_all()
     win = MainWindow(project)
     win.show()

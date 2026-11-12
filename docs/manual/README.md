@@ -9,10 +9,14 @@
 lamino-pal-gui --project ~/work/lamino_pal_guide/project.toml
 ```
 
-`--project`의 `project.toml`이 없으면 raw root를 물은 뒤 새로 만든다.
-`--project` 없이 띄우면 **Open…**(기존 `project.toml`)과 **Create…**(작업
-폴더와 raw root를 고름) 중 하나를 묻는다. 띄운 뒤에는 File ▸ Open
-project…로 바꾼다. GUI는 그 프로젝트의 GPU에 묶여 다시 실행된다.
+`--project`의 `project.toml`이 없으면 **New project** 창이 뜬다. `--project`
+없이 띄우면 **Open…**(기존 `project.toml`)과 **Create…**(같은 New project 창)
+중 하나를 묻는다. New project 창에서는 raw root와(Create…에서는 작업 폴더도)
+네 workflow 중 하나를 고른다: Geometry Tomo/Lamino × Energy Single/XANES.
+raw root에서 찾은 scan의 energy가 여럿이면 XANES를 미리 고른다(0.15 eV 안의
+값은 한 energy: step scan의 E0는 설정값, fly scan의 것은 읽은 값이다). tilt는
+metadata에 없어서 geometry는 직접 고른다. 띄운 뒤에는 File ▸ Open project…로
+바꾼다. GUI는 그 프로젝트의 GPU에 묶여 다시 실행된다.
 
 ## 0. 화면 구성
 
@@ -22,7 +26,13 @@ project…로 바꾼다. GUI는 그 프로젝트의 GPU에 묶여 다시 실행�
   프로젝트 폴더의 volume(최종 volume, 3D용 축소판 `_binned.h5`), 그리고
   `Artifacts`(정렬·비교 결과 파일). 항목을 누르면 그 대상이 현재 문맥(context)이 된다. volume은 Volume
   탭에서, artifact는 그 파일을 만든 작업의 탭에서 열린다.
-- **상태 줄**(위): 현재 group과 결정값 `center`, `tilt`, `roll`, `z band`. tilt와
+- **workflow 줄**(맨 위): 작업 폴더 이름(경로는 툴팁), **Geometry**
+  Tomo|Lamino와 **Energy** Single|XANES 버튼, workflow 이름(Tomo, Lamino,
+  XANES 3D, Lamino XANES), 그리고 `project.toml`에 적힌 모양. 버튼을 누르면
+  `project.workflow`로 바뀌고 탭과 Align 구역이 따라 바뀐다. tilt가 정해진 채
+  Tomo로 가면 tilt를 지울지 먼저 묻는다(결정 기록은 남는다). energy series에 든
+  scan이 있으면 Single로 갈 수 없고, 그 이유가 아래 상태 표시줄에 나온다.
+- **상태 줄**(그 아래): 현재 group과 결정값 `center`, `tilt`, `roll`, `z band`. tilt와
   roll은 프로젝트에 하나라 모든 group이 같이 쓴다. roll은 정하지 않아도 되며
   (frame을 돌리지 않는다) 그때는 회색 `undecided`로 나온다. 괄호는 그
   값을 정한 방법이다. `(rings)`·`(sweep)`·`(eye)`·`(focus)`·`(user)`는 사람이 정한
@@ -30,9 +40,11 @@ project…로 바꾼다. GUI는 그 프로젝트의 GPU에 묶여 다시 실행�
   agent가 고른 값이 있으면 **Confirm agent decisions** 버튼이 나타난다.
   `finals n/m`은 group의 scan 중 최종 volume이 있는 수이고, **Next: …** 버튼은
   다음에 할 탭으로 이동한다(center·tilt 미정이면 Align, 최종 volume이 없으면
-  Batch, z band 미정이면 Volume, 다 되면 Export).
-- **탭**: Data → Raw → Align → Preview → Batch → Volume → Export 순서로
-  진행한다.
+  Batch, z band 미정이면 Volume, XANES에서 정합이 없으면 Energy, 피팅이 없으면
+  Chemistry, 다 되면 Export). 버튼 글자에는 그 탭에서 할
+  일이 붙는다(`Next: Align — decide center and tilt`).
+- **탭**: Data → Raw → Align → Energy → Preview → Batch → Volume → Chemistry →
+  Export 순서로 진행한다. Energy와 Chemistry는 XANES 프로젝트에만 보인다.
 - **오른쪽 Parameters**: 현재 탭의 입력과 버튼. 이미지 viewer가 있는 탭에서는
   그 아래에 napari의 **layer controls**(선택한 레이어의 도구·contrast·색)와
   **layer list**(레이어 목록, 눈 아이콘으로 표시/숨김, 휴지통 버튼으로 삭제, 맨
@@ -90,8 +102,8 @@ project…로 바꾼다. GUI는 그 프로젝트의 GPU에 묶여 다시 실행�
 
 3. 가져온 행을 고르고 Mount group의 **group** 칸에 이름(`mount_step`)을 쓴 뒤
    **Assign selected**를 누른다. 표의 `group` 칸이 채워지고, 트리에서 scan이 그
-   group 아래로 들어가며, 상태 줄에 그 group(`finals 0/2`, `Next: Align`)이
-   나온다. 트리에서 group을 누르면 상태 줄이 그 group의 것으로 바뀐다.
+   group 아래로 들어가며, 상태 줄에 그 group(`finals 0/2`,
+   `Next: Align — decide center and tilt`)이 나온다. 트리에서 group을 누르면 상태 줄이 그 group의 것으로 바뀐다.
    **Ungroup selected**는 group에서 뺀다. 이미 만든 h5는 **Adopt an h5…**로
    들인다.
 
@@ -118,11 +130,19 @@ project…로 바꾼다. GUI는 그 프로젝트의 GPU에 묶여 다시 실행�
 
 ## 3. Align: 회전 중심과 tilt 결정
 
-### 3.1 Rings
+### 3.1 Center estimate
 
-**every n-th**(10)와 **row bands**(4)를 정하고 **Rings**를 누른다. 투영의
-링에서 중심을 어림해 `center 992.11 px, prominence 3.1; bands 987.4, 991.5,
-989.3, 996.8 (spread 9.4 px)`처럼 보여 준다. prominence가 8 미만이면 주황
+**Estimate center**를 누른다. tomo 프로젝트는 먼저 **method**에서 **Vo**(sinogram의
+Fourier 대칭), **Entropy**(slice의 entropy 최소), **Phase correlation**(첫 투영과
+180° 반대편 투영의 거울상) 중 하나를 고른다. lamino 프로젝트는 **Rings**뿐이라
+method 줄이 없다. 어림한 중심은
+3.2의 **center px**에 채워지고, 다른 scan을 고르면 지워진다. Vo·Entropy·Phase
+correlation은 `Vo: center 1009.11 px on slices 540–549, the sweep's center`처럼
+보여 주며, 그림이 없으므로 결정은 sweep에서 한다.
+
+**Rings**는 **every n-th**(10)와 **row bands**(4)를 정해 투영의 링에서 중심을
+어림하고 `center 992.11 px, prominence 3.1; bands 987.4, 991.5, 989.3, 996.8
+(spread 9.4 px), the sweep's center`처럼 보여 준다. prominence가 8 미만이면 주황
 글씨다(믿기 어려움). 이 값을 쓰려면 **Decide center (rings)**를 누른다. viewer는
 평균 투영 위에 전체 중심(노랑)과 band별 중심(청록) 선을 그린다.
 
@@ -130,7 +150,7 @@ project…로 바꾼다. GUI는 그 프로젝트의 GPU에 묶여 다시 실행�
 
 ### 3.2 Center sweep
 
-1. **center px**(비우면 group 값, 없으면 rings 값), **± px**, **step px**,
+1. **center px**(비우면 group 값, 없으면 rings 값, tomo는 Vo 값), **± px**, **step px**,
    **tilt °**(비우면 프로젝트 값, 없으면 20), **slice**(viewer에 보일 slice,
    비우면 z band 가운데)를 정하고 **Sweep**을 누른다. group에 z band가 있으면
    focus는 그 band 전체 slice의 평균이고(slice마다 봉우리 중심이 달라서다.
@@ -308,7 +328,7 @@ digest라서, ROI·z·후보를 바꿔 다시 돌리면 앞 결과를 덮지 않
    ![실행 중](21-batch-running.png)
 
 3. 끝나면 상태가 `exists`, 상태 줄이 `finals 2/2`가 된다. z band가 아직
-   미정이므로 다음은 `Next: Volume`이다.
+   미정이므로 다음은 `Next: Volume — read the z band`이다.
 
    ![완료](22-batch-done.png)
 
@@ -342,7 +362,7 @@ digest라서, ROI·z·후보를 바꿔 다시 돌리면 앞 결과를 덮지 않
    z wrap(주황)이고, 회색 선은 focus 봉우리(peak), 두 파란 선은 first/last
    slice이며 끌어서 옮길 수 있다. 값을 확인하거나 고친 뒤 **Decide z band**를
    누르면 그 범위(양 끝 포함)가 group의 z band가 되어 상태 줄이 `z band:
-   376–1072 (bin 2) (focus)`, `Next: Export`가 된다.
+   376–1072 (bin 2) (focus)`, `Next: Export — export the finals`가 된다.
 
    ![focus by z](25-focus-by-z.png)
 
@@ -389,3 +409,89 @@ digest라서, ROI·z·후보를 바꿔 다시 돌리면 앞 결과를 덮지 않
    ![TIFF](31-tiff.png)
 
 5. **Bin 2×2×2**는 volume 전체를 축소해 `<stem>_binned.h5`로 쓴다(3D 보기용).
+
+## 8. XANES: energy series, Energy, Chemistry
+
+XANES 프로젝트(Energy 버튼이 XANES)에서만 보이는 부분이다. 한 시료를 흡수단을
+지나는 여러 energy로 찍은 scan들을 한 series로 묶고, 기준 energy에 맞춰 정합한
+뒤 voxel마다 스펙트럼을 피팅한다. 순서는 series 지정(Data) → 기준 energy와
+광학(Energy) → 기준 energy에서 center·tilt·z band 결정(Align, Volume) → 배율
+보정(Energy) → energy마다 최종 volume(Batch) → 3D 정합(Energy) → 피팅(Chemistry)이다.
+
+### 8.1 Data: energy series 지정
+
+가져온 scan 행들을 고르고 Energy series의 **series** 칸에 이름을 쓴 뒤 **Put
+selected in series**를 누른다(`energy.series`). 표의 `series` 칸이 채워진다.
+한 series는 energy마다 scan을 하나만 가진다. **E (eV)** 칸을 비우면 가져올 때
+적힌 energy를 쓰고, 값을 쓰면 고른 scan에 위에서부터 하나씩 준다. **Take
+selected out**은 series에서 뺀다.
+
+### 8.2 Energy: 기준 energy, 배율 보정, 3D 정합
+
+위의 **series**에서 series를 고르면 그 scan들이 energy 순으로 나온다: E, tag,
+kind, bin, group, scale, shift x, y, z, residual, state. 오른쪽 위 badge는 기준
+energy다(`reference: undecided`는 빨강).
+
+1. **Reference energy**: 행을 고르고 **Make selected the reference**를
+   누른다(`energy.reference`). center와 sample band는 이 energy에서 정하고
+   다른 energy는 모두 여기에 맞춘다. **Clear the reference**는 미정으로 되돌린다.
+2. **Zone-plate optics**: **magnification**(series의 최저 energy에서의 공칭
+   배율)과 **optical axis px**(광축이 detector와 만나는 x, y, full-resolution
+   px; 비우면 detector 가운데)를 쓰고 **State the optics**를
+   누른다(`energy.optics`). zone plate의 초점거리가 energy에 따라 커져서
+   energy마다 배율이 다르다. 표의 `scale`이 기준 energy의 배율로 맞추는 값이다.
+3. **Magnification correction**: 행을 고르고 **Correct selected**를 누르면
+   (`energy.apply`, 작업) 그 energy의 원본 frame을 광축 기준으로 scale만큼
+   다시 읽어 새 scan으로 쓴다. **new tag**를 비우면 `<scan>_m`(이미 있으면
+   `_m2`, …)이다. 새 scan이 series에서 그 energy 자리를 넘겨받고 원본은
+   series에서 빠지며, state에 `corrected`로 보인다. **shift curve**에 그
+   scan의 `align.curve_measure` 결과(`…` 버튼으로 고른다)를 주면 frame마다
+   그 curve만큼 함께 옮긴다.
+4. energy마다 Batch에서 최종 volume을 만든다(5장).
+5. **3D registration to reference**: **Register all to …**를 누르면
+   (`energy.register`, 작업) energy마다 최종 volume을 기준 energy의 volume에
+   평행이동으로 맞춘다(group의 sample band가 정해졌으면 그 band에서). 표에
+   `shift x, y, z`(voxel)와 `residual`이 나온다. residual은 물체 모서리에 남은
+   이동의 RMS로, 배율이나 회전이 남았다는 뜻이다. 그 칸의 tooltip에 있는
+   spread는 mask 수준마다 찾은 이동의 차로, 상이 따로 움직였다는 뜻이다. 둘 중
+   하나가 **residual limit vox**(기본 0.5)를 넘으면 state가 `check`(주황)다.
+   최종 volume을 다시 만들거나 기준을 바꾸면 `registration stale`로 바뀌고
+   숫자가 지워진다. 다시 정합한다.
+
+### 8.3 Chemistry: 피팅과 결과 보기
+
+위의 **series**에서 series를 고르면 그 series의 가장 새 fit이 나온다. 오른쪽 위
+badge가 `of the stack as it stands`(초록)이면 지금 정합의 것이고, `of an earlier
+stack or registration: Run fit again`(주황)이면 다시 돌려야 한다. 파라미터 칸은
+그 fit을 돌린 값으로 채워진다.
+
+1. **Edge jump**: **pre-edge below**와 **post-edge above**(eV)를 쓴다. 그 아래와
+   위 energy들의 평균 차가 edge jump고, 스펙트럼은 이것으로 정규화한다.
+2. **Mask**: edge jump가 99.5 백분위의 **jump fraction**(기본 0.25)을 넘는
+   voxel만 남기고 구멍을 메운다. **Largest connected component**는 가장 큰
+   덩어리만 둔다.
+3. **Smoothing**: energy마다 volume을 3D Gaussian으로(**sigma**, 0이면 안 함),
+   또는 스펙트럼마다 Savitzky–Golay나 median으로(**width**, 홀수) 다듬는다.
+4. **Fit**: **metric**은 white line을 찾는 법이다. quadratic은 최대 둘레 **fit
+   points**개 energy에 2차식을 맞추고, Gaussian kernel은 **kernel sigma eV**의
+   국소 회귀다. **WL range**(from, to eV)는 white line을 찾는 범위고, 농도는 그
+   범위 안에서 0..1이다.
+5. **Run fit**을 누른다(`chem.fit`, 작업). 정합된 stack이 없거나 지금 정합의
+   것이 아니면 `energy.stack` 작업이 먼저 돌고, 끝나면 피팅이 이어진다. 정합이
+   없거나 stale이거나 `check`인 energy가 있으면 stack이 거절된다. Energy 탭에서
+   먼저 고친다.
+
+결과는 세 그래프다.
+
+- **map**: **map**에서 White-line energy, e50, Edge jump, Absorbance at one
+  energy(옆에서 energy를 고른다)를 고르고 **z** 슬라이더로 slice를 옮긴다. mask
+  밖의 white line과 e50은 투명하다.
+- **spectrum**: map을 클릭하면 그 둘레 3×3×3 voxel의 평균 스펙트럼(검정)이
+  mask 평균(회색 점선), 그 voxel의 white line(빨강)과 함께 나온다. 제목에 그
+  자리의 white line과 e50이 적힌다.
+- **white-line histogram**: start, split, stop 세 선을 끌어 옮긴다. start와
+  stop은 white-line map의 색 범위고, 아래 줄에 split 아래·위 voxel 비율이
+  나온다(`<n>% below <split> eV, <m>% above, of the mask's <N> voxels with a white line`).
+
+**Save results h5**는 보이는 fit을 고른 곳에 복사한다(peak_energies,
+concentration, e50, edge_jump, mask, energies, histogram).

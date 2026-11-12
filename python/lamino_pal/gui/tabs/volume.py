@@ -19,7 +19,7 @@ from lamino_pal.gui.tabs.base import BAD, GOOD, WARN, Tab, badge, button, spin
 from lamino_pal.jobs import JobState
 from lamino_pal.mcp import figures
 from lamino_pal.ops.registry import Result
-from lamino_pal.ops.volume import Unheld, data, provenance
+from lamino_pal.ops.volume import Unheld, data, provenance, tilt_of
 from lamino_pal.render import window
 
 # What each rendering draws along a ray; None draws the voxels themselves.
@@ -176,8 +176,11 @@ class VolumeTab(Tab):
             v.add_outlines(name="cross", edge_color="yellow")
         self.shape = d.shape
         self.at = [nz // 2, ny // 2, nx // 2]
-        shown = {"tag": "tag {}", "bin": "bin {}", "center_px": "center {:.2f} px", "tilt_deg": "tilt {:g}°"}
-        what = ", ".join(f.format(prov[k]) for k, f in shown.items() if k in prov)
+        shown = {"tag": "tag {}", "bin": "bin {}", "center_px": "center {:.2f} px"}
+        parts = [f.format(prov[k]) for k, f in shown.items() if k in prov]
+        with contextlib.suppress(Refused):
+            parts.append(units.beam(tilt_of(prov)))
+        what = ", ".join(parts)
         self.info.setText(f"<b>{vol}</b> {nz}×{ny}×{nx} {d.dtype}" + (f"; {what}" if what else "; no provenance"))
         for s in (self.z0, self.z1):
             s.setRange(0, nz - 1)
@@ -185,10 +188,10 @@ class VolumeTab(Tab):
         z0, z1 = 0, nz - 1
         g = self.win.find_group()
         zb = None if g is None else g.z_band
-        if zb is not None and {"bin", "tilt_deg"} <= prov.keys():
-            # A band read at another binning is not shown.
+        if zb is not None and "bin" in prov:
+            # A band read at another binning, or a volume of unknown tilt, is not shown.
             with contextlib.suppress(Refused):
-                z0, z1 = units.band_for(zb, prov["bin"], prov["tilt_deg"], nz)
+                z0, z1 = units.band_for(zb, prov["bin"], tilt_of(prov), nz)
         self.z0.setValue(z0)
         self.z1.setValue(z1)
         self._goto()
@@ -319,11 +322,17 @@ class VolumeTab(Tab):
             self.say("Volume: run Focus by z first")
             return
         prov = provenance(self.path)
-        if "bin" not in prov or "tilt_deg" not in prov:
-            self.say("Volume: this volume has no provenance: its bin and tilt are unknown")
+        unknown = "Volume: this volume has no provenance: its bin and tilt are unknown"
+        try:
+            tilt = tilt_of(prov, unknown)
+        except Refused as e:
+            self.say(str(e))
+            return
+        if "bin" not in prov:
+            self.say(unknown)
             return
         z0, z1 = sorted((self.z0.value(), self.z1.value()))
-        band = {"z": [z0, z1], "bin": int(prov["bin"]), "tilt_deg": float(prov["tilt_deg"]), "depth": self.shape[0]}
+        band = {"z": [z0, z1], "bin": int(prov["bin"]), "tilt_deg": tilt, "depth": self.shape[0]}
         suggested = r.band is not None and tuple(r.band) == (z0, z1)
         self.decide("z_band", band, [self.figure("volume.focus_by_z", r)], "focus" if suggested else "eye")
 

@@ -29,9 +29,9 @@ from scipy.optimize import minimize, minimize_scalar
 from lamino_pal import Refused, _core, scans, units
 from lamino_pal.artifacts import load_h5, save_h5, written
 from lamino_pal.dispatch import Context, refuse_scan_file, validate
-from lamino_pal.ops.align import _band, _digest, _stem
+from lamino_pal.ops.align import _band_as_read, _digest, _stem
 from lamino_pal.ops.recon import Recipe, _build_cli, _checked
-from lamino_pal.ops.registry import REGISTRY, InPath, OptInPath, OptOutPath, OutputParams, Params, Result, op
+from lamino_pal.ops.registry import LAMINO, REGISTRY, InPath, OptInPath, OptOutPath, OutputParams, Params, Result, op
 from lamino_pal.ops.scan import _import_lock, _put, _relative
 from lamino_pal.ops.volume import provenance
 from lamino_pal.project import Project, Scan, Tag
@@ -83,10 +83,18 @@ def register(ref: np.ndarray, mov: np.ndarray) -> tuple[float, float, float]:
     return float(out[0]), float(out[1]), float(cc[i] / norm)
 
 
-def _refuse_corrected(path: Path, tag: str) -> None:
+def _moved_from(path: Path) -> str | None:
+    """The scan whose frames scan file `path`'s were moved from, by a curve or
+    to the reference magnification; None: they are the original frames."""
     with h5py.File(path, "r") as f:
-        if "lamino_pal" in f and CORRECTED in f["lamino_pal"].attrs:
-            raise Refused(f"scan {tag} is already moved by a curve: use the scan it was made from")
+        mark = f["lamino_pal"].attrs.get(CORRECTED) if "lamino_pal" in f else None
+    return None if mark is None else json.loads(mark)["source"]
+
+
+def _refuse_corrected(path: Path, tag: str) -> None:
+    source = _moved_from(path)
+    if source is not None:
+        raise Refused(f"scan {tag} is already moved: use the scan it was made from, {source}")
 
 
 class MeasureParams(OutputParams):
@@ -303,7 +311,15 @@ def _fitted(
     return r.with_arrays(**arrays)
 
 
-@op("align.curve_measure", cost="job", params=MeasureParams, result=MeasureResult, gpu=True, default_out=_measure_out)
+@op(
+    "align.curve_measure",
+    cost="job",
+    params=MeasureParams,
+    result=MeasureResult,
+    gpu=True,
+    default_out=_measure_out,
+    kinds=LAMINO,
+)
 def curve_measure(ctx: Context, p: MeasureParams) -> MeasureResult:
     """Reproject the sample band of `volume` at the angles of scan `tag` and
     register each frame to it: the shift of every frame from where the volume
@@ -387,11 +403,15 @@ def _copied(f: h5py.File, g: h5py.File, but: set[str]) -> h5py.Group:
 
 
 def _write_moved(
-    path: Path, dst: Path, dy: np.ndarray, dx: np.ndarray, roll: float, mark: dict, on_frames: Callable[[int, int], None]
+    path: Path,
+    dst: Path,
+    move: Callable[[np.ndarray, int, int], np.ndarray],
+    mark: dict,
+    on_frames: Callable[[int, int], None],
 ) -> tuple[int, int, int]:
-    """Scan file `path` copied to `dst` with each frame's transmission turned
-    by `roll` and moved by -(dy, dx) scan pixels, `mark` as its /lamino_pal
-    curve attribute; the frames' shape."""
+    """Scan file `path` copied to `dst` with the transmission of its frames
+    [s, e) as `move(t, s, e)` makes it, `mark` (its `source` the scan of
+    `path`) as its /lamino_pal curve attribute; the frames' shape."""
     with h5py.File(path, "r") as f, h5py.File(dst, "w") as g:
         src = f["exchange/data"]
         ex = _copied(f, g, {"data"})
@@ -402,7 +422,7 @@ def _write_moved(
         for s in range(0, src.shape[0], 64):
             e = min(s + 64, src.shape[0])
             t = (src[s:e].astype(np.float32) - dark) / span
-            t = np.asarray(_core.move_frames(t, dy[s:e].tolist(), dx[s:e].tolist(), roll)) * span + dark
+            t = np.asarray(move(t, s, e)) * span + dark
             if np.issubdtype(src.dtype, np.integer):
                 r = np.iinfo(src.dtype)
                 t = np.clip(np.rint(t), r.min, r.max)
@@ -439,7 +459,13 @@ def curve_apply(ctx: Context, p: ApplyParams) -> ApplyResult:
         refuse_scan_file(ctx.project, "out", out, p.new_tag)
         mark = {"source": p.tag, "curve": _relative(ctx, p.curve), "roll_deg": p.roll_deg}
         with written(out) as part:
-            shape = _write_moved(path, part, dy, dx, p.roll_deg, mark, lambda e, n: ctx.progress(e / n, f"{e}/{n} frames"))
+            shape = _write_moved(
+                path,
+                part,
+                lambda t, s, e: _core.move_frames(t, dy[s:e].tolist(), dx[s:e].tolist(), p.roll_deg),
+                mark,
+                lambda e, n: ctx.progress(e / n, f"{e}/{n} frames"),
+            )
         h5 = _relative(ctx, p.out)
         entry = Scan(tag=p.new_tag, kind=scan.kind, raw=scan.raw, h5=h5, bin=scan.bin, group=scan.group)
         ctx.project.commit(lambda f: _put(f, entry, p.overwrite))
@@ -523,6 +549,7 @@ def _band_focus(profile: np.ndarray, z: tuple[int, int]) -> float:
     default_out=_loop_out,
     prepare=_build_cli,
     writes_scan="new_tag",
+    kinds=LAMINO,
 )
 def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
     """The shift curve's rounds in one job, the frames held on the GPU or,
@@ -823,6 +850,7 @@ def _climb(
     default_out=_climb_out,
     prepare=_build_cli,
     writes_scan="new_tag",
+    kinds=LAMINO,
 )
 def curve_climb(ctx: Context, p: ClimbParams) -> ClimbResult:
     """The shift curve and the center in one job, climbed on the focus of one
@@ -1028,7 +1056,15 @@ def _write_half(path: Path, dst: Path, first: int) -> None:
             d[s:e] = src[first + 2 * s : first + 2 * e : 2]
 
 
-@op("align.curve_holdout", cost="job", params=HoldoutParams, result=HoldoutResult, gpu=True, prepare=_build_cli)
+@op(
+    "align.curve_holdout",
+    cost="job",
+    params=HoldoutParams,
+    result=HoldoutResult,
+    gpu=True,
+    prepare=_build_cli,
+    kinds=LAMINO,
+)
 def curve_holdout(ctx: Context, p: HoldoutParams) -> HoldoutResult:
     """Whether an alignment of scan `tag` finds the stage's motion or fits
     the frames it was run on: the even and the odd frames are written as
@@ -1164,6 +1200,7 @@ def _bind_roll(p: RollApplyParams, project: Project) -> RollApplyParams:
     bind=_bind_roll,
     prepare=_build_cli,
     writes_scan="new_tag",
+    kinds=LAMINO,
 )
 def roll_apply(ctx: Context, p: RollApplyParams) -> RollApplyResult:
     """A curve loop's next round with the detector's roll, in one job: write
@@ -1219,7 +1256,15 @@ def _roll_out(p: RollParams, _: Project) -> dict[str, str]:
     return {"out": f"artifacts/{p.tag}_roll_r{_stem(min(r))}-{_stem(max(r))}_{_digest(p)}.h5"}
 
 
-@op("align.roll_scan", cost="job", params=RollParams, result=RollScanResult, gpu=True, default_out=_roll_out)
+@op(
+    "align.roll_scan",
+    cost="job",
+    params=RollParams,
+    result=RollScanResult,
+    gpu=True,
+    default_out=_roll_out,
+    kinds=LAMINO,
+)
 def roll_scan(ctx: Context, p: RollParams) -> RollScanResult:
     """Move the frames of scan `tag` by `curve`, turn them by each roll in
     turn, reconstruct each fully and score it by the mean slice focus over the
@@ -1254,7 +1299,7 @@ def roll_scan(ctx: Context, p: RollParams) -> RollScanResult:
 
     ctx.progress(0.0, f"loading scan {p.tag}")
     stack = _core.Stack(path)
-    band = _band(stack, scan, group)
+    band = _band_as_read(stack, scan, group)
     for i, roll in enumerate(p.rolls_deg):
         ctx.progress(i / n, f"roll {roll:g}: moving the frames")
         moved = stack.moved(dy.tolist(), dx.tolist(), roll)

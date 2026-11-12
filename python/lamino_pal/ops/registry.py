@@ -14,7 +14,14 @@ from typing import Annotated, Any, Callable, Literal, get_args, get_origin
 
 from pydantic import BaseModel, ConfigDict, PrivateAttr
 
+from lamino_pal.project import Kind, ProjectFile
+
 Cost = Literal["instant", "interactive", "job"]
+# The geometries an op runs in (`Geometry.kind`).
+Kinds = tuple[Kind, ...]
+BOTH: Kinds = ("tomo", "lamino")
+LAMINO: Kinds = ("lamino",)
+TOMO: Kinds = ("tomo",)
 
 
 class _Out:
@@ -85,6 +92,23 @@ class Op:
     # The params field naming the scan this op writes: the one scan whose
     # file its outputs may replace.
     writes_scan: str | None = None
+    # The dispatcher refuses the op in a project of another kind.
+    kinds: Kinds = BOTH
+    # The dispatcher refuses the op in a project whose scans form no energy
+    # series (no [energy]).
+    xanes: bool = False
+    # (params, project) -> the files the op reads beyond its input-path
+    # params and the scan files: `jobs.answering` checks them as it does those.
+    reads: Callable[[Any, Any], list[str]] | None = None
+
+    def refusal(self, f: ProjectFile) -> str | None:
+        """Why the dispatcher refuses this op in project file `f`; None if not."""
+        kind = f.geometry.kind
+        if kind not in self.kinds:
+            return f"{self.name} is for a {' or '.join(self.kinds)} project; this one is {kind}"
+        if self.xanes and f.energy is None:
+            return f"{self.name} is for a XANES project; this one has no [energy]"
+        return None
 
     @property
     def doc(self) -> str:
@@ -119,6 +143,9 @@ def build(
     bind: Callable[[Any, Any], Any] | None = None,
     prepare: Callable[[Any, Any], None] | None = None,
     writes_scan: str | None = None,
+    kinds: Kinds = BOTH,
+    xanes: bool = False,
+    reads: Callable[[Any, Any], list[str]] | None = None,
 ) -> Op:
     if not _NAME.match(name):
         raise ValueError(f"op name {name!r} is not `area.verb`")
@@ -130,7 +157,7 @@ def build(
         for m in (_Out, _In):
             if m not in f.metadata and _buried(f.annotation, m):
                 raise TypeError(f"op {name}: {k} hides its path marker from the dispatcher")
-    o = Op(name, cost, params, result, fn, gpu, default_out, bind, prepare, writes_scan)
+    o = Op(name, cost, params, result, fn, gpu, default_out, bind, prepare, writes_scan, kinds, xanes, reads)
     if o.path_fields(_Out) and not issubclass(params, OutputParams):
         raise TypeError(f"op {name} writes files; its params must derive OutputParams")
     optional = [k for k in o.path_fields(_Out) if not params.model_fields[k].is_required()]
@@ -150,6 +177,9 @@ def op(
     bind: Callable[[Any, Any], Any] | None = None,
     prepare: Callable[[Any, Any], None] | None = None,
     writes_scan: str | None = None,
+    kinds: Kinds = BOTH,
+    xanes: bool = False,
+    reads: Callable[[Any, Any], list[str]] | None = None,
 ) -> Callable[[Callable[..., Result]], Callable[..., Result]]:
     def register(fn: Callable[..., Result]) -> Callable[..., Result]:
         if name in REGISTRY:
@@ -165,6 +195,9 @@ def op(
             bind=bind,
             prepare=prepare,
             writes_scan=writes_scan,
+            kinds=kinds,
+            xanes=xanes,
+            reads=reads,
         )
         return fn
 

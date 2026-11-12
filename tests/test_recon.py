@@ -111,6 +111,31 @@ def test_reconstruction_needs_a_decided_center_and_a_final_one_a_decided_tilt(pr
     assert validate(project, "recon.run", tag="s", tilt_deg=20.0).tilt_deg == 20.0
 
 
+def _tomo(project):
+    run(project, "project.workflow", kind="tomo", xanes=False)
+
+
+def test_a_tomo_project_reconstructs_in_parallel_beam_and_names_no_tilt(project):
+    _scan(project, "s")
+    _tomo(project)
+    _decide(project, "s", center_px=64.5)
+    p = validate(project, "recon.run", tag="s")
+    assert p.tilt_deg is None
+    assert Path(p.out) == project.work_dir / "final_s_bin2_c64p5_fourierrec_parzen.h5"
+    assert re.fullmatch(r"s_split_c64p5_[0-9a-f]{6}\.h5", Path(validate(project, "recon.split", tag="s").out).name)
+    with pytest.raises(Refused, match="a tomo project reconstructs in parallel beam: drop tilt_deg"):
+        validate(project, "recon.preview", tag="s", tilt_deg=20.0)
+
+
+@pytest.mark.gpu
+def test_a_tomo_preview_is_as_deep_as_the_scan_is_tall(project):
+    _scan(project, "s")
+    _tomo(project)
+    _decide(project, "s", center_px=64.5)
+    r = run(project, "recon.preview", tag="s", recipe={"algorithm": "fourierrec"}, y=10, x=20)
+    assert (r.tilt_deg, r.depth, r.at[0], r.arrays["xz"].shape) == (None, 8, 4, (8, 64))
+
+
 @pytest.mark.gpu
 def test_preview_crosses_its_planes_at_the_voxel(project):
     _scan(project, "s")
@@ -270,11 +295,26 @@ def test_run_writes_the_volume_with_its_provenance_and_leaves_nothing_else(
         prov = dict(f["lamino_pal/provenance"].attrs)
     argv = json.loads(prov["argv"])
     assert argv[argv.index("--center") + 1] == "32.0"  # bin 2 column of full 64.5
-    assert (prov["bin"], prov["center_px"], prov["tilt_deg"]) == (2, 64.5, 20.0)
+    assert (prov["bin"], prov["kind"], prov["center_px"], prov["tilt_deg"]) == (2, "lamino", 64.5, 20.0)
     assert json.loads(prov["recipe"]) == {"algorithm": "fourierrec"}
     assert prov["tomoxide"] == _core.tomoxide_rev()
     assert [p.name for p in out.parent.iterdir() if p.name.startswith(f".{out.stem}")] == []
     assert capsys.readouterr().out.startswith("tomoxide 0.0.0 (fake)\n")
+
+
+@pytest.mark.gpu
+def test_a_tomo_run_passes_no_lamino_angle_and_records_its_kind(project, run_job, tmp_path, monkeypatch):
+    _scan(project, "s")
+    _tomo(project)
+    _decide(project, "s", center_px=64.5)
+    exe = _fake_cli(tmp_path, FAKE_RECON)
+    monkeypatch.setattr(recon, "tomoxide_cli", lambda: exe)
+    r = run_job(project, "recon.run", {"tag": "s", "recipe": {"algorithm": "fourierrec"}})
+    assert r.tilt_deg is None
+    with h5py.File(r.artifacts[0]) as f:
+        prov = dict(f["lamino_pal/provenance"].attrs)
+    assert "--lamino_angle" not in json.loads(prov["argv"])
+    assert prov["kind"] == "tomo" and "tilt_deg" not in prov
 
 
 @pytest.mark.gpu

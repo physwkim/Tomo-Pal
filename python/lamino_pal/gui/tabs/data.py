@@ -6,12 +6,13 @@ from silx.gui import qt
 
 from lamino_pal.gui.actions import RunOpDialog
 from lamino_pal.gui.table import fill
-from lamino_pal.gui.tabs.base import Tab, button, spin
+from lamino_pal.gui.tabs.base import Tab, button, floats, offers, spin
 from lamino_pal.jobs import JobState
 from lamino_pal.ops.registry import Result
 
 COLUMNS = (
     "folder", "tag", "kind", "N", "flats", "range °", "speed °/s", "exposure s", "energy eV", "imported", "group",
+    "series",
 )
 
 
@@ -36,6 +37,8 @@ class DataTab(Tab):
         self.table.setSelectionMode(qt.QAbstractItemView.ExtendedSelection)
         self.table.setEditTriggers(qt.QAbstractItemView.DoubleClicked)
         self.table.setSortingEnabled(True)
+        series = COLUMNS.index("series")
+        self.gate(lambda on: self.table.setColumnHidden(series, not on), offers("energy.series"))
         self.skipped = qt.QLabel(wordWrap=True)
         layout = qt.QVBoxLayout(self)
         layout.addWidget(self.root)
@@ -53,6 +56,14 @@ class DataTab(Tab):
         grp.addRow("group", self.group)
         grp.addRow(button("Assign selected", lambda: self.assign(self.group.text().strip() or None)))
         grp.addRow(button("Ungroup selected", lambda: self.assign(None)))
+        ser = self.section("Energy series", "energy.series")
+        self.series = qt.QLineEdit(placeholderText="series name")
+        ser.addRow("series", self.series)
+        self.energies = qt.QLineEdit(placeholderText="each scan file's")
+        self.energies.setToolTip("one per selected scan, from the top; empty: the energy each import recorded")
+        ser.addRow("E (eV)", self.energies)
+        ser.addRow(button("Put selected in series", self.put_in_series, "a series holds each energy once"))
+        ser.addRow(button("Take selected out", lambda: self.in_series(None)))
         self.panel.addStretch(1)
 
     def showEvent(self, event: qt.QShowEvent) -> None:
@@ -75,6 +86,7 @@ class DataTab(Tab):
 
     def _fill(self) -> None:
         groups = {s.tag: s.group for s in self.project.data.scan}
+        series = {s.tag: s.series for s in self.project.data.scan}
         rows = []
         for f in self._found:
             cells = (
@@ -89,6 +101,7 @@ class DataTab(Tab):
                 _num(f["energy_ev"]),
                 ", ".join(f["imported"]),
                 ", ".join(sorted({groups.get(t) or "" for t in f["imported"]} - {""})),
+                ", ".join(sorted({series.get(t) or "" for t in f["imported"]} - {""})),
             )
             items = [qt.QTableWidgetItem(text) for text in cells]
             for col, item in enumerate(items):
@@ -119,6 +132,28 @@ class DataTab(Tab):
             self.say("Data: select imported scans")
             return
         self.run("scan.assign_group", {"tags": tags, "group": group}, lambda r: self._assigned(group))
+
+    def put_in_series(self) -> None:
+        name = self.series.text().strip()
+        if not name:
+            self.say("Data: name the series")
+            return
+        self.in_series(name)
+
+    def in_series(self, series: str | None) -> None:
+        tags = [t for _, t, imported in self._rows() if imported]
+        if not tags:
+            self.say("Data: select imported scans")
+            return
+        params = {"tags": tags, "series": series}
+        if series is not None and self.energies.text().strip():
+            try:
+                params["energies_ev"] = floats(self.energies.text())
+            except ValueError as e:
+                self.say(f"Data: E: {e}")
+                return
+        said = f"in series {series}" if series else "out of their series"
+        self.run("energy.series", params, lambda r: self.say(f"Data: {len(tags)} scans {said}", 10))
 
     def _assigned(self, group: str | None) -> None:
         if group is not None:

@@ -21,6 +21,7 @@ import sys
 import threading
 import time
 import warnings
+from types import SimpleNamespace
 
 import h5py
 import matplotlib
@@ -36,7 +37,11 @@ from PIL import Image as PILImage
 from silx.gui import qt
 from silx.gui.plot import Plot1D
 from silx.gui.plot.items import MarkerBase, Shape
+from silx.gui.plot.PlotEvents import prepareMarkerSignal, prepareMouseSignal
+from test_chem import EV, FIT, stacked  # noqa: F401  # stacked: a fixture
+from test_energy import _final, _sample
 from test_recon import _scan
+from test_scan import _frames
 from vispy.app.canvas import MouseEvent
 from vispy.gloo.gl import _gl2
 
@@ -48,14 +53,19 @@ from lamino_pal.gui.form import ParamsForm
 from lamino_pal.gui.runner import Runner, by_hand
 from lamino_pal.gui.table import fill
 from lamino_pal.gui.tabs.base import BAD, WARN
+from lamino_pal.gui.tabs.batch import COLUMNS
+from lamino_pal.gui.tabs.data import COLUMNS as DATA_COLUMNS
+from lamino_pal.gui.tabs.energy import COLUMNS as ENERGY_COLUMNS
 from lamino_pal.gui.tabs.export import MIPS
 from lamino_pal.gui.tree import _key
 from lamino_pal.gui.viewer import Viewer
+from lamino_pal.gui.workflow import WORKFLOWS, NewProjectDialog, detect
 from lamino_pal.jobs import JobState
 from lamino_pal.ops import REGISTRY, volume
 from lamino_pal.ops.align import Rival, SweepResult, Verdict
 from lamino_pal.ops.raw import RangeResult, TiltFlowResult
 from lamino_pal.ops.volume import FocusResult
+from lamino_pal.project import Energy, ZBand
 from lamino_pal.render import to_u8, window
 
 
@@ -188,8 +198,10 @@ def test_a_click_asks_whether_to_cancel_the_call_running_on_its_channel(app, pro
     assert pump(app, 10, lambda: done)
     pump(app, 0.2)
     runner.shutdown()
-    # Cancelled or run on, 1 was superseded: its failure or result is dropped.
-    assert ran == [1, 2] and done == [2] and failed == [] and not tokens[1].is_cancelled()
+    assert failed == [] and not tokens[-1].is_cancelled()
+    # Cancelled, 1 was superseded and its failure dropped; left to run, it
+    # keeps its result and the click's call is dropped.
+    assert (ran, done) == (([1, 2], [2]) if answer else ([1], [1]))
 
 
 def test_a_call_the_question_starts_does_not_ask(app, project, monkeypatch):
@@ -213,6 +225,27 @@ def test_a_call_the_question_starts_does_not_ask(app, project, monkeypatch):
     pump(app, 0.2)
     runner.shutdown()
     assert asked == [name] and ran == [1, 3] and done == [3]
+
+
+def test_a_calls_progress_line_stays_until_the_call_ends(app, win, monkeypatch):
+    started, gate = threading.Event(), threading.Event()
+
+    def run(name, params, *, progress, **kw):
+        progress(0.3, "49 candidates")
+        started.set()
+        gate.wait(10)
+
+    monkeypatch.setattr(dispatch, "run", run)
+    name = next(n for n, o in REGISTRY.items() if o.gpu and o.cost != "job")
+    win.runner.run(name, {}, lambda r: None, channel="c")
+    assert started.wait(10)
+    line = "c: 30% 49 candidates"
+    assert pump(app, 10, lambda: win.statusBar().currentMessage() == line)
+    # Past the five seconds it once showed for.
+    pump(app, 6)
+    assert win.statusBar().currentMessage() == line
+    gate.set()
+    assert pump(app, 10, lambda: win.statusBar().currentMessage() == "")
 
 
 def _elsewhere(app, fn):
@@ -291,6 +324,298 @@ def test_each_tab_shows_ops_whose_action_is_on_it(win):
     assert shown and all(ACTIONS[op] == name for op, name in shown.items())
 
 
+def test_a_tomo_project_hides_what_only_a_tilted_axis_has_and_empties_its_tilts(app, win):
+    align, raw, preview, batch = (win.tabs[n] for n in ("Align", "Raw", "Preview", "Batch"))
+    sweep, geo = align.tilt.parentWidget().layout(), preview.tilt.parentWidget().layout()
+    boxes = [w.parentWidget() for w in (align.tilts, align.method, raw.flow_out)]
+    tilt_col = COLUMNS.index("tilt °")
+
+    def shown() -> list[bool]:
+        return [
+            *(not b.isHidden() for b in boxes),
+            sweep.isRowVisible(align.tilt),
+            geo.isRowVisible(preview.tilt),
+            not batch.table.isColumnHidden(tilt_col),
+            not win.labelTilt.isHidden(),
+        ]
+
+    win.set_context(tag="s")
+    assert all(shown())
+    align.tilt.setText("22")
+    preview.tilt.setText("22")
+    workflow = {"kind": "tomo", "xanes": False}
+    dispatch.run("project.workflow", workflow, project=win.project, caller="gui")
+    win.on_project()
+    assert not any(shown()) and align.tilt.text() == preview.tilt.text() == ""
+    ops = RunOpDialog(win, None)._names
+    assert "align.center_estimate" in ops and not {"align.rings", "align.tilt_scan", "raw.tilt_flow"} & set(ops)
+    dispatch.run("project.workflow", {**workflow, "kind": "lamino"}, project=win.project, caller="gui")
+    win.on_project()
+    assert all(shown()) and "align.center_estimate" not in RunOpDialog(win, None)._names
+    energy = {"energy.series", "energy.reference"}
+    assert not energy & set(RunOpDialog(win, None)._names)
+    dispatch.run("project.workflow", {"kind": "lamino", "xanes": True}, project=win.project, caller="gui")
+    assert energy <= set(RunOpDialog(win, None)._names)
+
+
+def test_a_xanes_project_puts_scans_in_a_series_in_data_and_picks_the_reference_in_energy(app, win):
+    tabs, data, energy = win.tabWidget, win.tabs["Data"], win.tabs["Energy"]
+    page, col, box = tabs.indexOf(win.tabEnergy), DATA_COLUMNS.index("series"), data.series.parentWidget()
+    g = win.project.data.group[0]
+
+    def shown() -> list[bool]:
+        return [tabs.isTabVisible(page), not box.isHidden(), not data.table.isColumnHidden(col)]
+
+    assert not any(shown()) and "Energy" not in _remote(app, win, "state")["tabs"]
+    with pytest.raises(LaminoPalError, match="^tab Energy is hidden: the project offers none of its ops$"):
+        _remote(app, win, "show_tab", tab="Energy")
+    dispatch.run("project.workflow", {"kind": "lamino", "xanes": True}, project=win.project, caller="gui")
+    win.on_project()
+    assert all(shown()) and _remote(app, win, "show_tab", tab="Energy")["tab"] == "Energy"
+    st = status.status(win.project, g)
+    assert (st.next_tab, st.next_why) == ("Data", "put the scans in an energy series")
+    keys = ("raw", "tag", "kind", "n", "frames_per_angle", "n_flat", "range_deg", "speed_dps", "exptime_s", "energy_ev")
+    data._found = [{**dict.fromkeys(keys), "raw": "s", "tag": "s", "imported": ["s"]}]
+    data._fill()
+    data.table.selectRow(0)
+    data.series.setText("x")
+    data.energies.setText("8333 eV")
+    by_hand(data.put_in_series)
+    assert win.statusBar().currentMessage() == "Data: E: could not convert string to float: 'eV'"
+    data.energies.setText("8333")
+    by_hand(data.put_in_series)
+    assert pump(app, 10, lambda: win.project.reload().find_scan("s").series == "x")
+    win.on_project()
+    assert data.table.item(0, col).text() == "x"
+    assert [energy.table.item(0, c).text() for c in range(energy.table.columnCount())] == [
+        "8333.00", "s", "step", "2", "m", "", "", "", "",
+    ]
+    st = status.status(win.project, g)
+    assert (st.next_tab, st.next_why) == ("Energy", "pick the reference energy")
+    energy.table.selectRow(0)
+    by_hand(energy.make_reference)
+    assert pump(app, 10, lambda: win.project.reload().energy.ref_ev == 8333.0)
+    win.on_project()
+    state = ENERGY_COLUMNS.index("state")
+    assert energy.table.item(0, state).text() == "reference" and "8333.00 eV" in energy.ref.text()
+    assert status.status(win.project, g).next_tab != "Energy"
+    energy.magnification.setText("x25")
+    by_hand(energy.state_optics)
+    assert win.statusBar().currentMessage() == "Energy: could not convert string to float: 'x25'"
+    energy.magnification.setText("25")
+    energy.axis.setText("499.5 349")
+    by_hand(energy.state_optics)
+    assert pump(app, 10, lambda: win.project.reload().energy.optical_axis_px == (499.5, 349.0))
+    win.on_project()
+    assert (energy.table.item(0, 5).text(), energy.axis.text()) == ("1.00000", "499.5, 349")
+    energy.table.clearSelection()
+    by_hand(energy.correct)
+    assert win.statusBar().currentMessage() == "Energy: select an energy"
+    ended = []
+    win.jobs.ended.connect(ended.append)
+    energy.table.selectRow(0)
+    by_hand(energy.correct)
+    assert pump(app, 60, lambda: ended) and ended[0].status == "done", ended and ended[0].error
+    assert (ended[0].params["new_tag"], ended[0].params["curve"]) == ("s_m", None)
+    said = f"Energy: job {ended[0].id} corrected s as s_m, scale 1.00000, shifted +0.00 px"
+    assert pump(app, 5, lambda: win.statusBar().currentMessage() == said)
+    assert pump(app, 10, lambda: win.project.reload().find_scan("s").series is None)
+    win.on_project()
+    assert [energy.table.item(0, c).text() for c in (1, state)] == ["s_m", "reference, corrected"]
+
+
+def test_energy_registers_a_series_to_the_reference_and_shows_what_each_energy_moved(app, win):
+    p, energy = win.project, win.tabs["Energy"]
+    dispatch.run("project.workflow", {"kind": "lamino", "xanes": True}, project=p, caller="gui")
+    _scan(p, "t", shape=(32, 64))
+    dispatch.run("scan.assign_group", {"tags": ["t"], "group": "m"}, project=p, caller="gui")
+    dispatch.run("energy.series", {"tags": ["s", "t"], "series": "x", "energies_ev": [8333.0, 8350.0]}, project=p,
+                 caller="gui")
+    dispatch.run("energy.reference", {"ref_ev": 8333.0}, project=p, caller="gui")
+    p.commit(lambda f: setattr(f.group[0], "z_band", ZBand(z=(10, 29), bin=2, tilt_deg=20.0, depth=40)))
+    _final(p, "s", _sample(seed=1))
+    _final(p, "t", _sample((0.5, 2.0, -1.5), seed=2))
+    win.on_project()
+    g = p.data.group[0]
+    assert (status.status(p, g).next_tab, status.status(p, g).next_why) == (
+        "Energy", "register the energies to the reference",
+    )
+    assert energy.register_all.text() == "Register all to 8333.00 eV"
+    energy.limit.setText("x")
+    by_hand(energy.register)
+    assert win.statusBar().currentMessage() == "Energy: could not convert string to float: 'x'"
+    energy.limit.setText("0.5")
+    ended = []
+    win.jobs.ended.connect(ended.append)
+    by_hand(energy.register)
+    assert pump(app, 60, lambda: ended) and ended[0].status == "done", ended and ended[0].error
+    sent = {k: ended[0].params[k] for k in ("series", "residual_limit_vox", "overwrite")}
+    assert sent == {"series": "x", "residual_limit_vox": 0.5, "overwrite": True}
+    said = f"Energy: job {ended[0].id}: 1 of 1 energies registered to s"
+    assert pump(app, 5, lambda: win.statusBar().currentMessage() == said)
+    at = ENERGY_COLUMNS.index("shift x, y, z (vox)")
+    row = [[energy.table.item(r, c).text() for c in range(at, len(ENERGY_COLUMNS))] for r in (0, 1)]
+    assert row[0] == ["", "", "reference"]
+    assert [float(v) for v in row[1][0].split(",")] == pytest.approx([-1.5, 2.0, 0.5], abs=0.05)
+    assert float(row[1][1]) < 0.1 and row[1][2] == "registered"
+    spread = energy.table.item(1, at + 1).toolTip()
+    assert spread.startswith("spread of the mask levels ") and float(spread.split()[-2]) <= 0.1
+    assert (status.status(p, g).next_tab, status.status(p, g).next_why) == ("Chemistry", "fit the spectra")
+    # A final volume made again leaves its registration stale.
+    _final(p, "t", _sample((0.5, 2.0, -1.5), seed=3))
+    win.on_project()
+    assert [energy.table.item(1, c).text() for c in range(at, len(ENERGY_COLUMNS))] == ["", "", "registration stale"]
+    assert energy.table.item(1, len(ENERGY_COLUMNS) - 1).foreground().color() == qt.QColor(WARN)
+    assert status.status(p, g).next_tab == "Energy"
+
+
+@pytest.fixture
+def chem_win(app, stacked):
+    from lamino_pal.gui.window import MainWindow
+
+    w = MainWindow(stacked[0])
+    w.show()
+    pump(app, 0.2)
+    yield w
+    w.close()
+    pump(app, 0.2)
+
+
+def test_chemistry_fits_a_series_and_shows_its_maps_a_clicked_spectrum_and_the_white_line_split(
+    app, chem_win, monkeypatch, tmp_path
+):
+    win = chem_win
+    p, ch, says = win.project, win.tabs["Chemistry"], win.statusBar().currentMessage
+    g, art = p.data.group[0], p.work_dir / "artifacts"
+    fit, stack = art / "s_chem_fit_wl_quad5.h5", art / "s_stack.h5"
+    assert win.shown("Chemistry") and ACTIONS["chem.fit"] == ACTIONS["energy.stack"] == "Chemistry"
+    win.on_project()
+    assert (ch.series.currentText(), ch.info.text()) == ("s", "Series s has no fit yet: state its edge and Run fit.")
+    assert not status.fitted(p, g)
+    by_hand(ch.fit)
+    assert says() == "Chemistry: state the pre-edge, the post-edge and the WL range"
+    ch.pre.setText("8334")
+    ch.post.setText("8370")
+    ch.wl_range.setText("8344, 8356")
+    ended = []
+    win.jobs.ended.connect(ended.append)
+    by_hand(ch.fit)
+    assert pump(app, 60, lambda: ended) and ended[0].status == "done", ended and ended[0].error
+    sent = {k: ended[0].params[k] for k in (*FIT, "smooth", "wl", "overwrite")}
+    assert sent == {**FIT, "wl_range_ev": [8344.0, 8356.0], "smooth": "gaussian", "wl": "quadratic", "overwrite": True}
+    r = ended[0].result
+    lo, mid, hi = r["white_line_ev"]
+    said = f"Chemistry: job {ended[0].id} fit {r['voxels']} voxels; white line median {mid:.1f} eV"
+    assert pump(app, 5, lambda: says() == said)
+    assert ch.path == fit and "of the stack as it stands" in ch.held.text() and status.fitted(p, g)
+    with h5py.File(fit, "r") as h:
+        z = h["mask"].shape[0] // 2
+        wl, e50 = h["peak_energies"][z], h["e50"][z]
+        counts, edges = h["histogram"][()], h["histogram_edges"][()]
+    image = ch.image.getImage("map")
+    np.testing.assert_array_equal(image.getData(copy=False), wl)
+    cmap = image.getColormap()
+    assert (cmap.getName(), cmap.getVMin(), cmap.getVMax(), ch.image.getGraphTitle()) == (
+        "coolwarm", lo, hi, f"White-line energy, z {z}",
+    )
+    # The split at the median halves the voxels; dragged, it counts off the histogram.
+    cum = np.concatenate([[0], np.cumsum(counts)])
+
+    def split(at):
+        below = np.interp(at, edges, cum) / cum[-1]
+        return f"{below:.0%} below {at:.1f} eV, {1 - below:.0%} above, of the mask's {cum[-1]} voxels with a white line"
+
+    assert ch.split.text() == split(mid) and ch.split.text().startswith("50% below")
+    def drag(label, at):
+        ch.hist.sigPlotSignal.emit(prepareMarkerSignal("markerMoved", "left", label, "marker", True, False, (at, 0)))
+
+    drag("split", 8352.0)
+    assert ch.split.text() == split(8352.0)
+    drag("start", 8345.0)
+    assert ch.image.getImage("map").getColormap().getVMin() == 8345.0
+    # A click: the stack's spectrum about it, normalised by its own edge jump.
+    ys, xs = np.nonzero(np.isfinite(wl))
+    y, x = ys[len(ys) // 2], xs[len(xs) // 2]
+
+    def click():
+        at = (x + 0.4, y + 0.7)
+        ch.image.sigPlotSignal.emit(prepareMouseSignal("mouseClicked", "left", *at, *ch.image.dataToPixel(*at)))
+
+    click()
+    with h5py.File(stack, "r") as h:
+        about = (slice(z - 1, z + 2), slice(y - 1, y + 2), slice(x - 1, x + 2))
+        mu = np.array([h[f"reconstructions/{e:.2f}"][about].mean(dtype=np.float64) for e in EV])
+    E = np.array(EV)
+    pre, post = mu[E < 8334].mean(), mu[E > 8370].mean()
+    np.testing.assert_allclose(ch.spectrum.getCurve("cursor").getYData(), (mu - pre) / (post - pre), 1e-6)
+    assert ch.spectrum.getCurve("mask mean") is not None
+    assert [m.getXPosition() for m in ch.spectrum.getItems() if isinstance(m, MarkerBase)] == [wl[y, x]]
+    title = f"x {x}, y {y}, z {z} (cube r 1): white line {wl[y, x]:.1f} eV, e50 {e50[y, x]:.1f} eV"
+    assert ch.spectrum.getGraphTitle().startswith(title)
+    ch.map.setCurrentText("Absorbance at one energy")
+    ch.energy.setCurrentText("8350.00")
+    with h5py.File(stack, "r") as h:
+        np.testing.assert_array_equal(ch.image.getImage("map").getData(copy=False), h["reconstructions/8350.00"][z])
+    assert not ch.energy.isHidden() and ch.image.getGraphTitle() == f"absorbance at 8350.00 eV, z {z}"
+    # Saved elsewhere, the copy still finds the stack.
+    dest = tmp_path / "out/copy.h5"
+    dest.parent.mkdir()
+    monkeypatch.setattr(qt.QFileDialog, "getSaveFileName", lambda *_: (str(dest), "HDF5 (*.h5)"))
+    by_hand(ch.save)
+    assert says() == f"Chemistry: saved {dest}"
+    with h5py.File(dest, "r") as h:
+        assert (dest.parent / h.attrs["input_file"]).resolve() == stack.resolve()
+    # Picked in the tree, the fit shows with the parameters it ran with.
+    ch.pre.setText("1")
+    win.show_tab("Data")
+    win._artifact("artifacts/s_chem_fit_wl_quad5.h5")
+    assert win.current_tab() is ch and ch.pre.text() == "8334"
+    # Without its stack, the fit is of an earlier one; Run fit stacks first.
+    stack.unlink()
+    win.on_project()
+    assert "of an earlier stack or registration: Run fit again" in ch.held.text() and not status.fitted(p, g)
+    click()
+    assert says() == "Chemistry: s_stack.h5 is not the stack this fit read: Run fit again"
+    ended.clear()
+    by_hand(ch.fit)
+    assert pump(app, 120, lambda: len(ended) == 2), [(e.op, e.status, e.error) for e in ended]
+    assert [(e.op, e.status) for e in ended] == [("energy.stack", "done"), ("chem.fit", "done")]
+    assert pump(app, 5, lambda: "of the stack as it stands" in ch.held.text()) and status.fitted(p, g)
+
+
+def test_the_center_estimate_offers_the_kinds_methods_and_its_center_starts_the_sweep(app, win):
+    align = win.tabs["Align"]
+
+    def methods() -> list[str]:
+        return [align.estimator.itemText(i) for i in range(align.estimator.count())]
+
+    win.set_context(tag="s")
+    assert methods() == ["Rings"] and align.center.placeholderText() == "group's, else Rings"
+    assert not align.estimates.isRowVisible(align.estimator)
+    assert align.estimates.isRowVisible(align.ring_step) and not align.decide_rings_button.isHidden()
+    # Rings is not offered on a scan short of a full turn; another method is.
+    align._range(SimpleNamespace(kind="half"))
+    assert not align.estimate_button.isEnabled() and "open arcs" in align.estimate_out.text()
+    workflow = {"kind": "tomo", "xanes": False}
+    dispatch.run("project.workflow", workflow, project=win.project, caller="gui")
+    win.on_project()
+    assert methods() == ["Vo", "Entropy", "Phase correlation"] and align.center.placeholderText() == "group's, else Vo"
+    assert align.estimates.isRowVisible(align.estimator)
+    assert not align.estimates.isRowVisible(align.ring_step) and align.decide_rings_button.isHidden()
+    assert align.estimate_button.isEnabled() and align.estimate_out.text() == ""
+    align.estimator.setCurrentText("Entropy")
+    win.on_project()
+    assert align.estimator.currentText() == "Entropy"
+    align.estimate()
+    assert pump(app, 30, lambda: align.center.text() != "")
+    r = dispatch.run("align.center_estimate", {"tag": "s", "method": "entropy"}, project=win.project, caller="cli")
+    assert align.center.text() == f"{r.center_px:.2f}"
+    assert f"Entropy: center {r.center_px:.2f} px on slices {r.slices[0]}–{r.slices[1]}" in align.estimate_out.text()
+    # The center estimated is the scan's: another scan's sweep does not start from it.
+    win.set_context(tag=None)
+    assert align.center.text() == "" == align.estimate_out.text()
+
+
 def test_a_closed_window_is_deleted_as_app_exec_returns(app, scene):
     from lamino_pal.gui.window import MainWindow
 
@@ -350,10 +675,12 @@ def test_an_agent_is_refused_a_viewer_or_graph_that_shows_nothing(app, win):
         _remote(app, win, "graph", tab="Align", graph="focus", reset=True)
 
 
-def test_status_names_how_each_field_was_decided_and_the_next_tab(scene):
+def test_status_names_how_each_field_was_decided_and_the_next_tab_and_why(scene):
     g = scene.data.group[0]
-    assert status.status(scene, None).next_tab == "Data"
-    assert status.source(g, "center_px") == "file" and status.status(scene, g).next_tab == "Batch"
+    st = status.status(scene, None)
+    assert (st.next_tab, st.next_why) == ("Data", "pick or make a group")
+    st = status.status(scene, g)
+    assert status.source(g, "center_px") == "file" and (st.next_tab, st.next_why) == ("Batch", "reconstruct a volume")
     (scene.work_dir / "fig.png").write_bytes(b"")
     assert status.status(scene, g).roll is None
     decide = {"field": "roll_deg", "value": -0.2, "evidence": ["fig.png"], "method": "focus"}
@@ -365,10 +692,17 @@ def test_status_names_how_each_field_was_decided_and_the_next_tab(scene):
     geo = scene.data.geometry
     assert status.source(geo, "roll_deg") == "focus" and not status.unconfirmed(geo)
     scene.commit(lambda f: setattr(f.geometry, "tilt_deg", None))
-    assert status.status(scene, scene.data.group[0]).next_tab == "Align"
+    assert status.status(scene, scene.data.group[0]).next_why == "decide tilt"
+    # A tomo project has no tilt to wait for.
+    scene.commit(lambda f: setattr(f.geometry, "kind", "tomo"))
+    assert status.status(scene, scene.data.group[0]).next_tab == "Batch"
+    scene.commit(lambda f: setattr(f.geometry, "kind", "lamino"))
     scene.commit(lambda f: setattr(f.geometry, "tilt_deg", 20.0))
     scene.commit(lambda f: setattr(f.group[0], "center_px", None))
-    assert status.status(scene, scene.data.group[0]).next_tab == "Align"
+    assert status.status(scene, scene.data.group[0]).next_why == "decide center"
+    scene.commit(lambda f: setattr(f.geometry, "tilt_deg", None))
+    st = status.status(scene, scene.data.group[0])
+    assert (st.next_tab, st.next_why) == ("Align", "decide center and tilt")
 
 
 def test_the_status_bar_shows_the_projects_roll_and_confirm_decides_it_again(app, win, monkeypatch):
@@ -641,7 +975,7 @@ def test_every_graph_names_its_axes_before_its_first_result(win):
 def test_a_curve_s_peaks_and_ends_sit_inside_its_graph_s_frame(win):
     """On the frame, a peak or an end point is hidden under it."""
     curves = [p for tab in win.tabs.values() for p in tab.graphs.values() if isinstance(p, Plot1D)]
-    assert len(curves) == 4
+    assert len(curves) == 6
     for p in curves:
         p.addCurve([0, 1], [0, 1], legend="c")
         (x0, x1), (y0, y1) = p.getXAxis().getLimits(), p.getYAxis().getLimits()
@@ -677,6 +1011,13 @@ def test_a_graph_at_its_least_size_wraps_its_title_and_keeps_a_plot(app, win):
     p.close()
 
 
+def _every_tab_shown(win) -> None:
+    """The XANES tabs too, hidden in this project: a hidden tab's page is
+    neither current nor laid out."""
+    for i in range(win.tabWidget.count()):
+        win.tabWidget.setTabVisible(i, True)
+
+
 def test_a_graph_at_the_windows_least_size_draws_all_its_text_and_a_plot(app, win):
     from lamino_pal.gui.tabs.align import PICKED, TILT_FOCUS
     from lamino_pal.ops.export import WindowResult
@@ -701,6 +1042,7 @@ def test_a_graph_at_the_windows_least_size_draws_all_its_text_and_a_plot(app, wi
     pt = win.tabs["Preview"]
     pt.frc.addCurve(np.arange(256) / 512, np.linspace(1, 0, 256), legend="FRC")
     pt._result(pt.frc)
+    _every_tab_shown(win)
     for tab in win.tabs.values():
         win.show_tab(tab.NAME)
         pump(app, 0.2)
@@ -1554,6 +1896,75 @@ def fitted(app, win):
     pump(app, 0.2)
 
 
+def test_the_header_shows_the_workflow_and_a_click_switches_it(app, win, monkeypatch):
+    bar = win.workflow_bar
+    tomo, lamino = bar.geometry.buttons()
+    single, xanes = bar.energy.buttons()
+    assert lamino.isChecked() and single.isChecked() and "Lamino" in bar.workflow.text()
+    assert 'kind = "lamino"' in bar.hint.text() and "[energy]" not in bar.hint.text()
+    asked = []
+    monkeypatch.setattr(qt.QMessageBox, "question", lambda *a: asked.append(a[2]) or qt.QMessageBox.No)
+    tomo.click()
+    # Tomo clears the tilt, asked first.
+    assert "Clear the tilt 20°" in asked[0] and lamino.isChecked()
+    assert win.project.reload().geometry.kind == "lamino"
+    monkeypatch.setattr(qt.QMessageBox, "question", lambda *a: qt.QMessageBox.Yes)
+    tomo.click()
+    assert pump(app, 10, lambda: win.project.data.geometry.kind == "tomo")
+    assert win.project.data.geometry.tilt_deg is None and win.labelTilt.isHidden()
+    xanes.click()
+    assert pump(app, 10, lambda: "XANES 3D" in bar.workflow.text()) and "[energy]" in bar.hint.text()
+
+    def in_series(f):
+        f.scan[0].series, f.scan[0].energy_ev = "e", 8333.0
+
+    win.project.commit(in_series)
+    win.on_project()
+    # Refused: a scan is in an energy series.
+    single.click()
+    assert pump(app, 10, lambda: xanes.isChecked()) and win.project.reload().energy == Energy()
+    assert "energy series" in win.statusBar().currentMessage()
+
+
+def _fly(root, name, ev):
+    _frames(root / name, [f"TOMO_{i:05}.tif" for i in range(4)] + ["FF_00000.tif"])
+    meta = {"exptime": 0.5, "numprj": 4, "scan_speed": 180.0, "current_energy": ev}
+    (root / name / "metadata.txt").write_text(json.dumps(meta))
+
+
+def test_a_new_project_takes_the_workflow_picked_its_energies_suggested(app, tmp_path):
+    raw = tmp_path / "raw"
+    # A setpoint and its readback are one energy.
+    _fly(raw, "a", 8333.0)
+    _fly(raw, "b", 8332.9)
+    assert detect(str(raw)) == ("2 scans · at 8332.9 eV", False)
+    _fly(raw, "c", 8340.0)
+    assert detect(str(raw)) == ("3 scans · energies 8332.9–8340.0 eV in 2 steps", True)
+    with pytest.raises(LaminoPalError, match="No such file"):
+        detect(str(tmp_path / "none"))
+
+    d = NewProjectDialog()
+    assert d.create_button.text() == "Create Lamino project" and not d.create_button.isEnabled()
+    d.set_raw(str(raw))
+    assert d.detected.text().endswith("→ suggests XANES") and d.create_button.text() == "Create Lamino XANES project"
+    d.cards.button(WORKFLOWS.index(("tomo", True))).click()
+    assert d.create_button.text() == "Create XANES 3D project" and not d.create_button.isEnabled()
+    d.set_work(str(raw / "w"))
+    d.create_button.click()
+    assert "under the raw root" in d.error.text() and d.project is None and not (raw / "w").exists()
+    d.set_work(str(tmp_path / "w"))
+    d.create_button.click()
+    assert d.result() == qt.QDialog.Accepted
+    f = d.project.data
+    assert (f.geometry.kind, f.energy, f.project.raw_root) == ("tomo", Energy(), str(raw))
+    # Given project.toml's path, no work directory is asked.
+    d = NewProjectDialog(str(tmp_path / "v" / "project.toml"))
+    d.set_raw(str(tmp_path / "none"))
+    assert "No such file" in d.detected.text() and d.create_button.isEnabled()
+    d.create_button.click()
+    assert d.project.data.geometry.kind == "lamino" and d.project.data.energy is None
+
+
 def test_a_viewers_docks_leave_the_window_its_size(app, win):
     win.resize(1600, 1000)
     pump(app, 0.2)
@@ -1581,6 +1992,7 @@ def test_a_tab_scrolls_only_when_shorter_than_its_least_height(app, win):
     for width, which the scroll area reads as the least."""
     win.resize(1600, 1000)
     win._select("volume", "v.h5")
+    _every_tab_shown(win)
     for tab in win.tabs.values():
         win.show_tab(tab.NAME)
         pump(app, 0.2)

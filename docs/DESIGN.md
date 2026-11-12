@@ -41,12 +41,20 @@ tomoxide `docs/LAMINOGRAPHY_ALIGNMENT.md`.
 | `build_step_bin2.py`, `build_step_h5.py`, `build_fly_h5.py` | `scan.import` | job | core `bl7c` |
 | 기존 h5(위 스크립트 산출물) 편입 | `scan.adopt` (bin 명시) | instant | Python |
 | mount 분류(f360 ≠ step/f180) | `scan.assign_group` | instant | Python |
+| XANES 에너지별 scan 묶기 | `energy.series` | instant | Python |
+| 기준 에너지(REF) 결정 | `energy.reference` | instant | Python |
+| zone plate 배율, 광축 | `energy.optics` | instant | Python |
+| E별 frame을 기준 E 배율로 | `energy.apply` | job | tomoxide `warp_frames` |
+| E별 최종 볼륨을 기준 E 볼륨에 3D 정합 | `energy.register` | job | Python |
+| 정합된 E별 볼륨 stack(`final_recon.py` 출력) | `energy.stack` | job | Python |
+| voxel별 edge jump, e50, white line, 농도(`xanes_fit.py`) | `chem.fit` | job | Python |
 | 원본 projection 확인 | `raw.frame` | instant | tomoxide `read_h5_frame` |
 | 360° 평균 projection | `raw.mean_projection` | interactive | tomoxide `mean_projection` |
 | ALIGNMENT §5 각도 범위 확인 | `raw.range_check` | instant | Python |
 | proj0 vs proj@360 drift (−6 px) | `raw.drift` | interactive | tomoxide `register_shift` |
 | 인접 projection flow tilt (τ = 19.4 ± 1.5°) | `raw.tilt_flow` | interactive | tomoxide `estimate_tilt_flow` |
 | `ring_center.py`, `align --rings_only` | `align.rings` | interactive | tomoxide `find_center_rings_from_mean` |
+| tomopy `find_center_vo`/`find_center`/`find_center_pc` (tomo) | `align.center_estimate` | interactive | tomoxide 같은 이름 |
 | `align` center sweep | `align.center_sweep` | interactive | tomoxide align (T1) |
 | `align --tilt_width`, `compare_tilts.py` | `align.tilt_scan` | job | tomoxide `lamino_tilt_scan` |
 | `compare_centers.py` | `align.center_compare` | job | tomoxide recon + Python montage |
@@ -322,13 +330,19 @@ group·scan·volume을 클릭처럼 고르고, viewer camera와 graph 범위를 
 **레이아웃.**
 
 - 왼쪽: project tree (group → scan → 볼륨/artifact).
-- 가운데: workflow 탭 7개.
+- 가운데: workflow 탭 9개. 프로젝트가 op을 하나도 쓰지 못하는 탭은 숨는다(Energy, Chemistry는 XANES만).
 - 오른쪽 dock: 현재 탭 parameter (project에 binding).
 - 아래 dock: job과 MCP·CLI의 interactive 호출 (진행, ETA, 취소)과 처리 로그.
 
-상단 bar는 선택한 group 상태를 보여준다: center ✓(rings/sweep/eye/agent),
+맨 위 줄은 프로젝트의 workflow(geometry Tomo|Lamino, energy Single|XANES)를
+보여주고 `project.workflow`로 바꾼다. 새 프로젝트는 New project 창이 네
+workflow 중 하나로 만든다. raw root scan의 energy가 여럿이면 XANES를 제안하고,
+tilt는 metadata에 없어 geometry는 제안하지 않는다.
+
+그 아래 bar는 선택한 group 상태를 보여준다: center ✓(rings/sweep/eye/agent),
 tilt ✓, z-band ✓, 재구성 n/m. 상태는 project에서 계산하고 따로 저장하지 않는다.
-다음 단계 버튼이 강조된다.
+다음 단계 버튼이 강조된다. XANES는 재구성 뒤 Export 전에 Energy의 정합과
+Chemistry의 피팅이 온다.
 
 **탭.**
 
@@ -336,6 +350,7 @@ tilt ✓, z-band ✓, 재구성 n/m. 상태는 project에서 계산하고 따로
    - raw root 선택 → `scan.discover` 표: tag, kind, N, R, speed, exptime, E,
      import 여부, group.
    - 다중 선택 → import(bin, 이름) job, 또는 group 지정.
+   - XANES: 다중 선택 → energy series에 넣기(E는 import가 기록한 값, 또는 직접) / 빼기.
    - 기존 h5 adopt.
 2. **Raw**
    - napari: −log projection stack(θ 축 slider)과 θ readout.
@@ -343,8 +358,10 @@ tilt ✓, z-band ✓, 재구성 n/m. 상태는 project에서 계산하고 따로
    - range check 배지, drift 버튼, tilt-flow 버튼(결과 수치와 프로젝트 tilt 비교).
      drift와 tilt-flow 결과는 배지 없이 수치만 적는다.
 3. **Align**, 네 단계를 세로로:
-   - **Rings.** ring center 선과 band별 marker를 그린다. prominence 배지는
-     ≥ 8이면 녹색, 미만이면 황색이다. R = 180 scan은 비활성화하고 "open arcs —
+   - **Center estimate.** method는 lamino가 Rings, tomo가 Vo/Entropy/Phase
+     correlation이고, 어림값은 sweep의 center 칸에 채운다. Rings는 ring center
+     선과 band별 marker를 그린다. prominence 배지는 ≥ 8이면 녹색, 미만이면
+     황색이다. R = 180 scan은 비활성화하고 "open arcs —
      the rings center is invalid (README: 462–467, 40 px off)"를 표시한 뒤
      같은 group의 center를 쓰자고 제안한다.
    - **Center.** sweep 결과의 score curve(silx)와 verdict 배지를 보여준다.
@@ -412,7 +429,42 @@ tilt ✓, z-band ✓, 재구성 n/m. 상태는 project에서 계산하고 따로
      (`<new tag>_roll`)을 낸다. job 하나가 프로젝트 roll로 frame을 옮기고 돌려
      쓰고, 그 curve의 next center와 tilt로 재구성한다: loop의 다음 round에
      roll을 더한 것이다.
-4. **Preview**
+4. **Energy** (XANES)
+   - series 선택 → 그 scan들을 E 순으로: E, tag, kind, bin, group, 기준 표시.
+   - 선택한 E를 기준 에너지로(`energy.reference`), 또는 미정으로. center와 sample
+     band는 기준 에너지에서 정하고 다른 E는 그것에 맞춘다.
+   - zone plate 광학(`energy.optics`): 공칭 배율(series의 최저 E 기준)과 광축의
+     detector (x, y). 초점거리가 E에 비례하므로 E마다 배율이 다르다; 표의 scale은
+     기준 E 배율로 맞추는 값(tomoxide 보정계수의 비, 광축 기준).
+   - 배율 보정(`energy.apply`): 선택한 E의 원본 frame을 광축 기준 scale로 한 번
+     resample해 새 scan(`<scan>_m`)으로 쓰고, 그 scan이 series에서 그 E 자리를
+     넘겨받는다(원본은 series에서 빠진다). shift curve를 주면 frame마다 옮기고
+     curve의 축을 group center에 맞춘다. 표의 state에 corrected로 보인다.
+   - 3D 정합(`energy.register`): E마다 최종 볼륨을 기준 E 볼륨에 평행이동으로
+     맞춘다(group sample band가 정해졌으면 그 band에서). 두 볼륨을 각자 99.5
+     백분위의 0.2, 0.3, 0.45를 넘는 물체 mask로 보고(흡수단은 값을 바꿔도 윤곽은
+     옮기지 않는다) 0.3 mask에서 이동을 찾는다. 세 mask가 찾은 이동의 축별 최대
+     차가 spread(다르게 움직인 상), 물체 모서리 창들의 남은 이동 RMS가
+     residual(배율·회전이 남은 것)이고, 어느 쪽이든 limit을 넘으면 check. 표에
+     shift x, y, z와 residual(spread는 그 tooltip)을 보이고, 최종 볼륨이 다시
+     만들어지거나 기준이 바뀌면 registration stale로 보인다.
+   - 정합 stack(`energy.stack`): E마다 최종 볼륨을 정합 이동만큼 cubic spline으로
+     한 번 옮겨 기준 E의 voxel에 놓고, xanes_tools 배치(`reconstructions/<E>`,
+     `energies`)로 쓴다. 범위는 정합한 band 안의 기준 E 물체 box와 그 둘레
+     full-resolution 24 voxel이고, 모든 E 볼륨이 가진 voxel만 둔다. 정합이 없거나
+     어느 E에 더는 맞지 않거나 check인 E가 있으면 거절한다. chem.fit이 읽는다.
+   - XANES 피팅(`chem.fit`): stack의 voxel마다 post-edge 평균에서 pre-edge 평균을
+     뺀 edge jump로 스펙트럼을 정규화해 e50(pre-edge 위에서 처음 0.5를 넘는 E),
+     white line(범위 안 최대: 최대 표본 둘레 quadratic, 또는 Gaussian kernel
+     국소 회귀), 농도(white line의 범위 안 위치)를 구한다. mask는 edge jump가
+     99.5 백분위의 비율을 넘는 곳의 구멍을 메우고 가장 큰 물체만 둔다. smoothing은
+     E마다 3D gaussian, 또는 스펙트럼마다 Savitzky–Golay·median. xanes_tools 배치
+     (`energies`, `edge_jump`, `e50`, `peak_energies`, `concentration`, `mask`)와
+     `xanes_fit.py`의 attrs로 쓴다. Chemistry 탭이 볼륨 전체를 읽지 않도록 z slice
+     하나를 chunk로 두고 white line histogram(`histogram`, `histogram_edges`)과
+     mask 평균 정규화 스펙트럼(`mean_spectrum`), 실행 파라미터(attr `params`)도
+     쓴다. stack이 없거나 그 정합이 더는 맞지 않으면 거절한다.
+5. **Preview**
    - algorithm/filter/stripe/phase로 단일 slice와 ortho를 미리 본다. algorithm은
      CUDA laminography가 받는 fourierrec, fbp, linerec 셋뿐이다.
    - slider로 바꿀 때는 latest-wins다: 시작 전에 밀린 요청은 건너뛰고, 밀린
@@ -421,12 +473,12 @@ tilt ✓, z-band ✓, 재구성 n/m. 상태는 project에서 계산하고 따로
      noise σ; TXM-Pal `roiTableWidget` 방식)를 보여준다. ROI는 Shapes layer
      하나를 모든 variant에 공유한다.
    - even/odd split 버튼.
-5. **Batch**
+6. **Batch**
    - group 결정 × scan 선택으로 계획된 명령 목록을 만든다(CLI 그대로 복사 가능).
    - batch GPU lock 상태, 실행/취소. 실행은 scan마다 job 하나이고 GPU는 제출 때
      자동으로 고른다(§5). GPU 선택은 복사하는 명령의 `TOMOXIDE_CUDA_DEVICES`에만
      쓰인다.
-6. **Volume**
+7. **Volume**
    - h5를 dask로 lazy하게 열어 napari에 올린다(z slider). xz/yz ortho는 보조
      `QtViewer` 두 개로 보여 주고, `dims.events.current_step`으로 crosshair를
      연동한다. 보조 viewer는 볼륨을 transpose해서 올리므로 slider가 곧 자기
@@ -445,7 +497,20 @@ tilt ✓, z-band ✓, 재구성 n/m. 상태는 project에서 계산하고 따로
      scale 2로 올린다(이미 bin된 볼륨이면 그 자신을 그대로). 없으면 "Bin 2×2×2
      for 3D"가 그 job을 낸다. rendering은 mip / attenuated_mip / translucent / iso / average /
      minip로, cut plane은 `depiction = "plane"`으로 고른다.
-7. **Export**
+8. **Chemistry** (XANES)
+   - series의 최신 fit(`chem.fit`)을 보인다. 지금 stack의 fit인지 badge로
+     보이고, 파라미터 칸은 그 fit을 실행한 값으로 채운다. tree에서 고른 fit도
+     같은 식으로 보인다. Run fit은 stack이 없거나 지금 정합의 것이 아니면
+     `energy.stack` job을 먼저 내고, 그 job이 끝나면 `chem.fit`을 낸다.
+   - map(silx Plot2D): white line, e50, edge jump, 한 E의 흡수를 z slice 하나씩
+     그린다. mask 밖의 white line과 e50은 투명하다. 클릭하면 그 둘레 3×3×3
+     voxel 평균 스펙트럼을 stack에서 읽어 자기 edge jump로 정규화하고, mask
+     평균 스펙트럼과 그 voxel의 white line을 함께 그린다.
+   - white line histogram에 start/split/stop marker를 끌어 놓는다. start와
+     stop은 white line map의 색 범위이고, split 아래·위 voxel 비율을 보인다.
+   - Save results h5는 fit을 복사하고 attr `input_file`을 새 위치 기준으로
+     다시 쓴다.
+9. **Export**
    - z 범위 기본값은 group z-band이다. 16-bit window histogram 미리보기(silx),
      bin 출력.
 

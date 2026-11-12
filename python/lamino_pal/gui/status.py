@@ -8,8 +8,10 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from lamino_pal import LaminoPalError, dispatch
+from lamino_pal.ops.chem import fit_holds, fits
+from lamino_pal.ops.energy import registration
 from lamino_pal.ops.registry import REGISTRY
-from lamino_pal.project import Decision, Geometry, Group, Project
+from lamino_pal.project import TILTED, Decision, Geometry, Group, Project
 
 FIELDS = ("center_px", "z_band")
 
@@ -53,6 +55,26 @@ def finals(project: Project, group: Group) -> tuple[int, int]:
     return done, len(tags)
 
 
+def registered(project: Project, group: Group) -> bool:
+    """Whether every energy series of the group's scans is registered whole,
+    and its registration still holds."""
+    scans = project.data.scan
+    for series in {s.series for s in scans if s.group == group.name and s.series is not None}:
+        reg = registration(project, series)
+        held = set() if reg is None else {e.tag for e in reg[0].scans} - reg[1]
+        if {s.tag for s in scans if s.series == series} - held:
+            return False
+    return True
+
+
+def fitted(project: Project, group: Group) -> bool:
+    """Whether every energy series of the group's scans has a fit of its
+    stack as that stands."""
+    scans = project.data.scan
+    series = {s.series for s in scans if s.group == group.name and s.series is not None}
+    return all(any(fit_holds(project, f) for f in fits(project, s)) for s in series)
+
+
 @dataclass(frozen=True)
 class GroupStatus:
     center: str | None
@@ -61,24 +83,38 @@ class GroupStatus:
     z_band: str | None
     finals: tuple[int, int]
     next_tab: str
+    next_why: str  # what is to be done there
 
 
 def status(project: Project, group: Group | None) -> GroupStatus:
     if group is None:
-        return GroupStatus(None, None, None, None, (0, 0), "Data")
+        return GroupStatus(None, None, None, None, (0, 0), "Data", "pick or make a group")
     s = {f: source(group, f) for f in FIELDS}
     geo = project.data.geometry
     tilt = source(geo, "tilt_deg")
     n, m = finals(project, group)
+    energy = project.data.energy
+    serial = any(s.series is not None for s in project.data.scan if s.group == group.name)
+    unset = [("center", s["center_px"] is None), ("tilt", tilt is None and geo.kind in TILTED)]
+    undecided = [w for w, none in unset if none]
     if m == 0:
-        nxt = "Data"
-    elif s["center_px"] is None or tilt is None:
-        nxt = "Align"
+        nxt = "Data", "assign scans"
+    elif energy is not None and not serial:
+        nxt = "Data", "put the scans in an energy series"
+    elif energy is not None and energy.ref_ev is None:
+        # The center and sample band are decided at it.
+        nxt = "Energy", "pick the reference energy"
+    elif undecided:
+        nxt = "Align", "decide " + " and ".join(undecided)
     elif s["z_band"] is None:
         # The band is read off a volume at the decided geometry.
-        nxt = "Volume" if n else "Batch"
+        nxt = ("Volume", "read the z band") if n else ("Batch", "reconstruct a volume")
     elif n < m:
-        nxt = "Batch"
+        nxt = "Batch", "reconstruct the finals"
+    elif energy is not None and not registered(project, group):
+        nxt = "Energy", "register the energies to the reference"
+    elif energy is not None and not fitted(project, group):
+        nxt = "Chemistry", "fit the spectra"
     else:
-        nxt = "Export"
-    return GroupStatus(s["center_px"], tilt, source(geo, "roll_deg"), s["z_band"], (n, m), nxt)
+        nxt = "Export", "export the finals"
+    return GroupStatus(s["center_px"], tilt, source(geo, "roll_deg"), s["z_band"], (n, m), *nxt)

@@ -54,7 +54,7 @@ class RawTab(Tab):
         self.drift_out = qt.QLabel(wordWrap=True)
         drift.addRow(button("Drift", self.drift, "the projection at first + 360° against the first"))
         drift.addRow(self.drift_out)
-        flow = self.section("Tilt from optical flow")
+        flow = self.section("Tilt from optical flow", "raw.tilt_flow")
         self.flow_out = qt.QLabel(wordWrap=True)
         flow.addRow(button("Tilt flow", self.tilt_flow, "a cross-check of the tilt scan, not a decision"))
         flow.addRow(self.flow_out)

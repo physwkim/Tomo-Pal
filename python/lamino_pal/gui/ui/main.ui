@@ -98,6 +98,12 @@
         </attribute>
         <layout class="QVBoxLayout" name="layoutAlign"/>
        </widget>
+       <widget class="QWidget" name="tabEnergy">
+        <attribute name="title">
+         <string>Energy</string>
+        </attribute>
+        <layout class="QVBoxLayout" name="layoutEnergy"/>
+       </widget>
        <widget class="QWidget" name="tabPreview">
         <attribute name="title">
          <string>Preview</string>
@@ -115,6 +121,12 @@
          <string>Volume</string>
         </attribute>
         <layout class="QVBoxLayout" name="layoutVolume"/>
+       </widget>
+       <widget class="QWidget" name="tabChemistry">
+        <attribute name="title">
+         <string>Chemistry</string>
+        </attribute>
+        <layout class="QVBoxLayout" name="layoutChemistry"/>
        </widget>
        <widget class="QWidget" name="tabExport">
         <attribute name="title">

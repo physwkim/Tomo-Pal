@@ -52,12 +52,14 @@ def state(win) -> dict[str, Any]:
         "tabs": {
             name: {"viewers": [v.model.title for v in t.viewers], "graphs": list(t.graphs)}
             for name, t in win.tabs.items()
+            if win.shown(name)
         },
     }
 
 
 def show_tab(win, tab: str) -> dict[str, Any]:
-    win.show_tab(_tab(win, tab).NAME)
+    if not win.show_tab(_tab(win, tab).NAME):
+        raise LaminoPalError(f"tab {tab} is hidden: the project offers none of its ops")
     return state(win)
 
 

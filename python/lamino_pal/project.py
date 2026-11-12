@@ -25,6 +25,11 @@ class _Model(BaseModel):
 # A scan tag or group name: it becomes part of file names.
 Tag = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")]
 
+# A project's geometry: tomo's axis is perpendicular to the beam (parallel
+# beam), lamino's tilted toward it.
+Kind = Literal["tomo", "lamino"]
+TILTED: frozenset[Kind] = frozenset({"lamino"})  # the kinds that have a tilt
+
 
 class Meta(_Model):
     raw_root: str
@@ -38,16 +43,17 @@ class Gpu(_Model):
 
 class ZBand(_Model):
     """Sample rows `z` of the `depth`-deep bin-`bin` volume reconstructed at
-    `tilt_deg` it was read from; `units.band_for` carries it to another."""
+    `tilt_deg` (None: in parallel beam) it was read from; `units.band_for`
+    carries it to another."""
 
     z: tuple[int, int]
     bin: int = Field(ge=1)
-    tilt_deg: float
+    tilt_deg: float | None = None
     depth: int = Field(ge=1)
 
 
 # How a value was read off its evidence.
-Method = Literal["rings", "sweep", "eye", "focus"]
+Method = Literal["rings", "vo", "entropy", "pc", "sweep", "eye", "focus"]
 
 
 class Decision(_Model):
@@ -66,11 +72,35 @@ class GeometryDecision(Decision):
 
 class Geometry(_Model):
     """The stage's tilt and the detector's roll, one for every mount: the
-    center goes with the sample (261031: Quartz 1047.00 px, Tape 1047.93)."""
+    center goes with the sample (261031: Quartz 1047.00 px, Tape 1047.93).
+    A `tomo` project's axis is perpendicular to the beam: it has no tilt."""
 
+    kind: Kind = "lamino"
     tilt_deg: float | None = None
     roll_deg: float | None = None  # `align.roll_apply`'s default roll_deg
     decisions: list[GeometryDecision] = []
+
+    @model_validator(mode="after")
+    def _tomo_has_no_tilt(self) -> Geometry:
+        if self.kind not in TILTED and self.tilt_deg is not None:
+            raise ValueError(f"a {self.kind} project has no tilt_deg")
+        return self
+
+
+class Energy(_Model):
+    """Present when the scans form energy series (XANES): each series is one
+    sample scanned at every energy across an absorption edge."""
+
+    # An energy a series holds: where the center and sample band are decided,
+    # and what every other energy is registered to. None: undecided.
+    ref_ev: float | None = None
+    # The zone plate's: its focal length grows with energy, so each energy
+    # images the sample at its own scale. The nominal magnification is a
+    # series' at its lowest energy, None: unstated; the optical axis, where
+    # the scaling is about, a full-resolution detector (x, y), None: the
+    # detector middle.
+    magnification: float | None = Field(default=None, gt=1)
+    optical_axis_px: tuple[float, float] | None = None
 
 
 class Group(_Model):
@@ -89,6 +119,8 @@ class Scan(_Model):
     h5: str  # resolved against the work directory
     bin: int = Field(ge=1)
     group: str | None = None
+    series: Tag | None = None  # the energy series it is one energy of
+    energy_ev: float | None = None
 
 
 # A new project's [recon]: the recipe the 261003 test settled on. tomoxide's
@@ -100,6 +132,7 @@ class ProjectFile(_Model):
     project: Meta
     gpu: Gpu = Gpu()
     geometry: Geometry = Geometry()
+    energy: Energy | None = None
     group: list[Group] = []
     scan: list[Scan] = []
     recon: dict[str, Any] = {}  # tomoxide Config fields
@@ -148,6 +181,19 @@ class ProjectFile(_Model):
         for s in self.scan:
             if s.group is not None and s.group not in groups:
                 raise ValueError(f"scan {s.tag}: no group {s.group}")
+        series = [s for s in self.scan if s.series is not None]
+        if series and self.energy is None:
+            raise ValueError(f"scans {[s.tag for s in series]} are in energy series; the project has no [energy]")
+        for s in series:
+            if s.energy_ev is None:
+                raise ValueError(f"scan {s.tag}: in series {s.series} without energy_ev")
+        at = [(s.series, s.energy_ev) for s in series]
+        dup = sorted({a for a in at if at.count(a) > 1})
+        if dup:
+            raise ValueError(f"series {dup[0][0]} holds {dup[0][1]} eV twice")
+        ref = None if self.energy is None else self.energy.ref_ev
+        if ref is not None and ref not in {e for _, e in at}:
+            raise ValueError(f"ref_ev {ref} eV: no series holds it")
         return self
 
     def find_scan(self, tag: str) -> Scan | None:
@@ -167,14 +213,28 @@ class Project:
         self.reload()
 
     @classmethod
-    def create(cls, path: str | os.PathLike[str], raw_root: str) -> Project:
+    def create(
+        cls,
+        path: str | os.PathLike[str],
+        raw_root: str,
+        kind: Kind = "lamino",
+        xanes: bool = False,
+    ) -> Project:
         path = Path(path).resolve()
         if path.exists():
             raise Refused(f"{path} exists")
         if is_under(path.parent, Path(raw_root)):
             raise Refused(f"work directory {path.parent} is under the raw root")
         path.parent.mkdir(parents=True, exist_ok=True)
-        _write(path, ProjectFile(project=Meta(raw_root=raw_root), recon=dict(RECIPE)))
+        _write(
+            path,
+            ProjectFile(
+                project=Meta(raw_root=raw_root),
+                geometry=Geometry(kind=kind),
+                energy=Energy() if xanes else None,
+                recon=dict(RECIPE),
+            ),
+        )
         return cls(path)
 
     @property

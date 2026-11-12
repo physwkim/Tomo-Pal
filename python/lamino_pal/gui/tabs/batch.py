@@ -13,7 +13,7 @@ from silx.gui import qt
 from lamino_pal import LaminoPalError, _core, dispatch, jobs
 from lamino_pal.gui.runner import message
 from lamino_pal.gui.table import fill
-from lamino_pal.gui.tabs.base import BAD, GOOD, Tab, badge, button
+from lamino_pal.gui.tabs.base import BAD, GOOD, Tab, badge, button, tilted
 from lamino_pal.jobs import JobState
 from lamino_pal.launch import ENV
 from lamino_pal.ops.registry import REGISTRY
@@ -35,6 +35,8 @@ class BatchTab(Tab):
         # last one's stretch.
         self.table.horizontalHeader().setSectionResizeMode(qt.QHeaderView.ResizeToContents)
         self.table.horizontalHeader().setStretchLastSection(True)
+        tilt = COLUMNS.index("tilt °")
+        self.gate(lambda on: self.table.setColumnHidden(tilt, not on), tilted)
         self.head = qt.QLabel(wordWrap=True)
         self.gpus = qt.QLabel()
         layout = qt.QVBoxLayout(self)
@@ -114,7 +116,7 @@ class BatchTab(Tab):
                 cells = [
                     tag,
                     f"{p.center_px:.2f}",
-                    f"{p.tilt_deg:g}",
+                    "parallel" if p.tilt_deg is None else f"{p.tilt_deg:g}",
                     c["algorithm"],
                     c["filter_name"],
                     out.name,

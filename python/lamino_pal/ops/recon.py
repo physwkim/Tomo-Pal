@@ -62,7 +62,7 @@ Rect = Annotated[
 class Setup(Params):
     tag: str
     center_px: float | None = None  # default: the group's decided center
-    tilt_deg: float | None = None  # default: the project's, else 20
+    tilt_deg: float | None = None  # default: the project's, else 20; none in tomo
     recipe: Recipe | None = None  # default: the project's [recon]
 
 
@@ -77,10 +77,10 @@ def _bind(p: Setup, project: Project, tilt_decided: bool = False) -> Setup:
     upd: dict[str, Any] = {}
     if p.center_px is None:
         upd["center_px"] = _decided_center(scan, group, None)
-    if p.tilt_deg is None:
-        if tilt_decided and project.data.geometry.tilt_deg is None:
-            raise Refused("the project has no decided tilt: pass tilt_deg")
-        upd["tilt_deg"] = _tilt(project, None)
+    geo = project.data.geometry
+    if tilt_decided and p.tilt_deg is None and geo.kind == "lamino" and geo.tilt_deg is None:
+        raise Refused("the project has no decided tilt: pass tilt_deg")
+    upd["tilt_deg"] = _tilt(project, p.tilt_deg)
     if p.recipe is None:
         upd["recipe"] = _checked(dict(project.data.recon))
     return p.model_copy(update=upd)
@@ -128,7 +128,7 @@ class PreviewParams(Setup, Where):
 
 class PreviewResult(Result):
     center_px: float
-    tilt_deg: float
+    tilt_deg: float | None  # None: in parallel beam
     recipe: dict[str, Any]
     depth: int
     at: tuple[int, int, int]  # (z, y, x) the planes cross at
@@ -168,7 +168,7 @@ class RecipesParams(Setup, Where, OutputParams):
     variants: list[Recipe] = Field(default_factory=lambda: [dict(v) for v in DEFAULT_VARIANTS], min_length=1)
     signal: Rect | None = None
     background: Rect | None = None
-    out: OptOutPath = None  # default artifacts/<tag>_recipes_c<center>_t<tilt>_<digest>.h5
+    out: OptOutPath = None  # default artifacts/<tag>_recipes_c<center>[_t<tilt>]_<digest>.h5
 
     @model_validator(mode="after")
     def _both_rois(self) -> RecipesParams:
@@ -196,14 +196,19 @@ class Variant(BaseModel):
 
 class RecipesResult(Result):
     center_px: float
-    tilt_deg: float
+    tilt_deg: float | None  # None: in parallel beam
     recipe: dict[str, Any]
     at: tuple[int, int]  # (z, y) of the slice and the xz plane
     variants: list[Variant]
 
 
+def _t(tilt_deg: float | None) -> str:
+    """An output name's tilt part; none in parallel beam."""
+    return "" if tilt_deg is None else f"_t{_stem(tilt_deg)}"
+
+
 def _recipes_out(p: RecipesParams, _: Project) -> dict[str, str]:
-    return {"out": f"artifacts/{p.tag}_recipes_c{_stem(p.center_px)}_t{_stem(p.tilt_deg)}_{_digest(p)}.h5"}
+    return {"out": f"artifacts/{p.tag}_recipes_c{_stem(p.center_px)}{_t(p.tilt_deg)}_{_digest(p)}.h5"}
 
 
 def _label(v: dict[str, Any]) -> str:
@@ -264,12 +269,12 @@ def compare(ctx: Context, p: RecipesParams) -> RecipesResult:
 
 
 class SplitParams(Setup, Where, OutputParams):
-    out: OptOutPath = None  # default artifacts/<tag>_split_c<center>_t<tilt>_<digest>.h5
+    out: OptOutPath = None  # default artifacts/<tag>_split_c<center>[_t<tilt>]_<digest>.h5
 
 
 class SplitResult(Result):
     center_px: float
-    tilt_deg: float
+    tilt_deg: float | None  # None: in parallel beam
     recipe: dict[str, Any]
     at: tuple[int, int]  # (z, y) of the slices and the xz planes
     nproj: tuple[int, int]  # (even, odd)
@@ -280,7 +285,7 @@ class SplitResult(Result):
 
 
 def _split_out(p: SplitParams, _: Project) -> dict[str, str]:
-    return {"out": f"artifacts/{p.tag}_split_c{_stem(p.center_px)}_t{_stem(p.tilt_deg)}_{_digest(p)}.h5"}
+    return {"out": f"artifacts/{p.tag}_split_c{_stem(p.center_px)}{_t(p.tilt_deg)}_{_digest(p)}.h5"}
 
 
 FRC_THRESHOLD = 1 / 7
@@ -364,12 +369,12 @@ def split(ctx: Context, p: SplitParams) -> SplitResult:
 class RunParams(Setup, OutputParams):
     # tilt_deg defaults to the project's decided tilt only: a final volume is
     # not made at a guessed one.
-    out: OptOutPath = None  # default final_<tag>_bin<b>_c<center>_t<tilt>_<algorithm>_<filter>.h5
+    out: OptOutPath = None  # default final_<tag>_bin<b>_c<center>[_t<tilt>]_<algorithm>_<filter>.h5
 
 
 class RunResult(Result):
     center_px: float
-    tilt_deg: float
+    tilt_deg: float | None  # None: in parallel beam
     recipe: dict[str, Any]
     shape: tuple[int, int, int]
     secs: float  # the reconstruction's own wall clock
@@ -382,7 +387,7 @@ def _bind_run(p: RunParams, project: Project) -> RunParams:
 def _final_out(p: RunParams, project: Project) -> dict[str, str]:
     scan, _ = scans.find(project, p.tag)
     c = json.loads(_core.recipe_config(json.dumps(p.recipe)))
-    name = f"final_{p.tag}_bin{scan.bin}_c{_stem(p.center_px)}_t{_stem(p.tilt_deg)}"
+    name = f"final_{p.tag}_bin{scan.bin}_c{_stem(p.center_px)}{_t(p.tilt_deg)}"
     return {"out": f"{name}_{c['algorithm']}_{c['filter_name']}.h5"}
 
 
@@ -465,8 +470,9 @@ def run(ctx: Context, p: RunParams) -> RunResult:
     """Reconstruct scan `tag` whole with `tomoxide recon` (the CLI built from
     the core's own tomoxide commit) at the decided center and tilt, into an
     h5 volume `out` (`exchange/data` [z, y, x]) with its provenance in
-    `/lamino_pal/provenance`: center, tilt, recipe, source, tomoxide commit
-    and command line."""
+    `/lamino_pal/provenance`: geometry kind, center, tilt (lamino), recipe,
+    source, tomoxide commit and command line. A tomo project's is in
+    parallel beam."""
     scan, path = scans.find(ctx.project, p.tag)
     exe = tomoxide_cli()
     # The job's out.log names the build that ran.
@@ -477,7 +483,9 @@ def run(ctx: Context, p: RunParams) -> RunResult:
     # The part ends in .h5, which the CLI keeps instead of appending one.
     with written(out) as part, scratch(out.with_name(f".{out.stem}.toml")) as config:
         argv = [str(exe), "--backend", "cuda", "recon", str(path), "--config", str(config)]
-        argv += ["--center", repr(units.center_for_scan(scan, p.center_px)), "--lamino_angle", repr(p.tilt_deg)]
+        argv += ["--center", repr(units.center_for_scan(scan, p.center_px))]
+        if p.tilt_deg is not None:
+            argv += ["--lamino_angle", repr(p.tilt_deg)]
         argv += ["--save_format", "h5", "--output", str(part), "--progress_json"]
         config.write_text(tomli_w.dumps(p.recipe), encoding="utf-8")
         proc = subprocess.Popen(
@@ -507,13 +515,15 @@ def run(ctx: Context, p: RunParams) -> RunResult:
             prov.attrs.update(
                 tag=p.tag,
                 bin=scan.bin,
+                kind="tomo" if p.tilt_deg is None else "lamino",
                 center_px=p.center_px,
-                tilt_deg=p.tilt_deg,
                 recipe=json.dumps(p.recipe),
                 source=str(path),
                 tomoxide=_core.tomoxide_rev(),
                 argv=json.dumps(argv),
             )
+            if p.tilt_deg is not None:
+                prov.attrs["tilt_deg"] = p.tilt_deg
     return RunResult(
         center_px=p.center_px,
         tilt_deg=p.tilt_deg,

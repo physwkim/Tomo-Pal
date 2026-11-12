@@ -4,6 +4,8 @@ import h5py
 import numpy as np
 import pytest
 
+from conftest import phantom
+
 from lamino_pal import LaminoPalError, Refused, _core
 
 
@@ -67,6 +69,29 @@ def test_register_shift_moves_moving_onto_reference():
     assert (dy, dx) == pytest.approx((3.0, -5.0), abs=0.11)
 
 
+@pytest.mark.parametrize("turn_deg", [180, 360])
+def test_the_center_estimates_find_a_phantoms_axis(tmp_path, turn_deg):
+    theta = np.arange(180) * turn_deg / 180
+    st = _core.Stack(phantom(tmp_path / "p.h5", theta, 66.25))
+    assert st.center_vo((2, 5), 20.0) == pytest.approx(66.25, abs=0.01)
+    assert st.center_entropy((2, 5)) == pytest.approx(66.25, abs=0.25)
+    # Phase correlation lands on a quarter pixel.
+    assert st.center_pc((0, int(np.argmin(np.abs(theta - 180))))) == pytest.approx(66.25, abs=0.25)
+
+
+def test_a_center_estimate_refuses_rows_off_the_detector_and_a_short_turn(tmp_path):
+    st = _core.Stack(phantom(tmp_path / "p.h5", np.arange(180) * 1.0, 60.5))
+    with pytest.raises(Refused, match=r"rows \(6, 8\) are not within the 8 detector rows"):
+        st.center_vo((6, 8), 20.0)
+    with pytest.raises(Refused, match=r"rows \(5, 4\) are not within"):
+        st.center_entropy((5, 4))
+    with pytest.raises(Refused, match=r"projection 180 out of range \(nproj 180\)"):
+        st.center_pc((0, 180))
+    short = _core.Stack(phantom(tmp_path / "q.h5", np.arange(170) * 1.0, 60.5))
+    with pytest.raises(Refused, match="the scan covers 169.0°, short of the half turn Vo reads"):
+        short.center_vo((2, 5), 20.0)
+
+
 def test_grid_and_judge_sweep():
     c = _core.grid(10.0, 1.0, 0.5)
     assert c == [9.0, 9.5, 10.0, 10.5, 11.0]
@@ -98,6 +123,12 @@ def test_valid_fov_spans_the_reconstruction_depth():
     z0, z1 = v["full_z"]
     assert 0 < z0 < z1 < depth - 1
     assert all(r >= v["r_lateral"] for r in v["radius"][z0 : z1 + 1])
+
+
+def test_a_parallel_beam_valid_fov_spans_the_detector_rows():
+    v = json.loads(_core.valid_fov(1024, 64, 504.0))
+    assert (v["depth"], len(v["radius"])) == (64, 64)
+    assert v["full_z"] == [0, 63]
 
 
 def test_focus_by_z_ranks_the_sharp_slice_first():
@@ -189,6 +220,37 @@ def test_band_holds_the_rows_planes_slices(turn):
     for z in ((0, rh), (3, 2)):
         with pytest.raises(Refused, match="not within"):
             s.band(recipe, 16.0, 20.0, z)
+
+
+@pytest.mark.gpu
+def test_a_parallel_beam_band_holds_only_its_rows_planes_slices(turn):
+    # fbp: fourierrec's pair packing and atomic gather tie a row to the
+    # rows reconstructed with it at the 1e-4 level.
+    s = _core.Stack(turn)
+    recipe = json.dumps({"algorithm": "fbp"})
+    assert s.depth(None) == s.depth() == 8
+    rows = []
+    b = s.band(recipe, 16.0, None, (2, 5), lambda done, n: rows.append((done, n)))
+    assert b.shape == (4, 32, 32) and rows[-1] == (4, 4)
+    for z in (2, 5):
+        sl = s.planes(recipe, 16.0, None, (z, 0, 0))[0]
+        np.testing.assert_allclose(b[z - 2], sl, rtol=1e-5, atol=1e-6 * np.abs(sl).max())
+    assert np.abs(b).max() > 0
+
+
+@pytest.mark.parametrize("tilt", [None, 20.0])
+@pytest.mark.gpu
+def test_focus_rows_scores_the_rows_band_reconstructs(turn, tilt):
+    s = _core.Stack(turn)
+    recipe = json.dumps({"algorithm": "fourierrec"})
+    z0, z1 = 2, 5
+    b = s.band(recipe, 16.0, tilt, (z0, z1))
+    focus, z, layer = s.focus_rows(recipe, 16.0, tilt, (z0, z1))
+    np.testing.assert_allclose(focus, _core.focus_by_z(b), rtol=1e-4)
+    assert z == s.default_slice(tilt, (z0, z1))
+    np.testing.assert_allclose(layer, b[z - z0], rtol=1e-5, atol=1e-5 * np.abs(b).max())
+    with pytest.raises(Refused, match="not within"):
+        s.focus_rows(recipe, 16.0, tilt, (z1, z0))
 
 
 @pytest.mark.gpu

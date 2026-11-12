@@ -11,6 +11,7 @@ from typing import Any, Callable
 import numpy as np
 from PIL import Image
 
+from lamino_pal import units
 from lamino_pal.artifacts import written
 from lamino_pal.render import GAP, LONG_SIDE, grid, png, to_u8, window
 
@@ -141,7 +142,8 @@ def _sweep(r: dict[str, Any], a: Arrays) -> tuple[np.ndarray, str]:
     labels = [f"center {c[i]:.2f} px ({role[i]}focus {f[i]:.4g})" for i in keep]
     img, zoom, lines = _tiles(a["frames"][keep], labels)
     head = (
-        f"Slice {r['slice']} at tilt {r['tilt_deg']:g} (focus: the mean over slices {r['scored'][0]}-{r['scored'][1]})"
+        f"Slice {r['slice']}, {units.beam(r['tilt_deg'])}"
+        f" (focus: the mean over slices {r['scored'][0]}-{r['scored'][1]})"
         f" for {len(keep)} of the {n} candidates, the best, its rivals"
         f" and {min(n, SPREAD)} evenly spaced over the sweep, left to right"
     )
@@ -187,7 +189,7 @@ def _centers(r: dict[str, Any], a: Arrays) -> tuple[np.ndarray, str]:
         for c in r["centers"]
     ]
     img, zoom, lines = _tiles(a["layer"], labels)
-    head = f"Each center's slice through the band middle at tilt {r['tilt_deg']:g}, left to right"
+    head = f"Each center's slice through the band middle, {units.beam(r['tilt_deg'])}, left to right"
     return img, f"{head}, {zoom}:\n{lines}"
 
 
