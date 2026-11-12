@@ -227,6 +227,27 @@ def test_a_call_the_question_starts_does_not_ask(app, project, monkeypatch):
     assert asked == [name] and ran == [1, 3] and done == [3]
 
 
+def test_a_calls_progress_line_stays_until_the_call_ends(app, win, monkeypatch):
+    started, gate = threading.Event(), threading.Event()
+
+    def run(name, params, *, progress, **kw):
+        progress(0.3, "49 candidates")
+        started.set()
+        gate.wait(10)
+
+    monkeypatch.setattr(dispatch, "run", run)
+    name = next(n for n, o in REGISTRY.items() if o.gpu and o.cost != "job")
+    win.runner.run(name, {}, lambda r: None, channel="c")
+    assert started.wait(10)
+    line = "c: 30% 49 candidates"
+    assert pump(app, 10, lambda: win.statusBar().currentMessage() == line)
+    # Past the five seconds it once showed for.
+    pump(app, 6)
+    assert win.statusBar().currentMessage() == line
+    gate.set()
+    assert pump(app, 10, lambda: win.statusBar().currentMessage() == "")
+
+
 def _elsewhere(app, fn):
     """`fn()` on a thread of its own, as another process calls, while the Qt
     thread runs: a call that reaches the GUI waits for it."""

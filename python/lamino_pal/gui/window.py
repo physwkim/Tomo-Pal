@@ -122,6 +122,8 @@ class MainWindow(qt.QMainWindow):
         self.runner = Runner(project, self._cancel_running, self)
         self.runner.failed.connect(lambda op, msg: self.statusBar().showMessage(f"{op}: {msg}", 20000))
         self.runner.progressed.connect(self._progress)
+        self.runner.ended.connect(self._progress_ended)
+        self._progress_said: dict[str, str] = {}  # channel: its call's last progress line
         self.jobs = JobsWidget(project)
         self.layoutJobs.addWidget(self.jobs)
         self.runner.submitted.connect(self.jobs.track)
@@ -328,7 +330,13 @@ class MainWindow(qt.QMainWindow):
             tab.on_job(st)
 
     def _progress(self, channel: str, frac: float, msg: str) -> None:
-        self.statusBar().showMessage(f"{channel}: {frac:.0%} {msg}", 5000)
+        # Until the call ends: a step may take minutes and say nothing more.
+        self._progress_said[channel] = f"{channel}: {frac:.0%} {msg}"
+        self.statusBar().showMessage(self._progress_said[channel])
+
+    def _progress_ended(self, channel: str) -> None:
+        if self.statusBar().currentMessage() == self._progress_said.pop(channel, None):
+            self.statusBar().clearMessage()
 
     # Project ---------------------------------------------------------------
 

@@ -49,6 +49,7 @@ def message(e: BaseException) -> str:
 class Runner(qt.QObject):
     failed = qt.Signal(str, str)  # op, message
     progressed = qt.Signal(str, float, str)  # channel, fraction, message
+    ended = qt.Signal(str)  # channel: a call on it returned, raised or was cancelled
     submitted = qt.Signal(object)  # JobState: started, or done on the params
 
     def __init__(self, project: Project, ask: Callable[[str], bool], parent: qt.QObject | None = None):
@@ -119,6 +120,7 @@ class Runner(qt.QObject):
                 with self._lock:
                     if self._running.get(ch) == (name, cancel):
                         del self._running[ch]
+                self.ended.emit(ch)
             if current():
                 submitToQtMainThread(done, r)
 
