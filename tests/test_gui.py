@@ -47,7 +47,7 @@ from lamino_pal.gui.actions import ACTIONS, RunOpDialog
 from lamino_pal.gui.form import ParamsForm
 from lamino_pal.gui.runner import Runner, by_hand
 from lamino_pal.gui.table import fill
-from lamino_pal.gui.tabs.base import WARN
+from lamino_pal.gui.tabs.base import BAD, WARN
 from lamino_pal.gui.tabs.export import MIPS
 from lamino_pal.gui.tree import _key
 from lamino_pal.gui.viewer import Viewer
@@ -843,6 +843,49 @@ def test_a_stage_curve_is_picked_shown_and_made_of_curves_kept_on_the_shelf(app,
     d._make()
     assert pump(app, 10, lambda: at.seed.text().startswith("artifacts/stage_curve_"))
     assert not d.isVisible() and at.mode == "seed" and "the mean of 2 curves" in at.verdict.text()
+
+
+def test_hold_out_test_submits_the_picked_method_and_shows_each_halfs_gains(app, win, monkeypatch):
+    at, submitted = win.tabs["Align"], []
+    monkeypatch.setattr(win.runner, "submit", lambda op, p: submitted.append((op, p)))
+    at.curve_holdout()
+    assert not submitted and win.statusBar().currentMessage() == "Align: pick a volume in the project tree"
+    win.set_context(tag="s", volume="v.h5")
+    at.curve_holdout()
+    op, p = submitted[-1]
+    assert (op, p) == ("align.curve_holdout", {"tag": "s", "volume": "v.h5", "new_tag": "s_holdout", "method": "climb"})
+    dispatch.validate(REGISTRY[op], p, win.project)
+    # A tag is free only with none of the scans the test writes under it.
+    _scan(win.project, "s_holdout_odd_moved")
+    at.method.setCurrentText("reprojection rounds")
+    at.on_gpu.setChecked(False)
+    at.curve_holdout()
+    op, p = submitted[-1]
+    assert p == {"tag": "s", "volume": "v.h5", "new_tag": "s_holdout2", "method": "loop", "frames_on_gpu": False}
+    dispatch.validate(REGISTRY[op], p, win.project)
+
+    def half(tag, held, own, kept, center, converged=True):
+        return {"tag": tag, "held": held, "curve": f"{tag}.h5", "center_px": 64.9, "converged": converged,
+                "own_gain": own, "held_gain": kept, "center_gain": center}
+
+    def done(halves):
+        result = {"method": "climb", "z": [3, 9], "halves": halves, "artifacts": []}
+        return _job("align.curve_holdout", {"tag": "s"}, result)
+
+    win.show_tab("Align")
+    at.on_job(done([half("h_even", "h_odd", 0.568, 0.561, -0.052), half("h_odd", "h_even", 0.57, 0.56, -0.05)]))
+    pump(app, 0.1)
+    assert at.mode == "holdout" and names(at.view) == []
+    assert list(at.plot.getCurve("h_even's curve").getData()[1]) == [0.568, 0.561, -0.052]
+    assert list(at.plot.getCurve("h_odd's curve").getData()[1]) == [0.57, 0.56, -0.05]
+    text = at.verdict.text()
+    assert "h_even's curve +56.8% on its own half, +56.1% on h_odd, -5.2% by its center alone" in text
+    assert "<span" not in text
+    # A curve that does no more than its center on the other half fitted its own frames' noise.
+    at.on_job(done([half("h_even", "h_odd", 0.5, -0.06, -0.05), half("h_odd", "h_even", 0.57, 0.56, -0.05)]))
+    assert BAD in at.verdict.text() and "noise" in at.verdict.text()
+    at.on_job(done([half("h_even", "h_odd", 0.5, 0.4, -0.05, converged=False), half("h_odd", "h_even", 0.5, 0.4, 0)]))
+    assert WARN in at.verdict.text() and "h_even did not converge" in at.verdict.text()
 
 
 def _climbed(curve, converged=True, railed=(), message="CONVERGENCE: REL_REDUCTION_OF_F_<=_FACTR*EPSMCH"):
