@@ -172,6 +172,21 @@ def test_a_fired_cancel_stops_the_center_sweep(turn):
 
 
 @pytest.mark.gpu
+def test_a_band_sweep_reports_each_candidate_scored(turn):
+    s = _core.Stack(turn)
+    sl = s.default_slice(20.0)
+    said = []
+    s.center_sweep(20.0, sl, (sl - 1, sl + 1), [15.5, 16.0, 16.5], None, lambda done, of: said.append((done, of)))
+    assert said == [(1, 3), (2, 3), (3, 3)]
+
+    def raises(done, of):
+        raise ValueError("from progress")
+
+    with pytest.raises(ValueError, match="from progress"):
+        s.center_sweep(20.0, sl, (sl - 1, sl + 1), [15.5, 16.0], None, raises)
+
+
+@pytest.mark.gpu
 def test_a_fired_cancel_stops_the_tilt_scan(turn):
     s = _core.Stack(turn)
     assert len(json.loads(s.tilt_scan(16.0, [20.0], None, _core.CancelToken()))) == 1

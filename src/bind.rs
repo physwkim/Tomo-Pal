@@ -529,21 +529,35 @@ impl Stack {
     /// centre scored by its mean slice focus over the rows `band`, else on
     /// `slice`: `(frames [len(centers), ny, nx], focus per centre, the rows
     /// scored, inclusive)`. A fired `cancel` stops it at its next filter
-    /// tile, angle chunk or candidate.
-    #[pyo3(signature = (tilt_deg, slice, band, centers, cancel=None))]
+    /// tile, angle chunk or candidate. `progress(done, of)` runs as a band
+    /// is scored: per candidate under a tilt, per slice in parallel beam;
+    /// an exception from it is raised here once the sweep ends.
+    #[pyo3(signature = (tilt_deg, slice, band, centers, cancel=None, progress=None))]
     fn center_sweep<'py>(
-        &self,
-        py: Python<'py>,
+        slf: &Bound<'py, Self>,
         tilt_deg: Option<f32>,
         slice: usize,
         band: Option<(usize, usize)>,
         centers: Vec<f32>,
         cancel: Option<&CancelToken>,
+        progress: Option<Py<PyAny>>,
     ) -> PyResult<Sweep<'py>> {
         let cancel = cancel.map(|c| &c.0);
-        let s = py
-            .detach(|| self.0.center_sweep(tilt_deg, slice, band, &centers, cancel))
-            .map_err(tomoxide_err)?;
+        let (py, this) = (slf.py(), slf.borrow());
+        let stack = &this.0;
+        let mut raised = None;
+        let s = py.detach(|| {
+            stack.center_sweep(tilt_deg, slice, band, &centers, cancel, &mut |done, of| {
+                let Some(cb) = &progress else { return };
+                if let Err(e) = Python::attach(|py| cb.call1(py, (done, of))) {
+                    raised.get_or_insert(e);
+                }
+            })
+        });
+        if let Some(e) = raised {
+            return Err(e);
+        }
+        let s = s.map_err(tomoxide_err)?;
         Ok((numpy(py, &s.frames)?, s.focus, s.scored))
     }
 
