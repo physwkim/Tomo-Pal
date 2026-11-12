@@ -24,7 +24,7 @@ import h5py
 import numpy as np
 from pydantic import BaseModel, Field
 from scipy import ndimage
-from scipy.optimize import minimize
+from scipy.optimize import minimize, minimize_scalar
 
 from lamino_pal import Refused, _core, scans, units
 from lamino_pal.artifacts import load_h5, save_h5, written
@@ -259,9 +259,18 @@ def _registered(ctx: Context, s: _Sight, rp: Any, read: Callable[[list[int]], An
     return m
 
 
-def _fitted(p: MeasureParams, s: _Sight, z: tuple[int, int], center: float, m: np.ndarray) -> MeasureResult:
+def _fitted(
+    p: MeasureParams,
+    s: _Sight,
+    z: tuple[int, int],
+    center: float,
+    m: np.ndarray,
+    sharpest: Callable[[np.ndarray, np.ndarray, float], float] | None = None,
+) -> MeasureResult:
     """`p`'s result of measurements `m` (`_registered`) against a volume at
-    `center`, its curve saved as `p.out`."""
+    `center`, its curve saved as `p.out`. `next_center_px` is `center` moved
+    by the mean dx or, with `sharpest`, what that gives for the frames' dy,
+    dx and that center."""
     theta, th = s.theta, s.theta[s.index]
     own, smooth, far = frame_shifts(th, m[:, :2], p.smooth_deg / (s.stride * s.step), p.far_px)
     keep = ~far
@@ -269,6 +278,7 @@ def _fitted(p: MeasureParams, s: _Sight, z: tuple[int, int], center: float, m: n
     curve = np.column_stack([np.interp(theta, th, smooth[:, i]) for i in (0, 1)])
     shifts = own if p.per_frame else curve
     mean = m[keep, :2].mean(axis=0)
+    by_dx = center + float(mean[1])
     rms = m[keep, :2].std(axis=0)
     off = np.sqrt(np.mean((own - smooth)[keep] ** 2, axis=0))
     r = MeasureResult(
@@ -285,7 +295,7 @@ def _fitted(p: MeasureParams, s: _Sight, z: tuple[int, int], center: float, m: n
         rms_dx_px=float(rms[1]),
         off_curve_dy_px=float(off[0]),
         off_curve_dx_px=float(off[1]),
-        next_center_px=center + float(mean[1]),
+        next_center_px=sharpest(shifts[:, 0], shifts[:, 1], by_dx) if sharpest else by_dx,
         artifacts=[p.out],
     )
     arrays = {
@@ -377,6 +387,21 @@ def _shifts(scan: Scan, path: Path, curve: str) -> tuple[dict, np.ndarray, np.nd
     return meta, arrays["dy_px"] / scan.bin, arrays["dx_px"] / scan.bin
 
 
+def _copied(f: h5py.File, g: h5py.File, but: set[str]) -> h5py.Group:
+    """Scan file `f` copied into `g` but for datasets `but` of its /exchange:
+    `g`'s /exchange, to write them in."""
+    for k, v in f.attrs.items():
+        g.attrs[k] = v
+    for n in f:
+        if n != "exchange":
+            f.copy(n, g)
+    ex = g.require_group("exchange")
+    for n in f["exchange"]:
+        if n not in but:
+            f.copy(f"exchange/{n}", ex)
+    return ex
+
+
 def _write_moved(
     path: Path,
     dst: Path,
@@ -389,15 +414,7 @@ def _write_moved(
     `path`) as its /lamino_pal curve attribute; the frames' shape."""
     with h5py.File(path, "r") as f, h5py.File(dst, "w") as g:
         src = f["exchange/data"]
-        for k, v in f.attrs.items():
-            g.attrs[k] = v
-        for n in f:
-            if n != "exchange":
-                f.copy(n, g)
-        ex = g.require_group("exchange")
-        for n in f["exchange"]:
-            if n != "data":
-                f.copy(f"exchange/{n}", ex)
+        ex = _copied(f, g, {"data"})
         g.require_group("lamino_pal").attrs[CORRECTED] = json.dumps(mark)
         dark = f["exchange/data_dark"][()].astype(np.float32).mean(0)
         span = np.maximum(f["exchange/data_white"][()].astype(np.float32).mean(0) - dark, 1)
@@ -455,15 +472,19 @@ def curve_apply(ctx: Context, p: ApplyParams) -> ApplyResult:
     return ApplyResult(tag=p.new_tag, h5=h5, shape=shape, artifacts=[p.out])
 
 
+# How far from the center the mean dx gives a round looks for the one its
+# band is sharpest at, and how near it gets (px).
+CENTER_REACH_PX = 2.0
+CENTER_TOL_PX = 0.02
+
+
 class LoopParams(OutputParams):
     tag: str  # the scan with the original frames
     volume: InPath  # a reconstruction of it: the center, tilt and recipe the rounds start at
     new_tag: Tag  # the frames moved by the rounds' curve
     z: tuple[int, int] | None = None  # [z0, z1) every round measures; default: the band round 0 picks
     max_rounds: int = Field(12, ge=1)
-    min_gain: float = Field(0.005, ge=0)  # stop once a round raises the band's focus by less
-    max_dx_px: float = Field(0.3, gt=0)  # with |mean_dx_px| under this
-    max_change_px: float = Field(0.5, gt=0)  # converged only if that round moved the curve less
+    max_change_px: float = Field(0.1, gt=0)  # stop once a round moves the smooth curve by less
     per_frame: bool = False  # align.curve_measure's: the frames moved by their own shifts
     seed: OptInPath = None  # an `align.stage_curve`, or any scan's curve, that round 0's band is of
     frames_on_gpu: bool = True  # the whole stack on the GPU; off: in host memory, a chunk of angles uploaded at a time
@@ -477,16 +498,18 @@ class LoopRound(BaseModel):
     gain: float | None  # band_focus over the round before's, less 1
     cc_median: float
     mean_dx_px: float
-    next_center_px: float
+    next_center_px: float  # where the band of the frames moved by this round's curve is sharpest
     change_px: float | None  # how far the smooth curve moved from the round before's, RMS over frames
     curve: str  # measured against this round's band
 
 
 class LoopResult(Result):
     rounds: list[LoopRound]  # round 0's band is of the frames as they are, or as the seed moves them
-    converged: bool  # a round met the stop rule within max_rounds and moved the curve under max_change_px
+    converged: bool  # a round moved the curve under max_change_px within max_rounds
     z: tuple[int, int]  # the band every round measured
-    curve: str  # the last round's: for align.roll_scan and align.roll_apply
+    curve: str  # the last round's, which the frames were moved by: for align.roll_scan and align.roll_apply
+    center_px: float  # the last round's next_center_px, which volume_out is at
+    band_focus: float  # the mean slice focus of the band of the frames so moved, at center_px
     seed_gain: float | None = None  # seeded only: round 0's band_focus over the unmoved frames', less 1
 
 
@@ -532,25 +555,32 @@ def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
     """The shift curve's rounds in one job, the frames held on the GPU or,
     without `frames_on_gpu`, in host memory: each round back-projects one band of scan `tag`'s frames moved by the newest
     curve, at that curve's `next_center_px`, and measures `tag`'s frames
-    against the band's reprojection as `align.curve_measure` does. Round 0's
+    against the band's reprojection as `align.curve_measure` does. A round's
+    `next_center_px` is the center, within 2 px of where its mean dx puts
+    it, at which the band of the frames moved by its curve has the most
+    focus: on a half of the 261031 Quartz scan the mean dx came to zero at
+    1047.00 with the band sharpest at 1046.77, `align.curve_climb`'s 1046.74. Round 0's
     band is of the frames as they are at `volume`'s center; `volume` also
     gives the tilt, the recipe and, without `z`, the band. Stops once a
-    round raises the band's mean focus by under `min_gain` with
-    |`mean_dx_px`| under `max_dx_px`, or after `max_rounds`. Then the frames
-    moved by the curve the last round's band was made with are written as
-    `new_tag` and reconstructed by the recipe at that round's center into
-    `volume_out`. The bands are back-projected with the recipe's filter but
+    round moves the smooth curve by under `max_change_px` (`change_px`, RMS
+    over frames), `converged`, or after `max_rounds`, not. Then the frames
+    moved by the last round's curve are written as `new_tag` and
+    reconstructed by the recipe at that round's `next_center_px` into
+    `volume_out`; `band_focus` is their band's, to read against the
+    rounds'. The bands are back-projected with the recipe's filter but
     by linerec, whatever the recipe's algorithm; refused for a recipe with
     stripe or phase prep, which the band's back-projection does not apply.
     Each round's curve is kept as artifacts/<new_tag>_curve<round>.h5, and
     `curve` is the one to pass to `align.roll_scan` and `align.roll_apply`.
     Every round measures one band, so their `cc_median` compare; read each
-    as `align.curve_measure`'s. `change_px` is how far a round still moved
-    the smooth curve, and the loop has `converged` only if the round it
-    stopped at moved it under `max_change_px`: on the 261003 toothpick
-    volumes the focus stopped rising on bands of cc 0.16-0.22 with the
-    curve still moving 1.7 and 4.1 px, where the SOC20, Quartz and tape
-    loops ended at 0.19-0.26 px. On the 261105 SOC20 fly scans, rounds past
+    as `align.curve_measure`'s. The band's focus stops rising rounds before
+    the curve stops moving, so the rounds do not stop on it: on a half of
+    the 261031 Quartz scan the focus rose under 0.5% at round 9 with the
+    curve still moving 0.19 px a round, 0.65-0.8 px from `align.curve_climb`'s,
+    and 27 rounds on it was 0.31 px from it, moving 0.05 px a round, which
+    is as still as per-frame rounds got there. On the 261003 toothpick
+    volumes, bands of cc 0.16-0.22, the focus stopped rising with the curve
+    still moving 1.7 and 4.1 px. On the 261105 SOC20 fly scans, rounds past
     the third still moved the curve but matched other scans of the region
     no better. `align.curve_climb` gets the curve without measuring against
     a reprojection, climbing the band's focus instead.
@@ -590,6 +620,14 @@ def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
     def focus(slices: np.ndarray) -> float:
         return float(np.mean(_core.focus_by_z(slices)))
 
+    def sharpest(dy: np.ndarray, dx: np.ndarray, near: float) -> float:
+        """The center within CENTER_REACH_PX of `near` at which the band of
+        the frames moved by (dy, dx) has the most focus."""
+        moved = (dy / s.scan.bin).tolist(), (dx / s.scan.bin).tolist()
+        blur = lambda center: -float(np.mean(bf.profile(*moved, units.center_for_scan(s.scan, center))))
+        reach = near - CENTER_REACH_PX, near + CENTER_REACH_PX
+        return float(minimize_scalar(blur, bounds=reach, method="bounded", options={"xatol": CENTER_TOL_PX}).x)
+
     n = p.max_rounds + 1
     dy = dx = np.zeros(s.theta.size)
     seed_gain = None
@@ -607,7 +645,7 @@ def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
         rp = _core.LaminoReprojector(slices - slices.mean(axis=(1, 2), keepdims=True), z[0], s.depth, *s.geometry(c))
         del slices
         sub = replace(ctx, progress=lambda f, m, lo=lo, hi=hi, k=k: ctx.progress(lo + (hi - lo) * f, f"round {k}: {m}"))
-        m = _fitted(mp, s, z, c, _registered(sub, s, rp, stack.frames))
+        m = _fitted(mp, s, z, c, _registered(sub, s, rp, stack.frames), sharpest)
         del rp
         gain = sharp / rounds[-1].band_focus - 1 if rounds else None
         smooth = np.column_stack([m.arrays["dy_smooth"], m.arrays["dx_smooth"]])
@@ -628,23 +666,25 @@ def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
             )
         )
         moved = "" if change is None else f", curve moved {change:.2f} px"
-        ctx.progress(hi, f"round {k}: focus {sharp:.4g}, mean dx {m.mean_dx_px:+.3f} px{moved}")
-        stopped = gain is not None and gain < p.min_gain and abs(m.mean_dx_px) < p.max_dx_px
+        ctx.progress(hi, f"round {k}: focus {sharp:.4g}, next center {m.next_center_px:.2f} px{moved}")
+        stopped = change is not None and change < p.max_change_px
+        dy, dx, c = m.arrays["dy_px"], m.arrays["dx_px"], m.next_center_px
         if stopped:
             break
-        dy, dx, c = m.arrays["dy_px"], m.arrays["dx_px"], m.next_center_px
+    sharp = focus(band(dy, dx, c))
     del bf, stack
-    # The last round's band: the curve of the round before, at the last's center.
-    last = {"tag": p.tag, "curve": rounds[-2].curve, "new_tag": p.new_tag, "out": p.out, "overwrite": p.overwrite}
+    last = {"tag": p.tag, "curve": rounds[-1].curve, "new_tag": p.new_tag, "out": p.out, "overwrite": p.overwrite}
     _within(ctx, "align.curve_apply", last, (0.7, 0.85), "moving the frames")
-    run = {"tag": p.new_tag, "center_px": rounds[-1].center_px, "tilt_deg": s.tilt, "recipe": recipe, "out": p.volume_out}
+    run = {"tag": p.new_tag, "center_px": c, "tilt_deg": s.tilt, "recipe": recipe, "out": p.volume_out}
     _within(ctx, "recon.run", run | {"overwrite": p.overwrite}, (0.85, 1.0), "reconstructing")
     curves = [r.curve for r in rounds]
     return LoopResult(
         rounds=rounds,
-        converged=stopped and change < p.max_change_px,
+        converged=stopped,
         z=z,
         curve=curves[-1],
+        center_px=c,
+        band_focus=sharp,
         seed_gain=seed_gain,
         artifacts=[p.out, p.volume_out, *curves],
     )
@@ -660,6 +700,9 @@ LEVELS = ((4, 300, "harmonics"), (2, 100, "harmonics"), (1, 30, "harmonics"), (1
 HARMONICS = 32
 HARMONIC_BOUND_PX = 20.0
 FRAME_BOUND_PX = 20.0
+# `_agreed` averages a frequency's signal and noise over those within this
+# share of it.
+AGREE_WINDOW = 0.35
 
 
 class ClimbParams(OutputParams):
@@ -694,6 +737,8 @@ class ClimbResult(Result):
     start_focus: float  # `volume`'s mean slice focus over `z`
     end_focus: float  # `volume_out`'s
     seed_gain: float | None = None  # seeded only: the coarsest level's band focus with the seed over without, less 1
+    own_px: tuple[float, float]  # RMS over frames of the frames' own climbed dy, dx
+    kept_px: tuple[float, float]  # of the part of them the even and odd frames agree on: what the frames were moved by
 
 
 def _climb_out(p: ClimbParams, project: Project) -> dict[str, str]:
@@ -730,6 +775,32 @@ def _fixed(theta: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 def _less(q: np.ndarray, w: np.ndarray) -> np.ndarray:
     """`w` less its part in the span of orthonormal columns `q`."""
     return w - q @ (q.T @ w)
+
+
+def _agreed(w: np.ndarray) -> np.ndarray:
+    """`w`, the frames' own climbed shift in scan order, with each frequency
+    along the scan scaled by the share of it that is the stage's and not the
+    frame's noise: s / (s + n), s the power the even and the odd frames have
+    in common there and n the noise's, from their difference, both averaged
+    over the frequencies within `AGREE_WINDOW` of it. The stage moves both
+    alike; a frame's noise is its own. Nothing is kept past the frequency the
+    even frames alone can carry, where the two cannot be compared. On the
+    261031 Quartz scan's halves the curve of one, so scaled, sharpened the
+    other +50.1%; cut at a harmonic, the best found by trying (256) gave
+    +49.9%, all of it +48.1% and the harmonics alone +46.7%."""
+    n, m = w.size, w.size // 2
+    if m < 8:
+        return w
+    even, odd = np.fft.rfft(w[0 : 2 * m : 2]), np.fft.rfft(w[1 : 2 * m : 2])
+    j = np.arange(even.size)
+    odd = odd * np.exp(-1j * np.pi * j / m)  # half a step back, onto the even frames
+    signal, noise = np.real(even * np.conj(odd)), np.abs(even - odd) ** 2 / 4
+    share = np.zeros(even.size)
+    for i in range(1, even.size):
+        a, b = max(1, int(i * (1 - AGREE_WINDOW))), min(even.size, int(i * (1 + AGREE_WINDOW)) + 2)
+        s = max(float(signal[a:b].mean()), 0.0)
+        share[i] = s / (s + float(noise[a:b].mean()) or 1.0)
+    return np.fft.irfft(np.fft.rfft(w) * np.interp(np.fft.rfftfreq(n), j / (2 * m), share, right=0.0), n)
 
 
 def _rows(z: tuple[int, int], depth: int, f: int, depth_f: int) -> tuple[int, int]:
@@ -795,14 +866,18 @@ def curve_climb(ctx: Context, p: ClimbParams) -> ClimbResult:
     The harmonics are climbed on the frames binned 4, 2 and 1 times over the
     scan's in turn, then each frame's own shift on the scan's, each level
     starting from the best curve of the one before: the coarse levels take
-    the curve far cheaply, the finer sharpen it. `converged` is the last
+    the curve far cheaply, the finer sharpen it. A frame's own climbed shift
+    is the stage's and its own noise's; the frames are moved by the part of
+    it the even and the odd frames agree on (`_agreed`; `own_px` climbed,
+    `kept_px` of it kept), so `volume_out` is a little less sharp than the
+    climb's best and the curve sharpens frames it was not climbed on more. `converged` is the last
     level's climb converging with no parameter at a bound (`railed`: the
     center at an edge of the frames, a harmonic 20 px from where it
     started, a frame 20 px from the harmonics' curve). Refused for a recipe with stripe or phase
     prep, which the band's back-projection does not apply.
 
     `curve_out` is an `align.curve_measure` artifact of `tag` at the climbed
-    center, its `dy_px`, `dx_px` each frame's shift and `dy_smooth`,
+    center, its `dy_px`, `dx_px` each frame's shift as moved and `dy_smooth`,
     `dx_smooth` the harmonics' curve: pass it to `align.roll_scan`,
     `align.roll_apply` and `align.stage_keep`. Without `z` the band is the
     one `align.curve_measure` would pick. On the 261031 Quartz scan the
@@ -914,6 +989,9 @@ def curve_climb(ctx: Context, p: ClimbParams) -> ClimbResult:
         )
     del stack
     c, dy_smooth, dx_smooth, dy, dx = curve(q)
+    own = dy - dy_smooth, dx - dx_smooth
+    kept = _less(qy, _agreed(own[0])), _less(qx, _agreed(own[1]))
+    dy, dx = dy_smooth + kept[0], dx_smooth + kept[1]
     meta = {"tag": p.tag, "center_px": c, "next_center_px": c, "tilt_deg": tilt, "z": z}
     if p.seed:
         meta["seed"] = _relative(ctx, p.seed)
@@ -932,8 +1010,148 @@ def curve_climb(ctx: Context, p: ClimbParams) -> ClimbResult:
         start_focus=_band_focus(start, z),
         end_focus=_band_focus(end, z),
         seed_gain=seed_gain,
+        own_px=(float(np.std(own[0])), float(np.std(own[1]))),
+        kept_px=(float(np.std(kept[0])), float(np.std(kept[1]))),
         artifacts=[p.out, p.volume_out, p.curve_out],
     )
+
+
+class HoldoutParams(OutputParams):
+    tag: str  # the scan with the original frames
+    volume: InPath  # a reconstruction of it: the center, tilt and recipe both halves start at
+    new_tag: Tag  # names the scans it writes: <new_tag>_even, <new_tag>_odd and each one's <half>_moved
+    method: Literal["climb", "loop"] = "climb"  # each half through align.curve_climb or align.curve_loop
+    per_frame: bool = False  # the loop's
+    z: tuple[int, int] | None = None  # [z0, z1) both halves align and are scored on; default: the even half's pick
+    frames_on_gpu: bool = True  # the halves' alignment's, and the scoring's
+
+
+class HoldoutHalf(BaseModel):
+    tag: str  # the half the curve was made on
+    held: str  # the half it was not
+    curve: str  # `tag`'s, from its alignment
+    center_px: float  # the curve's
+    converged: bool  # the alignment's
+    own_gain: float  # `tag`'s band moved by the curve at its center, over unmoved at `volume`'s, less 1
+    held_gain: float  # the same of `held`'s band, the curve taken at `held`'s angles
+    center_gain: float  # of `held`'s band unmoved at the curve's center: the center's part of `held_gain`
+
+
+class HoldoutResult(Result):
+    method: Literal["climb", "loop"]
+    z: tuple[int, int]  # the band scored
+    halves: list[HoldoutHalf]  # the even frames' curve, then the odd frames'
+
+
+def _write_half(path: Path, dst: Path, first: int) -> None:
+    """Scan file `path` copied to `dst` with every other frame and angle, from
+    frame `first`."""
+    with h5py.File(path, "r") as f, h5py.File(dst, "w") as g:
+        src = f["exchange/data"]
+        ex = _copied(f, g, {"data", "theta"})
+        ex["theta"] = f["exchange/theta"][first::2]
+        d = ex.create_dataset("data", (len(range(first, src.shape[0], 2)), *src.shape[1:]), dtype=src.dtype)
+        for s in range(0, d.shape[0], 64):
+            e = min(s + 64, d.shape[0])
+            d[s:e] = src[first + 2 * s : first + 2 * e : 2]
+
+
+@op("align.curve_holdout", cost="job", params=HoldoutParams, result=HoldoutResult, gpu=True, prepare=_build_cli)
+def curve_holdout(ctx: Context, p: HoldoutParams) -> HoldoutResult:
+    """Whether an alignment of scan `tag` finds the stage's motion or fits
+    the frames it was run on: the even and the odd frames are written as
+    scans `<new_tag>_even` and `<new_tag>_odd`, each aligned on its own from
+    `volume` by `method` (`align.curve_climb`, or `align.curve_loop` with
+    `per_frame`) on one band `z`, and each half's curve, taken at the other
+    half's angles, is scored on that other half, whose frames it never saw.
+    The score is the band's mean slice focus, back-projected as the loop's
+    and the climb's bands are, over the same frames unmoved at `volume`'s
+    center, less 1: `own_gain` on the half the curve was made on,
+    `held_gain` on the other, and `center_gain` on the other with the
+    curve's center alone. The stage moves neighbouring frames alike, a
+    frame's noise is its own: a curve that is the stage's has `held_gain`
+    near `own_gain` and well over `center_gain`; one fitted to its frames'
+    noise has it under `own_gain`, down to `center_gain` or below. A half
+    has twice the scan's angle step, so its curve is somewhat worse than the
+    whole scan's: the test bounds the whole scan's from below.
+    On the 261031 Quartz scan the climb's curves gave +56.8% own, +56.1%
+    held and -5.2% by the center alone; the per-frame loop's +58.5-58.8%,
+    +56.0% and -5.2%.
+
+    The halves are not in `tag`'s group. Each alignment also writes its
+    moved half, `<half>_moved`, and that one's volume, as it does for any
+    scan: with the halves, about twice the scan's size and one volume more
+    than a run on the scan. An existing scan of one of those tags is
+    replaced only with `overwrite`."""
+    scan, path = scans.find(ctx.project, p.tag)
+    _refuse_corrected(path, p.tag)
+    prov = provenance(p.volume)
+    if "center_px" not in prov or "tilt_deg" not in prov:
+        raise Refused(f"{p.volume} has no provenance: the halves start at its center and tilt")
+    center, tilt = float(prov["center_px"]), float(prov["tilt_deg"])
+    recipe = json.loads(prov["recipe"]) if "recipe" in prov else _checked(dict(ctx.project.data.recon))
+    tags = [f"{p.new_tag}_even", f"{p.new_tag}_odd"]
+    if not p.overwrite:
+        for t in (t + more for t in tags for more in ("", "_moved")):
+            if ctx.project.reload().find_scan(t):
+                raise Refused(f"new_tag: scan {t} exists; pass overwrite to replace it")
+    files = []
+    for first, t in enumerate(tags):
+        ctx.progress(0.03 * first, f"writing scan {t}")
+        out = ctx.project.work_dir / f"h5/{t}_bin{scan.bin}.h5"
+        with _import_lock(ctx, t):
+            refuse_scan_file(ctx.project, "new_tag", out, t)
+            with written(out) as part:
+                _write_half(path, part, first)
+            entry = Scan(tag=t, kind=scan.kind, raw=scan.raw, h5=_relative(ctx, str(out)), bin=scan.bin)
+            ctx.project.commit(lambda f, entry=entry: _put(f, entry, p.overwrite))
+        files.append(out)
+    name = {"climb": "align.curve_climb", "loop": "align.curve_loop"}[p.method]
+    more = {"per_frame": p.per_frame} if p.method == "loop" else {}
+    z, runs = p.z, []
+    for k, t in enumerate(tags):
+        own = {"tag": t, "volume": p.volume, "new_tag": f"{t}_moved", "z": z, "frames_on_gpu": p.frames_on_gpu}
+        r = _within(ctx, name, own | more | {"overwrite": p.overwrite}, (0.06 + 0.42 * k, 0.48 + 0.42 * k), t)
+        z = r.z
+        runs.append((r, *load_h5(r.curve)))
+    # Each half's band: unmoved, moved by its own curve, by the other's, and
+    # unmoved at the other's center.
+    focus: list[dict[str, float]] = []
+    for k, t in enumerate(tags):
+        ctx.progress(0.9 + 0.05 * k, f"scoring scan {t}")
+        stack = _core.Stack(files[k])
+        bf = stack.band_focus(json.dumps(recipe), tilt, (z[0], z[1] - 1), p.frames_on_gpu)
+        theta = scans.theta_deg(files[k])
+
+        def at(c: float, by: dict[str, np.ndarray] | None = None) -> float:
+            """The band's focus at center `c`, the frames moved by curve `by`."""
+            dy, dx = (_turn(by["theta_deg"], by[a], theta) / scan.bin if by else np.zeros(theta.size) for a in ("dy_px", "dx_px"))
+            return float(np.mean(bf.profile(dy.tolist(), dx.tolist(), units.center_for_scan(scan, c))))
+
+        (_, mine, own), (_, others, other) = runs[k], runs[1 - k]
+        focus.append(
+            {
+                "start": at(center),
+                "own": at(mine["next_center_px"], own),
+                "held": at(others["next_center_px"], other),
+                "center": at(others["next_center_px"]),
+            }
+        )
+        del bf, stack
+    halves = [
+        HoldoutHalf(
+            tag=t,
+            held=tags[1 - k],
+            curve=r.curve,
+            center_px=meta["next_center_px"],
+            converged=r.converged,
+            own_gain=focus[k]["own"] / focus[k]["start"] - 1,
+            held_gain=focus[1 - k]["held"] / focus[1 - k]["start"] - 1,
+            center_gain=focus[1 - k]["center"] / focus[1 - k]["start"] - 1,
+        )
+        for k, (t, (r, meta, _)) in enumerate(zip(tags, runs))
+    ]
+    return HoldoutResult(method=p.method, z=z, halves=halves, artifacts=[h.curve for h in halves])
 
 
 class RollApplyParams(OutputParams):

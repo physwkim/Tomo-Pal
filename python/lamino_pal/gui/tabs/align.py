@@ -68,7 +68,7 @@ class AlignTab(Tab):
             "focus",
             "center px (full resolution)",
             "focus",
-            empty="Sweep, Compare by eye, Tilt scan, Auto curve or Roll scan draws its focus here",
+            empty="Sweep, Compare by eye, Tilt scan, Auto curve, Hold-out or Roll scan draws its focus here",
         )
         self.plot.sigPlotSignal.connect(self._clicked)
         self.view.model.mouse_drag_callbacks.append(self._press)
@@ -183,7 +183,15 @@ class AlignTab(Tab):
             "the frames' shift curve found on the volume picked in the project tree,"
             " the frames moved by it and reconstructed (job)"
         )
-        curve.addRow(button("Auto curve", self.curve_loop, tip), self.rounds)
+        auto = button("Auto curve", self.curve_loop, tip)
+        tip = (
+            "whether the method finds the stage's motion or fits the frames' noise: the even and the odd frames"
+            " aligned apart, each half's curve scored on the other half (job, about as long as Auto curve)"
+        )
+        run = qt.QHBoxLayout()
+        run.addWidget(self.rounds, 1)
+        run.addWidget(button("Hold-out", self.curve_holdout, tip))
+        curve.addRow(auto, run)
         self.rolls = qt.QLineEdit("-0.4 -0.2 0 0.2 0.4", toolTip="rolls °")
         tip = "the shown loop's curve applied, the frames turned by each roll and reconstructed (job)"
         curve.addRow(button("Roll scan", self.roll_scan, tip), self.rolls)
@@ -524,6 +532,8 @@ class AlignTab(Tab):
             self._show_rounds(st)
         elif st.op == "align.curve_climb":
             self._show_climb(st)
+        elif st.op == "align.curve_holdout":
+            self._show_holdout(st)
         elif st.op == "align.roll_scan":
             self._show_rolls(st)
 
@@ -591,24 +601,24 @@ class AlignTab(Tab):
         self._loop = st
         self._show_mode("loop")
         rounds = st.result["rounds"]
-        focus = [r["band_focus"] for r in rounds]
-        self.plot.addCurve(list(range(len(rounds))), focus, legend="focus", symbol="o", color="black")
+        first, last = rounds[0], rounds[-1]
+        # A job from before the frames were moved by the last round's curve has neither.
+        center = st.result.get("center_px", last["center_px"])
+        focus = [r["band_focus"] for r in rounds] + ([st.result["band_focus"]] if "band_focus" in st.result else [])
+        self.plot.addCurve(list(range(len(focus))), focus, legend="focus", symbol="o", color="black")
         self.plot.setGraphTitle("each round's mean focus over the band, round 0 the volume it started from")
         self.plot.getXAxis().setLabel("round")
-        first, last = rounds[0], rounds[-1]
         head = (
-            f"job {st.id}: {len(rounds) - 1} rounds, center {first['center_px']:.2f} → {last['center_px']:.2f} px,"
+            f"job {st.id}: {len(rounds) - 1} rounds, center {first['center_px']:.2f} → {center:.2f} px,"
             f" focus {focus[-1] / focus[0] - 1:+.0%}; Roll scan and Apply roll apply its last curve"
         )
         if st.result.get("seed_gain") is not None:
             head += f"; the stage curve gave round 0 focus {st.result['seed_gain']:+.0%}"
         if st.result["converged"]:
             badge(self.verdict, f"{head}; converged", GOOD)
-        elif len(rounds) <= st.params["max_rounds"]:
-            moving = f"the focus stopped rising with the curve still moving {last['change_px']:.2f} px"
-            badge(self.verdict, f"{head}; not converged: {moving}", WARN)
         else:
-            badge(self.verdict, f"{head}; not converged within {st.params['max_rounds']} rounds", WARN)
+            moving = f"the curve still moving {last['change_px']:.2f} px"
+            badge(self.verdict, f"{head}; not converged within {st.params['max_rounds']} rounds: {moving}", WARN)
 
     def _show_climb(self, st: JobState) -> None:
         self._loop = st
@@ -642,6 +652,46 @@ class AlignTab(Tab):
             badge(self.verdict, f"{head}; not converged: {named} at the bound", WARN)
         else:
             badge(self.verdict, f"{head}; not converged: {last['message']}", WARN)
+
+    def curve_holdout(self) -> None:
+        volume = self.need("volume")
+        tag = volume and self.need("tag")
+        if not tag:
+            return
+
+        def free(t: str) -> bool:
+            halves = (f"{t}_{half}{moved}" for half in ("even", "odd") for moved in ("", "_moved"))
+            return all(self.project.data.find_scan(h) is None for h in halves)
+
+        names = (f"{tag}_holdout{n if n > 1 else ''}" for n in itertools.count(1))
+        new = self.new_tag.text().strip() or next(t for t in names if free(t))
+        method = CURVE_METHODS[self.method.currentText()].removeprefix("align.curve_")
+        params = {"tag": tag, "volume": volume, "new_tag": new, "method": method}
+        if not self.on_gpu.isChecked():
+            params["frames_on_gpu"] = False
+        self.submit("align.curve_holdout", params)
+
+    def _show_holdout(self, st: JobState) -> None:
+        self._show_mode("holdout")
+        halves = st.result["halves"]
+        for h, color in zip(halves, ("black", "gray")):
+            gains = [h["own_gain"], h["held_gain"], h["center_gain"]]
+            self.plot.addCurve([0, 1, 2], gains, legend=f"{h['tag']}'s curve", symbol="o", color=color)
+        self.plot.setGraphTitle("each half's curve: the even frames' (black), the odd frames' (gray)")
+        self.plot.getXAxis().setLabel("0: its own half, 1: the half it never saw, 2: that half by its center alone")
+        self.plot.getYAxis().setLabel("band focus gain")
+        told = "; ".join(
+            f"{h['tag']}'s curve {h['own_gain']:+.1%} on its own half, {h['held_gain']:+.1%} on {h['held']},"
+            f" {h['center_gain']:+.1%} by its center alone"
+            for h in halves
+        )
+        head = f"job {st.id}: {st.result['method']} held out: {told}"
+        if loose := [h["tag"] for h in halves if not h["converged"]]:
+            badge(self.verdict, f"{head}; {', '.join(loose)} did not converge", WARN)
+        elif any(h["held_gain"] <= h["center_gain"] for h in halves):
+            badge(self.verdict, f"{head}; a curve does no more than its center on the half it never saw: noise", BAD)
+        else:
+            self.verdict.setText(f"{head}; the stage's where the first two are near and well over the third")
 
     def _pick_seed(self) -> None:
         start = str(self.project.work_dir / "artifacts")

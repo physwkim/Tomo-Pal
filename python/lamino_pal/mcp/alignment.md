@@ -120,9 +120,9 @@ this motion, as neighbouring frames share it; a half-turn split
    scan, always from the original frames. Curves do not accumulate: each is
    the whole shift against the newest volume.
 4. `recon_run(new_tag, center_px=next_center_px)`, then measure with the same
-   original `tag` against that volume. Stop when one round raises the mean
-   of `volume_focus_by_z`'s focus over the band `z` by under 0.5% and
-   |`mean_dx_px`| is under 0.3 px.
+   original `tag` against that volume. Stop when a round's smooth curve
+   is within 0.1 px, RMS over frames, of the round before's: the band's
+   focus stops rising rounds before the curve stops moving.
 
 `align_curve_loop(tag, volume, new_tag)` runs steps 2-4 to that rule in one
 job, from the step 1 volume's center, tilt and recipe; read its `rounds` as
@@ -131,21 +131,30 @@ off, in host memory, for a GPU the scan does not fit: the rounds take as
 long) and each round
 back-projects only the band `z` of them moved by the newest curve (by
 linerec with the recipe's filter, so a recipe with stripe or phase prep is
-refused), writing `new_tag` and `volume_out` once, after the last round. A
+refused), writing `new_tag`, the frames moved by the last round's curve,
+and `volume_out`, at its `next_center_px`, once; `band_focus` is the focus
+of their band, to read against the rounds'. A round's `next_center_px` is
+not step 4's: it is the center, within 2 px of that, at which the band of
+the frames moved by its curve has the most focus (on a half of the 261031
+Quartz scan the mean dx came to zero at 1047.00 with the band sharpest at
+1046.77). A
 round's `change_px` is how far it still moved the smooth curve, and the loop
-has `converged` only if the round it stopped at moved it under
-`max_change_px` (0.5 px): on the 261003 toothpick volumes the focus stopped
-rising on bands of cc 0.16-0.22 with the curve still moving 1.7-4.1 px, and
-such a curve means nothing. On the 261105 SOC20 step scan the rule stopped
-at round 6 with the curve still moving 0.25 px (5.37 px in round 1); on its
-fly scans, rounds past the third still moved it but matched other scans of
-the region no better.
+has `converged` once a round moved it under `max_change_px` (0.1 px); after
+`max_rounds` it has not. On a half of the 261031 Quartz scan the focus rose
+under 0.5% at round 9 with the curve still moving 0.19 px a round, and
+per-frame rounds never moved it under 0.05 px. On the 261003 toothpick
+volumes the focus stopped rising on bands of cc 0.16-0.22 with the curve
+still moving 1.7-4.1 px, and such a curve means nothing. On the 261105
+SOC20 fly scans, rounds past the third still moved it but matched other
+scans of the region no better.
 
 `align_curve_climb(tag, volume, new_tag)` gets the curve without rounds: from
 the step 1 volume it climbs the curve's harmonics of the stage angle and the
 center on the focus of one band `z`, back-projecting only that band with the
 exact derivative, on frames binned 4, 2 and 1 times in turn, then each
-frame's own shift past the harmonics. Its `curve` is a step 2 artifact, its
+frame's own shift past the harmonics. The frames are moved by the part of
+that own shift their even and odd frames agree on, the stage's and not a
+frame's noise: `kept_px` of the `own_px` climbed. Its `curve` is a step 2 artifact, its
 `dy_smooth` and `dx_smooth` the harmonics' curve, and `volume_out` the moved
 frames reconstructed at the climbed center. It takes the loop's
 `frames_on_gpu`. It has `converged` only if the
@@ -154,6 +163,24 @@ at an edge of the frames, a harmonic 20 px from its start, a frame 20 px
 from the harmonics' curve). On the 261031 Quartz scan the harmonics raised the focus +68% at
 center 1046.76 in 7 minutes and the frames' own shifts to +83% in 14,
 against the loop's +74% in 24. A recipe with stripe or phase prep is refused.
+
+A sharper band does not say the curve is the stage's: a curve can also fit
+the noise of the frames it was made on. `align_curve_holdout(tag, volume,
+new_tag)` tests that. It writes the even and the odd frames as scans
+`<new_tag>_even` and `<new_tag>_odd`, aligns each on its own from the step 1
+volume (`method` "climb", or "loop" with `per_frame`), and scores each
+half's curve on the other half, at that half's angles. Each of `halves` has
+`own_gain`, the focus of the band of the half the curve was made on over
+its unmoved frames at the volume's center, `held_gain`, the same on the
+half it never saw, and `center_gain`, that half with the curve's center
+alone. Trust the method on this sample when `held_gain` is near `own_gain`
+and well over `center_gain`; a `held_gain` down at `center_gain` is a curve
+fitted to noise. On the 261031 Quartz scan the climb's curves had
+`own_gain` +56.8%, `held_gain` +56.1% and `center_gain` -5.2% in 15
+minutes; the per-frame loop's +58.5-58.8%, +56.0% and -5.2% in 28: its
+frames' own shifts carry noise the other half does not share, and held out
+it is no sharper than the climb. It runs both alignments, so it takes about
+as long as one on the whole scan, and writes about twice the scan's size.
 
 The rotation stage's runout repeats from scan to scan, so the loop can start
 with it taken out. `align_stage_curve(curves)` averages the last curves of

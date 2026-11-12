@@ -203,10 +203,9 @@ tilt가 붙는다. 아래 그래프의 tilt별 focus는 회색의 참고값이�
      다시 재구성한다.
    - frame마다 잰 값으로 그 frame을 옮긴다. 이웃 frame들의 중앙값에서 5 px
      넘게 벗어난 frame은 정합에 실패한 것으로 보고 평활 곡선(1°)으로 옮긴다.
-   - 띠의 평균 focus가 0.5 %보다 덜 오르고 평균 dx가 0.3 px 아래면
-     멈춘다. Auto curve 옆 칸의 round 수(`at most 12 rounds`)를 다 돌아도
-     멈춘다. 멈춘 round에서 곡선이 아직 0.5 px 넘게 움직였으면 수렴하지 않은
-     것이다.
+   - 한 round가 평활 곡선을 0.1 px보다 덜 움직이면 멈춘다. Auto curve 옆
+     칸의 round 수(`at most 12 rounds`)를 다 돌아도 멈추는데, 그때는
+     수렴하지 않은 것이다.
    - **new tag**를 비우면 `<scan>_curve`부터 아직 없는 첫 이름이 새 scan이
      된다.
    - **stage curve** 칸에 스테이지 곡선을 넣으면 round 0 전에 스테이지 흔들림을
@@ -221,10 +220,21 @@ tilt가 붙는다. 아래 그래프의 tilt별 focus는 회색의 참고값이�
      곡선을 보관함에 넣는다. 보관함은 프로젝트 밖
      (`~/.local/share/lamino-pal/stage`)이라 다음 빔타임에도 쓴다. 곡선을
      빼려면 그 폴더에서 파일을 지운다.
-2. 끝나면 아래 그래프에 round별 띠 평균 focus가 그려진다. 위 글줄에는 몇 round를
+2. 끝나면 아래 그래프에 round별 띠 평균 focus가 그려진다. 마지막 점은 마지막
+   round의 곡선으로 옮긴 frame, 곧 저장된 scan의 것이다. 위 글줄에는 몇 round를
    돌았는지와 center 변화(`center 1055.76 → 1047.00 px`), focus 증가율, 수렴
-   여부가 나온다. `the focus stopped rising with the curve still moving
-   1.70 px`가 나오면 frame과 맞지 않는 층을 잰 것이니 그 곡선은 쓰지 않는다.
+   여부가 나온다. round는 곡선이 0.1 px 미만으로 움직이면 멈춘다. `not converged
+   within 12 rounds: the curve still moving 1.70 px`처럼 끝까지 곡선이 크게
+   움직였으면 frame과 맞지 않는 층을 잰 것이니 그 곡선은 쓰지 않는다.
+   - **Hold-out**는 method 칸의 방식이 이 시료에서 스테이지의 움직임을
+     찾는지, frame의 잡음에 맞추는지 가린다(작업, Auto curve 한 번만큼 걸린다).
+     짝수 frame과 홀수 frame을 `<new tag>_even`, `<new tag>_odd` scan으로 써서
+     따로 정렬하고, 각 절반의 곡선을 그것을 보지 못한 다른 절반에 매긴다.
+     new tag를 비우면 `<scan>_holdout`부터 아직 없는 첫 이름을 쓴다. 그래프와
+     위 글줄에 곡선마다 띠 focus 증가율 셋이 나온다: 자기 절반, 보지 못한
+     절반, 그 절반을 곡선의 center만으로 옮긴 것. 앞의 둘이 비슷하고 셋째보다
+     훨씬 크면 곡선은 스테이지의 것이다. 둘째가 셋째 이하이면 잡음에 맞춘
+     곡선이라 빨간 글씨로 알린다.
 3. **Roll scan** 옆 칸에 roll 후보를 쓰고(`-0.4 -0.2 0 0.2 0.4`) **Roll scan**을
    누른다(작업).
    - 마지막으로 보인 Auto curve의 마지막 curve로 frame을 옮긴 뒤, roll마다
