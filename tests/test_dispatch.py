@@ -165,6 +165,7 @@ def test_an_op_of_one_kind_is_refused_in_a_project_of_the_other(project, monkeyp
         "align.curve_measure",
         "align.curve_loop",
         "align.curve_climb",
+        "align.curve_holdout",
         "align.roll_apply",
         "align.roll_scan",
     }

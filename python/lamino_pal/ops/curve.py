@@ -1056,7 +1056,15 @@ def _write_half(path: Path, dst: Path, first: int) -> None:
             d[s:e] = src[first + 2 * s : first + 2 * e : 2]
 
 
-@op("align.curve_holdout", cost="job", params=HoldoutParams, result=HoldoutResult, gpu=True, prepare=_build_cli)
+@op(
+    "align.curve_holdout",
+    cost="job",
+    params=HoldoutParams,
+    result=HoldoutResult,
+    gpu=True,
+    prepare=_build_cli,
+    kinds=LAMINO,
+)
 def curve_holdout(ctx: Context, p: HoldoutParams) -> HoldoutResult:
     """Whether an alignment of scan `tag` finds the stage's motion or fits
     the frames it was run on: the even and the odd frames are written as
