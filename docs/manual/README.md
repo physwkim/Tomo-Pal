@@ -206,6 +206,15 @@ tilt가 붙는다. 아래 그래프의 tilt별 focus는 회색의 참고값이�
    여부가 나온다. round는 곡선이 0.1 px 미만으로 움직이면 멈춘다. `not converged
    within 12 rounds: the curve still moving 1.70 px`처럼 끝까지 곡선이 크게
    움직였으면 frame과 맞지 않는 층을 잰 것이니 그 곡선은 쓰지 않는다.
+   - **Hold-out**는 method 칸의 방식이 이 시료에서 스테이지의 움직임을
+     찾는지, frame의 잡음에 맞추는지 가린다(작업, Auto curve 한 번만큼 걸린다).
+     짝수 frame과 홀수 frame을 `<new tag>_even`, `<new tag>_odd` scan으로 써서
+     따로 정렬하고, 각 절반의 곡선을 그것을 보지 못한 다른 절반에 매긴다.
+     new tag를 비우면 `<scan>_holdout`부터 아직 없는 첫 이름을 쓴다. 그래프와
+     위 글줄에 곡선마다 띠 focus 증가율 셋이 나온다: 자기 절반, 보지 못한
+     절반, 그 절반을 곡선의 center만으로 옮긴 것. 앞의 둘이 비슷하고 셋째보다
+     훨씬 크면 곡선은 스테이지의 것이다. 둘째가 셋째 이하이면 잡음에 맞춘
+     곡선이라 빨간 글씨로 알린다.
 3. **Roll scan** 옆 칸에 roll 후보를 쓰고(`-0.4 -0.2 0 0.2 0.4`) **Roll scan**을
    누른다(작업).
    - 마지막으로 보인 Auto curve의 마지막 curve로 frame을 옮긴 뒤, roll마다

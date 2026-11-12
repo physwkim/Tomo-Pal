@@ -395,6 +395,13 @@ tilt ✓, z-band ✓, 재구성 n/m. 상태는 project에서 계산하고 따로
      focus 변화, 수렴 여부를 보인다. 수렴하지 않았으면 경계에 닿은
      parameter를(셋이 넘으면 앞의 셋과 나머지 개수), 없으면 L-BFGS-B의
      message를 적는다.
+     "Hold-out"은 같은 volume과 method 칸의 방식(climb 또는 loop),
+     on GPU 칸으로 `align.curve_holdout` job을 낸다. new tag를 비우면
+     `<scan>_holdout`부터 그 `_even`, `_odd`와 각각의 `_moved`가 project에
+     하나도 없는 첫 이름을 쓴다. 끝나면 절반별 곡선의 `own_gain`, `held_gain`,
+     `center_gain`을 그래프와 verdict에 보이고, 수렴하지 않은 절반이 있으면
+     경고, `held_gain`이 `center_gain` 이하인 곡선이 있으면 잡음에 맞춘
+     것으로 표시한다. 그 곡선은 Roll scan이 쓰는 loop의 curve를 바꾸지 않는다.
      "Roll scan"은 마지막으로 보인 loop의 tag와 마지막 curve로
      `align.roll_scan` job을 낸다. 화면에 roll scan이 나와도 그 curve는
      그대로다. 결과는 Tilt처럼 roll별 slice와 xz montage와 focus curve로
