@@ -68,6 +68,10 @@ def test_a_run_of_fewer_slices_is_named_and_checked_by_them(project):
     for bad in (5, 12):
         with pytest.raises(Refused, match=f"depth {bad}: an even number of slices, at most the whole volume's 10"):
             validate(project, "recon.run", tag="s", depth=bad)
+    # Parallel beam has no slices about a middle to keep.
+    _tomo(project)
+    with pytest.raises(Refused, match="depth is laminography's: a tomo project reconstructs every row"):
+        validate(project, "recon.run", tag="s", depth=6)
 
 
 def test_an_analysis_output_is_named_by_every_param(project):

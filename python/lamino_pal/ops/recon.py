@@ -394,6 +394,8 @@ def whole_depth(project: Project, tag: str, center_px: float, tilt_deg: float) -
 def _bind_run(p: RunParams, project: Project) -> RunParams:
     p = _bind(p, project, tilt_decided=True)
     if p.depth is not None:
+        if p.tilt_deg is None:
+            raise Refused("depth is laminography's: a tomo project reconstructs every row")
         whole = whole_depth(project, p.tag, p.center_px, p.tilt_deg)
         if p.depth % 2 or p.depth > whole:
             raise Refused(f"depth {p.depth}: an even number of slices, at most the whole volume's {whole}")
