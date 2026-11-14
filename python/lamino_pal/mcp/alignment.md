@@ -154,7 +154,9 @@ scans of the region no better.
 Each round's band leaves a layer and an xz plane in `planes`,
 artifacts/<new_tag>_rounds.h5: `layer`, the row round 0's band is sharpest
 at, and `xz`, the band's rows through the middle row, the last of each from
-the band `band_focus` is of. They are the bands' back-projections, not
+the band `band_focus` is of. A later band's pair is of the row that shows
+round 0's layer, moved back onto it (meta `slice`, `shift_px`, `match`): a
+low `match` is a layer not found, not a round that blurred. They are the bands' back-projections, not
 slices of `volume_out`, and a loop that stops early leaves those of the
 rounds it began: show them when asked how the rounds went.
 

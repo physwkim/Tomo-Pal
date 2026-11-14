@@ -496,8 +496,13 @@ def test_curve_loop_rounds_until_the_curve_stops_moving(project, run_job):
     assert planes["xz"].shape == (bands, r.z[1] - r.z[0], volume.shape[2]) and tuple(whole["z"]) == r.z
     assert whole["center_px"] == [q.center_px for q in r.rounds] + [r.center_px]
     assert whole["band_focus"] == [q.band_focus for q in r.rounds] + [r.band_focus]
-    # The layer is one row of the volume in every round, which the rounds sharpen.
-    assert np.argmax([np.corrcoef(planes["layer"][-1].ravel(), a.ravel())[0, 1] for a in volume]) == whole["slice"]
+    # The last layer is a row of the volume, moved onto round 0's; every round's lies on round 0's, sharper.
+    last = np.roll(planes["layer"][-1], whole["shift_px"][-1], (0, 1))
+    assert np.argmax([np.corrcoef(last.ravel(), a.ravel())[0, 1] for a in volume]) == whole["slice"][-1]
+    assert len(whole["slice"]) == len(whole["match"]) == bands and whole["shift_px"][0] == [0, 0]
+    for a in planes["layer"][1:]:
+        dy, dx, _ = curve.register(planes["layer"][0], a)
+        assert max(abs(dy), abs(dx)) < 0.75
     focus = _core.focus_by_z(planes["layer"])
     assert focus[-1] > focus[0]
     # A loop stopped in a round leaves the bands of the rounds it began, here the same row of a narrower band,
@@ -508,7 +513,7 @@ def test_curve_loop_rounds_until_the_curve_stops_moving(project, run_job):
     with pytest.raises(dispatch.Cancelled):
         run_job(project, "align.curve_loop", narrow, progress=stop, cancel=cancel)
     meta, planes = load_h5(project.work_dir / "artifacts/m5_rounds.h5")
-    assert planes["layer"].shape[0] == 2 and planes["xz"].shape[1] == 60 and meta["slice"] == whole["slice"]
+    assert planes["layer"].shape[0] == 2 and planes["xz"].shape[1] == 60 and meta["slice"][0] == whole["slice"][0]
     (project.work_dir / "artifacts/m5_curve0.h5").unlink()
     with pytest.raises(Refused, match="m5_rounds.h5 exists; pass overwrite"):
         run_job(project, "align.curve_loop", narrow)
@@ -810,6 +815,18 @@ def test_a_reconstruction_of_fewer_slices_is_the_middle_of_the_whole(project, ru
     every = run_job(project, "recon.run", {"tag": "m", "center_px": c, "tilt_deg": tilt, "depth": 138}).artifacts[0]
     assert "_d138_" in Path(every).name
     run_job(project, "align.curve_measure", {"tag": "m", "volume": every})
+
+
+def test_a_layer_is_found_in_a_band_at_the_row_and_place_it_moved_to():
+    rng = np.random.default_rng(0)
+    band = ndimage.gaussian_filter(rng.normal(size=(9, 96, 96)), (0, 2, 2)).astype(np.float32)
+    ref = np.roll(band[6], (-3, 5), (0, 1))
+    row, dy, dx, peak = curve.same_layer(ref, band)
+    assert (row, dy, dx) == (6, 3, -5) and peak > 0.9
+    assert np.array_equal(np.roll(band[row], (-dy, -dx), (0, 1)), ref)
+    # Searched coarsely first: a band wider than MATCH_SIDE finds the same.
+    wide = np.kron(band, np.ones((1, 8, 8), np.float32))
+    assert curve.same_layer(np.roll(wide[2], (16, -8), (0, 1)), wide)[:3] == (2, -16, 8)
 
 
 def _roll_curve(project, tag, theta, c, tilt, dy, dx):

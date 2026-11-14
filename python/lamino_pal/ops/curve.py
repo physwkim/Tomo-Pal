@@ -83,6 +83,20 @@ def register(ref: np.ndarray, mov: np.ndarray) -> tuple[float, float, float]:
     return float(out[0]), float(out[1]), float(cc[i] / norm)
 
 
+MATCH_SIDE = 512  # px a side at most that a band's rows are searched at for a layer
+
+
+def same_layer(ref: np.ndarray, slices: np.ndarray) -> tuple[int, int, int, float]:
+    """The row of band `slices` that shows layer `ref`, the whole px (rows,
+    columns) it lies from `ref` by, and the normalised correlation peak:
+    a curve and a center move the sample in the band, so one row number is
+    not one layer. Every row is tried coarsely, the best one at full size."""
+    k = max(1, -(-max(ref.shape) // MATCH_SIDE))
+    row = max(range(len(slices)), key=lambda i: register(ref[::k, ::k], slices[i, ::k, ::k])[2])
+    dy, dx, peak = register(ref, slices[row])
+    return row, round(dy), round(dx), peak
+
+
 def _moved_from(path: Path) -> str | None:
     """The scan whose frames scan file `path`'s were moved from, by a curve or
     to the reference magnification; None: they are the original frames."""
@@ -587,8 +601,12 @@ def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
     `planes` holds a layer and an xz plane of each round's band and, last,
     of the band `band_focus` is of: `layer` [round, y, x], the row round
     0's band is sharpest at, and `xz` [round, z, x], the band's rows
-    through the middle row. It is written again at every band, so a loop
-    that stops early leaves those of the rounds it began.
+    through the middle row. A curve and a center move the sample in the
+    band, so a later band's pair is of the row that shows round 0's layer,
+    moved back onto it: its meta names each band's `slice`, `shift_px`
+    and `match`, the correlation the row was found by, low where it was
+    not. It is written again at every band, so a loop that stops early
+    leaves those of the rounds it began.
     Every round measures one band, so their `cc_median` compare; read each
     as `align.curve_measure`'s. The band's focus stops rising rounds before
     the curve stops moving, so the rounds do not stop on it: on a half of
@@ -651,15 +669,22 @@ def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
     layers: list[np.ndarray] = []
     xz: list[np.ndarray] = []
     shown: dict[str, Any] = {"tag": p.tag, "new_tag": p.new_tag, "z": z, "center_px": [], "band_focus": []}
+    shown |= {"slice": [], "shift_px": [], "match": []}
 
     def keep(slices: np.ndarray, center: float, sharp: float) -> None:
-        """A band's layer and xz plane added to `planes`: the row round 0's
-        band is sharpest at, so every round shows one layer, and the band's
-        rows through the middle row. Copies: a view would hold the band."""
+        """A band's layer and xz plane added to `planes`: round 0's the row
+        its band is sharpest at and the band's rows through the middle row,
+        a later band's the same layer of the sample, found by `same_layer`
+        and moved back onto round 0's. Copies: a view would hold the band."""
         if not layers:
-            shown["slice"] = z[0] + int(np.argmax(_core.focus_by_z(slices)))
-        layers.append(slices[shown["slice"] - z[0]].copy())
-        xz.append(slices[:, slices.shape[1] // 2].copy())
+            row, dy, dx, peak = int(np.argmax(_core.focus_by_z(slices))), 0, 0, 1.0
+        else:
+            row, dy, dx, peak = same_layer(layers[0], slices)
+        shown["slice"].append(z[0] + row)
+        shown["shift_px"].append([dy, dx])
+        shown["match"].append(peak)
+        layers.append(np.roll(slices[row], (-dy, -dx), (0, 1)))
+        xz.append(np.roll(slices[:, (slices.shape[1] // 2 + dy) % slices.shape[1]], -dx, 1))
         shown["center_px"].append(center)
         shown["band_focus"].append(sharp)
         save_h5(planes, shown, layer=np.stack(layers), xz=np.stack(xz))

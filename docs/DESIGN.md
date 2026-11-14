@@ -413,7 +413,9 @@ Chemistry의 피팅이 온다.
      viewer에 round별 띠의 층을 한 줄로(`round k`), 그 아래 줄에 띠의 xz
      단면을(`xz k`) montage로 보인다. 띠의 back-projection이지 `volume_out`의
      slice가 아니고, 마지막 쌍은 마지막 curve로 옮긴 frame의 띠, 곧
-     `band_focus`를 잰 띠의 것이다.
+     `band_focus`를 잰 띠의 것이다. curve와 center가 띠 안의 시료를 옮기므로
+     뒤 round의 쌍은 round 0의 층을 보이는 줄을 찾아 그 위로 옮긴 것이다
+     (meta의 `slice`, `shift_px`, `match`).
      climb이 끝나면 단계(bin과 harmonics 또는 frames)별로 각 평가의
      band focus를 그 단계 시작값에 대한 비로 이어 그리고, 오른 center와
      focus 변화, 수렴 여부를 보인다. 수렴하지 않았으면 경계에 닿은
