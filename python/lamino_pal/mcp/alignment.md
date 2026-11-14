@@ -158,7 +158,8 @@ the band `band_focus` is of. A later band's pair is of the row that shows
 round 0's layer, moved back onto it (meta `slice`, `shift_px`, `match`): a
 low `match` is a layer not found, not a round that blurred. They are the bands' back-projections, not
 slices of `volume_out`, and a loop that stops early leaves those of the
-rounds it began: show them when asked how the rounds went.
+rounds it began. `job_result` of the loop shows the first, the last and
+three between.
 
 `align_curve_climb(tag, volume, new_tag)` gets the curve without rounds: from
 the step 1 volume it climbs the curve's harmonics of the stage angle and the

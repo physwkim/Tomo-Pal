@@ -24,14 +24,24 @@ SPREAD = 5
 # A focus_by_z curve's shades: (color, its name in a caption).
 SHADES = {"suggested band": ("#d9d9d9", "gray"), "air": ("#cfe3f3", "blue"), "z wrap": ("#f7d3b5", "orange")}
 _FIGURES: dict[str, Callable[[dict[str, Any], Arrays], tuple[np.ndarray, str]]] = {}
+_SOURCES: dict[str, str] = {}  # op: the result field naming the artifact its arrays are in
 
 
-def _figure(*ops: str):
+def _figure(*ops: str, source: str | None = None):
     def register(fn):
         _FIGURES.update(dict.fromkeys(ops, fn))
+        if source:
+            _SOURCES.update(dict.fromkeys(ops, source))
         return fn
 
     return register
+
+
+def source(op: str, result: dict[str, Any]) -> str | None:
+    """The artifact a job of op `op` with result `result` drew its figure's
+    arrays into: its first, unless the op names a field; None for a result
+    from before the op had that field."""
+    return result.get(_SOURCES[op]) if op in _SOURCES else result["artifacts"][0]
 
 
 def has(op: str) -> bool:
@@ -179,6 +189,20 @@ def _rolls(r: dict[str, Any], a: Arrays) -> tuple[np.ndarray, str]:
         f"Each roll's slice through the band middle at center {r['center_px']:.2f} px, tilt {r['tilt_deg']:g},"
         f" left to right, {zoom}, and the xz plane through y={a['layer'].shape[1] // 2} [z, x] below it,"
         f" shrunk alike. Verdict {v['kind']}, {found}:\n{lines}"
+    )
+
+
+@_figure("align.curve_loop", source="planes")
+def _rounds(r: dict[str, Any], a: Arrays) -> tuple[np.ndarray, str]:
+    bands = [(x["center_px"], x["band_focus"]) for x in r["rounds"]] + [(r["center_px"], r["band_focus"])]
+    n = len(a["layer"])
+    keep = sorted(set(np.linspace(0, n - 1, min(n, SPREAD)).round().astype(int).tolist()))
+    labels = [f"round {k}, center {bands[k][0]:.2f} px (focus {bands[k][1]:.4g})" for k in keep]
+    img, zoom, lines = _tiles(a["layer"][keep], labels, list(a["xz"][keep]))
+    return img, (
+        f"One layer of the sample in the band of {len(keep)} of the {n} rounds, round 0 the volume the loop"
+        f" started from and round {n - 1} the frames it left, left to right, {zoom}, and the band's xz plane"
+        f" [z, x] below it, shrunk alike:\n{lines}"
     )
 
 
