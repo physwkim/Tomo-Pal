@@ -608,6 +608,17 @@ class AlignTab(Tab):
         self.plot.addCurve(list(range(len(focus))), focus, legend="focus", symbol="o", color="black")
         self.plot.setGraphTitle("each round's mean focus over the band, round 0 the volume it started from")
         self.plot.getXAxis().setLabel("round")
+        # The bands' layers in one row, their xz planes in the row below, if the loop kept them and the file is there.
+        planes = st.result.get("planes")
+        if planes and Path(planes).exists():
+            _, arrays = load_h5(planes)
+            self._montage(
+                [
+                    [(a, k, f"round {k}") for k, a in enumerate(arrays["layer"])],
+                    [(a, k, f"xz {k}") for k, a in enumerate(arrays["xz"])],
+                ],
+                "round",
+            )
         head = (
             f"job {st.id}: {len(rounds) - 1} rounds, center {first['center_px']:.2f} → {center:.2f} px,"
             f" focus {focus[-1] / focus[0] - 1:+.0%}; Roll scan and Apply roll apply its last curve"

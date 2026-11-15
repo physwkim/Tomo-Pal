@@ -203,6 +203,29 @@ def test_valid_fov_of_a_binned_volume_is_in_its_voxels(project, run_job):
         run(project, "volume.valid_fov", volume=binned)
 
 
+def test_valid_fov_of_a_volume_of_fewer_slices_is_of_the_slices_it_holds(project, run_job):
+    _scan(project, "s", shape=(32, 64))
+    depth = _core.lamino_depth(32, 20.0)
+    # As recon.run's depth 20 leaves it: slices 8..27 of the whole volume's 36.
+    path = _volume(project.work_dir / "v.h5", np.zeros((20, 64, 64), np.float32))
+    with h5py.File(path, "r+") as f:
+        prov = {"tag": "s", "center_px": 64.5, "tilt_deg": 20.0, "bin": 2, "z0": 8, "whole_depth": depth}
+        f.require_group("lamino_pal/provenance").attrs.update(prov)
+    full = json.loads(_core.valid_fov(64, 32, 32.0, 20.0))
+    r = run(project, "volume.valid_fov", volume=path)
+    assert (depth, full["full_z"], r.full_z) == (36, [13, 23], (5, 15))
+    assert r.arrays["radius"].tolist() == full["radius"][8:28]
+    # Binned, its own pairs: slices 14..23 of the whole are its 3..7.
+    binned = run_job(project, "export.bin", {"volume": path}).artifacts[0]
+    r = run(project, "volume.valid_fov", volume=binned)
+    assert len(r.arrays["radius"]) == 10 and r.full_z == (3, 7)
+    assert r.arrays["radius"][2] == full["radius"][12] / 2 < 16.0
+    with h5py.File(path, "r+") as f:
+        f["lamino_pal/provenance"].attrs["z0"] = 6
+    with pytest.raises(Refused, match="is 20x64x64; scan s reconstructs 24x64x64 \\(tilt 20°\\)"):
+        run(project, "volume.valid_fov", volume=path)
+
+
 @pytest.mark.golden
 @pytest.mark.parametrize(
     "name, band, air, wrap",

@@ -306,6 +306,30 @@ def test_a_roll_scan_shows_each_rolls_slice_and_xz_plane_and_names_the_roll_foun
     _, caption = figures.render("align.roll_scan", r | {"verdict": {"kind": "railed"}, "roll_deg": None}, {"layer": layer, "xz": xz})
     assert caption.splitlines()[0].endswith("Verdict railed, no roll:")
 
+def test_a_loop_shows_its_first_and_last_rounds_and_some_between_from_its_planes_file():
+    rng = np.random.default_rng(0)
+    layer = rng.random((8, 64, 64), dtype="f4")
+    xz = rng.random((8, 40, 64), dtype="f4")
+    rounds = [{"center_px": 500.0 + k, "band_focus": 1.0 + k} for k in range(7)]
+    r = {"rounds": rounds, "center_px": 507.0, "band_focus": 8.0, "planes": "p.h5", "artifacts": ["scan.h5"]}
+    assert figures.source("align.curve_loop", r) == "p.h5" and figures.source("align.roll_scan", r) == "scan.h5"
+    # A job from before the loop kept its planes has no figure to draw.
+    assert figures.source("align.curve_loop", {"artifacts": ["scan.h5"]}) is None
+    image, caption = figures.render("align.curve_loop", r, {"layer": layer, "xz": xz})
+    head, *lines = caption.splitlines()
+    assert head.startswith("One layer of the sample in the band of 5 of the 8 rounds")
+    assert [x.split(", zoom")[0] for x in lines] == [
+        "- round 0, center 500.00 px (focus 1)",
+        "- round 2, center 502.00 px (focus 3)",
+        "- round 4, center 504.00 px (focus 5)",
+        "- round 5, center 505.00 px (focus 6)",
+        "- round 7, center 507.00 px (focus 8)",
+    ]
+    im = np.asarray(Image.open(io.BytesIO(image)))
+    assert im.shape == (2 * (64 + 4) + 40, 5 * 64 + 4 * 4)
+    assert np.array_equal(im[:64, -64:], to_u8(layer[7], window(layer[7])))
+
+
 def test_a_curve_figure_draws_the_smooth_curve_and_says_how_the_frames_move():
     theta = np.arange(90) * 4.0
     measured = np.column_stack([theta, np.sin(theta), np.cos(theta), np.full(90, 0.8)])

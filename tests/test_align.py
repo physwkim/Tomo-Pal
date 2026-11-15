@@ -487,11 +487,42 @@ def test_curve_loop_rounds_until_the_curve_stops_moving(project, run_job):
             "m2",
             r.center_px,
         )
+        volume = f["exchange/data"][()]
+    # A layer and an xz plane of each round's band and, last, of the moved frames' band, to show the rounds by.
+    whole, planes = load_h5(r.planes)
+    bands = len(r.rounds) + 1
+    assert r.artifacts[2] == r.planes and Path(r.planes).name == "m2_rounds.h5"
+    assert planes["layer"].shape == (bands, *volume.shape[1:])
+    assert planes["xz"].shape == (bands, r.z[1] - r.z[0], volume.shape[2]) and tuple(whole["z"]) == r.z
+    assert whole["center_px"] == [q.center_px for q in r.rounds] + [r.center_px]
+    assert whole["band_focus"] == [q.band_focus for q in r.rounds] + [r.band_focus]
+    # The last layer is a row of the volume, moved onto round 0's; every round's lies on round 0's, sharper.
+    last = np.roll(planes["layer"][-1], whole["shift_px"][-1], (0, 1))
+    assert np.argmax([np.corrcoef(last.ravel(), a.ravel())[0, 1] for a in volume]) == whole["slice"][-1]
+    assert len(whole["slice"]) == len(whole["match"]) == bands and whole["shift_px"][0] == [0, 0]
+    for a in planes["layer"][1:]:
+        dy, dx, _ = curve.register(planes["layer"][0], a)
+        assert max(abs(dy), abs(dx)) < 0.75
+    focus = _core.focus_by_z(planes["layer"])
+    assert focus[-1] > focus[0]
+    # A loop stopped in a round leaves the bands of the rounds it began, here the same row of a narrower band,
+    # and they are not replaced without overwrite.
+    cancel = _core.CancelToken()
+    narrow = {"tag": "m", "volume": v, "new_tag": "m5", "z": (40, 100)}
+    stop = lambda _, m: cancel.cancel() if m.startswith("round 1: reconstructing") else None
+    with pytest.raises(dispatch.Cancelled):
+        run_job(project, "align.curve_loop", narrow, progress=stop, cancel=cancel)
+    meta, planes = load_h5(project.work_dir / "artifacts/m5_rounds.h5")
+    assert planes["layer"].shape[0] == 2 and planes["xz"].shape[1] == 60 and meta["slice"][0] == whole["slice"][0]
+    (project.work_dir / "artifacts/m5_curve0.h5").unlink()
+    with pytest.raises(Refused, match="m5_rounds.h5 exists; pass overwrite"):
+        run_job(project, "align.curve_loop", narrow)
     params = {"tag": "m", "volume": v, "new_tag": "m2", "max_rounds": 2, "max_change_px": 1e-3}
     with pytest.raises(Refused, match="out: .*m2_bin2.h5 exists"):
         run_job(project, "align.curve_loop", params)
     r = run_job(project, "align.curve_loop", params | {"overwrite": True})
     assert len(r.rounds) == 3 and r.rounds[-1].change_px >= 1e-3 and not r.converged
+    assert len(load_h5(r.planes)[1]["layer"]) == 4
 
 
 
@@ -755,6 +786,49 @@ def test_a_seeded_curve_climb_climbs_from_the_stage_curve(project, run_job):
         run_job(project, "align.curve_climb", {"tag": "m", "volume": v, "new_tag": "m4", "seed": stage})
 
 
+@pytest.mark.gpu
+def test_a_reconstruction_of_fewer_slices_is_the_middle_of_the_whole(project, run_job):
+    _, c, _, tilt, _, _ = _curve_scan(project)
+    whole = run_job(project, "recon.run", {"tag": "m", "center_px": c, "tilt_deg": tilt}).artifacts[0]
+    part = run_job(project, "recon.run", {"tag": "m", "center_px": c, "tilt_deg": tilt, "depth": 60}).artifacts[0]
+    assert "_d60_" in Path(part).name
+    with h5py.File(whole) as f, h5py.File(part) as g:
+        a, b = f["exchange/data"][()], g["exchange/data"][()]
+        prov = dict(g["lamino_pal/provenance"].attrs)
+    assert a.shape[0] == 138 and b.shape[0] == 60 and (prov["z0"], prov["whole_depth"]) == (39, 138)
+    mid = a[39:99]
+    assert np.sqrt(np.mean((b - mid) ** 2)) < 1e-3 * np.sqrt(np.mean(mid**2))
+    with pytest.raises(Refused, match="depth 61: an even number of slices, at most the whole volume's 138"):
+        run_job(project, "recon.run", {"tag": "m", "center_px": c, "tilt_deg": tilt, "depth": 61})
+    # A curve's band is rows of the whole volume: no curve op takes the part.
+    why = r"_d60_.* holds slices 39-98 of the whole volume's 138 \(recon.run's depth\): a curve's band is rows of"
+    new = {"new_tag": "m2"}
+    for op, own in [
+        ("curve_measure", {}),
+        ("curve_loop", new),
+        ("curve_climb", new),
+    ]:
+        with pytest.raises(Refused, match=why):
+            run_job(project, f"align.{op}", {"tag": "m", "volume": part} | own)
+    assert [s.tag for s in project.reload().scan] == ["m"]
+    # A depth that is the whole volume's makes the whole volume, which a curve op takes.
+    every = run_job(project, "recon.run", {"tag": "m", "center_px": c, "tilt_deg": tilt, "depth": 138}).artifacts[0]
+    assert "_d138_" in Path(every).name
+    run_job(project, "align.curve_measure", {"tag": "m", "volume": every})
+
+
+def test_a_layer_is_found_in_a_band_at_the_row_and_place_it_moved_to():
+    rng = np.random.default_rng(0)
+    band = ndimage.gaussian_filter(rng.normal(size=(9, 96, 96)), (0, 2, 2)).astype(np.float32)
+    ref = np.roll(band[6], (-3, 5), (0, 1))
+    row, dy, dx, peak = curve.same_layer(ref, band)
+    assert (row, dy, dx) == (6, 3, -5) and peak > 0.9
+    assert np.array_equal(np.roll(band[row], (-dy, -dx), (0, 1)), ref)
+    # Searched coarsely first: a band wider than MATCH_SIDE finds the same.
+    wide = np.kron(band, np.ones((1, 8, 8), np.float32))
+    assert curve.same_layer(np.roll(wide[2], (16, -8), (0, 1)), wide)[:3] == (2, -16, 8)
+
+
 def _roll_curve(project, tag, theta, c, tilt, dy, dx):
     meta = {"tag": tag, "next_center_px": c, "tilt_deg": tilt}
     save_h5(project.work_dir / "c.h5", meta, theta_deg=np.asarray(theta, "f4").astype("f8"), dy_px=dy, dx_px=dx)
@@ -768,7 +842,7 @@ def test_roll_scan_finds_the_roll_that_undoes_the_detectors(project, run_job):
     assert r.verdict.kind == "resolved" and r.verdict.index == 2
     assert r.roll_deg == pytest.approx(-2.0, abs=0.3)
     assert (r.center_px, r.tilt_deg) == (c, tilt)
-    assert re.search(r"/artifacts/m_roll_rm4-0_[0-9a-f]{6}\.h5$", r.artifacts[0])
+    assert re.search(r"/artifacts/m_roll_rm4-0_[0-9a-f]{6}\.h5$", Path(r.artifacts[0]).as_posix())
     meta, a = load_h5(r.artifacts[0])
     assert meta["tag"] == "m" and meta["roll_deg"] == r.roll_deg
     assert a["layer"].shape == (5, 128, 128) and a["xz"].shape[0] == 5 and a["focus_by_z"].shape == (5, r.depth)

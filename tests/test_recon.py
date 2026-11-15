@@ -60,6 +60,20 @@ def test_bind_freezes_the_decisions_and_names_the_volume_by_them(project):
     assert re.fullmatch(r"s_split_c64p5_t19p5_[0-9a-f]{6}\.h5", Path(p.out).name)
 
 
+def test_a_run_of_fewer_slices_is_named_and_checked_by_them(project):
+    _scan(project, "s")  # 8 rows: a whole volume at 20° holds 10 slices
+    _decide(project, "s", center_px=64.5, tilt_deg=20.0)
+    p = validate(project, "recon.run", tag="s", depth=6)
+    assert Path(p.out).name == "final_s_bin2_c64p5_t20_d6_fourierrec_parzen.h5"
+    for bad in (5, 12):
+        with pytest.raises(Refused, match=f"depth {bad}: an even number of slices, at most the whole volume's 10"):
+            validate(project, "recon.run", tag="s", depth=bad)
+    # Parallel beam has no slices about a middle to keep.
+    _tomo(project)
+    with pytest.raises(Refused, match="depth is laminography's: a tomo project reconstructs every row"):
+        validate(project, "recon.run", tag="s", depth=6)
+
+
 def test_an_analysis_output_is_named_by_every_param(project):
     _scan(project, "s")
     _decide(project, "s", center_px=64.5, tilt_deg=19.5)
@@ -246,6 +260,14 @@ def test_frc_is_one_for_the_same_image_and_none_for_independent_noise():
 
 
 def _fake_cli(tmp_path, body):
+    if os.name == "nt":
+        # Windows runs no script by its #! line, and a .cmd by cmd.exe, which
+        # reads it in the OEM code page.
+        script = tmp_path / "tomoxide.py"
+        script.write_text(body, encoding="utf-8")
+        exe = tmp_path / "tomoxide.cmd"
+        exe.write_text(f'@"{sys.executable}" "{script}" %*\n', encoding="oem")
+        return exe
     exe = tmp_path / "tomoxide"
     exe.write_text(f"#!{sys.executable}\n{body}")
     exe.chmod(0o755)
@@ -315,6 +337,22 @@ def test_a_tomo_run_passes_no_lamino_angle_and_records_its_kind(project, run_job
         prov = dict(f["lamino_pal/provenance"].attrs)
     assert "--lamino_angle" not in json.loads(prov["argv"])
     assert prov["kind"] == "tomo" and "tilt_deg" not in prov
+
+
+@pytest.mark.gpu
+def test_a_run_of_fewer_slices_asks_tomoxide_for_them_and_says_where_they_sit(project, run_job, tmp_path, monkeypatch):
+    _scan(project, "s")
+    _decide(project, "s", center_px=64.5, tilt_deg=20.0)
+    monkeypatch.setattr(recon, "tomoxide_cli", lambda: _fake_cli(tmp_path, FAKE_RECON))
+    r = run_job(project, "recon.run", {"tag": "s", "depth": 6})
+    with h5py.File(r.artifacts[0]) as f:
+        prov = dict(f["lamino_pal/provenance"].attrs)
+    argv = json.loads(prov["argv"])
+    assert argv[argv.index("--lamino_rh") + 1] == "6" and (prov["z0"], prov["whole_depth"]) == (2, 10)
+    r = run_job(project, "recon.run", {"tag": "s"})
+    with h5py.File(r.artifacts[0]) as f:
+        prov = dict(f["lamino_pal/provenance"].attrs)
+    assert "--lamino_rh" not in json.loads(prov["argv"]) and "z0" not in prov
 
 
 @pytest.mark.gpu

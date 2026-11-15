@@ -221,7 +221,13 @@ tilt가 붙는다. 아래 그래프의 tilt별 focus는 회색의 참고값이�
      (`~/.local/share/lamino-pal/stage`)이라 다음 빔타임에도 쓴다. 곡선을
      빼려면 그 폴더에서 파일을 지운다.
 2. 끝나면 아래 그래프에 round별 띠 평균 focus가 그려진다. 마지막 점은 마지막
-   round의 곡선으로 옮긴 frame, 곧 저장된 scan의 것이다. 위 글줄에는 몇 round를
+   round의 곡선으로 옮긴 frame, 곧 저장된 scan의 것이다. viewer에는 round마다
+   그 round가 잰 띠의 한 층이 한 줄로(`round 0`, `round 1`, …), 그 아래 줄에
+   같은 띠의 xz 단면이(`xz 0`, …) 나란히 나온다. 마지막 쌍이 저장된 scan의
+   것이다. 곡선이 시료를 띠 안에서 옮기므로 뒤 round의 그림은 `round 0`의
+   층을 찾아 그 자리에 맞춘 것이다. 재구성한 volume의 slice가 아니라 round가 back-projection한 띠이고,
+   그 파일(`artifacts/<new tag>_rounds.h5`)이 없으면 나오지 않는다.
+   위 글줄에는 몇 round를
    돌았는지와 center 변화(`center 1055.76 → 1047.00 px`), focus 증가율, 수렴
    여부가 나온다. round는 곡선이 0.1 px 미만으로 움직이면 멈춘다. `not converged
    within 12 rounds: the curve still moving 1.70 px`처럼 끝까지 곡선이 크게

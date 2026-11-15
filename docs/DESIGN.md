@@ -261,7 +261,9 @@ MCP 서버와 `lamino-pal run`의 interactive 호출은 도는 동안 `work_dir/
   tomoxide 버전, 명령줄)를 쓴다.
 - 출력 이름 규칙은 기존 것을 따른다:
   `final_<tag>_bin<b>_c<center>_t<tilt>_<alg>_<filter>.h5`. `<center>`는 bin과
-  상관없이 full-res `center_px`이다(`c1008p5`).
+  상관없이 full-res `center_px`이다(`c1008p5`). `recon.run`에 `depth`를 주면
+  전체 volume의 가운데 그만큼의 slice만 재구성한다(`--lamino_rh`): 이름은
+  `_t<tilt>` 뒤에 `_d<depth>`가 붙고, provenance에 `z0`와 `whole_depth`를 적는다.
 
 **GPU.** GPU마다 `$XDG_RUNTIME_DIR/lamino-pal/gpu<N>.lock`을 exclusive flock으로
 잡는다. 기본값은 interactive = GPU 0, batch = GPU 1–3이고, 설정으로 바꾼다.
@@ -407,7 +409,14 @@ Chemistry의 피팅이 온다.
      artifact를 stage curve 칸에 넣는다. 보관함에서 빼는 것은 파일을 지운다.
      rounds가 끝나면 round별 띠 평균 focus curve와 center 변화, 수렴 여부를
      보인다. focus가 멈췄는데 수렴하지 않았으면 마지막 round의 `change_px`를
-     적는다. climb이 끝나면 단계(bin과 harmonics 또는 frames)별로 각 평가의
+     적는다. loop의 `planes` 파일(`artifacts/<new_tag>_rounds.h5`)이 있으면
+     viewer에 round별 띠의 층을 한 줄로(`round k`), 그 아래 줄에 띠의 xz
+     단면을(`xz k`) montage로 보인다. 띠의 back-projection이지 `volume_out`의
+     slice가 아니고, 마지막 쌍은 마지막 curve로 옮긴 frame의 띠, 곧
+     `band_focus`를 잰 띠의 것이다. curve와 center가 띠 안의 시료를 옮기므로
+     뒤 round의 쌍은 round 0의 층을 보이는 줄을 찾아 그 위로 옮긴 것이다
+     (meta의 `slice`, `shift_px`, `match`).
+     climb이 끝나면 단계(bin과 harmonics 또는 frames)별로 각 평가의
      band focus를 그 단계 시작값에 대한 비로 이어 그리고, 오른 center와
      focus 변화, 수렴 여부를 보인다. 수렴하지 않았으면 경계에 닿은
      parameter를(셋이 넘으면 앞의 셋과 나머지 개수), 없으면 L-BFGS-B의

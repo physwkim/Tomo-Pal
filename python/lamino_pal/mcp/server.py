@@ -151,7 +151,10 @@ def _run(project: Project, op: Op, args: dict[str, Any], progress: _Progress) ->
 
 
 def _job_figure(project: Project, st: jobs.JobState) -> Figure | None:
-    _, arrays = load_h5(st.result["artifacts"][0])
+    path = figures.source(st.op, st.result)
+    if path is None:
+        return None
+    _, arrays = load_h5(path)
     return _figure(project, f"{st.id}.png", st.op, st.result, arrays)
 
 

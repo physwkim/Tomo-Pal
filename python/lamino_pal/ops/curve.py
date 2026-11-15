@@ -83,6 +83,20 @@ def register(ref: np.ndarray, mov: np.ndarray) -> tuple[float, float, float]:
     return float(out[0]), float(out[1]), float(cc[i] / norm)
 
 
+MATCH_SIDE = 512  # px a side at most that a band's rows are searched at for a layer
+
+
+def same_layer(ref: np.ndarray, slices: np.ndarray) -> tuple[int, int, int, float]:
+    """The row of band `slices` that shows layer `ref`, the whole px (rows,
+    columns) it lies from `ref` by, and the normalised correlation peak:
+    a curve and a center move the sample in the band, so one row number is
+    not one layer. Every row is tried coarsely, the best one at full size."""
+    k = max(1, -(-max(ref.shape) // MATCH_SIDE))
+    row = max(range(len(slices)), key=lambda i: register(ref[::k, ::k], slices[i, ::k, ::k])[2])
+    dy, dx, peak = register(ref, slices[row])
+    return row, round(dy), round(dx), peak
+
+
 def _moved_from(path: Path) -> str | None:
     """The scan whose frames scan file `path`'s were moved from, by a curve or
     to the reference magnification; None: they are the original frames."""
@@ -95,6 +109,16 @@ def _refuse_corrected(path: Path, tag: str) -> None:
     source = _moved_from(path)
     if source is not None:
         raise Refused(f"scan {tag} is already moved: use the scan it was made from, {source}")
+
+
+def _refuse_part(volume: str, prov: dict[str, Any]) -> None:
+    # z0 is 0 only for a depth that is the whole volume's, which is no part.
+    if prov.get("z0"):
+        z0, whole = prov["z0"], prov["whole_depth"]
+        raise Refused(
+            f"{volume} holds slices {z0}-{whole - z0 - 1} of the whole volume's {whole} (recon.run's depth): "
+            "a curve's band is rows of the whole volume"
+        )
 
 
 class MeasureParams(OutputParams):
@@ -208,6 +232,7 @@ def _sight(project: Project, p: MeasureParams) -> tuple[_Sight, float]:
     prov = provenance(p.volume)
     if prov.get("bin", scan.bin) != scan.bin:
         raise Refused(f"{p.volume} is bin {prov['bin']}; scan {p.tag} is bin {scan.bin}")
+    _refuse_part(p.volume, prov)
     center = p.center_px if p.center_px is not None else prov.get("center_px")
     tilt = p.tilt_deg if p.tilt_deg is not None else prov.get("tilt_deg")
     if center is None or tilt is None:
@@ -510,6 +535,7 @@ class LoopResult(Result):
     curve: str  # the last round's, which the frames were moved by: for align.roll_scan and align.roll_apply
     center_px: float  # the last round's next_center_px, which volume_out is at
     band_focus: float  # the mean slice focus of the band of the frames so moved, at center_px
+    planes: str  # artifacts/<new_tag>_rounds.h5: a layer and an xz plane of each round's band, then of band_focus's
     seed_gain: float | None = None  # seeded only: round 0's band_focus over the unmoved frames', less 1
 
 
@@ -572,6 +598,15 @@ def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
     stripe or phase prep, which the band's back-projection does not apply.
     Each round's curve is kept as artifacts/<new_tag>_curve<round>.h5, and
     `curve` is the one to pass to `align.roll_scan` and `align.roll_apply`.
+    `planes` holds a layer and an xz plane of each round's band and, last,
+    of the band `band_focus` is of: `layer` [round, y, x], the row round
+    0's band is sharpest at, and `xz` [round, z, x], the band's rows
+    through the middle row. A curve and a center move the sample in the
+    band, so a later band's pair is of the row that shows round 0's layer,
+    moved back onto it: its meta names each band's `slice`, `shift_px`
+    and `match`, the correlation the row was found by, low where it was
+    not. It is written again at every band, so a loop that stops early
+    leaves those of the rounds it began.
     Every round measures one band, so their `cc_median` compare; read each
     as `align.curve_measure`'s. The band's focus stops rising rounds before
     the curve stops moving, so the rounds do not stop on it: on a half of
@@ -603,6 +638,9 @@ def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
         return validate(measure, own | {"overwrite": p.overwrite, "per_frame": p.per_frame}, ctx.project)
 
     s, c = _sight(ctx.project, params(0, p.z))
+    planes = str((ctx.project.work_dir / f"artifacts/{p.new_tag}_rounds.h5").resolve())
+    if Path(planes).exists() and not p.overwrite:
+        raise Refused(f"{planes} exists; pass overwrite to replace it")
     z = p.z or _best_band(ctx, p.volume, s.depth, s.path, s.index, s.theta, s.geometry(c))
     _inside(z, s.depth)
     ctx.progress(0.0, f"loading scan {p.tag}")
@@ -628,6 +666,29 @@ def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
         reach = near - CENTER_REACH_PX, near + CENTER_REACH_PX
         return float(minimize_scalar(blur, bounds=reach, method="bounded", options={"xatol": CENTER_TOL_PX}).x)
 
+    layers: list[np.ndarray] = []
+    xz: list[np.ndarray] = []
+    shown: dict[str, Any] = {"tag": p.tag, "new_tag": p.new_tag, "z": z, "center_px": [], "band_focus": []}
+    shown |= {"slice": [], "shift_px": [], "match": []}
+
+    def keep(slices: np.ndarray, center: float, sharp: float) -> None:
+        """A band's layer and xz plane added to `planes`: round 0's the row
+        its band is sharpest at and the band's rows through the middle row,
+        a later band's the same layer of the sample, found by `same_layer`
+        and moved back onto round 0's. Copies: a view would hold the band."""
+        if not layers:
+            row, dy, dx, peak = int(np.argmax(_core.focus_by_z(slices))), 0, 0, 1.0
+        else:
+            row, dy, dx, peak = same_layer(layers[0], slices)
+        shown["slice"].append(z[0] + row)
+        shown["shift_px"].append([dy, dx])
+        shown["match"].append(peak)
+        layers.append(np.roll(slices[row], (-dy, -dx), (0, 1)))
+        xz.append(np.roll(slices[:, (slices.shape[1] // 2 + dy) % slices.shape[1]], -dx, 1))
+        shown["center_px"].append(center)
+        shown["band_focus"].append(sharp)
+        save_h5(planes, shown, layer=np.stack(layers), xz=np.stack(xz))
+
     n = p.max_rounds + 1
     dy = dx = np.zeros(s.theta.size)
     seed_gain = None
@@ -642,6 +703,7 @@ def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
         ctx.progress(lo, f"round {k}: reconstructing slices {z[0]}-{z[1]}")
         slices = band(dy, dx, c)
         sharp = focus(slices)
+        keep(slices, c, sharp)
         rp = _core.LaminoReprojector(slices - slices.mean(axis=(1, 2), keepdims=True), z[0], s.depth, *s.geometry(c))
         del slices
         sub = replace(ctx, progress=lambda f, m, lo=lo, hi=hi, k=k: ctx.progress(lo + (hi - lo) * f, f"round {k}: {m}"))
@@ -671,8 +733,10 @@ def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
         dy, dx, c = m.arrays["dy_px"], m.arrays["dx_px"], m.next_center_px
         if stopped:
             break
-    sharp = focus(band(dy, dx, c))
-    del bf, stack
+    slices = band(dy, dx, c)
+    sharp = focus(slices)
+    keep(slices, c, sharp)
+    del slices, bf, stack
     last = {"tag": p.tag, "curve": rounds[-1].curve, "new_tag": p.new_tag, "out": p.out, "overwrite": p.overwrite}
     _within(ctx, "align.curve_apply", last, (0.7, 0.85), "moving the frames")
     run = {"tag": p.new_tag, "center_px": c, "tilt_deg": s.tilt, "recipe": recipe, "out": p.volume_out}
@@ -685,8 +749,9 @@ def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
         curve=curves[-1],
         center_px=c,
         band_focus=sharp,
+        planes=planes,
         seed_gain=seed_gain,
-        artifacts=[p.out, p.volume_out, *curves],
+        artifacts=[p.out, p.volume_out, planes, *curves],
     )
 
 
@@ -899,6 +964,7 @@ def curve_climb(ctx: Context, p: ClimbParams) -> ClimbResult:
     prov = provenance(p.volume)
     if prov.get("bin", scan.bin) != scan.bin:
         raise Refused(f"{p.volume} is bin {prov['bin']}; scan {p.tag} is bin {scan.bin}")
+    _refuse_part(p.volume, prov)
     if "center_px" not in prov or "tilt_deg" not in prov:
         raise Refused(f"{p.volume} has no provenance: the climb starts at its center and tilt")
     center, tilt = float(prov["center_px"]), float(prov["tilt_deg"])
