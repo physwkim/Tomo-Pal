@@ -330,6 +330,27 @@ def test_a_loop_shows_its_first_and_last_rounds_and_some_between_from_its_planes
     assert np.array_equal(im[:64, -64:], to_u8(layer[7], window(layer[7])))
 
 
+def test_a_geometry_loop_shows_its_last_cycles_roll_scan():
+    rng = np.random.default_rng(0)
+    layer, xz = rng.random((3, 64, 64), dtype="f4"), rng.random((3, 40, 64), dtype="f4")
+
+    def cycle(k, roll, nxt):
+        scan = {"values_deg": [roll - 0.2, roll, roll + 0.2], "focus": [1.0, 1.2, 1.1], "verdict": "resolved"}
+        return {"roll_deg": roll, "center_px": 500.0 + k, "next_roll_deg": nxt, "roll": scan | {"artifact": f"r{k}.h5"}}
+
+    r = {"cycles": [cycle(1, 0.0, -0.8), cycle(2, -0.8, -0.8)], "converged": True}
+    r |= {"center_px": 502.0, "tilt_deg": 20.0, "roll_deg": -0.8, "artifacts": ["scan.h5"]}
+    assert figures.source("align.geometry_loop", r) == "r2.h5"
+    image, caption = figures.render("align.geometry_loop", r, {"layer": layer, "xz": xz})
+    head, *lines = caption.splitlines()
+    assert head.startswith("The last cycle's roll scan (resolved)") and "turned by -0.8 deg, the loop converged" in head
+    assert "cycle 1: curve at roll 0 deg, center 501.00 px, next roll -0.8; cycle 2: curve at roll -0.8 deg" in head
+    told = [f"- roll {x:g} deg (focus {f:g})" for x, f in zip([-1, -0.8, -0.6], [1, 1.2, 1.1])]
+    assert [x.split(", zoom")[0] for x in lines] == told
+    im = np.asarray(Image.open(io.BytesIO(image)))
+    assert np.array_equal(im[:64, :64], to_u8(layer[0], window(layer[0])))
+
+
 def test_a_curve_figure_draws_the_smooth_curve_and_says_how_the_frames_move():
     theta = np.arange(90) * 4.0
     measured = np.column_stack([theta, np.sin(theta), np.cos(theta), np.full(90, 0.8)])

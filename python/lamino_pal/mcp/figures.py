@@ -24,10 +24,11 @@ SPREAD = 5
 # A focus_by_z curve's shades: (color, its name in a caption).
 SHADES = {"suggested band": ("#d9d9d9", "gray"), "air": ("#cfe3f3", "blue"), "z wrap": ("#f7d3b5", "orange")}
 _FIGURES: dict[str, Callable[[dict[str, Any], Arrays], tuple[np.ndarray, str]]] = {}
-_SOURCES: dict[str, str] = {}  # op: the result field naming the artifact its arrays are in
+# op: the result field naming the artifact its arrays are in, or what picks that artifact of the result
+_SOURCES: dict[str, str | Callable[[dict[str, Any]], str | None]] = {}
 
 
-def _figure(*ops: str, source: str | None = None):
+def _figure(*ops: str, source: str | Callable[[dict[str, Any]], str | None] | None = None):
     def register(fn):
         _FIGURES.update(dict.fromkeys(ops, fn))
         if source:
@@ -39,9 +40,12 @@ def _figure(*ops: str, source: str | None = None):
 
 def source(op: str, result: dict[str, Any]) -> str | None:
     """The artifact a job of op `op` with result `result` drew its figure's
-    arrays into: its first, unless the op names a field; None for a result
-    from before the op had that field."""
-    return result.get(_SOURCES[op]) if op in _SOURCES else result["artifacts"][0]
+    arrays into: its first, unless the op names a field or picks one; None
+    for a result from before the op had that field."""
+    if op not in _SOURCES:
+        return result["artifacts"][0]
+    s = _SOURCES[op]
+    return s(result) if callable(s) else result.get(s)
 
 
 def has(op: str) -> bool:
@@ -189,6 +193,25 @@ def _rolls(r: dict[str, Any], a: Arrays) -> tuple[np.ndarray, str]:
         f"Each roll's slice through the band middle at center {r['center_px']:.2f} px, tilt {r['tilt_deg']:g},"
         f" left to right, {zoom}, and the xz plane through y={a['layer'].shape[1] // 2} [z, x] below it,"
         f" shrunk alike. Verdict {v['kind']}, {found}:\n{lines}"
+    )
+
+
+@_figure("align.geometry_loop", source=lambda r: r["cycles"][-1]["roll"]["artifact"])
+def _geometry(r: dict[str, Any], a: Arrays) -> tuple[np.ndarray, str]:
+    cycles = r["cycles"]
+    scan = cycles[-1]["roll"]
+    labels = [f"roll {x:g} deg (focus {f:.4g})" for x, f in zip(scan["values_deg"], scan["focus"])]
+    img, zoom, lines = _tiles(a["layer"], labels, list(a["xz"]))
+    went = "; ".join(
+        f"cycle {k}: curve at roll {c['roll_deg']:.3g} deg, center {c['center_px']:.2f} px, next roll"
+        f" {c['next_roll_deg']:.3g}"
+        for k, c in enumerate(cycles, 1)
+    )
+    return img, (
+        f"The last cycle's roll scan ({scan['verdict']}): each roll's slice through the band middle at center"
+        f" {r['center_px']:.2f} px, tilt {r['tilt_deg']:g}, left to right, {zoom}, and the xz plane through"
+        f" y={a['layer'].shape[1] // 2} [z, x] below it, shrunk alike. The scan is turned by {r['roll_deg']:.3g} deg,"
+        f" the loop {'converged' if r['converged'] else 'not converged'}. {went}:\n{lines}"
     )
 
 

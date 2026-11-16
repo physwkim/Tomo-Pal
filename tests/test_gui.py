@@ -1124,6 +1124,20 @@ def test_auto_curve_submits_the_picked_method_on_the_volume_in_view_under_a_free
     at.curve_loop()
     assert submitted[-1][1]["frames_on_gpu"] is False
     dispatch.validate(REGISTRY[submitted[-1][0]], submitted[-1][1] | {"seed": None}, win.project)
+    # With roll, the picked method is the geometry loop's, under a tag of its own.
+    at.new_tag.clear()
+    at.seed.clear()
+    at.on_gpu.setChecked(True)
+    at.with_roll.setChecked(True)
+    at.curve_loop()
+    op, p = submitted[-1]
+    loop = {"tag": "s", "volume": "v.h5", "new_tag": "s_geometry", "method": "rounds", "max_rounds": 12}
+    assert (op, p) == ("align.geometry_loop", loop)
+    dispatch.validate(REGISTRY[op], p, win.project)
+    at.method.setCurrentText("focus climb")
+    at.curve_loop()
+    del loop["max_rounds"]
+    assert submitted[-1] == ("align.geometry_loop", loop | {"method": "climb"})
 
 
 def test_a_stage_curve_is_picked_shown_and_made_of_curves_kept_on_the_shelf(app, win, monkeypatch, shelf_dir):
@@ -1381,6 +1395,57 @@ def test_decide_roll_takes_the_picked_tile_else_the_found_one(app, win, monkeypa
     at.on_job(_job("align.roll_scan", {}, result | {"verdict": {"kind": "railed", "index": 2, "rivals": []}}))
     at.decide_roll()
     assert len(ran) == 2 and "found no roll: click a roll tile" in win.statusBar().currentMessage()
+
+
+def test_a_geometry_loop_shows_its_last_roll_scan_and_gives_the_roll_and_the_curve(app, win, monkeypatch):
+    at, ran, submitted = win.tabs["Align"], [], []
+    monkeypatch.setattr(win.runner, "run", lambda op, p, done, channel=None, failed=None: ran.append((op, p)))
+    monkeypatch.setattr(win.runner, "submit", lambda op, p: submitted.append((op, p)))
+    monkeypatch.setattr(at, "job_figure", lambda st: "fig.png")
+    win.show_tab("Align")
+    rng = np.random.default_rng(0)
+    out = win.project.work_dir / "g_cycle2_rolls.h5"
+    save_h5(out, {}, layer=rng.random((3, 8, 8), dtype="f4"), xz=rng.random((3, 9, 8), dtype="f4"))
+
+    def cycle(roll, center, values, focus, nxt, converged=True):
+        scan = {"values_deg": values, "focus": focus, "verdict": "resolved", "found_deg": nxt, "artifact": str(out)}
+        return {"roll_deg": roll, "center_px": center, "curve_converged": converged, "roll": scan, "next_roll_deg": nxt}
+
+    cycles = [
+        cycle(0.0, 66.0, [-1.0, -0.8, -0.6], [1.0, 1.2, 1.1], -0.81),
+        cycle(-0.81, 66.4, [-1.01, -0.81, -0.61], [1.3, 1.5, 1.4], -0.81),
+    ]
+    result = {"cycles": cycles, "converged": True, "center_px": 66.4, "tilt_deg": 20.0, "roll_deg": -0.81}
+    result["curve"] = "c2.h5"
+    at.on_job(_job("align.geometry_loop", {"tag": "s", "new_tag": "g"}, result))
+    pump(app, 0.1)
+    # The last cycle's rolls are the tiles, every cycle's scan a curve, the last black.
+    assert at._labels == ["-1.01°", "-0.81°", "-0.61°", "xz -1.01°", "xz -0.81°", "xz -0.61°"]
+    assert [c.getLegend() for c in at.plot.getAllCurves()] == ["cycle 1", "cycle 2"]
+    assert at.plot._getMarker("found").getXPosition() == -0.81
+    told = at.verdict.text()
+    assert "2 cycles, center 66.00 → 66.40 px, roll 0 → -0.81°" in told and "converged, Decide roll records" in told
+    at.decide_roll()
+    decided = {"field": "roll_deg", "value": -0.81, "evidence": ["fig.png"], "method": "focus"}
+    assert ran == [("geometry.decide", decided)]
+    at._choose(-0.61)
+    at.decide_roll()
+    assert ran[-1] == ("geometry.decide", decided | {"value": -0.61, "method": "eye"})
+    # Its curve is the one a roll scan applies and the shelf keeps.
+    at.roll_scan()
+    assert submitted[-1][0] == "align.roll_scan" and submitted[-1][1]["curve"] == "c2.h5"
+    at.keep_curve()
+    assert ran[-1] == ("align.stage_keep", {"curve": "c2.h5"})
+    # A roll still moving is not decided by focus, and a last curve that did not converge is not kept.
+    cycles[-1] = cycle(-0.81, 66.4, [-1.01, -0.81, -0.61], [1.5, 1.4, 1.3], -0.81, converged=False)
+    cycles[-1]["roll"]["verdict"] = "railed"
+    at.on_job(_job("align.geometry_loop", {"tag": "s", "new_tag": "g"}, result | {"converged": False}))
+    assert "not converged: its roll scan railed, next roll -0.81°" in at.verdict.text()
+    n = len(ran)
+    at.decide_roll()
+    assert len(ran) == n and "did not converge: click a roll tile" in win.statusBar().currentMessage()
+    at.keep_curve()
+    assert len(ran) == n and "keep a converged loop's curve only" in win.statusBar().currentMessage()
 
 
 def test_apply_roll_moves_turns_and_reconstructs_the_loops_frames_in_one_job(win, monkeypatch):

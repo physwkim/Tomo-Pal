@@ -88,7 +88,10 @@ def job_figure(project: Project, st: JobState):
     """`save_figure` for an ended job, its arrays read from its artifact."""
     if st.status != "done" or not figures.has(st.op):
         return None
-    _, arrays = load_h5(st.result["artifacts"][0])
+    path = figures.source(st.op, st.result)
+    if path is None:
+        return None
+    _, arrays = load_h5(path)
     return save_figure(project, st.op, st.result, arrays, figure_name(st.op, st))
 
 

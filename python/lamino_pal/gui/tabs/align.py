@@ -94,7 +94,8 @@ class AlignTab(Tab):
         self._rings: Result | None = None
         self._sweep: Result | None = None
         self._job: JobState | None = None  # the tilt scan, center compare or roll scan shown
-        self._loop: JobState | None = None  # the curve loop shown last: Roll scan and Apply roll apply its curve
+        # The curve or geometry loop shown last: Roll scan and Apply roll apply its curve.
+        self._loop: JobState | None = None
         self._stage: StageDialog | None = None
         self._tag: str | None = None
         self._turn: str | None = None  # the scan in view's, `raw.range_check`
@@ -148,7 +149,16 @@ class AlignTab(Tab):
         self.rounds = spin(1, 100, 12)
         self.rounds.setPrefix("at most ")
         self.rounds.setSuffix(" rounds")
-        curve.addRow("new tag", self.new_tag)
+        self.with_roll = qt.QCheckBox("with roll")
+        self.with_roll.setToolTip(
+            "the curve and a roll scan repeated until the roll stops moving, the frames turned by it"
+            " (align.geometry_loop): a center is that of the roll its curve was found at"
+        )
+        # Beside the one field of the group that gives way: a row or a wider row would not fit the least window.
+        new = qt.QHBoxLayout()
+        new.addWidget(self.new_tag, 1)
+        new.addWidget(self.with_roll)
+        curve.addRow("new tag", new)
         self.seed = qt.QLineEdit(placeholderText="none: the frames as they are")
         tip = "an align.stage_curve artifact: the stage's runout, taken out before the curve is found; Enter draws it"
         self.seed.setToolTip(tip)
@@ -532,6 +542,8 @@ class AlignTab(Tab):
             self._show_rounds(st)
         elif st.op == "align.curve_climb":
             self._show_climb(st)
+        elif st.op == "align.geometry_loop":
+            self._show_geometry(st)
         elif st.op == "align.curve_holdout":
             self._show_holdout(st)
         elif st.op == "align.roll_scan":
@@ -585,11 +597,17 @@ class AlignTab(Tab):
         tag = volume and self.need("tag")
         if not tag:
             return
-        names = (f"{tag}_curve{n if n > 1 else ''}" for n in itertools.count(1))
+        with_roll = self.with_roll.isChecked()
+        stem = f"{tag}_{'geometry' if with_roll else 'curve'}"
+        names = (f"{stem}{n if n > 1 else ''}" for n in itertools.count(1))
         new = self.new_tag.text().strip() or next(t for t in names if self.project.data.find_scan(t) is None)
         params = {"tag": tag, "volume": volume, "new_tag": new}
         name = CURVE_METHODS[self.method.currentText()]
-        if name == "align.curve_loop":
+        rounds = name == "align.curve_loop"
+        if with_roll:
+            name = "align.geometry_loop"
+            params["method"] = "rounds" if rounds else "climb"
+        if rounds:
             params["max_rounds"] = self.rounds.value()
         if seed := self.seed.text().strip():
             params["seed"] = seed
@@ -663,6 +681,34 @@ class AlignTab(Tab):
             badge(self.verdict, f"{head}; not converged: {named} at the bound", WARN)
         else:
             badge(self.verdict, f"{head}; not converged: {last['message']}", WARN)
+
+    def _show_geometry(self, st: JobState) -> None:
+        """The last cycle's roll scan as a roll scan shows, every cycle's on
+        the plot: the loop is the curve to keep and the roll to decide."""
+        self._loop = self._job = st
+        self._show_mode("geometry")
+        r = st.result
+        cycles = r["cycles"]
+        last = cycles[-1]["roll"]
+        _, arrays = load_h5(last["artifact"])
+        self._roll_tiles(last["values_deg"], arrays)
+        for i, c in enumerate(cycles):
+            # The last cycle black, the ones before it lighter.
+            grey = round(0xD0 * (len(cycles) - 1 - i) / max(len(cycles) - 1, 1))
+            scan, color = c["roll"], f"#{grey:02x}{grey:02x}{grey:02x}"
+            self.plot.addCurve(scan["values_deg"], scan["focus"], legend=f"cycle {i + 1}", symbol="o", color=color)
+        self.plot.addXMarker(r["roll_deg"], legend="found", color="green")
+        self.plot.setGraphTitle(f"each cycle's roll scan, the last black; the scan's roll (green); {PICKED}")
+        self.plot.getXAxis().setLabel("roll °")
+        head = (
+            f"job {st.id}: {len(cycles)} cycles, center {cycles[0]['center_px']:.2f} → {r['center_px']:.2f} px,"
+            f" roll {cycles[0]['roll_deg']:.3g} → {r['roll_deg']:.3g}°; the last cycle's roll scan shown"
+        )
+        if r["converged"]:
+            badge(self.verdict, f"{head}; converged, Decide roll records the roll", GOOD)
+        else:
+            left = f"its roll scan {last['verdict']}, next roll {cycles[-1]['next_roll_deg']:.3g}°"
+            badge(self.verdict, f"{head}; not converged: {left}", WARN)
 
     def curve_holdout(self) -> None:
         volume = self.need("volume")
@@ -760,7 +806,9 @@ class AlignTab(Tab):
         if st is None:
             self.say("Align: run Auto curve first")
             return
-        if not st.result["converged"]:
+        # A geometry loop's `converged` is its roll's; the curve to keep is its last cycle's.
+        cycles = st.result.get("cycles")
+        if not (cycles[-1]["curve_converged"] if cycles else st.result["converged"]):
             self.say(f"Align: job {st.id} did not converge; keep a converged loop's curve only")
             return
         self.run(
@@ -787,14 +835,7 @@ class AlignTab(Tab):
         _, arrays = load_h5(r["artifacts"][0])
         self._show_mode("rolls")
         rolls = r["rolls"]
-        # The rolls' slices in one row, their xz planes in the row below.
-        self._montage(
-            [
-                [(a, x["roll_deg"], f"{x['roll_deg']:g}°") for x, a in zip(rolls, arrays["layer"])],
-                [(a, x["roll_deg"], f"xz {x['roll_deg']:g}°") for x, a in zip(rolls, arrays["xz"])],
-            ],
-            "roll_deg",
-        )
+        self._roll_tiles([x["roll_deg"] for x in rolls], arrays)
         x, focus = [t["roll_deg"] for t in rolls], [t["focus"] for t in rolls]
         self.plot.addCurve(x, focus, legend="focus", symbol="o", color="black")
         self.plot.getXAxis().setLabel("roll °")
@@ -811,13 +852,29 @@ class AlignTab(Tab):
         else:
             badge(self.verdict, f"{head}; the focus does not change with roll", BAD)
 
+    def _roll_tiles(self, rolls: list[float], arrays: dict[str, np.ndarray]) -> None:
+        """The rolls' slices in one row, their xz planes in the row below."""
+        self._montage(
+            [
+                [(a, x, f"{x:g}°") for x, a in zip(rolls, arrays["layer"])],
+                [(a, x, f"xz {x:g}°") for x, a in zip(rolls, arrays["xz"])],
+            ],
+            "roll_deg",
+        )
+
     def decide_roll(self) -> None:
         st = self._job
-        if self.mode != "rolls" or st is None:
+        if self.mode not in ("rolls", "geometry") or st is None:
             self.say("Align: run a roll scan, then click a roll tile or take the roll it found")
             return
         if self._pick is not None:
             self.decide("roll_deg", self._pick, [self.job_figure(st)], "eye")
+        elif self.mode == "geometry":
+            # The roll the loop's scan is turned by, which its last roll scan did not move.
+            if st.result["converged"]:
+                self.decide("roll_deg", st.result["roll_deg"], [self.job_figure(st)], "focus")
+            else:
+                self.say("Align: the loop did not converge: click a roll tile")
         elif st.result["verdict"]["kind"] == "resolved":
             self.decide("roll_deg", st.result["roll_deg"], [self.job_figure(st)], "focus")
         else:

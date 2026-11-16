@@ -255,6 +255,18 @@ tilt가 붙는다. 아래 그래프의 tilt별 focus는 회색의 참고값이�
    다음 center와 같은 tilt·레시피로 재구성한다. 다른 group에서는 Auto curve를
    돌린 뒤 Roll scan 없이 Apply roll만 누른다.
 
+6. roll이 큰 장착에서는 new tag 칸 옆 **with roll**을 켜고 **Auto curve**를 누른다
+   (작업). 곡선을 구하고 roll을 scan하는 일을 roll이 더 움직이지 않을 때까지
+   되풀이하고, frame을 곡선으로 옮기고 그 roll만큼 돌린 새 scan
+   (`<scan>_geometry`)과 그 volume을 남긴다. center는 곡선을 구한 roll에 따라
+   달라지므로, 3–5를 한 번만 지나면 roll 0에서 구한 center가 남는다
+   (0.6° 돌린 quartz에서 0.45 px). 곡선을 한 번 더 구하는 만큼 오래 걸린다.
+   - 끝나면 마지막 cycle의 roll scan이 Roll scan 화면처럼 나오고, 그래프에는
+     cycle마다의 roll scan이(마지막이 검정) 나온다. 녹색 선이 새 scan을 돌린
+     roll이다.
+   - 수렴했으면 **Decide roll**이 그 roll을 프로젝트의 roll로 정한다. 새 scan은
+     이미 그 roll로 돌린 것이라 Apply roll은 누르지 않는다.
+
 ## 4. Preview: 레시피 확인과 품질 비교
 
 1. Preview 탭을 열면 현재 문맥으로 미리보기가 돈다(지난번 뒤 입력이 바뀌었을

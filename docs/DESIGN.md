@@ -438,7 +438,13 @@ Chemistry의 피팅이 온다.
      (`<new tag>_roll`)을 낸다. job 하나가 프로젝트 roll로 frame을 옮기고 돌려
      쓰고, 그 curve의 next center와 tilt로 재구성한다: loop의 다음 round에
      roll을 더한 것이다.
-     `align.geometry_loop`은 버튼이 없다. job 하나가 curve(`method`: climb 또는
+     new tag 칸 옆 "with roll"을 켜면 "Auto curve"가 `align.geometry_loop` job을
+     낸다(`method`는 method 칸의 것, new tag를 비우면 `<scan>_geometry`부터).
+     끝나면 마지막 cycle의 roll scan을 Roll scan처럼 montage로, cycle마다의
+     roll scan을 그래프에(마지막이 검정) 보이고, scan을 돌린 roll을 녹색
+     marker로 표시한다. 수렴했으면 "Decide roll"이 그 roll을 focus로 정하고,
+     고른 tile이 있으면 그것을 eye로 정한다. "Keep curve"는 마지막 cycle의
+     curve가 수렴했을 때 그 curve를 둔다. job 하나가 curve(`method`: climb 또는
      rounds)와 roll scan을 roll이 멈출 때까지 되풀이한다: center는 curve를 잰
      roll을 따라가므로, 둘을 한 번만 지나면 틀린 roll에서 잰 center가 남는다.
      tilt는 volume의 것 그대로다. `tilt_step_deg`를 주면 cycle마다 roll scan
