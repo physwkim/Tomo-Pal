@@ -1901,3 +1901,215 @@ def test_a_pinned_curve_loop_moves_the_frames_by_its_applied_curve(project, run_
     assert applied.exists() and on.curve == on.rounds[-1].curve
     loose = run_job(project, "align.curve_loop", plain)
     assert not applied.exists() and loose.curve == loose.rounds[-1].curve == loose.artifacts[-1]
+
+
+def test_frame_shifts_bridge_a_run_of_frames_under_fail_cc_which_far_px_takes_for_the_curve():
+    th = np.arange(600) * 0.6
+    rng = np.random.default_rng(4)
+    slow = np.column_stack([6 * np.sin(np.radians(2 * th)), 8 * np.cos(np.radians(3 * th))])
+    m = slow + rng.normal(0, 0.4, slow.shape)
+    m[300:305] += (50.0, -50.0)
+    cc = np.full(600, 0.8)
+    cc[300:305] = 0.2
+    cc[100:102] = 0.3
+    sigma = 1 / 0.6
+    # By their shifts alone the run's middle frames are their own neighbours' median: the curve goes through them.
+    own, smooth, far = curve.frame_shifts(th, m, sigma, 5.0)
+    assert not far[302] and np.abs(smooth[302] - slow[302]).max() > 20
+    # Without both the correlations and a limit, nothing changes.
+    for more in ((cc, None), (None, 0.5)):
+        for a, b in zip(curve.frame_shifts(th, m, sigma, 5.0, *more), (own, smooth, far)):
+            np.testing.assert_array_equal(a, b)
+    own, smooth, far = curve.frame_shifts(th, m, sigma, 5.0, cc, 0.5)
+    # Five in a row are a run; two are not, and their shifts are their own.
+    assert np.flatnonzero(far).tolist() == [300, 301, 302, 303, 304]
+    keep = ~far
+    want = slow - m[keep].mean(axis=0)
+    assert np.abs(smooth[295:310] - want[295:310]).max() < 0.6
+    np.testing.assert_array_equal(own[300:305], smooth[300:305])
+    np.testing.assert_allclose(own[keep], m[keep] - m[keep].mean(axis=0))
+    assert curve._runs(np.array([1, 1, 0, 1, 1, 1, 0, 1, 1, 1, 1], bool), 3).tolist() == [False] * 3 + [True] * 3 + [False] + [True] * 4
+    assert not curve._runs(np.zeros(5, bool), 3).any() and curve._runs(np.ones(3, bool), 3).all()
+    # Closed, the last is next to the first.
+    ends = np.array([1, 0, 0, 1, 1, 0, 1, 1], bool)
+    assert not curve._runs(ends, 3).any() and curve._runs(ends, 3, True).tolist() == [True] + [False] * 5 + [True] * 2
+    assert curve._runs(np.ones(4, bool), 3, True).all() and not curve._runs(np.zeros(4, bool), 3, True).any()
+
+
+def _slow(th, seed=4, noise=0.3):
+    """A slow curve over angles `th` and measurements about it."""
+    slow = np.column_stack([6 * np.sin(np.radians(2 * th)), 8 * np.cos(np.radians(3 * th))])
+    return slow, slow + np.random.default_rng(seed).normal(0, noise, slow.shape)
+
+
+def test_a_failed_run_takes_in_the_frames_at_its_ends_that_sit_far_off_the_bridge():
+    # As the 261109 SOC100 scan at 8340 eV: the frames at a run's ends correlate just over the limit, on the
+    # failed registration all the same; one frame inside the run registered.
+    th = np.arange(720) * 0.5
+    slow, m = _slow(th)
+    m[100:130] += (120.0, -90.0)
+    cc = np.full(720, 0.8)
+    cc[102:127] = 0.2
+    cc[[100, 101, 127, 128, 129]] = 0.55
+    m[114], cc[114] = slow[114], 0.7
+    cc[[130, 131]] = 0.55  # just over it too, and where they should be
+    run = [k for k in range(100, 130) if k != 114]
+    failed = curve.failed_runs(th, m, 2.0, 5.0, cc, 0.5)
+    assert np.flatnonzero(failed).tolist() == run
+    own, smooth, far = curve.frame_shifts(th, m, 2.0, 5.0, cc, 0.5)
+    assert np.flatnonzero(far).tolist() == run
+    want = slow - m[~far].mean(axis=0)
+    assert np.abs(smooth - want).max() < 1.0
+    np.testing.assert_array_equal(own[114], m[114] - m[~far].mean(axis=0))
+    # By the runs alone the curve goes through the frames at their ends.
+    low = curve._runs(cc < 0.5, 3)
+    assert low.sum() == 24 and not low[[100, 101, 114, 127, 128, 129]].any()
+    # No run, no frame: a limit that finds none leaves the shifts as they are without one.
+    for a, b in zip(curve.frame_shifts(th, m, 2.0, 5.0, cc, 0.1), curve.frame_shifts(th, m, 2.0, 5.0)):
+        np.testing.assert_array_equal(a, b)
+    assert not curve.failed_runs(th, m, 2.0, 5.0, cc, 0.1).any()
+
+
+def test_a_failed_run_goes_on_across_the_end_of_a_whole_turn():
+    th = np.arange(720) * 0.5
+    slow, clean = _slow(th)
+    seam = [0, 1, 718, 719]
+    cc = np.full(720, 0.8)
+    cc[seam] = 0.2
+    # Under far_px or far over it: the correlations say it.
+    for off in (3.0, 80.0):
+        m = clean.copy()
+        m[seam] += off
+        own, smooth, far = curve.frame_shifts(th, m, 2.0, 5.0, cc, 0.5)
+        assert np.flatnonzero(far).tolist() == seam and curve._closed(th)
+        assert np.abs(smooth - (slow - m[~far].mean(axis=0))).max() < 0.5
+    # Half a turn has two ends: two frames at each are no run.
+    half = th[:360]
+    assert not curve._closed(half) and not curve._closed(th[::40][:5])
+    cc = np.full(360, 0.8)
+    cc[[0, 1, 358, 359]] = 0.2
+    assert not curve.failed_runs(half, clean[:360], 2.0, 5.0, cc, 0.5).any()
+    # A turn closed at 360 degrees is a whole one.
+    assert curve._closed(np.arange(721) * 0.5)
+
+
+def test_a_curve_measured_without_fail_cc_is_named_as_before():
+    # The names upstream's align.curve_measure gives these params.
+    p = curve.MeasureParams(tag="m", volume="v.h5")
+    assert curve._measure_out(p, None) == {"out": "artifacts/m_curve_cvolume_fdac6d.h5"}
+    own = curve.MeasureParams(tag="m", volume="v.h5", center_px=132.5, per_frame=True, z=(0, 80))
+    assert curve._measure_out(own, None) == {"out": "artifacts/m_curve_c132p5_06ec5c.h5"}
+    # With one, another file.
+    assert curve._measure_out(p.model_copy(update={"fail_cc": 0.5}), None) != curve._measure_out(p, None)
+    assert curve._measure_out(p.model_copy(update={"fail_cc": 0.5}), None) != curve._measure_out(p.model_copy(update={"fail_cc": 0.4}), None)
+
+
+def test_a_pinned_loop_fits_the_objects_move_to_the_frames_that_registered():
+    # A seed that follows a run of failed registrations, 130 px off over 14 degrees.
+    bad = np.abs(TURN - 60.0) < 7.0
+    seed = 0.9 * STAR + _object_move(0.2, -0.1)
+    off = seed + np.where(bad[:, None], 130.0, 0.0)
+    c = STAR + _object_move(0.2, -0.1) + DRIFT
+    a = {"dy_px": c[:, 0], "dx_px": c[:, 1], "dy_smooth": c[:, 0], "dx_smooth": c[:, 1]}
+
+    def first(keep):
+        path = curve._Path(TURN, 20.0, _rule(stop_rule="curve", mpe_after=0, fail_cc=0.5))
+        path.start(off[:, 0], off[:, 1])
+        r = path.add(a, 1.0, 100.0, 100.0, keep)
+        dy, dx, *_ = path.next(False)
+        return r, curve._move(TURN, np.column_stack([dy, dx]), 20.0, keep)[0], path
+
+    # Fitted to the other frames, the pinned move is the object's, and the round's numbers are theirs.
+    r, pinned, path = first(~bad)
+    assert curve._rms(pinned - _object_move(0.2, -0.1)) < 0.1 and r["n_failed"] == bad.sum() == 27
+    assert r["pending_nonrigid_px"] == pytest.approx(curve._rms(curve._move(TURN, c - off, 20.0, ~bad)[1][~bad])) and r["pending_nonrigid_px"] < 0.1
+    assert path.record(None)["fail_cc"] == 0.5
+    # Fitted through them, it is voxels off, and the failed frames are most of what is left to move.
+    r, pinned, _ = first(None)
+    assert curve._rms(pinned - _object_move(0.2, -0.1)) > 5 and r["pending_nonrigid_px"] > 20 and r["n_failed"] is None
+
+
+def test_every_rounds_numbers_its_pin_and_its_extrapolation_leave_out_the_failed_frames():
+    bad = np.abs(TURN - 60.0) < 7.0
+    keep = ~bad
+
+    def loop(junk):
+        """Five rounds whose curves are `junk` px off, another way each round, at the failed frames."""
+        path = curve._Path(TURN, 20.0, _rule(stop_rule="curve", mpe_after=2, fail_cc=0.5))
+        rounds, moved, curves = [], [np.zeros_like(STAR)], []
+        for k in range(5):
+            rest = curve._move(TURN, moved[-1] - STAR, 20.0, keep)[1]
+            c = STAR + 0.6 * rest + _object_move(0.2, -0.1) + k * DRIFT
+            c = np.where(bad[:, None], c + junk * (k + 1) * (-1) ** k, c)
+            a = {"dy_px": c[:, 0], "dx_px": c[:, 1], "dy_smooth": c[:, 0], "dx_smooth": c[:, 1]}
+            rounds.append(path.add(a, 1.0, 100.0, 100.0, keep))
+            dy, dx, *_ = path.next(False)
+            moved.append(np.column_stack([dy, dx]))
+            curves.append(c)
+        return path, rounds, moved, curves
+
+    path, r, moved, c = loop(40.0)
+    clean, r0, moved0, _ = loop(0.0)
+    names = ("applied_px", "applied_nonrigid_px", "pending_nonrigid_px", "q", "cos_prev", "pin_step_px", "mpe", "on_path", "n_failed")
+    rest = lambda u: curve._move(TURN, u, 20.0, keep)[1][keep]  # noqa: E731
+    for k in range(5):
+        # What the bridge is at the failed frames changes no number of any round, nor where the kept frames go.
+        for n in names:
+            assert r[k][n] == (r0[k][n] if r0[k][n] is None else pytest.approx(r0[k][n], rel=1e-9, abs=1e-12)), (k, n)
+        assert np.allclose(moved[k + 1][keep], moved0[k + 1][keep], atol=1e-9) and r[k]["n_failed"] == 27
+        assert r[k]["pending_nonrigid_px"] == pytest.approx(curve._rms(rest(c[k] - moved[k])))
+        if k and r[k - 1]["on_path"] and r[k]["on_path"]:
+            assert r[k]["applied_px"] == pytest.approx(curve._rms((moved[k] - moved[k - 1])[keep]))
+            assert r[k]["applied_nonrigid_px"] == pytest.approx(curve._rms(rest(moved[k] - moved[k - 1])))
+            assert r[k]["cos_prev"] == pytest.approx(curve._cosine(rest(c[k] - moved[k]), rest(c[k - 1] - moved[k - 1])))
+        # Every curve handed on has the first one's move of the object, as the kept frames give it.
+        if k:
+            pin = curve._move(TURN, c[0], 20.0, keep)[0]
+            assert np.allclose(curve._move(TURN, moved[k + 1], 20.0, keep)[0], pin, atol=1e-9)
+            assert curve._rms(curve._move(TURN, moved[k + 1], 20.0)[0] - pin) > 1  # through the failed frames it is another
+    # Round 3 was extrapolated, with the weights the kept frames give.
+    assert path.mpe.round == 3 and r[3]["mpe"] and path.mpe.gamma == pytest.approx(clean.mpe.gamma, rel=1e-9)
+    assert path.mpe.step_nonrigid_px == pytest.approx(clean.mpe.step_nonrigid_px, rel=1e-9) and path.mpe.kept == clean.mpe.kept
+    # Over every frame the numbers would be the failed frames'.
+    assert curve._rms(curve._move(TURN, c[1] - moved[1], 20.0)[1]) > 100 * r[1]["pending_nonrigid_px"]
+
+
+@pytest.mark.gpu
+def test_a_run_of_frames_under_fail_cc_is_bridged_and_reported(project, run_job):
+    _, c, _, tilt, dy, dx = _curve_scan(project, scrambled=range(40, 46))
+    params = {"tag": "m", "volume": "vol.h5", "center_px": c, "tilt_deg": tilt, "z": [0, 80], "step_deg": 4.0, "smooth_deg": 0.0}
+    plain = run_job(project, "align.curve_measure", params)
+    meta, before = load_h5(plain.artifacts[0])
+    cc = before["measured"][:, 3]
+    assert cc[40:46].max() < 0.5 < np.delete(cc, range(40, 46)).min()
+    assert plain.n_failed is None and "failed" not in before and "n_failed" not in meta
+    r = run_job(project, "align.curve_measure", params | {"fail_cc": 0.5})
+    meta, a = load_h5(r.artifacts[0])
+    assert r.artifacts[0] != plain.artifacts[0] and r.n_failed == meta["n_failed"] == 6 and r.n_far >= 6
+    assert np.flatnonzero(a["failed"]).tolist() == list(range(40, 46))
+    # The curve crosses the run in a line between the frames on either side of it, whatever the run's own shifts.
+    theta, ends = a["theta_deg"], [39, 46]
+    for k in ("dy_smooth", "dx_smooth"):
+        np.testing.assert_allclose(a[k][40:46], np.interp(theta[40:46], theta[ends], a[k][ends]))
+        np.testing.assert_array_equal(a[k.replace("smooth", "px")], a[k])
+    # Every second frame measured: the scan's frames between a run's first and last measured ones are in it.
+    half = run_job(project, "align.curve_measure", params | {"fail_cc": 0.5, "step_deg": 8.0})
+    assert np.flatnonzero(load_h5(half.artifacts[0])[1]["failed"]).tolist() == [40, 41, 42, 43, 44] and half.n_failed == 5
+    with pytest.raises(Refused, match="fail_cc 0.99: every measured frame is under it"):
+        run_job(project, "align.curve_measure", params | {"fail_cc": 0.99})
+    # A loop bridges the run every round, counts it, and says which frames in its result, its curve and its record.
+    save_h5(project.work_dir / "seed.h5", {"tag": "m"}, theta_deg=theta, dy_px=dy, dx_px=dx)
+    v = run_job(project, "recon.run", {"tag": "m", "center_px": c, "tilt_deg": tilt}).artifacts[0]
+    loop = {"tag": "m", "volume": v, "new_tag": "m2", "seed": "seed.h5", "max_rounds": 2, "pin_translation": True}
+    r = run_job(project, "align.curve_loop", loop | {"fail_cc": 0.5})
+    assert r.failed_frames == list(range(40, 46)) and [q.n_failed for q in r.rounds] == [6] * len(r.rounds)
+    assert np.flatnonzero(load_h5(r.curve)[1]["failed"]).tolist() == r.failed_frames and Path(r.curve).name == "m2_applied.h5"
+    rec = curve._recorded(r.artifacts[1])
+    assert (rec["fail_cc"], rec["failed_frames"]) == (0.5, r.failed_frames)
+    for q in r.rounds:
+        _, a = load_h5(q.curve)
+        assert np.flatnonzero(a["failed"]).tolist() == r.failed_frames
+        np.testing.assert_allclose(a["dx_smooth"][40:46], np.interp(theta[40:46], theta[ends], a["dx_smooth"][ends]), atol=0.3)
+    without = run_job(project, "align.curve_loop", loop | {"new_tag": "m3"})
+    assert without.failed_frames is None and [q.n_failed for q in without.rounds] == [None] * len(without.rounds)
+    assert "failed" not in load_h5(without.curve)[1] and curve._recorded(without.artifacts[1])["failed_frames"] is None

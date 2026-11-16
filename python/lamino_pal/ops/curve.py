@@ -47,6 +47,8 @@ WORKERS = min(16, os.cpu_count() or 1)
 # 40-frame chunks curve_measure reprojects and reads ahead of the one it
 # registers; each holds both arrays, 335 MB at 1024 px.
 AHEAD = 2
+# With fail_cc: measured frames in a row under it that make a run.
+FAIL_RUN = 3
 
 
 def _halved(a: np.ndarray) -> np.ndarray:
@@ -133,6 +135,7 @@ class MeasureParams(OutputParams):
     smooth_deg: float = Field(1.0, ge=0)  # gaussian sigma of the smooth curve
     far_px: float = Field(5.0, gt=0)  # a frame this far off its neighbours' median failed to register
     roll_deg: float = 0.0  # the frames turned by this before they are measured, as align.curve_apply turns them
+    fail_cc: float | None = Field(None, gt=0, lt=1)  # 3 measured frames or more in a row under this correlation failed to register
     out: OptOutPath = None  # default artifacts/<tag>_curve_c<center>_<digest>.h5
 
 
@@ -152,9 +155,93 @@ class MeasureResult(Result):
     off_curve_dy_px: float  # RMS of the measurements about the smooth curve
     off_curve_dx_px: float
     next_center_px: float  # center_px + mean_dx_px
+    n_failed: int | None = None  # fail_cc only: the scan's frames in runs under it, which the curve bridges
 
 
-def frame_shifts(th: np.ndarray, measured: np.ndarray, sigma: float, far_px: float) -> tuple[np.ndarray, ...]:
+def _runs(low: np.ndarray, least: int, closed: bool = False) -> np.ndarray:
+    """Which of `low` are in a run of `least` or more in a row; `closed`,
+    the last is next to the first."""
+    if closed and low.any() and not low.all():
+        # From a frame that is not low: no run then crosses the ends.
+        k = int(np.argmin(low))
+        return np.roll(_runs(np.roll(low, -k), least), k)
+    edges = np.flatnonzero(np.diff(np.concatenate([[False], low, [False]]).astype(np.int8)))
+    out = np.zeros(low.size, bool)
+    for a, b in zip(edges[::2], edges[1::2]):
+        out[a:b] = b - a >= least
+    return out
+
+
+def _closed(th: np.ndarray) -> bool:
+    """Whether angles `th` go once round the turn and leave no gap: the last
+    frame is then the first one's neighbour."""
+    step = float(np.median(np.diff(th)))
+    return th.size > 2 and th[-1] - th[0] <= 360.0 + step / 2 and _gap(th) <= 2 * step
+
+
+def _window(sigma: float) -> int:
+    """The frames a frame's shift is read against: within 2 sigma, three at least."""
+    return max(3, 2 * int(np.ceil(2 * sigma)) + 1)
+
+
+def _far(measured: np.ndarray, among: np.ndarray, w: int, far_px: float) -> np.ndarray:
+    """Which frames' shifts `measured` are over `far_px`, in dy or dx, off
+    the median of the `w` frames of `among` about them."""
+    # Never every frame: "nearest" makes the first its own window's median.
+    return (np.abs(measured - ndimage.median_filter(among, size=(w, 1), mode="nearest")) > far_px).any(axis=1)
+
+
+def _bridged(th: np.ndarray, measured: np.ndarray, keep: np.ndarray, closed: bool) -> np.ndarray:
+    """`measured` with the frames not in `keep` on lines between those that
+    are; `closed`, round the turn's end too."""
+    period = 360.0 if closed else None
+    return np.column_stack([np.interp(th, th[keep], measured[keep, i], period=period) for i in (0, 1)])
+
+
+def _beside(on: np.ndarray, reach: int, closed: bool) -> np.ndarray:
+    """Which frames not `on` are within `reach` frames of one that is."""
+    out = np.zeros_like(on)
+    for k in range(1, reach + 1):
+        after, before = np.roll(on, k), np.roll(on, -k)
+        if not closed:
+            after[:k] = before[-k:] = False
+        out |= after | before
+    return out & ~on
+
+
+def failed_runs(th: np.ndarray, measured: np.ndarray, sigma: float, far_px: float, cc: np.ndarray, fail_cc: float) -> np.ndarray:
+    """Which frames failed to register by their correlations `cc`: those in
+    runs of FAIL_RUN or more under `fail_cc`, and from each run's ends the
+    frames on, one at a time, while the next is over `far_px` off the line
+    between the frames beyond its neighbours (its median over them: the
+    run and the frames within 2 sigma of it bridged). A run's edge frames
+    correlate a little over the limit and sit on the failed registration
+    all the same: on the 261109 SOC100 scan at 8340 eV two of them, cc
+    0.56, were 181 and 100 px off, where their own neighbours' median, the
+    run's, passed them, and the curve through them was 166 px off. On a
+    scan of a whole turn a run goes on from the last frame to the first."""
+    w, closed = _window(sigma), _closed(th)
+    failed = _runs(cc < fail_cc, FAIL_RUN, closed)
+    while failed.any():
+        near = _beside(failed, w // 2, closed)
+        if (failed | near).all():
+            break
+        off = _far(measured, _bridged(th, measured, ~(failed | near), closed), w, far_px)
+        more = off & _beside(failed, 1, closed)
+        if not more.any():
+            break
+        failed |= more
+    return failed
+
+
+def frame_shifts(
+    th: np.ndarray,
+    measured: np.ndarray,
+    sigma: float,
+    far_px: float,
+    cc: np.ndarray | None = None,
+    fail_cc: float | None = None,
+) -> tuple[np.ndarray, ...]:
     """Shifts `measured` [n, 2] (dy, dx) of frames at increasing angles
     `th`: each frame's own and the smooth curve through them (gaussian sigma
     `sigma` frames), both less the mean, and which frames are far. A frame
@@ -162,20 +249,27 @@ def frame_shifts(th: np.ndarray, measured: np.ndarray, sigma: float, far_px: flo
     frames at least) in either failed to register. It is left out of the
     mean, the curve bridges it, and its own shift is the curve's: kept in
     the curve, one such frame would pull its neighbours by up to a quarter
-    of its error."""
-    w = max(3, 2 * int(np.ceil(2 * sigma)) + 1)
-    # Never every frame: "nearest" makes the first its own window's median.
-    far = (np.abs(measured - ndimage.median_filter(measured, size=(w, 1), mode="nearest")) > far_px).any(axis=1)
+    of its error. With the frames' correlations `cc` and `fail_cc`, the
+    frames of `failed_runs` failed too: a run is its own neighbours' median,
+    which `far_px` then takes for the curve. The others are then read
+    against their neighbours with those runs bridged."""
+    w = _window(sigma)
+    if cc is None or fail_cc is None:
+        failed, closed = None, False
+        far = _far(measured, measured, w, far_px)
+    else:
+        failed, closed = failed_runs(th, measured, sigma, far_px, cc, fail_cc), _closed(th)
+        far = failed | _far(measured, _bridged(th, measured, ~failed, closed), w, far_px)
     keep = ~far
     mean = measured[keep].mean(axis=0)
-    bridged = np.column_stack([np.interp(th, th[keep], measured[keep, i]) for i in (0, 1)]) - mean
+    bridged = _bridged(th, measured, keep, closed) - mean
     smooth = ndimage.gaussian_filter1d(bridged, sigma, axis=0, mode="nearest") if sigma else bridged
     return np.where(far[:, None], smooth, measured - mean), smooth, far
 
 
 def _measure_out(p: MeasureParams, _: Project) -> dict[str, str]:
     c = "volume" if p.center_px is None else _stem(p.center_px)
-    return {"out": f"artifacts/{p.tag}_curve_c{c}_{_digest(p)}.h5"}
+    return {"out": f"artifacts/{p.tag}_curve_c{c}_{_digest(p, ('fail_cc',))}.h5"}
 
 
 def _slices(volume: str, z0: int, z1: int) -> np.ndarray:
@@ -349,7 +443,20 @@ def _fitted(
     dx and that center. With `owned`, the curve and the frames' shifts are
     what it makes of them."""
     theta, th = s.theta, s.theta[s.index]
-    own, smooth, far = frame_shifts(th, m[:, :2], p.smooth_deg / (s.stride * s.step), p.far_px)
+    failed = None
+    cc: tuple[Any, ...] = ()
+    sigma = p.smooth_deg / (s.stride * s.step)
+    if p.fail_cc is not None:
+        cc = m[:, 2], p.fail_cc
+        low = failed_runs(th, m[:, :2], sigma, p.far_px, *cc)
+        if low.all():
+            raise Refused(
+                f"fail_cc {p.fail_cc:g}: every measured frame is under it (median {np.median(m[:, 2]):.2f}): "
+                "the geometry or the volume is wrong, or this band's correlations are all low; pass a lower one"
+            )
+        # On every frame of the scan: from a run's first measured frame to its last.
+        failed = np.interp(np.arange(theta.size), s.index, low) == 1
+    own, smooth, far = frame_shifts(th, m[:, :2], sigma, p.far_px, *cc)
     keep = ~far
     # On every frame; with per_frame every frame is measured.
     curve = np.column_stack([np.interp(theta, th, smooth[:, i]) for i in (0, 1)])
@@ -376,6 +483,7 @@ def _fitted(
         off_curve_dy_px=float(off[0]),
         off_curve_dx_px=float(off[1]),
         next_center_px=sharpest(shifts[:, 0], shifts[:, 1], by_dx) if sharpest else by_dx,
+        n_failed=None if failed is None else int(failed.sum()),
         artifacts=[p.out],
     )
     arrays = {
@@ -386,7 +494,10 @@ def _fitted(
         "dx_smooth": curve[:, 1],
         "measured": np.column_stack([th, m]),
     }
-    meta = r.model_dump(mode="json", exclude={"artifacts"}) | {"tag": p.tag}
+    if failed is not None:
+        arrays["failed"] = failed
+    # A curve measured without fail_cc is the file it was before there was one.
+    meta = r.model_dump(mode="json", exclude={"artifacts"} | ({"n_failed"} if failed is None else set())) | {"tag": p.tag}
     save_h5(p.out, meta, **arrays)
     return r.with_arrays(**arrays)
 
@@ -426,7 +537,25 @@ def curve_measure(ctx: Context, p: MeasureParams) -> MeasureResult:
     `align.curve_apply` moves each frame by; `dy_smooth` and `dx_smooth`,
     the smooth curve (gaussian sigma `smooth_deg`) on every frame, for
     carrying a shift to other frames or angles; and `measured` [n, 4]:
-    angle, dy, dx, correlation."""
+    angle, dy, dx, correlation. With `fail_cc`, three or more measured
+    frames in a row with a correlation under it failed to register as
+    well, whatever their shifts: `far_px` reads a frame against its
+    neighbours, and a run of failed frames is its own neighbours (on the
+    261109 SOC100 pouch scans the registration failed in two windows of
+    the turn, 54-68° and 150-163°, 56 of 720 frames, 28-43 of them with a
+    correlation under 0.5, up to 521 px off with a curve drawn through
+    them). A run takes in the frames at its ends that sit over `far_px`
+    off the line between the frames beyond them, whatever their
+    correlation, and on a scan of a whole turn it goes on from the last
+    frame to the first. The curve bridges a run like any failed frame,
+    `n_failed` counts the scan's frames in runs and `out` holds them as
+    `failed`, one flag a frame. There is no default: a good band's
+    correlations are 0.72-0.84 on the 261031 scan and 0.16-0.22 on the
+    261003 toothpick. On the stored first measurements of those five
+    SOC100 scans 0.5 marks 30-52 frames, all inside the two windows, and
+    leaves the curve within 6 px of one bridged over the whole windows
+    (143-295 px without); no loop of theirs has been run with it yet.
+    Refused when every measured frame is failed."""
     s, center = _sight(ctx.project, p)
     geometry = s.geometry(center)
     z0, z1 = p.z if p.z is not None else _best_band(ctx, p.volume, s.depth, s.path, s.index, s.theta, geometry, p.roll_deg)
@@ -598,6 +727,7 @@ class LoopParams(OutputParams):
     max_center_px: float | None = Field(None, gt=0)  # curve: the round's center step under this; full px; default 0.3
     pin_translation: bool | None = None  # later rounds keep the first curve's move of the object; default: with stop_rule curve
     mpe_after: int | None = Field(None, ge=0)  # one extrapolated round after this one; 0: none; default 3 with stop_rule curve, else 0
+    fail_cc: float | None = Field(None, gt=0, lt=1)  # align.curve_measure's, every round: runs of frames under it are bridged and left out of the rule's numbers
     per_frame: bool = False  # align.curve_measure's: the frames moved by their own shifts
     seed: OptInPath = None  # an `align.stage_curve`, or any scan's curve, that round 0's band is of
     frames_on_gpu: bool = True  # the whole stack on the GPU; off: in host memory, a chunk of angles uploaded at a time
@@ -624,6 +754,7 @@ class LoopRound(BaseModel):
     mpe: bool = False  # its frames were moved by the extrapolated curve
     on_path: bool = True  # false: the extrapolated round, not kept; the round after starts from the round before
     pin_step_px: float | None = None  # pin_translation: how far its curve's move of the object was put back, RMS over frames
+    n_failed: int | None = None  # fail_cc: the frames in runs under it, which its numbers leave out
 
 
 class LoopMpe(BaseModel):
@@ -650,6 +781,7 @@ class LoopResult(Result):
     knee_round: int | None = None  # stop_rule curve: the first round whose pending_nonrigid_px was under stall_px
     mpe: LoopMpe | None = None  # the extrapolated round, if one was made
     mpe_skipped_q: float | None = None  # round mpe_after's q, when that was 0.8 or more and no round was extrapolated
+    failed_frames: list[int] | None = None  # fail_cc: the last round's frames in runs under it, by their place in the scan
 
 
 def _loop_out(p: LoopParams | ClimbParams | RollApplyParams | GeometryParams, project: Project) -> dict[str, str]:
@@ -794,7 +926,8 @@ class _Path:
     the next round's frames are moved by. Curves are [frame, (dy, dx)] in
     full-resolution px at angles `theta`. The rounds `on` the loop's path
     are all but an extrapolated round that was not kept: a round's numbers
-    are against the last one on the path before it."""
+    are against the last one on the path before it. A round's numbers and
+    the object's move are of the frames it is given as registered."""
 
     def __init__(self, theta: np.ndarray, tilt: float, p: LoopParams) -> None:
         self.theta, self.tilt, self.p = theta, tilt, p
@@ -812,40 +945,56 @@ class _Path:
         self._pending: list[np.ndarray] = []  # that against what its frames were moved by, less the object's move
         self._hand: list[tuple[dict[str, np.ndarray], np.ndarray | None, float]] = []
         self._pin: np.ndarray | None = None  # the move of the object every round is handed on with
+        self._keep: np.ndarray | None = None  # the frames the last round registered; None: all
         self.applied = np.zeros((theta.size, 2))  # the smooth curve the next round's frames are moved by
 
     def start(self, dy: np.ndarray, dx: np.ndarray) -> None:
         """Round 0's frames are moved by (dy, dx): a seed's."""
         self.applied = np.column_stack([dy, dx])
 
-    def add(self, a: dict[str, np.ndarray], band_focus: float, center: float, next_center: float) -> dict[str, Any]:
+    def add(
+        self,
+        a: dict[str, np.ndarray],
+        band_focus: float,
+        center: float,
+        next_center: float,
+        keep: np.ndarray | None = None,
+    ) -> dict[str, Any]:
         """The next round: curve `a` (`align.curve_measure`'s arrays) measured
         against a band of focus `band_focus` at `center`, which puts the next
-        center at `next_center`. Its numbers, as LoopRound names them."""
+        center at `next_center`; frames `keep` (default: all) registered.
+        Its numbers, as LoopRound names them. The others' shifts are the
+        bridge's, not measurements: the object's move is fitted to the kept
+        frames and the numbers are over them. A move fitted through the
+        failed frames of the 261109 SOC100 scans left their volumes 1.4-3.8
+        voxel from where the object had been."""
         applied = self.applied
         smooth = np.column_stack([a["dy_smooth"], a["dx_smooth"]])
-        pending = _move(self.theta, smooth - applied, self.tilt)[1]
+        over = slice(None) if keep is None else keep
+        self._keep = keep
+        pending = _move(self.theta, smooth - applied, self.tilt, keep)[1]
         r: dict[str, Any] = {
             "gain": None,
             "applied_px": None,
             "applied_nonrigid_px": None,
-            "pending_nonrigid_px": _rms(pending),
+            "pending_nonrigid_px": _rms(pending[over]),
             "q": None,
             "cos_prev": None,
             "focus_vs_start": band_focus / self.rounds[0]["band_focus"] - 1 if self.rounds else 0.0,
             "mpe": False,
             "on_path": True,
             "pin_step_px": None,
+            "n_failed": None if keep is None else int(keep.size - keep.sum()),
         }
         k = len(self.rounds)
         if self.on:
             b = self.rounds[self.on[-1]]
             moved = applied - self._applied[self.on[-1]]
             r["gain"] = band_focus / b["band_focus"] - 1
-            r["applied_px"] = _rms(moved)
-            r["applied_nonrigid_px"] = _rms(_move(self.theta, moved, self.tilt)[1])
+            r["applied_px"] = _rms(moved[over])
+            r["applied_nonrigid_px"] = _rms(_move(self.theta, moved, self.tilt, keep)[1][over])
             r["q"] = r["pending_nonrigid_px"] / b["pending_nonrigid_px"] if b["pending_nonrigid_px"] > 0 else None
-            r["cos_prev"] = _cosine(pending, self._pending[self.on[-1]])
+            r["cos_prev"] = _cosine(pending[over], self._pending[self.on[-1]][over])
         if self.mpe is not None and self.mpe.round == k:
             # Kept only if it left less to move than the round it was extrapolated from.
             kept = r["pending_nonrigid_px"] < self.mpe.pending_before_px
@@ -853,10 +1002,10 @@ class _Path:
             r["mpe"], r["on_path"] = True, kept
         step = None
         if self.p.pin_translation:
-            part = _move(self.theta, smooth, self.tilt)[0]
+            part = _move(self.theta, smooth, self.tilt, keep)[0]
             if self._pin is None:
                 # The first curve any frames are moved by: the seed, or round 0's as it is measured.
-                self._pin = _move(self.theta, applied, self.tilt)[0] if applied.any() else part
+                self._pin = _move(self.theta, applied, self.tilt, keep)[0] if applied.any() else part
             if self._pin is not part:
                 step = self._pin - part
             r["pin_step_px"] = 0.0 if step is None else _rms(step)
@@ -927,17 +1076,22 @@ class _Path:
         if last["q"] is not None and last["q"] >= STALL_Q:
             self.mpe_skipped_q = last["q"]
             return None
-        x = [_move(self.theta, u, self.tilt)[1] for u in self._smooth]
-        got = _mpe(x)
+        x = [_move(self.theta, u, self.tilt, self._keep)[1] for u in self._smooth]
+        # The weights are those of the frames that registered: the others' curves are bridges.
+        over = slice(None) if self._keep is None else self._keep
+        got = _mpe([u[over] for u in x])
         if got is None:
             return None
-        step = got[0].reshape(x[-1].shape) - x[-1]
-        if _rms(step) >= MPE_MAX_STEP * _rms(x[-1] - x[-2]):
+        if self._keep is None:
+            step = got[0].reshape(x[-1].shape) - x[-1]
+        else:
+            step = np.tensordot(got[1], np.array(x[: len(got[1])]), 1) - x[-1]
+        if _rms(step[over]) >= MPE_MAX_STEP * _rms((x[-1] - x[-2])[over]):
             return None
         self.mpe = LoopMpe(
             round=len(self.rounds),
             gamma=got[1].tolist(),
-            step_nonrigid_px=_rms(step),
+            step_nonrigid_px=_rms(step[over]),
             pending_before_px=last["pending_nonrigid_px"],
         )
         return step
@@ -962,7 +1116,7 @@ class _Path:
         before = self.rounds[self.on[-2]] if len(self.on) >= 2 and last["on_path"] else {}
         knee = None if self.knee is None else last["band_focus"] / self.rounds[self.knee]["band_focus"] - 1
         ours = ("gain", "center_step_px", "applied_nonrigid_px", "pending_nonrigid_px", "q", "cos_prev", "focus_vs_start")
-        limits = ("min_gain", "max_center_px", "max_update_px", "stall_px", "max_change_px", "pin_translation")
+        limits = ("min_gain", "max_center_px", "max_update_px", "stall_px", "max_change_px", "pin_translation", "fail_cc")
         each = ("pending_nonrigid_px", "q", "cos_prev", "band_focus", "focus_vs_start", "on_path")
         return (
             {"stop_rule": p.stop_rule, "stop_reason": reason, "converged": self.converged(reason), "rounds": len(self.rounds) - 1}
@@ -1128,7 +1282,19 @@ def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
     at round `mpe_after`, q 0.8 or more, extrapolates nothing
     (`mpe_skipped_q`). On 36 of the 261109 LIB loops the extrapolated
     round left 0.38 of the pending update (median; none more), and the
-    fifteen pinned pouch loops kept theirs."""
+    fifteen pinned pouch loops kept theirs.
+
+    With `fail_cc` every round's measurement bridges runs of frames whose
+    correlation is under it, as `align.curve_measure` does, and those
+    frames are left out of the rule's numbers and of the fit of the
+    object's move, the pinned one too: `n_failed` counts them in each
+    round and `failed_frames` lists the last round's. Without it three of
+    the five 261109 SOC100 loops ended in a cycle on their failed frames;
+    with two windows chosen by hand bridged, 56 frames, four converged and
+    one stalled (an earlier implementation: no loop has been run with
+    `fail_cc` finding them). The frames
+    are still back-projected, in the rounds' bands and in `volume_out`.
+    It has no default: see `align.curve_measure` for the value."""
     if p.new_tag == p.tag:
         raise Refused(f"new_tag: scan {p.tag} keeps the original frames every round measures; name the moved ones")
     prov = provenance(p.volume)
@@ -1139,7 +1305,8 @@ def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
 
     def params(k: int, z: tuple[int, int] | None) -> MeasureParams:
         own = {"tag": p.tag, "volume": p.volume, "z": z, "roll_deg": p.roll_deg, "out": f"artifacts/{p.new_tag}_curve{k}.h5"}
-        return validate(measure, own | {"overwrite": p.overwrite, "per_frame": p.per_frame}, ctx.project)
+        own |= {"overwrite": p.overwrite, "per_frame": p.per_frame, "fail_cc": p.fail_cc}
+        return validate(measure, own, ctx.project)
 
     s, c = _sight(ctx.project, params(0, p.z))
     planes = str((ctx.project.work_dir / f"artifacts/{p.new_tag}_rounds.h5").resolve())
@@ -1229,6 +1396,7 @@ def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
         m = _fitted(mp, s, z, c, _registered(sub, s, rp, stack.frames), sharpest, owned)
         del rp
         smooth = np.column_stack([m.arrays["dy_smooth"], m.arrays["dx_smooth"]])
+        failed = m.arrays.get("failed")
         change = None if before is None else float(np.sqrt(np.mean(np.sum((smooth - before) ** 2, axis=1))))
         before = smooth
         if p.seed and not rounds:
@@ -1242,7 +1410,7 @@ def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
                 next_center_px=m.next_center_px,
                 change_px=change,
                 curve=m.artifacts[0],
-                **path.add(m.arrays, sharp, c, m.next_center_px),
+                **path.add(m.arrays, sharp, c, m.next_center_px, ~failed if failed is not None else None),
             )
         )
         moved = "" if change is None else f", curve moved {change:.2f} px"
@@ -1269,7 +1437,8 @@ def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
         meta |= {"roll_deg": p.roll_deg, "center_px": rounds[of].center_px, "tilt_deg": s.tilt, "next_center_px": c}
         meta |= {"z": z, "per_frame": p.per_frame, "cc_median": rounds[of].cc_median}
         smooth = path.applied
-        save_h5(applied, meta, theta_deg=s.theta, dy_px=dy, dx_px=dx, dy_smooth=smooth[:, 0], dx_smooth=smooth[:, 1])
+        arrays = {"theta_deg": s.theta, "dy_px": dy, "dx_px": dx, "dy_smooth": smooth[:, 0], "dx_smooth": smooth[:, 1]}
+        save_h5(applied, meta, **arrays, **({} if failed is None else {"failed": failed}))
         moved_by = applied
     elif p.overwrite and not (p.seed and Path(p.seed).resolve() == Path(applied)):
         # An earlier loop's, which would name frames this one replaced; not the curve this loop was seeded with.
@@ -1280,6 +1449,7 @@ def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
     _within(ctx, "recon.run", run | {"overwrite": p.overwrite}, (0.85, 1.0), "reconstructing")
     record = path.record(reason)
     made = {"op": "align.curve_loop", "tag": p.tag, "new_tag": p.new_tag, "bin": s.scan.bin, "curve": _relative(ctx, moved_by)}
+    made["failed_frames"] = None if failed is None else np.flatnonzero(failed).tolist()
     _record(p.volume_out, made | record)
     return LoopResult(
         rounds=rounds,
@@ -1296,6 +1466,7 @@ def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
         knee_round=record["knee_round"],
         mpe=path.mpe,
         mpe_skipped_q=path.mpe_skipped_q,
+        failed_frames=made["failed_frames"],
         artifacts=[p.out, p.volume_out, planes, *curves, *([applied] if moved_by == applied else [])],
     )
 
