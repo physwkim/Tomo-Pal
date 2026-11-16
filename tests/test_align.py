@@ -2000,6 +2000,32 @@ def test_a_failed_run_goes_on_across_the_end_of_a_whole_turn():
     assert curve._closed(np.arange(721) * 0.5)
 
 
+def test_a_frame_known_to_have_failed_stays_failed_whatever_it_measures_now():
+    th = np.arange(720) * 0.5
+    slow, m = _slow(th)
+    m[100:110] += (60.0, -40.0)
+    cc = np.full(720, 0.8)
+    cc[101:110] = 0.2
+    cc[100] = 0.51
+    run = list(range(100, 110))
+    first = curve.failed_runs(th, m, 2.0, 5.0, cc, 0.5)
+    assert np.flatnonzero(first).tolist() == run
+    # A round on, the frame at the run's end is where it should be: by this round alone it registered.
+    m[100], cc[100] = slow[100], 0.7
+    assert np.flatnonzero(curve.failed_runs(th, m, 2.0, 5.0, cc, 0.5)).tolist() == run[1:]
+    assert np.flatnonzero(curve.failed_runs(th, m, 2.0, 5.0, cc, 0.5, first)).tolist() == run
+    own, smooth, far = curve.frame_shifts(th, m, 2.0, 5.0, cc, 0.5, first)
+    assert np.flatnonzero(far).tolist() == run and np.array_equal(own[100], smooth[100])
+    # A run grows from a known frame as from one of this round's.
+    m[98:100] += (60.0, -40.0)
+    assert np.flatnonzero(curve.failed_runs(th, m, 2.0, 5.0, cc, 0.5, first)).tolist() == [98, 99] + run
+    # Known frames alone are failed too, and without a limit they are not read.
+    cc[:] = 0.8
+    assert np.flatnonzero(curve.failed_runs(th, m, 2.0, 5.0, cc, 0.5, first)).tolist() == [98, 99] + run
+    for a, b in zip(curve.frame_shifts(th, m, 2.0, 5.0, known=first), curve.frame_shifts(th, m, 2.0, 5.0)):
+        np.testing.assert_array_equal(a, b)
+
+
 def test_a_curve_measured_without_fail_cc_is_named_as_before():
     # The names upstream's align.curve_measure gives these params.
     p = curve.MeasureParams(tag="m", volume="v.h5")
@@ -2082,7 +2108,7 @@ def test_every_rounds_numbers_its_pin_and_its_extrapolation_leave_out_the_failed
 
 
 @pytest.mark.gpu
-def test_a_run_of_frames_under_fail_cc_is_bridged_and_reported(project, run_job):
+def test_a_run_of_frames_under_fail_cc_is_bridged_and_reported(project, run_job, monkeypatch):
     _, c, _, tilt, dy, dx = _curve_scan(project, scrambled=range(40, 46))
     params = {"tag": "m", "volume": "vol.h5", "center_px": c, "tilt_deg": tilt, "z": [0, 80], "step_deg": 4.0, "smooth_deg": 0.0}
     plain = run_job(project, "align.curve_measure", params)
@@ -2112,7 +2138,7 @@ def test_a_run_of_frames_under_fail_cc_is_bridged_and_reported(project, run_job)
     assert r.failed_frames == list(range(40, 46)) and [q.n_failed for q in r.rounds] == [6] * len(r.rounds)
     assert np.flatnonzero(load_h5(r.curve)[1]["failed"]).tolist() == r.failed_frames and Path(r.curve).name == "m2_applied.h5"
     rec = curve._recorded(r.artifacts[1])
-    assert (rec["fail_cc"], rec["failed_frames"]) == (0.5, r.failed_frames)
+    assert (rec["fail_cc"], rec["failed_frames"], rec["z"]) == (0.5, r.failed_frames, list(r.z))
     for q in r.rounds:
         _, a = load_h5(q.curve)
         assert np.flatnonzero(a["failed"]).tolist() == r.failed_frames
@@ -2120,6 +2146,20 @@ def test_a_run_of_frames_under_fail_cc_is_bridged_and_reported(project, run_job)
     without = run_job(project, "align.curve_loop", loop | {"new_tag": "m3"})
     assert without.failed_frames is None and [q.n_failed for q in without.rounds] == [None] * len(without.rounds)
     assert "failed" not in load_h5(without.curve)[1] and curve._recorded(without.artifacts[1])["failed_frames"] is None
+    # A frame that failed in round 0 and registers in the rounds after it stays failed: in and out of its run by
+    # turns, it turns the curve back and forth (261109 SOC100, 8348 eV: one frame of 33, and the loop ended in a cycle).
+    registered, calls = curve._registered, []
+
+    def flickering(*args):
+        m = registered(*args)
+        calls.append(len(calls))
+        if calls[-1]:
+            m[40] = (*m[39, :2], 0.9)
+        return m
+
+    monkeypatch.setattr(curve, "_registered", flickering)
+    r = run_job(project, "align.curve_loop", loop | {"fail_cc": 0.5, "new_tag": "m4"})
+    assert len(calls) == len(r.rounds) == 3 and [q.n_failed for q in r.rounds] == [6] * 3 and r.failed_frames == list(range(40, 46))
 
 
 def test_a_loop_report_judges_each_volumes_record_by_the_curve_rule_and_gates_a_map(project):
@@ -2188,6 +2228,14 @@ def test_a_loop_report_judges_each_volumes_record_by_the_curve_rule_and_gates_a_
     volume("old.h5", old)
     (o,) = report("old.h5").loops
     assert (o.read_from, o.stop_rule, o.meets, o.why) == ("record", "focus", False, "no center step known")
+    # Each loop's band is its record's, and the report lists the bands among them: a map's energies are to share one.
+    assert a.z is None and r.bands == []
+    volume("low.h5", inside | {"z": [100, 300]})
+    volume("low2.h5", inside | {"z": [100, 300]})
+    volume("high.h5", inside | {"z": [200, 400]})
+    both = report("low.h5", "high.h5", "low2.h5", "inside.h5", gate=True)
+    assert [q.z for q in both.loops] == [(100, 300), (200, 400), (100, 300), None] and both.bands == [(100, 300), (200, 400)]
+    assert report("low.h5", "low2.h5").bands == [(100, 300)]
 
 
 def test_a_loop_report_judges_every_part_of_the_rule_from_the_records_numbers(project):

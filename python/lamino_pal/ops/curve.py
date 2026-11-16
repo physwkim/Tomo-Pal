@@ -209,7 +209,15 @@ def _beside(on: np.ndarray, reach: int, closed: bool) -> np.ndarray:
     return out & ~on
 
 
-def failed_runs(th: np.ndarray, measured: np.ndarray, sigma: float, far_px: float, cc: np.ndarray, fail_cc: float) -> np.ndarray:
+def failed_runs(
+    th: np.ndarray,
+    measured: np.ndarray,
+    sigma: float,
+    far_px: float,
+    cc: np.ndarray,
+    fail_cc: float,
+    known: np.ndarray | None = None,
+) -> np.ndarray:
     """Which frames failed to register by their correlations `cc`: those in
     runs of FAIL_RUN or more under `fail_cc`, and from each run's ends the
     frames on, one at a time, while the next is over `far_px` off the line
@@ -219,9 +227,13 @@ def failed_runs(th: np.ndarray, measured: np.ndarray, sigma: float, far_px: floa
     all the same: on the 261109 SOC100 scan at 8340 eV two of them, cc
     0.56, were 181 and 100 px off, where their own neighbours' median, the
     run's, passed them, and the curve through them was 166 px off. On a
-    scan of a whole turn a run goes on from the last frame to the first."""
+    scan of a whole turn a run goes on from the last frame to the first.
+    Frames `known` to have failed, a loop's in its rounds before, are
+    failed whatever they measure now, and runs grow from them too."""
     w, closed = _window(sigma), _closed(th)
     failed = _runs(cc < fail_cc, FAIL_RUN, closed)
+    if known is not None:
+        failed = failed | known
     while failed.any():
         near = _beside(failed, w // 2, closed)
         if (failed | near).all():
@@ -241,6 +253,7 @@ def frame_shifts(
     far_px: float,
     cc: np.ndarray | None = None,
     fail_cc: float | None = None,
+    known: np.ndarray | None = None,
 ) -> tuple[np.ndarray, ...]:
     """Shifts `measured` [n, 2] (dy, dx) of frames at increasing angles
     `th`: each frame's own and the smooth curve through them (gaussian sigma
@@ -252,13 +265,14 @@ def frame_shifts(
     of its error. With the frames' correlations `cc` and `fail_cc`, the
     frames of `failed_runs` failed too: a run is its own neighbours' median,
     which `far_px` then takes for the curve. The others are then read
-    against their neighbours with those runs bridged."""
+    against their neighbours with those runs bridged. `known` is
+    `failed_runs`'s."""
     w = _window(sigma)
     if cc is None or fail_cc is None:
         failed, closed = None, False
         far = _far(measured, measured, w, far_px)
     else:
-        failed, closed = failed_runs(th, measured, sigma, far_px, cc, fail_cc), _closed(th)
+        failed, closed = failed_runs(th, measured, sigma, far_px, cc, fail_cc, known), _closed(th)
         far = failed | _far(measured, _bridged(th, measured, ~failed, closed), w, far_px)
     keep = ~far
     mean = measured[keep].mean(axis=0)
@@ -436,19 +450,21 @@ def _fitted(
     m: np.ndarray,
     sharpest: Callable[[np.ndarray, np.ndarray, float], float] | None = None,
     owned: Callable[[np.ndarray], np.ndarray] | None = None,
+    known: np.ndarray | None = None,
 ) -> MeasureResult:
     """`p`'s result of measurements `m` (`_registered`) against a volume at
     `center`, its curve saved as `p.out`. `next_center_px` is `center` moved
     by the mean dx or, with `sharpest`, what that gives for the frames' dy,
     dx and that center. With `owned`, the curve and the frames' shifts are
-    what it makes of them."""
+    what it makes of them. `known`, with `fail_cc`: the measured frames that
+    failed before (`failed_runs`)."""
     theta, th = s.theta, s.theta[s.index]
     failed = None
     cc: tuple[Any, ...] = ()
     sigma = p.smooth_deg / (s.stride * s.step)
     if p.fail_cc is not None:
         cc = m[:, 2], p.fail_cc
-        low = failed_runs(th, m[:, :2], sigma, p.far_px, *cc)
+        low = failed_runs(th, m[:, :2], sigma, p.far_px, *cc, known)
         if low.all():
             raise Refused(
                 f"fail_cc {p.fail_cc:g}: every measured frame is under it (median {np.median(m[:, 2]):.2f}): "
@@ -456,7 +472,7 @@ def _fitted(
             )
         # On every frame of the scan: from a run's first measured frame to its last.
         failed = np.interp(np.arange(theta.size), s.index, low) == 1
-    own, smooth, far = frame_shifts(th, m[:, :2], sigma, p.far_px, *cc)
+    own, smooth, far = frame_shifts(th, m[:, :2], sigma, p.far_px, *cc, known=known)
     keep = ~far
     # On every frame; with per_frame every frame is measured.
     curve = np.column_stack([np.interp(theta, th, smooth[:, i]) for i in (0, 1)])
@@ -554,7 +570,8 @@ def curve_measure(ctx: Context, p: MeasureParams) -> MeasureResult:
     261003 toothpick. On the stored first measurements of those five
     SOC100 scans 0.5 marks 30-52 frames, all inside the two windows, and
     leaves the curve within 6 px of one bridged over the whole windows
-    (143-295 px without); no loop of theirs has been run with it yet.
+    (143-295 px without), and their loops with it ended inside the curve
+    rule (`align.curve_loop`).
     Refused when every measured frame is failed."""
     s, center = _sight(ctx.project, p)
     geometry = s.geometry(center)
@@ -1248,6 +1265,14 @@ def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
     loops), which is why it is not the default. Those numbers were measured
     with an earlier implementation of the rule, which also left one free
     turn of each axis out of a round's update: this one's are no smaller.
+    On one of those loops this one took 13 rounds too, 11 with the pinned
+    move and the extrapolated round below.
+    Give the loops of a map's energies one `z`: the curve a loop ends at
+    is its band's. Left to the loops, the band came out 100-300 for two
+    of the five 261109 SOC100 energies and 200-400 for three, and a loop
+    run on each (8348 eV) ended 0.25 bin-4 px apart, both inside the rule;
+    0.12 for bands 100-300 and 161-361 of the SOC0 scan at 8350 eV, and
+    0.027 for 200-400 and 162-362 of a LIB scan at 8365 eV.
     Under either rule `volume_out` carries a loop record, attribute `loop`
     of its provenance: the rule, why the rounds ended, the last round's
     numbers and the limits. `align.loop_report` reads it, and with `gate`
@@ -1292,8 +1317,11 @@ def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
     round and `failed_frames` lists the last round's. Without it three of
     the five 261109 SOC100 loops ended in a cycle on their failed frames;
     with two windows chosen by hand bridged, 56 frames, four converged and
-    one stalled (an earlier implementation: no loop has been run with
-    `fail_cc` finding them). The frames
+    one stalled (an earlier implementation). With `fail_cc` 0.5 finding
+    them, 30-52 frames, four converged and one stalled as well, in 6-8
+    rounds. A frame that failed in one round stays failed in the rounds
+    after it: one frame of 33, in and out of its run by turns, ended a
+    loop of the 8348 eV scan in a cycle. The frames
     are still back-projected, in the rounds' bands and in `volume_out`.
     It has no default: see `align.curve_measure` for the value."""
     if p.new_tag == p.tag:
@@ -1384,6 +1412,7 @@ def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
         path.start(dy, dx)
     rounds: list[LoopRound] = []
     before = None  # the round before's smooth curve
+    known = None  # fail_cc: the measured frames that failed in a round so far
     for k in range(n):
         lo, hi = 0.7 * k / n, 0.7 * (k + 1) / n
         mp = params(k, z)
@@ -1394,10 +1423,13 @@ def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
         rp = _core.LaminoReprojector(slices - slices.mean(axis=(1, 2), keepdims=True), z[0], s.depth, *s.geometry(c))
         del slices
         sub = replace(ctx, progress=lambda f, m, lo=lo, hi=hi, k=k: ctx.progress(lo + (hi - lo) * f, f"round {k}: {m}"))
-        m = _fitted(mp, s, z, c, _registered(sub, s, rp, stack.frames), sharpest, owned)
+        m = _fitted(mp, s, z, c, _registered(sub, s, rp, stack.frames), sharpest, owned, known)
         del rp
         smooth = np.column_stack([m.arrays["dy_smooth"], m.arrays["dx_smooth"]])
         failed = m.arrays.get("failed")
+        if failed is not None:
+            # A frame that failed in one round stays failed: in and out of a run by turns, it turns the curve back and forth.
+            known = failed[s.index]
         change = None if before is None else float(np.sqrt(np.mean(np.sum((smooth - before) ** 2, axis=1))))
         before = smooth
         if p.seed and not rounds:
@@ -1450,6 +1482,7 @@ def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
     _within(ctx, "recon.run", run | {"overwrite": p.overwrite}, (0.85, 1.0), "reconstructing")
     record = path.record(reason)
     made = {"op": "align.curve_loop", "tag": p.tag, "new_tag": p.new_tag, "bin": s.scan.bin, "curve": _relative(ctx, moved_by)}
+    made["z"] = list(z)
     made["failed_frames"] = None if failed is None else np.flatnonzero(failed).tolist()
     _record(p.volume_out, made | record)
     return LoopResult(
@@ -1485,6 +1518,7 @@ class LoopState(BaseModel):
     volume: str
     tag: str | None  # the moved scan its loop wrote
     read_from: Literal["record", "none"]  # the volume's loop record, or nothing
+    z: tuple[int, int] | None  # the band its rounds measured
     stop_rule: str | None  # the loop's own: change or curve, or an earlier form of the rule's
     stop_reason: StopReason | None
     rounds: int | None
@@ -1507,6 +1541,7 @@ class LoopReportResult(Result):
     max_center_px: float
     loops: list[LoopState]
     outside: list[str]  # the volumes whose loop is outside the rule or not known
+    bands: list[tuple[int, int]]  # the bands the loops measured, each once: a map's energies are to share one
 
 
 def _outside(s: dict[str, Any], limit: float | None, stall: float | None, min_gain: float, max_center_px: float) -> str:
@@ -1572,7 +1607,9 @@ def loop_report(ctx: Context, p: LoopReportParams) -> LoopReportResult:
     made of, stopped at 3-4 rounds, were outside (by an earlier form of
     this report). The report does not look at the map: the checks after
     registration between energies (the dipoles' local R², the residual
-    shift) are the analysis's."""
+    shift) are the analysis's. Nor does it refuse loops that measured
+    different bands: `bands` lists them, and the energies of one map are
+    to show one (`align.curve_loop`'s `z`)."""
     states = []
     for v in p.volumes:
         volume = (ctx.project.work_dir / v).resolve()
@@ -1596,6 +1633,7 @@ def loop_report(ctx: Context, p: LoopReportParams) -> LoopReportResult:
                 volume=str(volume),
                 tag=s.get("new_tag"),
                 read_from="record" if s else "none",
+                z=s.get("z"),
                 **{k: s.get(k) for k in (*ours, "q", "cos_prev", "tail", "gain", "center_step_px")},
                 max_update_px=limit,
                 stall_px=stall,
@@ -1606,7 +1644,8 @@ def loop_report(ctx: Context, p: LoopReportParams) -> LoopReportResult:
     outside = [x.volume for x in states if not x.meets]
     if p.gate and outside:
         raise Refused("loops outside the curve rule: " + "; ".join(f"{x.volume}: {x.why}" for x in states if not x.meets))
-    return LoopReportResult(min_gain=p.min_gain, max_center_px=p.max_center_px, loops=states, outside=outside)
+    bands = sorted({x.z for x in states if x.z is not None})
+    return LoopReportResult(min_gain=p.min_gain, max_center_px=p.max_center_px, loops=states, outside=outside, bands=bands)
 
 
 # The climb's levels: (the frames binned by this over the scan's, L-BFGS-B's

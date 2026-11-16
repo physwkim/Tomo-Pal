@@ -216,6 +216,12 @@ axis, so this rule is the same or stricter.
   moved by `artifacts/<new_tag>_applied.h5`, the loop's `curve`.
 - `mpe_after` (3 with the rule): one extrapolated round after round 3,
   kept only if it leaves less pending; `mpe` says what it did.
+- `z`: give the loop of every energy of a map the same band. The curve
+  a loop ends at is its band's: left to the loops, two of the five 261109
+  SOC100 energies took slices 100-300 and three 200-400, and one scan
+  looped on each ended 0.25 bin-4 px apart, both inside the rule (0.12
+  for 100-300 and 161-361 of the SOC0 scan, 0.027 for 200-400 and
+  162-362 of a LIB scan).
 - `fail_cc` (no default): runs of three or more measured frames with a
   correlation under it, and the frames at a run's ends that sit over
   `far_px` off the line across it, are bridged by the curve and left out
@@ -225,8 +231,11 @@ axis, so this rule is the same or stricter.
   (0.16-0.22 on the 261003 toothpick). On the first measurements of the
   five SOC100 scans 0.5 found 30-52 frames, inside the two windows
   (54-68°, 150-163°, 56 frames) that had been bridged by hand for the
-  loops that converged; no loop has been run with `fail_cc` itself yet,
-  so read `failed_frames` and the curve across them before trusting one.
+  loops that converged. Run with `fail_cc` 0.5 itself, the five loops
+  ended inside the rule too (four converged, one stalled, 6-8 rounds,
+  30-52 frames failed). A frame that fails in one round stays failed for
+  the rest of the loop. Read `failed_frames` and the curve across them
+  all the same.
   The frames are still reconstructed: drop them in the analysis if they
   matter.
 
@@ -239,6 +248,8 @@ be judged by looser limits in its own call. To go on with a loop that ran
 out of rounds, pass its `volume_out` as `volume` and its `curve` as `seed`.
 The report does not check the map: the dipoles' local R² and the residual
 shift between energies after registration are the analysis's to check.
+Nor does it refuse loops of different bands: it lists each loop's `z` and
+the `bands` among them, which for one map should be one.
 
 `align_curve_climb(tag, volume, new_tag)` gets the curve without rounds: from
 the step 1 volume it climbs the curve's harmonics of the stage angle and the
