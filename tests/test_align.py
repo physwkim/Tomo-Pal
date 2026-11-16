@@ -1365,3 +1365,341 @@ def test_a_geometry_loop_out_of_cycles_out_of_range_or_cancelled_leaves_its_last
     run_job(project, "align.geometry_loop", params | {"max_cycles": 1, "overwrite": True})
     assert not any((artifacts / q).exists() for q in stale) and all((artifacts / q).exists() for q in others)
     assert {q.name for q in artifacts.glob("m2_*")} - set(others) == {"m2_cycle1_curve.h5", "m2_cycle1_rolls.h5"}
+
+
+TURN = np.arange(720) * 0.5
+_T = np.radians(TURN)
+
+
+def _turns(k, a=1.0, b=0.0):
+    return a * np.cos(k * _T) + b * np.sin(k * _T)
+
+
+def _object_move(a, b, tilt=20.0):
+    """[frame, (dy, dx)] over TURN: what an in-plane move (a, b) of the object makes of its frames."""
+    s = np.sin(np.radians(tilt))
+    return np.column_stack([s * (b * np.cos(_T) - a * np.sin(_T)), a * np.cos(_T) + b * np.sin(_T)])
+
+
+# One turn in dy and dx that no move of the object makes at tilt 20: a misalignment, which a loop must measure.
+UNTIED = np.column_stack([_turns(1, 0.04, 0.03), np.sin(np.radians(20.0)) * _turns(1, 0.03, -0.04)])
+# The curve a made-up loop converges to; what every measurement adds to the object's move, which no round sees;
+# a creep of the curve itself, 0.021 px a round; and a few frames whose registration flips.
+STAR = np.column_stack([0.5 * _turns(2, 0, 1) + 0.2 * _turns(3), 0.4 * _turns(2) - 0.3 * _turns(5, 0, 1)]) + UNTIED
+DRIFT = _object_move(0.012, 0.008)
+CREEP = 0.015 * np.column_stack([_turns(3), _turns(3, 0, 1)]) / np.sqrt(0.5)
+FLIP = np.column_stack([0 * TURN, np.where(np.abs(TURN - 157.0) < 2.0, 0.6, 0.0)])
+
+
+def _rule(**params):
+    """align.curve_loop's params as a bin-2 scan binds them."""
+    return curve._bound(curve.LoopParams(tag="m", volume="v.h5", new_tag="m2", **params), 2)
+
+
+def _rounds(p, seed=None, slow=0.75, fast=0.5, creep=None, flip=None, fade=0.0):
+    """`curve._Path` driven as align.curve_loop drives it, by a made-up scan: frames moved by a curve measure STAR
+    (moved on by `creep` each round, `flip` added every other), plus the curve's error less the object's move shrunk
+    `slow`x in its two-per-turn part and `fast`x in the rest, plus the curve's move of the object carried on by DRIFT,
+    in a band of focus 1 - error², less `fade` of it each round. The path, why it stopped, each round's numbers with
+    its measured `curve`, and what each round's frames, and last the loop's, were moved by."""
+    path = curve._Path(TURN, 20.0, p)
+    applied = np.zeros_like(STAR)
+    if seed is not None:
+        applied = seed
+        path.start(seed[:, 0], seed[:, 1])
+    two = np.column_stack([_turns(2), _turns(2, 0, 1)])
+    numbers, moved, before = [], [applied], None
+    for k in range(p.max_rounds + 1):
+        star = STAR + (0 if creep is None else k * creep)
+        move, rest = curve._move(TURN, applied - star, 20.0)
+        slowest = two @ np.linalg.lstsq(two, rest, rcond=None)[0]
+        c = star + slow * slowest + fast * (rest - slowest) + move + DRIFT + (flip if flip is not None and k % 2 else 0)
+        focus = (1 - curve._rms(rest) ** 2) * (1 - fade) ** k
+        change = None if before is None else curve._rms(c - before)
+        before = c
+        a = {"dy_px": c[:, 0], "dx_px": c[:, 1], "dy_smooth": c[:, 0], "dx_smooth": c[:, 1]}
+        numbers.append(path.add(a, focus, 100.0, 100.0) | {"change_px": change, "band_focus": focus, "curve": c})
+        reason = path.reason(change)
+        dy, dx, _ = path.next()
+        applied = np.column_stack([dy, dx])
+        moved.append(applied)
+        if reason:
+            break
+    return path, reason, numbers, moved
+
+
+def test_a_curves_move_of_the_object_is_taken_out_and_the_rest_of_one_turn_left():
+    rest = np.column_stack([_turns(3, 0.2, 0.1), _turns(2, -0.1, 0.3)])
+    move = _object_move(0.3, -0.2)
+    u = move + UNTIED + rest
+    got, left = curve._move(TURN, u, 20.0)
+    assert np.allclose(got, move, atol=1e-12) and np.allclose(left, UNTIED + rest, atol=1e-12)
+    # The move depends on the tilt: at 35 degrees the 20-degree one is not all a move.
+    assert curve._rms(curve._move(TURN, move, 35.0)[1]) > 0.01
+    assert np.allclose(curve._move(TURN, _object_move(0.3, -0.2, tilt=35.0), 35.0)[1], 0, atol=1e-12)
+    # Fitted to the kept frames only: frames far off elsewhere do not turn it.
+    keep = np.abs(TURN - 60.0) > 7.0
+    off = np.where(keep[:, None], u, u + 50.0)
+    assert np.allclose(curve._move(TURN, off, 20.0, keep)[0], curve._move(TURN, u, 20.0, keep)[0], atol=1e-12)
+    assert curve._rms(curve._move(TURN, off, 20.0)[0] - move) > 1.0
+    # A stage curve leaves out the same move.
+    less = curve._less_move(TURN, {"dy_px": u[:, 0], "dx_px": u[:, 1]}, 20.0)
+    assert np.array_equal(np.column_stack([less["dy_px"], less["dx_px"]]), left)
+
+
+def test_a_rounds_q_and_cosine_say_how_a_loop_ends():
+    assert curve._tail(0.6, 0.95) == "contracting"  # a slow mode dying away
+    assert curve._tail(0.93, 0.6) == "drift"
+    assert curve._tail(1.0, -0.5) == "floor"  # noise about a fixed point
+    assert curve._tail(1.0, -0.99) == "cycle"  # frames flipping between two registrations
+    assert curve._tail(None, 0.5) is None and curve._tail(0.9, None) is None
+    assert curve._stalled((0.02, 0.025), (0.9, 0.85), 0.03, 0.5)
+    assert not curve._stalled((0.02, 0.035), (0.9, 0.85), 0.03, 0.5)  # the round before still over the limit
+    assert not curve._stalled((0.02, 0.025), (0.75, 0.85), 0.03, 0.5)  # still contracting
+    assert not curve._stalled((0.02, 0.025), (0.9, None), 0.03, 0.5)
+    assert curve._stalled((0.02, 0.025), (0.9, 0.85), 0.03, -0.5)  # noise about a fixed point
+    assert not curve._stalled((0.02, 0.025), (0.9, 0.85), 0.03, -0.85)  # turned back: the next round says
+
+
+def test_the_curve_rule_needs_the_applied_and_the_pending_update_under_its_limit():
+    lim = {"max_update_px": 0.02, "min_gain": 0.001, "max_center_px": 0.3}
+    assert curve._converged(0.015, 0.012, 0.0004, 0.01, **lim)
+    assert curve._converged(0.015, 0.012, -0.002, 0.01, **lim)  # a focus that fell is no gain
+    # The frames are moved by the pending update unmeasured: a small applied one is not enough.
+    assert not curve._converged(0.044, 0.0044, 0.0004, 0.01, **lim)
+    assert not curve._converged(0.015, 0.05, 0.0004, 0.01, **lim)
+    assert not curve._converged(0.015, 0.012, 0.002, 0.01, **lim)
+    assert not curve._converged(0.015, 0.012, 0.0004, 0.5, **lim)
+    for k in range(4):
+        numbers = [0.0, 0.0, 0.0, 0.0]
+        numbers[k] = None
+        assert not curve._converged(*numbers, **lim)
+
+
+def test_each_stop_rule_binds_its_own_limits_in_full_px(project):
+    for tag, bin in (("b4", 4), ("b2", 2)):
+        with h5py.File(project.work_dir / f"{tag}.h5", "w") as f:
+            f["exchange/data"] = np.full((4, 8, 16), 500, "u2")
+            f["exchange/data_white"] = np.full((1, 8, 16), 1000, "u2")
+            f["exchange/data_dark"] = np.zeros((1, 8, 16), "u2")
+            f["exchange/theta"] = np.arange(4, dtype="f4") * 90
+        run(project, "scan.adopt", tag=tag, h5=f"{tag}.h5", bin=bin, kind="step")
+    (project.work_dir / "v.h5").touch()
+    op = REGISTRY["align.curve_loop"]
+    limits = ("max_update_px", "stall_px", "min_gain", "max_center_px")
+
+    def bound(tag="b4", **more):
+        p = dispatch.resolve(op, {"tag": tag, "volume": "v.h5", "new_tag": "m2"} | more, project)
+        return p, tuple(getattr(p, k) for k in limits)
+
+    # The change rule reads none of them, and is the default.
+    p, got = bound()
+    assert p.stop_rule == "change" and p.max_change_px == 0.1 and got == (None,) * 4
+    for k in limits:
+        with pytest.raises(Refused, match=f'{k}: only the curve rule reads it; pass stop_rule "curve"'):
+            bound(**{k: 0.01})
+    # 0.005 and 0.015 px of the scan.
+    p, got = bound(stop_rule="curve")
+    assert got == (0.02, 0.06, 0.001, 0.3)
+    assert bound("b2", stop_rule="curve")[1] == (0.01, 0.03, 0.001, 0.3)
+    explicit = {"max_update_px": 0.03, "stall_px": 0.05, "min_gain": 0.002, "max_center_px": 0.1}
+    assert bound(stop_rule="curve", **explicit)[1] == (0.03, 0.05, 0.002, 0.1)
+    # A job validates its bound params again.
+    assert dispatch.resolve(op, p, project) == p
+    with pytest.raises(Refused, match="no scan none"):
+        bound("none", stop_rule="curve")
+
+
+def test_the_change_rule_stops_with_the_curve_less_its_move_still_moving_and_the_curve_rule_does_not():
+    path, reason, loose, _ = _rounds(_rule())
+    assert reason == "converged" and path.converged(reason) and loose[-1]["change_px"] < 0.1 and len(loose) < 5
+    assert loose[-1]["pending_nonrigid_px"] > 0.05 and path.knee is None  # five of the curve rule's limit at bin 2
+    path, reason, r, moved = _rounds(_rule(stop_rule="curve", max_rounds=8))
+    assert reason == "budget" and not path.converged(reason) and len(r) == 9
+    assert curve._tail(r[-1]["q"], r[-1]["cos_prev"]) == "contracting"
+    # Every round's numbers are its curves': its frames were moved by the round before's curve.
+    sm = [x["curve"] for x in r]
+    rest = lambda u: curve._rms(curve._move(TURN, u, 20.0)[1])  # noqa: E731
+    first = r[0]
+    assert (first["gain"], first["applied_px"], first["applied_nonrigid_px"], first["q"], first["cos_prev"]) == (None,) * 5
+    assert first["pending_nonrigid_px"] == pytest.approx(rest(sm[0])) and first["focus_vs_start"] == 0.0
+    for k in range(1, len(r)):
+        was = sm[k - 2] if k > 1 else 0 * STAR
+        assert np.array_equal(moved[k], sm[k - 1])
+        assert r[k]["applied_px"] == pytest.approx(curve._rms(sm[k - 1] - was))
+        assert r[k]["applied_nonrigid_px"] == pytest.approx(rest(sm[k - 1] - was))
+        assert r[k]["pending_nonrigid_px"] == pytest.approx(rest(sm[k] - sm[k - 1]))
+        assert r[k]["q"] == pytest.approx(r[k]["pending_nonrigid_px"] / r[k - 1]["pending_nonrigid_px"]) and r[k]["q"] < 0.8
+        assert r[k]["cos_prev"] > 0.9 and r[k]["gain"] == r[k]["band_focus"] / r[k - 1]["band_focus"] - 1
+        assert r[k]["focus_vs_start"] == r[k]["band_focus"] / r[0]["band_focus"] - 1
+        # The object walks on, in the update the rule leaves out.
+        assert np.allclose(curve._move(TURN, sm[k] - sm[k - 1], 20.0)[0], DRIFT, atol=1e-12)
+        assert r[k]["change_px"] > r[k]["pending_nonrigid_px"]
+    pending = [x["pending_nonrigid_px"] for x in r]
+    assert all(b < a for a, b in zip(pending, pending[1:])) and pending[-1] > 0.01
+    # With rounds enough it converges, both updates under 0.01 px, and hands on its last curve as measured.
+    path, reason, r, moved = _rounds(_rule(stop_rule="curve"))
+    assert reason == "converged" and path.converged(reason) and len(r) > 9
+    assert r[-1]["pending_nonrigid_px"] < r[-1]["applied_nonrigid_px"] < 0.01 < r[-2]["applied_nonrigid_px"]
+    assert np.array_equal(moved[-1], r[-1]["curve"])
+
+
+def test_a_curve_that_creeps_on_stops_at_its_stall():
+    # The curve itself creeps 0.021 px a round: the pending update settles there, over max_update_px.
+    path, reason, r, _ = _rounds(_rule(stop_rule="curve"), creep=CREEP)
+    last, before = r[-1], r[-2]
+    assert reason == "stalled" and path.converged(reason) and curve._tail(last["q"], last["cos_prev"]) == "drift"
+    assert 0.01 < last["pending_nonrigid_px"] < 0.03 and before["pending_nonrigid_px"] < 0.03 and min(last["q"], before["q"]) >= 0.8
+    assert path.knee is not None and path.knee < len(r) - 1 < 12
+    # Without the stall it runs to its budget, never under max_update_px.
+    path, reason, r, _ = _rounds(_rule(stop_rule="curve", stall_px=1e-6), creep=CREEP)
+    assert reason == "budget" and not path.converged(reason) and len(r) == 13 and path.knee is None
+    assert min(x["pending_nonrigid_px"] for x in r) > 0.01
+
+
+def test_frames_that_flip_between_two_registrations_stop_a_loop_outside_the_curve_rule():
+    path, reason, r, _ = _rounds(_rule(stop_rule="curve"), flip=FLIP)
+    last, before = r[-1], r[-2]
+    assert reason == "cycle" and not path.converged(reason) and curve._tail(last["q"], last["cos_prev"]) == "cycle"
+    assert last["cos_prev"] < -0.8 and before["cos_prev"] < -0.8 and len(r) < 13
+    assert path.record(reason)["stop_reason"] == "cycle" and not path.record(reason)["converged"]
+    # A flip under the stall is no stall: 0.039 px RMS a round, with 0.03 for the stall.
+    small = FLIP * (0.4 / 0.6)
+    path, reason, r, _ = _rounds(_rule(stop_rule="curve"), flip=small)
+    assert curve._rms(small) < 0.04 and reason == "cycle" and not path.converged(reason)
+    last, before = r[-1], r[-2]
+    assert max(last["pending_nonrigid_px"], before["pending_nonrigid_px"]) < 0.03 and min(last["q"], before["q"]) >= 0.8
+    # The round before turned back once, small and no longer shrinking, and the loop went on.
+    assert before["cos_prev"] < -0.8 < r[-3]["cos_prev"] and r[-3]["pending_nonrigid_px"] < 0.03 and r[-3]["q"] >= 0.8
+    assert len(r) < 13
+
+
+def _driven(p, pending, focus, steps=None, turn=None):
+    """`curve._Path` given rounds whose pending updates, less the object's move, are `pending` px RMS along one
+    curve (`turn`: the rounds whose curve points the other way), in bands of focus `focus`, each with a center
+    step of 0.001 px or its `steps`. Why it stopped and the path, cut where it stops."""
+    shape = np.column_stack([_turns(3), _turns(3, 0, 1)])
+    shape /= curve._rms(shape)
+    path, applied = curve._Path(TURN, 20.0, p), np.zeros_like(shape)
+    for k, (size, sharp) in enumerate(zip(pending, focus)):
+        c = applied + size * shape * (-1 if turn and k in turn else 1)
+        a = {"dy_px": c[:, 0], "dx_px": c[:, 1], "dy_smooth": c[:, 0], "dx_smooth": c[:, 1]}
+        path.add(a, sharp, 100.0, 100.0 + (steps[k] if steps else 0.001))
+        reason = path.reason(None)
+        dy, dx, _ = path.next()
+        applied = np.column_stack([dy, dx])
+        if reason:
+            break
+    return reason, path
+
+
+def test_a_loop_is_converged_only_with_its_gain_and_center_step_in_bounds():
+    p = _rule(stop_rule="curve")
+    # Both updates under 0.01 px at round 2, but its center steps 0.5 px: on to round 3.
+    reason, path = _driven(p, [1.0, 0.008, 0.004, 0.002], [1.0] * 4, steps=[0.001, 0.001, 0.5, 0.001])
+    assert reason == "converged" and len(path.rounds) == 4 and path.converged(reason)
+    assert path.rounds[2]["center_step_px"] == pytest.approx(0.5) and path.rounds[2]["applied_nonrigid_px"] < 0.01
+    # A stall waits for it too.
+    reason, path = _driven(p, [1.0, 0.02, 0.02, 0.02, 0.02], [1.0] * 5, steps=[0.001, 0.001, 0.5, 0.5, 0.001])
+    assert reason == "stalled" and len(path.rounds) == 5 and path.converged(reason)
+    # A focus that fell ends the loop at once, and with that center step it did not converge.
+    for step, inside in ((0.001, True), (0.5, False)):
+        reason, path = _driven(p, [1.0, 0.02, 0.025], [1.0, 1.01, 1.0], steps=[0.001, 0.001, step])
+        assert reason == "focus fell" and path.knee == 1 and path.converged(reason) is inside
+        assert path.record(reason)["converged"] is inside
+
+
+def test_a_focus_that_falls_with_more_than_the_stall_pending_is_not_converged():
+    # Under the stall at round 1, the knee, and over it again at round 2, where the focus falls.
+    reason, path = _driven(_rule(stop_rule="curve"), [1.0, 0.02, 0.035], [1.0, 1.01, 1.0])
+    assert reason == "focus fell" and path.knee == 1 and not path.converged(reason)
+    assert path.rounds[-1]["pending_nonrigid_px"] == pytest.approx(0.035) and not path.record(reason)["converged"]
+    # Still under it: converged.
+    reason, path = _driven(_rule(stop_rule="curve"), [1.0, 0.02, 0.025], [1.0, 1.01, 1.0])
+    assert reason == "focus fell" and path.converged(reason)
+
+
+def test_a_focus_that_falls_past_the_knee_ends_the_loop_where_it_is():
+    # Still contracting, but every round's band loses 0.5% of focus.
+    path, reason, r, moved = _rounds(_rule(stop_rule="curve"), fade=0.005)
+    knee, last = r[path.knee], r[-1]
+    assert reason == "focus fell" and path.knee < len(r) - 1
+    assert knee["pending_nonrigid_px"] < 0.03 < r[path.knee - 1]["pending_nonrigid_px"]
+    assert last["q"] < 0.8 and last["pending_nonrigid_px"] < 0.03 and path.converged(reason)
+    # The first round past the knee whose focus is 0.1% under the knee's.
+    assert last["band_focus"] < knee["band_focus"] * 0.999
+    assert all(x["band_focus"] >= knee["band_focus"] * 0.999 for x in r[path.knee + 1 : -1])
+    # The focus picks no round: the frames are moved by the last round's curve, not the knee's.
+    assert np.array_equal(moved[-1], last["curve"]) and not np.array_equal(moved[-1], knee["curve"])
+    rec = path.record(reason)
+    assert rec["knee_round"] == path.knee and rec["focus_vs_knee"] == last["band_focus"] / knee["band_focus"] - 1
+
+
+def test_a_loop_record_is_read_back_from_its_volume(tmp_path):
+    path, reason, r, _ = _rounds(_rule(stop_rule="curve"))
+    volume = tmp_path / "v.h5"
+    with h5py.File(volume, "w") as f:
+        f["exchange/data"] = np.zeros((2, 4, 4), np.float32)
+    assert curve._recorded(volume) is None
+    with h5py.File(volume, "r+") as f:
+        f.require_group("lamino_pal/provenance").attrs.update(tag="m2", bin=2, center_px=100.0, tilt_deg=20.0)
+    assert curve._recorded(volume) is None
+    made = {"op": "align.curve_loop", "tag": "m", "new_tag": "m2", "bin": 2, "curve": "artifacts/m2_curve10.h5"}
+    curve._record(volume, made | path.record(reason))
+    rec = curve._recorded(volume)
+    assert rec == json.loads(json.dumps(made | path.record(reason)))
+    last, before = r[-1], r[-2]
+    assert (rec["stop_rule"], rec["stop_reason"], rec["converged"], rec["rounds"]) == ("curve", "converged", True, len(r) - 1)
+    for k in ("gain", "applied_nonrigid_px", "pending_nonrigid_px", "q", "cos_prev", "focus_vs_start"):
+        assert rec[k] == last[k]
+    assert (rec["pending_before_px"], rec["q_before"], rec["cos_before"]) == (before["pending_nonrigid_px"], before["q"], before["cos_prev"])
+    assert (rec["center_step_px"], rec["tail"], rec["knee_round"]) == (0.0, "contracting", path.knee)
+    assert (rec["max_update_px"], rec["stall_px"], rec["min_gain"], rec["max_center_px"], rec["max_change_px"]) == (0.01, 0.03, 0.001, 0.3, 0.1)
+    assert rec["per_round"]["pending_nonrigid_px"] == [x["pending_nonrigid_px"] for x in r]
+    assert set(rec["per_round"]) == {"pending_nonrigid_px", "q", "cos_prev", "band_focus", "focus_vs_start"}
+    # The provenance beside it is as it was.
+    rest = {k: v for k, v in curve.provenance(volume).items() if k != "loop"}
+    assert rest == {"tag": "m2", "bin": 2, "center_px": 100.0, "tilt_deg": 20.0}
+
+
+@pytest.mark.gpu
+def test_a_curve_loop_under_the_curve_rule_rounds_on_where_the_change_rule_stops(project, run_job):
+    _, c, _, tilt, dy, dx = _curve_scan(project)
+    v = run_job(project, "recon.run", {"tag": "m", "center_px": c, "tilt_deg": tilt}).artifacts[0]
+    loose = run_job(project, "align.curve_loop", {"tag": "m", "volume": v, "new_tag": "m2"})
+    r = run_job(project, "align.curve_loop", {"tag": "m", "volume": v, "new_tag": "m3", "stop_rule": "curve"})
+    assert (loose.stop_rule, loose.stop_reason, loose.converged, loose.knee_round) == ("change", "converged", True, None)
+    assert r.stop_rule == "curve" and len(r.rounds) > len(loose.rounds)
+    last = r.rounds[-1]
+    fell = r.stop_reason == "focus fell" and last.pending_nonrigid_px < 0.03 and last.gain < 0.001
+    assert r.converged == (r.stop_reason in ("converged", "stalled") or fell)
+    # The same rounds as far as the change rule's go: its stop left the curve rule's limit, 0.005 px of the scan, many times over.
+    for a, b in zip(loose.rounds, r.rounds):
+        assert b.pending_nonrigid_px == pytest.approx(a.pending_nonrigid_px, rel=1e-3)
+    assert loose.rounds[-1].pending_nonrigid_px > 0.01
+    curves = [load_h5(q.curve)[1] for q in r.rounds]
+    theta, sm = curves[0]["theta_deg"], [np.column_stack([a["dy_smooth"], a["dx_smooth"]]) for a in curves]
+    for k in range(1, len(r.rounds)):
+        a, b = r.rounds[k - 1], r.rounds[k]
+        assert b.pending_nonrigid_px == pytest.approx(curve._rms(curve._move(theta, sm[k] - sm[k - 1], tilt)[1]))
+        assert b.pending_nonrigid_px <= b.change_px + 1e-12 and b.q == pytest.approx(b.pending_nonrigid_px / a.pending_nonrigid_px)
+        assert b.gain == b.band_focus / a.band_focus - 1 and b.focus_vs_start == b.band_focus / r.rounds[0].band_focus - 1
+    assert r.rounds[-1].pending_nonrigid_px < loose.rounds[-1].pending_nonrigid_px
+    # The later rounds do not leave the curve the frames were moved by.
+    err = [np.sqrt(np.mean((a["dx_px"] - (dx - dx.mean())) ** 2)) for a in curves]
+    assert err[-1] <= err[len(loose.rounds) - 1] + 0.01
+    # Each loop's volume says where it stopped.
+    for q, tag in ((loose, "m2"), (r, "m3")):
+        rec, last = curve._recorded(q.artifacts[1]), q.rounds[-1]
+        assert (rec["op"], rec["tag"], rec["new_tag"], rec["bin"]) == ("align.curve_loop", "m", tag, 2)
+        assert (rec["stop_rule"], rec["stop_reason"], rec["converged"]) == (q.stop_rule, q.stop_reason, q.converged)
+        assert (rec["rounds"], rec["tail"], rec["knee_round"]) == (len(q.rounds) - 1, q.tail, q.knee_round)
+        assert (rec["pending_nonrigid_px"], rec["applied_nonrigid_px"], rec["gain"]) == (
+            last.pending_nonrigid_px,
+            last.applied_nonrigid_px,
+            last.gain,
+        )
+        assert rec["center_step_px"] == abs(last.next_center_px - last.center_px)
+        assert rec["curve"] == f"artifacts/{tag}_curve{len(q.rounds) - 1}.h5"
+        assert rec["per_round"]["band_focus"] == [x.band_focus for x in q.rounds]
+    assert (curve._recorded(loose.artifacts[1])["max_update_px"], curve._recorded(r.artifacts[1])["max_update_px"]) == (None, 0.01)

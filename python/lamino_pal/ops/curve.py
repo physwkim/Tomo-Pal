@@ -561,6 +561,24 @@ def curve_apply(ctx: Context, p: ApplyParams) -> ApplyResult:
 # band is sharpest at, and how near it gets (px).
 CENTER_REACH_PX = 2.0
 CENTER_TOL_PX = 0.02
+# What ends a loop's rounds: upstream's rule, the smooth curve moving under
+# max_change_px, or the curve rule, for the volumes a 3D-XANES map is made of.
+StopRule = Literal["change", "curve"]
+StopReason = Literal["converged", "stalled", "cycle", "focus fell", "budget"]
+# What the last two pending curves on a loop's path say: still contracting
+# (q under STALL_Q), drifting on (cosine over DRIFT_COS), flipping (under
+# CYCLE_COS), or at a floor of noise (about -0.5, between).
+Tail = Literal["contracting", "drift", "floor", "cycle"]
+# The curve rule's max_update_px and stall_px in the scan's own pixels (0.02
+# and 0.06 full px at bin 4), set on the 261109 LIB and pouch map-energy loops
+# at bin 4; the stall is also the knee a falling focus is read from.
+MAX_UPDATE_SCAN_PX = 0.005
+STALL_SCAN_PX = 0.015
+STALL_Q = 0.8
+CYCLE_COS = -0.8
+DRIFT_COS = 0.2
+# A band focus this far under the knee's has fallen.
+FOCUS_FALL = 0.001
 
 
 class LoopParams(OutputParams):
@@ -569,7 +587,12 @@ class LoopParams(OutputParams):
     new_tag: Tag  # the frames moved by the rounds' curve
     z: tuple[int, int] | None = None  # [z0, z1) every round measures; default: the band round 0 picks
     max_rounds: int = Field(12, ge=1)
-    max_change_px: float = Field(0.1, gt=0)  # stop once a round moves the smooth curve by less
+    max_change_px: float = Field(0.1, gt=0)  # stop once a round moves the smooth curve by less; stop_rule curve does not read it
+    stop_rule: StopRule = "change"  # change: max_change_px; curve: the curve rule, for a 3D-XANES map energy
+    max_update_px: float | None = Field(None, gt=0)  # curve: the applied and the pending update less the object's move; full px; default 0.005 scan px
+    stall_px: float | None = Field(None, gt=0)  # curve: pending under this and no longer shrinking is a stall; full px; default 0.015 scan px
+    min_gain: float | None = Field(None, ge=0)  # curve: the band_focus gain under this; default 0.001
+    max_center_px: float | None = Field(None, gt=0)  # curve: the round's center step under this; full px; default 0.3
     per_frame: bool = False  # align.curve_measure's: the frames moved by their own shifts
     seed: OptInPath = None  # an `align.stage_curve`, or any scan's curve, that round 0's band is of
     frames_on_gpu: bool = True  # the whole stack on the GPU; off: in host memory, a chunk of angles uploaded at a time
@@ -587,17 +610,27 @@ class LoopRound(BaseModel):
     next_center_px: float  # where the band of the frames moved by this round's curve is sharpest
     change_px: float | None  # how far the smooth curve moved from the round before's, RMS over frames
     curve: str  # measured against this round's band
+    applied_px: float | None = None  # how far its frames were moved from the round before's, RMS over frames
+    applied_nonrigid_px: float | None = None  # that less the object's in-plane move
+    pending_nonrigid_px: float | None = None  # its curve against what its frames were moved by, less the object's move
+    q: float | None = None  # pending_nonrigid_px over the round before's
+    cos_prev: float | None = None  # the cosine between its pending curve and the round before's
+    focus_vs_start: float | None = None  # band_focus over round 0's, less 1
 
 
 class LoopResult(Result):
     rounds: list[LoopRound]  # round 0's band is of the frames as they are, or as the seed moves them
-    converged: bool  # a round moved the curve under max_change_px within max_rounds
+    converged: bool  # a round moved the curve under max_change_px within max_rounds; stop_rule curve: it stopped within that rule
     z: tuple[int, int]  # the band every round measured
     curve: str  # the last round's, which the frames were moved by: for align.roll_scan and align.roll_apply
     center_px: float  # the last round's next_center_px, which volume_out is at
     band_focus: float  # the mean slice focus of the band of the frames so moved, at center_px
     planes: str  # artifacts/<new_tag>_rounds.h5: a layer and an xz plane of each round's band, then of band_focus's
     seed_gain: float | None = None  # seeded only: round 0's band_focus over the unmoved frames', less 1
+    stop_rule: StopRule = "change"
+    stop_reason: StopReason | None = None  # why the rounds ended
+    tail: Tail | None = None  # what the last round's q and cos_prev say of the loop
+    knee_round: int | None = None  # stop_rule curve: the first round whose pending_nonrigid_px was under stall_px
 
 
 def _loop_out(p: LoopParams | ClimbParams | RollApplyParams | GeometryParams, project: Project) -> dict[str, str]:
@@ -627,6 +660,217 @@ def _band_focus(profile: np.ndarray, z: tuple[int, int]) -> float:
     return float(np.mean(profile[z[0] : z[1]]))
 
 
+def _bound(p: LoopParams, bin: int) -> LoopParams:
+    """`p` with its stop rule's defaults filled in, the curve rule's limits
+    for a scan binned by `bin`; what is given stays as it is."""
+    limits = {"max_update_px": MAX_UPDATE_SCAN_PX * bin, "stall_px": STALL_SCAN_PX * bin, "min_gain": 0.001, "max_center_px": 0.3}
+    if p.stop_rule == "change":
+        for k in limits:
+            if getattr(p, k) is not None:
+                raise Refused(f'{k}: only the curve rule reads it; pass stop_rule "curve"')
+        return p
+    return p.model_copy(update={k: v for k, v in limits.items() if getattr(p, k) is None})
+
+
+def _bind_loop(p: LoopParams, project: Project) -> LoopParams:
+    if p.stop_rule == "change":
+        return _bound(p, 1)
+    s = project.reload().find_scan(p.tag)
+    if s is None:
+        raise Refused(f"no scan {p.tag}")
+    return _bound(p, s.bin)
+
+
+def _rms(u: np.ndarray) -> float:
+    """RMS over frames of each frame's shift length, `u` [frame, (dy, dx)]."""
+    return float(np.sqrt(np.mean(np.sum(np.asarray(u, np.float64) ** 2, axis=1))))
+
+
+def _cosine(u: np.ndarray, v: np.ndarray) -> float | None:
+    """The cosine between shifts `u` and `v` over every frame and axis; None
+    when either is zero."""
+    a, b = np.ravel(u), np.ravel(v)
+    n = float(np.linalg.norm(a) * np.linalg.norm(b))
+    return float(a @ b) / n if n > 0 else None
+
+
+def _tail(q: float | None, cos_prev: float | None) -> Tail | None:
+    """What a round's `q` and `cos_prev` say of the loop at it (Tail). The
+    cosine is read with q: a loop that keeps the object's move contracts at
+    a cosine near +0.8."""
+    if q is None or cos_prev is None:
+        return None
+    if q < STALL_Q:
+        return "contracting"
+    return "cycle" if cos_prev < CYCLE_COS else "drift" if cos_prev > DRIFT_COS else "floor"
+
+
+def _converged(
+    pending: float | None,
+    applied: float | None,
+    gain: float | None,
+    center_step: float | None,
+    max_update_px: float,
+    min_gain: float,
+    max_center_px: float,
+) -> bool:
+    """Whether a round with these numbers ends a loop under the curve rule:
+    the update its frames were moved by and the one its curve still asks
+    for, both less the object's move, under `max_update_px`, its focus gain
+    under `min_gain` (a fall counts) and its center step under
+    `max_center_px`. The pending one too, because the frames are then moved
+    by it unmeasured: a 261109 pouch loop (SOC100, 8365 eV) passed on an
+    applied 0.0011 bin-4 px with 0.0110 pending at q 0.98."""
+    if pending is None or applied is None or gain is None or center_step is None:
+        return False
+    return pending < max_update_px and applied < max_update_px and gain < min_gain and center_step < max_center_px
+
+
+def _turned(cos: float | None) -> bool:
+    """Whether a pending curve of this cosine with the round before's has
+    turned back on it."""
+    return cos is not None and cos < CYCLE_COS
+
+
+def _stalled(
+    pending: tuple[float | None, float | None], q: tuple[float | None, float | None], stall_px: float, cos_prev: float | None
+) -> bool:
+    """Whether a round and the one before it both left under `stall_px`
+    pending at `q` STALL_Q or more: small, and no longer shrinking. Not a
+    round whose pending curve turned back on the one before's (`cos_prev`):
+    a flip is not a stall, however small, and the round after says which
+    it is. Frames flipping by 0.039 px RMS, under a stall of 0.03, passed
+    as a stall the round before the second cosine fell under CYCLE_COS."""
+    small = all(x is not None and x < stall_px for x in pending) and all(x is not None and x >= STALL_Q for x in q)
+    return small and not _turned(cos_prev)
+
+
+class _Path:
+    """A curve loop's rounds as its stop rule reads them, the GPU's work left
+    to the loop: what each round's frames were moved by and what it measured
+    and, from those, the round's numbers, why the loop stops at it and what
+    the next round's frames are moved by. Curves are [frame, (dy, dx)] in
+    full-resolution px at angles `theta`."""
+
+    def __init__(self, theta: np.ndarray, tilt: float, p: LoopParams) -> None:
+        self.theta, self.tilt, self.p = theta, tilt, p
+        self.rounds: list[dict[str, Any]] = []  # each round's numbers
+        self.knee: int | None = None
+        self._applied: list[np.ndarray] = []  # what each round's frames were moved by
+        self._pending: list[np.ndarray] = []  # its curve against that, less the object's move
+        self._hand: list[tuple[np.ndarray, np.ndarray, float]] = []
+        self._next = np.zeros((theta.size, 2))
+
+    def start(self, dy: np.ndarray, dx: np.ndarray) -> None:
+        """Round 0's frames are moved by (dy, dx): a seed's."""
+        self._next = np.column_stack([dy, dx])
+
+    def add(self, a: dict[str, np.ndarray], band_focus: float, center: float, next_center: float) -> dict[str, Any]:
+        """The next round: curve `a` (`align.curve_measure`'s arrays) measured
+        against a band of focus `band_focus` at `center`, which puts the next
+        center at `next_center`. Its numbers, as LoopRound names them."""
+        applied = self._next
+        smooth = np.column_stack([a["dy_smooth"], a["dx_smooth"]])
+        pending = _move(self.theta, smooth - applied, self.tilt)[1]
+        r: dict[str, Any] = {
+            "gain": None,
+            "applied_px": None,
+            "applied_nonrigid_px": None,
+            "pending_nonrigid_px": _rms(pending),
+            "q": None,
+            "cos_prev": None,
+            "focus_vs_start": band_focus / self.rounds[0]["band_focus"] - 1 if self.rounds else 0.0,
+        }
+        if self.rounds:
+            b = self.rounds[-1]
+            moved = applied - self._applied[-1]
+            r["gain"] = band_focus / b["band_focus"] - 1
+            r["applied_px"] = _rms(moved)
+            r["applied_nonrigid_px"] = _rms(_move(self.theta, moved, self.tilt)[1])
+            r["q"] = r["pending_nonrigid_px"] / b["pending_nonrigid_px"] if b["pending_nonrigid_px"] > 0 else None
+            r["cos_prev"] = _cosine(pending, self._pending[-1])
+        if self.knee is None and self.p.stall_px is not None and r["pending_nonrigid_px"] < self.p.stall_px:
+            self.knee = len(self.rounds)
+        self.rounds.append(r | {"band_focus": band_focus, "center_step_px": abs(next_center - center)})
+        self._applied.append(applied)
+        self._pending.append(pending)
+        self._hand.append((a["dy_px"], a["dx_px"], next_center))
+        self._next = smooth
+        return r
+
+    def reason(self, change: float | None) -> StopReason | None:
+        """Why the loop stops at its last round, if it does (StopReason);
+        `change` is how far that round moved the smooth curve. The focus
+        only ever ends the loop where it is: it picks no round."""
+        p, k, r = self.p, len(self.rounds) - 1, self.rounds[-1]
+        if p.stop_rule == "change":
+            if change is not None and change < p.max_change_px:
+                return "converged"
+        else:
+            numbers = r["pending_nonrigid_px"], r["applied_nonrigid_px"], r["gain"], r["center_step_px"]
+            if _converged(*numbers, p.max_update_px, p.min_gain, p.max_center_px):
+                return "converged"
+            if k >= 2:
+                b = self.rounds[-2]
+                if _turned(r["cos_prev"]) and _turned(b["cos_prev"]):
+                    return "cycle"
+                pending, q = (r["pending_nonrigid_px"], b["pending_nonrigid_px"]), (r["q"], b["q"])
+                if self._calm(r) and _stalled(pending, q, p.stall_px, r["cos_prev"]):
+                    return "stalled"
+            if self.knee is not None and k > self.knee and r["band_focus"] < self.rounds[self.knee]["band_focus"] * (1 - FOCUS_FALL):
+                return "focus fell"
+        return "budget" if k == p.max_rounds else None
+
+    def next(self) -> tuple[np.ndarray, np.ndarray, float]:
+        """What the next round's frames, or the loop's own, are moved by,
+        and their center: the last round's curve as it was measured."""
+        return self._hand[-1]
+
+    def _calm(self, r: dict[str, Any]) -> bool:
+        """Whether round `r`'s focus gain and center step are in bounds."""
+        return r["gain"] is not None and r["gain"] < self.p.min_gain and r["center_step_px"] < self.p.max_center_px
+
+    def converged(self, reason: StopReason | None) -> bool:
+        """Whether a loop that stopped for `reason` stopped within its rule.
+        A cycle and a used-up budget are outside the curve rule; a focus
+        that fell is within it only past the stall, with the gain and the
+        center step in bounds as for any stop."""
+        if self.p.stop_rule == "change":
+            return reason == "converged"
+        r = self.rounds[-1]
+        return reason in ("converged", "stalled") or (reason == "focus fell" and r["pending_nonrigid_px"] < self.p.stall_px and self._calm(r))
+
+    def record(self, reason: StopReason | None) -> dict[str, Any]:
+        """Where the loop stopped, for its volume's loop record."""
+        p, last = self.p, self.rounds[-1]
+        before = self.rounds[-2] if len(self.rounds) >= 2 else {}
+        knee = None if self.knee is None else last["band_focus"] / self.rounds[self.knee]["band_focus"] - 1
+        ours = ("gain", "center_step_px", "applied_nonrigid_px", "pending_nonrigid_px", "q", "cos_prev", "focus_vs_start")
+        limits = ("min_gain", "max_center_px", "max_update_px", "stall_px", "max_change_px")
+        each = ("pending_nonrigid_px", "q", "cos_prev", "band_focus", "focus_vs_start")
+        return (
+            {"stop_rule": p.stop_rule, "stop_reason": reason, "converged": self.converged(reason), "rounds": len(self.rounds) - 1}
+            | {k: last[k] for k in ours}
+            | {"pending_before_px": before.get("pending_nonrigid_px"), "q_before": before.get("q"), "cos_before": before.get("cos_prev")}
+            | {"tail": _tail(last["q"], last["cos_prev"]), "knee_round": self.knee, "focus_vs_knee": knee}
+            | {k: getattr(p, k) for k in limits}
+            | {"per_round": {k: [r[k] for r in self.rounds] for k in each}}
+        )
+
+
+def _record(volume: str | Path, d: dict[str, Any]) -> None:
+    """`d` as volume `volume`'s loop record: attribute `loop` of its
+    provenance, which a reconstruction of the file again does not carry."""
+    with h5py.File(volume, "r+") as f:
+        f.require_group("lamino_pal/provenance").attrs["loop"] = json.dumps(d)
+
+
+def _recorded(volume: str | Path) -> dict[str, Any] | None:
+    """Volume `volume`'s loop record, None when it has none."""
+    loop = provenance(volume).get("loop")
+    return None if loop is None else json.loads(loop)
+
+
 @op(
     "align.curve_loop",
     cost="job",
@@ -634,6 +878,7 @@ def _band_focus(profile: np.ndarray, z: tuple[int, int]) -> float:
     result=LoopResult,
     gpu=True,
     default_out=_loop_out,
+    bind=_bind_loop,
     prepare=_build_cli,
     writes_scan="new_tag",
 )
@@ -698,7 +943,43 @@ def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
     of the turned frames and every round measures them, and `new_tag` is
     the original frames turned and moved by the last round's curve in one
     interpolation. The turn resamples every frame, and the scan is held in
-    memory twice while it is made."""
+    memory twice while it is made.
+
+    With `stop_rule` "curve" the rounds stop by the curve rule instead, for
+    the volume of each energy a 3D-XANES map is fitted from; `max_change_px`
+    is then not read. A map reads a curve's error as chemistry: on the nine
+    repeats of the 261109 LIB 5C scans at bin 4, a bin-4 px of curve change
+    moved the white-line map by 0.10 eV at 8340 eV, 0.32-0.45 at 8346-8351
+    and 1.04 at 8365, and loops stopped at round 3-4 still had 0.04-0.14 px
+    to move, with nothing left for the structure to gain. Each round is
+    read less the object's in-plane move (dx = a cos + b sin, dy =
+    sin(tilt) (b cos - a sin)), which the volume takes up and no round
+    sees: `pending_nonrigid_px` is its smooth curve against the curve its
+    frames were moved by, `applied_nonrigid_px` how far its frames were
+    moved from the round before's, `q` the pending one over the round
+    before's and `cos_prev` the cosine between the two. `stop_reason` says
+    why the rounds ended. "converged": a round's pending and applied
+    updates are both under `max_update_px`, its `gain` under `min_gain` (a
+    fall counts) and its center step under `max_center_px`. "stalled", also
+    `converged`: the second round in a row with under `stall_px` pending at
+    q 0.8 or more, its gain and center step in bounds and its `cos_prev`
+    not under -0.8. "focus fell": past `knee_round`, the first round with
+    under `stall_px` pending, the band's focus is 0.1% under that round's;
+    `converged` if under `stall_px` is pending with the gain and the center
+    step in bounds. "cycle", not `converged`: two rounds in a row with
+    `cos_prev` under -0.8, frames that flip between two registrations,
+    which more rounds do not fix, however small the flip: a round that
+    turns back is never a stall. "budget": `max_rounds` used up. The focus only ends
+    the loop at the round it is in and picks no round. `max_update_px` and
+    `stall_px` default to 0.005 and 0.015 px of the scan (0.02 and 0.06
+    full px at bin 4), `min_gain` to 0.1% and `max_center_px` to 0.3. The
+    rule took 7-13 rounds where the loops had stopped at 3 (8365 eV, nine
+    loops), which is why it is not the default. Those numbers were measured
+    with an earlier implementation of the rule, which also left one free
+    turn of each axis out of a round's update: this one's are no smaller.
+    Under either rule `volume_out` carries a loop record, attribute `loop`
+    of its provenance: the rule, why the rounds ended, the last round's
+    numbers and the limits."""
     if p.new_tag == p.tag:
         raise Refused(f"new_tag: scan {p.tag} keeps the original frames every round measures; name the moved ones")
     prov = provenance(p.volume)
@@ -777,8 +1058,10 @@ def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
     dy = dx = np.zeros(s.theta.size)
     seed_gain = None
     unseeded = focus(band(dy, dx, c)) if p.seed else None
+    path = _Path(s.theta, s.tilt, p)
     if p.seed:
         _, dy, dx = _seed_curve(p.seed, s.theta)
+        path.start(dy, dx)
     rounds: list[LoopRound] = []
     before = None  # the round before's smooth curve
     for k in range(n):
@@ -793,7 +1076,6 @@ def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
         sub = replace(ctx, progress=lambda f, m, lo=lo, hi=hi, k=k: ctx.progress(lo + (hi - lo) * f, f"round {k}: {m}"))
         m = _fitted(mp, s, z, c, _registered(sub, s, rp, stack.frames), sharpest, owned)
         del rp
-        gain = sharp / rounds[-1].band_focus - 1 if rounds else None
         smooth = np.column_stack([m.arrays["dy_smooth"], m.arrays["dx_smooth"]])
         change = None if before is None else float(np.sqrt(np.mean(np.sum((smooth - before) ** 2, axis=1))))
         before = smooth
@@ -803,19 +1085,21 @@ def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
             LoopRound(
                 center_px=c,
                 band_focus=sharp,
-                gain=gain,
                 cc_median=m.cc_median,
                 mean_dx_px=m.mean_dx_px,
                 next_center_px=m.next_center_px,
                 change_px=change,
                 curve=m.artifacts[0],
+                **path.add(m.arrays, sharp, c, m.next_center_px),
             )
         )
         moved = "" if change is None else f", curve moved {change:.2f} px"
+        if p.stop_rule == "curve":
+            moved += f", {rounds[-1].pending_nonrigid_px:.3f} px less the object's move pending"
         ctx.progress(hi, f"round {k}: focus {sharp:.4g}, next center {m.next_center_px:.2f} px{moved}")
-        stopped = change is not None and change < p.max_change_px
-        dy, dx, c = m.arrays["dy_px"], m.arrays["dx_px"], m.next_center_px
-        if stopped:
+        reason = path.reason(change)
+        dy, dx, c = path.next()
+        if reason:
             break
     slices = band(dy, dx, c)
     sharp = focus(slices)
@@ -826,15 +1110,22 @@ def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
     run = {"tag": p.new_tag, "center_px": c, "recipe": recipe, "out": p.volume_out} | _at(ctx.project, s.tilt)
     _within(ctx, "recon.run", run | {"overwrite": p.overwrite}, (0.85, 1.0), "reconstructing")
     curves = [r.curve for r in rounds]
+    record = path.record(reason)
+    made = {"op": "align.curve_loop", "tag": p.tag, "new_tag": p.new_tag, "bin": s.scan.bin, "curve": _relative(ctx, curves[-1])}
+    _record(p.volume_out, made | record)
     return LoopResult(
         rounds=rounds,
-        converged=stopped,
+        converged=record["converged"],
         z=z,
         curve=curves[-1],
         center_px=c,
         band_focus=sharp,
         planes=planes,
         seed_gain=seed_gain,
+        stop_rule=p.stop_rule,
+        stop_reason=reason,
+        tail=record["tail"],
+        knee_round=record["knee_round"],
         artifacts=[p.out, p.volume_out, planes, *curves],
     )
 
@@ -1977,16 +2268,25 @@ def _gap(theta: np.ndarray) -> float:
     return float(np.diff(np.append(a, a[0] + 360.0)).max())
 
 
-def _less_move(theta: np.ndarray, u: dict[str, np.ndarray], tilt: float) -> dict[str, np.ndarray]:
-    """Curve `u` at angles `theta` less what an in-plane move (a, b) of the
-    object would make of it, dx = a cos + b sin and dy = s (b cos - a sin), s
-    the sine of the tilt, as tomoxide projects: the volume takes that up, so
-    no curve measures it as the stage's."""
+def _move(theta: np.ndarray, u: np.ndarray, tilt: float, keep: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
+    """Curve `u` [frame, (dy, dx)] at angles `theta` as what an in-plane move
+    (a, b) of the object makes of it, dx = a cos + b sin and dy = s (b cos -
+    a sin), s the sine of the tilt, as tomoxide projects, fitted by least
+    squares to frames `keep` (default: all); and the rest. The volume takes
+    the move up, so no curve measures it as the stage's and no round of a
+    loop sees it."""
     t, s = np.radians(theta), np.sin(np.radians(tilt))
     move = np.stack([np.concatenate([-s * np.sin(t), np.cos(t)]), np.concatenate([s * np.cos(t), np.sin(t)])], axis=1)
-    both = np.concatenate([u["dy_px"], u["dx_px"]])
-    rest = both - move @ np.linalg.lstsq(move, both, rcond=None)[0]
-    return {"dy_px": rest[: t.size], "dx_px": rest[t.size :]}
+    both = np.concatenate([u[:, 0], u[:, 1]])
+    rows = slice(None) if keep is None else np.concatenate([keep, keep])
+    part = move @ np.linalg.lstsq(move[rows], both[rows], rcond=None)[0]
+    return part.reshape(2, -1).T, (both - part).reshape(2, -1).T
+
+
+def _less_move(theta: np.ndarray, u: dict[str, np.ndarray], tilt: float) -> dict[str, np.ndarray]:
+    """Curve `u` at angles `theta` less its object's in-plane move (`_move`)."""
+    rest = _move(theta, np.column_stack([u["dy_px"], u["dx_px"]]), tilt)[1]
+    return {"dy_px": rest[:, 0], "dx_px": rest[:, 1]}
 
 
 def runout(a: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
