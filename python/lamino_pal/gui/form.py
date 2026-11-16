@@ -1,6 +1,6 @@
-"""A form over an op's params: a check box for a bool, a list for a Literal,
-text for the rest, where empty text leaves the op's default, or is None for a
-required param that takes None."""
+"""A form over an op's params: a check box for a bool, a list for a Literal
+or for a bool whose default is None, text for the rest, where empty leaves
+the op's default, or is None for a required param that takes None."""
 
 from __future__ import annotations
 
@@ -40,7 +40,11 @@ class ParamsForm(qt.QWidget):
         for k, f in op.params.model_fields.items():
             ann = _bare(f.annotation)
             default = None if f.is_required() else f.get_default(call_default_factory=True)
-            if ann is bool:
+            if ann is bool and default is None and not f.is_required() and _nullable(f.annotation):
+                # The op picks: a check box would send false for it.
+                w = qt.QComboBox()
+                w.addItems(["", "true", "false"])
+            elif ann is bool:
                 w = qt.QCheckBox()
                 w.setChecked(bool(default))
             elif get_origin(ann) is Literal:
@@ -72,7 +76,7 @@ class ParamsForm(qt.QWidget):
                 out[k] = w.isChecked()
             elif isinstance(w, qt.QComboBox):
                 if w.currentText():
-                    out[k] = w.currentText()
+                    out[k] = w.currentText() == "true" if ann is bool else w.currentText()
             elif w.text().strip():
                 text = w.text().strip()
                 if ann is str:
@@ -95,6 +99,6 @@ class ParamsForm(qt.QWidget):
             if isinstance(w, qt.QCheckBox):
                 w.setChecked(bool(v))
             elif isinstance(w, qt.QComboBox):
-                w.setCurrentText("" if v is None else str(v))
+                w.setCurrentText("" if v is None else json.dumps(v) if ann is bool else str(v))
             else:
                 w.setText("" if v is None else v if isinstance(v, str) else json.dumps(v))

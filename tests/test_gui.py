@@ -140,6 +140,22 @@ def test_a_required_param_that_takes_none_is_none_when_empty(app):
     assert form.values() == {"tags": ["s"], "group": "m"}
 
 
+def test_a_bool_the_op_picks_is_not_sent_unless_set(app):
+    # align.curve_loop pins the object's move under the curve rule: a check box would send false for it.
+    from lamino_pal.ops.curve import LoopParams, _bound
+
+    form = ParamsForm(REGISTRY["align.curve_loop"])
+    form.set(tag="m", volume="v.h5", new_tag="m2", stop_rule="curve")
+    sent = form.values()
+    assert sent["stop_rule"] == "curve" and "pin_translation" not in sent and sent["per_frame"] is False
+    assert _bound(LoopParams(**sent), 4).pin_translation is True
+    for given in (False, True):
+        form.set(pin_translation=given)
+        assert form.values()["pin_translation"] is given
+    form.set(pin_translation=None)
+    assert "pin_translation" not in form.values()
+
+
 def test_a_superseded_call_is_skipped_or_its_result_dropped(app, project, monkeypatch):
     started, gate, ran, done = threading.Event(), threading.Event(), [], []
 
