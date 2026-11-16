@@ -1872,6 +1872,13 @@ def test_a_pinned_curve_loop_moves_the_frames_by_its_applied_curve(project, run_
     rec = curve._recorded(r.artifacts[1])
     assert (rec["curve"], rec["pin_translation"], rec["stop_reason"]) == ("artifacts/m2_applied.h5", True, r.stop_reason)
     assert rec["mpe"] == (r.mpe and r.mpe.model_dump()) and rec["per_round"]["on_path"] == [q.on_path for q in r.rounds]
+    # The report reads that record, and judges the loop as it judged itself.
+    (state,) = run(project, "align.loop_report", volumes=[r.artifacts[1]]).loops
+    assert (state.read_from, state.tag, state.stop_reason, state.rounds) == ("record", "m2", r.stop_reason, n)
+    assert state.meets == r.converged and (state.max_update_px, state.stall_px) == (0.01, 0.03)
+    assert state.pending_nonrigid_px == r.rounds[n].pending_nonrigid_px
+    (state,) = run(project, "align.loop_report", volumes=[v]).loops
+    assert (state.read_from, state.meets, state.max_update_px) == ("none", False, 0.01) and state.why.startswith("no loop record")
     # Round 1 measured frames moved by round 0's curve as it was; a pinned step is all move, so it is in no round's pending update.
     for k in range(1, n + 1):
         if not r.rounds[k].mpe and r.rounds[k - 1].on_path:
@@ -2113,3 +2120,132 @@ def test_a_run_of_frames_under_fail_cc_is_bridged_and_reported(project, run_job)
     without = run_job(project, "align.curve_loop", loop | {"new_tag": "m3"})
     assert without.failed_frames is None and [q.n_failed for q in without.rounds] == [None] * len(without.rounds)
     assert "failed" not in load_h5(without.curve)[1] and curve._recorded(without.artifacts[1])["failed_frames"] is None
+
+
+def test_a_loop_report_judges_each_volumes_record_by_the_curve_rule_and_gates_a_map(project):
+    def volume(name, record=None, bin=2):
+        with h5py.File(project.work_dir / name, "w") as f:
+            f["exchange/data"] = np.zeros((2, 4, 4), np.float32)
+            f.require_group("lamino_pal/provenance").attrs.update(tag="m2", bin=bin, center_px=100.0, tilt_deg=20.0)
+        if record is not None:
+            made = {"op": "align.curve_loop", "tag": "m", "new_tag": name[:-3], "bin": bin, "curve": "artifacts/c.h5"}
+            curve._record(project.work_dir / name, made | record)
+        return name
+
+    def looped(p, **how):
+        path, reason, _, _ = _rounds(p, **how)
+        return path.record(reason)
+
+    def report(*volumes, **more):
+        return run(project, "align.loop_report", volumes=list(volumes), **more)
+
+    inside = looped(_rule(stop_rule="curve"))
+    volume("inside.h5", inside)
+    volume("change.h5", looped(_rule()))
+    volume("stalled.h5", looped(_rule(**PLAIN), creep=CREEP))
+    volume("cycle.h5", looped(_rule(**PLAIN), flip=FLIP))
+    # As the 261109 SOC100 loop that passed on its applied update alone: 0.0044 px applied, 0.044 pending at q 0.98.
+    volume("pending.h5", inside | {"applied_nonrigid_px": 0.0044, "pending_nonrigid_px": 0.044, "q": 0.98})
+    volume("none.h5")
+    r = report("inside.h5", "change.h5", "stalled.h5", "cycle.h5", "pending.h5", "none.h5")
+    a, b, c, d, e, f = r.loops
+    assert (a.read_from, a.meets, a.why, a.stop_rule, a.stop_reason, a.converged, a.tag) == ("record", True, "", "curve", "converged", True, "inside")
+    assert (a.max_update_px, a.stall_px, a.rounds, a.tail) == (0.01, 0.03, inside["rounds"], "contracting")
+    assert (a.pending_nonrigid_px, a.applied_nonrigid_px, a.gain) == (inside["pending_nonrigid_px"], inside["applied_nonrigid_px"], inside["gain"])
+    # A loop that converged by the change rule is judged by this one.
+    assert (b.read_from, b.meets, b.stop_rule, b.converged) == ("record", False, "change", True)
+    assert re.match(r"non-rigid update 0\.\d+ px applied and 0\.\d+ px pending, not both under 0\.01, and no stall under 0\.03 \(q 0\.\d+\)", b.why)
+    assert (c.meets, c.stop_reason, c.tail) == (True, "stalled", "drift") and c.pending_nonrigid_px > 0.01
+    assert (d.meets, d.stop_reason, d.converged) == (False, "cycle", False) and re.match(r"its pending curve flips back and forth \(cosine -[01]\.\d+\)", d.why)
+    assert not e.meets and e.why == "non-rigid update 0.0044 px applied and 0.0440 px pending, not both under 0.01, and no stall under 0.03 (q 0.98)"
+    assert (f.read_from, f.meets, f.stop_rule, f.rounds, f.max_update_px) == ("none", False, None, None, 0.01)
+    assert f.why == "no loop record: reconstructed again since its loop, or never by align.curve_loop"
+    wd = project.work_dir.resolve()
+    assert r.outside == [str(wd / q) for q in ("change.h5", "cycle.h5", "pending.h5", "none.h5")] and (r.min_gain, r.max_center_px) == (0.001, 0.3)
+    # The report's own limits are what it judges by, in full px or, by default, 0.005 and 0.015 px of each volume's scan.
+    assert report("change.h5", max_update_px=0.5, min_gain=0.5).loops[0].meets
+    assert not report("stalled.h5", stall_px=0.001).loops[0].meets
+    assert report("inside.h5", max_center_px=0.0005).loops[0].why == "center step 0.001 px, not under 0.0005"
+    volume("b4.h5", inside, bin=4)
+    assert (report("b4.h5").loops[0].max_update_px, report("b4.h5").loops[0].stall_px) == (0.02, 0.06)
+    # The gate names every volume outside, and why; with all inside it lets the map through.
+    with pytest.raises(Refused) as refused:
+        report("inside.h5", "change.h5", "none.h5", gate=True)
+    said = str(refused.value)
+    assert said.startswith("loops outside the curve rule: ") and "inside.h5" not in said
+    assert f"{wd / 'change.h5'}: non-rigid update" in said and f"{wd / 'none.h5'}: no loop record" in said
+    assert report("inside.h5", "stalled.h5", gate=True).outside == []
+    with pytest.raises(Refused, match="volumes: .*gone.h5 does not exist"):
+        report("inside.h5", "gone.h5")
+    # A file that is no volume's, a 16-bit export or a folder, is named and refused.
+    (project.work_dir / "notes.txt").write_text("not h5")
+    (project.work_dir / "slices").mkdir()
+    for name in ("notes.txt", "slices"):
+        with pytest.raises(Refused, match=f"volumes: .*{name} is not a volume's h5 file"):
+            report("inside.h5", name)
+    # A record without one of the numbers, as an earlier form of the rule wrote them, is outside for it.
+    old = {k: v for k, v in inside.items() if k != "center_step_px"} | {"stop_rule": "focus", "mean_dx_px": 0.01}
+    volume("old.h5", old)
+    (o,) = report("old.h5").loops
+    assert (o.read_from, o.stop_rule, o.meets, o.why) == ("record", "focus", False, "no center step known")
+
+
+def test_a_loop_report_judges_every_part_of_the_rule_from_the_records_numbers(project):
+    def why(record, **limits):
+        return curve._outside(record, *(limits.get(k, v) for k, v in (("limit", 0.01), ("stall", 0.03), ("min_gain", 0.001), ("max_center_px", 0.3))))
+
+    def looped(p, **how):
+        path, reason, _, _ = _rounds(p, **how)
+        return path.record(reason)
+
+    inside = looped(_rule(stop_rule="curve"))
+    assert why(inside) == ""
+    # The applied update counts as the pending one does.
+    assert why(inside | {"applied_nonrigid_px": 0.05, "pending_nonrigid_px": 0.004}).startswith(
+        "non-rigid update 0.0500 px applied and 0.0040 px pending, not both under 0.01, and no stall under 0.03"
+    )
+    # A gain over min_gain alone puts a loop outside, and so does its center step.
+    assert why(inside | {"gain": 0.005}) == "focus gain +0.500%, not under 0.10%"
+    assert why(inside | {"center_step_px": 0.5}) == "center step 0.500 px, not under 0.3"
+    assert why(inside | {"gain": 0.005}, min_gain=0.01) == ""
+    # A stall is two rounds': the round before counts.
+    stalled = looped(_rule(**PLAIN), creep=CREEP)
+    assert stalled["stop_reason"] == "stalled" and why(stalled) == "" and stalled["pending_nonrigid_px"] > 0.01
+    assert "no stall under 0.03" in why(stalled | {"pending_before_px": 0.05})
+    assert "no stall under 0.03" in why(stalled | {"q_before": 0.5}) and "no stall" in why(stalled | {"q_before": None})
+    assert "no stall under 0.03" in why(stalled | {"q": 0.5})
+    # Nor is it one with its pending curve turned back, whatever the loop called it.
+    assert "no stall under 0.03" in why(stalled | {"cos_prev": -0.85})
+    assert why(stalled | {"cos_prev": -0.85, "cos_before": -0.9}).startswith("its pending curve flips back and forth (cosine -0.85)")
+    # A loop under the change rule never stops for a cycle: frames flipping by 0.039 px RMS, under the stall,
+    # run it to its budget, and its last two cosines say what it was.
+    flips = looped(_rule(max_change_px=1e-4), flip=FLIP * (0.4 / 0.6))
+    assert (flips["stop_rule"], flips["stop_reason"]) == ("change", "budget") and max(flips["cos_prev"], flips["cos_before"]) < -0.8
+    assert flips["pending_nonrigid_px"] < 0.03 and min(flips["q"], flips["q_before"]) >= 0.8 and flips["gain"] < 0.001
+    assert why(flips).startswith("its pending curve flips back and forth (cosine -0.")
+    volume = project.work_dir / "flips.h5"
+    with h5py.File(volume, "w") as f:
+        f["exchange/data"] = np.zeros((2, 4, 4), np.float32)
+        f.require_group("lamino_pal/provenance").attrs.update(tag="m2", bin=2, center_px=100.0, tilt_deg=20.0)
+    curve._record(volume, {"op": "align.curve_loop", "tag": "m", "new_tag": "m2", "bin": 2} | flips)
+    (state,) = run(project, "align.loop_report", volumes=["flips.h5"]).loops
+    assert not state.meets and state.why == why(flips) and state.stop_reason == "budget"
+    with pytest.raises(Refused, match="flips.h5: its pending curve flips back and forth"):
+        run(project, "align.loop_report", volumes=["flips.h5"], gate=True)
+    # A loop's own `converged` is the report's judgement of its record at the loop's limits, however it stopped.
+    p = _rule(**PLAIN)
+    ends = [
+        _driven(p, [1.0, 0.02, 0.025], [1.0, 1.01, 1.0]),  # the focus fell under the stall
+        _driven(p, [1.0, 0.02, 0.035], [1.0, 1.01, 1.0]),  # and over it
+        _driven(p, [1.0, 0.02, 0.025], [1.0, 1.01, 1.0], steps=[0.001, 0.001, 0.5]),  # and with the center stepping
+        _driven(p, [1.0, 0.008, 0.004], [1.0] * 3),
+        _driven(p, [1.0, 0.02, 0.02, 0.02], [1.0] * 4),
+        _driven(p, [1.0, 0.02, 0.02, 0.02], [1.0] * 4, turn=(2,)),
+        _driven(p.model_copy(update={"max_rounds": 3}), [1.0, 0.5, 0.25, 0.125], [1.0] * 4),
+    ]
+    ends += [(reason, path) for path, reason, _, _ in (_rounds(p, flip=FLIP), _rounds(p, flip=FLIP * (0.4 / 0.6)), _rounds(p, fade=0.005))]
+    assert [reason for reason, _ in ends] == ["focus fell"] * 3 + ["converged", "stalled", "cycle", "budget", "cycle", "cycle", "focus fell"]
+    for reason, path in ends:
+        rec = path.record(reason)
+        assert rec["converged"] == (why(rec, limit=p.max_update_px, stall=p.stall_px, min_gain=p.min_gain, max_center_px=p.max_center_px) == "")
+    assert [path.converged(reason) for reason, path in ends] == [True, False, False, True, True, False, False, False, False, True]

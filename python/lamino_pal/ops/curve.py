@@ -1250,7 +1250,8 @@ def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
     turn of each axis out of a round's update: this one's are no smaller.
     Under either rule `volume_out` carries a loop record, attribute `loop`
     of its provenance: the rule, why the rounds ended, the last round's
-    numbers and the limits.
+    numbers and the limits. `align.loop_report` reads it, and with `gate`
+    refuses the volumes of a map whose loops are outside the curve rule.
 
     With `pin_translation`, on under the curve rule, every round after the
     first is handed its curve with the object's move put back to that of
@@ -1469,6 +1470,143 @@ def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
         failed_frames=made["failed_frames"],
         artifacts=[p.out, p.volume_out, planes, *curves, *([applied] if moved_by == applied else [])],
     )
+
+
+class LoopReportParams(Params):
+    volumes: list[str] = Field(min_length=1)  # the volumes a map is to be fitted from: curve loops' volume_out, in the work dir
+    max_update_px: float | None = Field(None, gt=0)  # full px; default 0.005 px of each volume's scan
+    stall_px: float | None = Field(None, gt=0)  # full px; default 0.015 px of each volume's scan
+    min_gain: float = Field(0.001, ge=0)
+    max_center_px: float = Field(0.3, gt=0)
+    gate: bool = False  # refused when a loop is outside the rule or not known
+
+
+class LoopState(BaseModel):
+    volume: str
+    tag: str | None  # the moved scan its loop wrote
+    read_from: Literal["record", "none"]  # the volume's loop record, or nothing
+    stop_rule: str | None  # the loop's own: change or curve, or an earlier form of the rule's
+    stop_reason: StopReason | None
+    rounds: int | None
+    converged: bool | None  # by the loop's own rule and limits
+    applied_nonrigid_px: float | None  # its last round's, as the next four
+    pending_nonrigid_px: float | None
+    q: float | None
+    cos_prev: float | None
+    tail: Tail | None
+    gain: float | None
+    center_step_px: float | None
+    max_update_px: float | None  # what this report judged the updates by
+    stall_px: float | None  # and the stall
+    meets: bool  # within the curve rule at this report's limits
+    why: str  # what is outside it
+
+
+class LoopReportResult(Result):
+    min_gain: float
+    max_center_px: float
+    loops: list[LoopState]
+    outside: list[str]  # the volumes whose loop is outside the rule or not known
+
+
+def _outside(s: dict[str, Any], limit: float | None, stall: float | None, min_gain: float, max_center_px: float) -> str:
+    """What keeps a loop with record `s` outside the curve rule at these
+    limits; empty when it is within. It is judged again from the record's
+    numbers, so a loop under another rule or other limits is judged by
+    these: a cycle too, by its last two cosines, which a loop under the
+    change rule never stops for (one that ran to its budget on frames
+    flipping by 0.039 px RMS read as a stall); and by the loop's own stop,
+    for a record without them."""
+    nr, pend, gain, step = (s.get(k) for k in ("applied_nonrigid_px", "pending_nonrigid_px", "gain", "center_step_px"))
+    cos = s.get("cos_prev")
+    if s.get("stop_reason") == "cycle" or _turned(cos) and _turned(s.get("cos_before")):
+        at = "" if cos is None else f" (cosine {cos:+.2f})"
+        return f"its pending curve flips back and forth{at}: frames that do not register, which more rounds do not fix"
+
+    def under(x: float | None, lim: float | None) -> bool:
+        return x is not None and lim is not None and x < lim
+
+    q = s.get("q"), s.get("q_before")
+    stalled = _stalled((pend, s.get("pending_before_px")), q, stall, cos) if stall is not None else False
+    fell = s.get("stop_reason") == "focus fell" and under(pend, stall)
+    outside = []
+    if not (under(nr, limit) and under(pend, limit) or stalled or fell):
+        if nr is None or pend is None or limit is None:
+            outside.append("no non-rigid update known")
+        else:
+            at = "" if q[0] is None else f" (q {q[0]:.2f})"
+            stop = "" if stall is None else f", and no stall under {stall:.4g}"
+            outside.append(f"non-rigid update {nr:.4f} px applied and {pend:.4f} px pending, not both under {limit:.4g}{stop}{at}")
+    if gain is None or gain >= min_gain:
+        outside.append("no focus gain known" if gain is None else f"focus gain {gain:+.3%}, not under {min_gain:.2%}")
+    if step is None or step >= max_center_px:
+        outside.append("no center step known" if step is None else f"center step {step:.3f} px, not under {max_center_px:g}")
+    return "; ".join(outside)
+
+
+@op("align.loop_report", cost="instant", params=LoopReportParams, result=LoopReportResult)
+def loop_report(ctx: Context, p: LoopReportParams) -> LoopReportResult:
+    """Where the curve loop behind each of `volumes` stopped, judged by
+    `align.curve_loop`'s curve rule at this report's limits
+    (`max_update_px`, `stall_px`, `min_gain`, `max_center_px`), whatever
+    rule and limits the loop ran under: its rounds, why it stopped, the
+    update its last round applied and the one it left pending, both less
+    the object's move, how that compared with the round before's (`q`,
+    `cos_prev`, `tail`), its last focus gain and center step. A loop
+    `meets` the rule when both updates are under `max_update_px`, or it
+    stalled under `stall_px`, or its focus fell with under `stall_px`
+    pending, and its gain and center step are in bounds; a loop that
+    cycled does not, whether it stopped for that or its last two rounds'
+    cosines are both under -0.8, and `why` says what is outside. A curve
+    loop's own `converged` is this judgement at its own limits. It is read from the
+    loop record `align.curve_loop` leaves in its `volume_out`, and from
+    nothing else: a volume without one, reconstructed again since its
+    loop or never made by one, is not known and is outside. With `gate`,
+    refused when any loop is outside the rule: call it before fitting a
+    3D-XANES map, with the volume of every energy of the map together.
+    On the 261109 LIB scans the edge and post-edge energies had to
+    converge together (0.32-1.04 eV of map per bin-4 px of curve at
+    8346-8365 eV), and converging 8365 eV alone made two of nine repeats
+    worse; a pre-edge volume (0.10 at 8340 eV) can be judged by looser
+    limits in a call of its own. All 45 loops those scans' maps were first
+    made of, stopped at 3-4 rounds, were outside (by an earlier form of
+    this report). The report does not look at the map: the checks after
+    registration between energies (the dipoles' local R², the residual
+    shift) are the analysis's."""
+    states = []
+    for v in p.volumes:
+        volume = (ctx.project.work_dir / v).resolve()
+        if not volume.exists():
+            raise Refused(f"volumes: {volume} does not exist")
+        try:
+            s = _recorded(volume)
+            b = (s or {}).get("bin", provenance(volume).get("bin"))
+        except OSError as e:
+            raise Refused(f"volumes: {volume} is not a volume's h5 file ({e})") from e
+        limit = p.max_update_px if p.max_update_px is not None else None if b is None else MAX_UPDATE_SCAN_PX * b
+        stall = p.stall_px if p.stall_px is not None else None if b is None else STALL_SCAN_PX * b
+        if s is None:
+            why = "no loop record: reconstructed again since its loop, or never by align.curve_loop"
+        else:
+            why = _outside(s, limit, stall, p.min_gain, p.max_center_px)
+        s = s or {}
+        ours = ("stop_rule", "stop_reason", "rounds", "converged", "applied_nonrigid_px", "pending_nonrigid_px")
+        states.append(
+            LoopState(
+                volume=str(volume),
+                tag=s.get("new_tag"),
+                read_from="record" if s else "none",
+                **{k: s.get(k) for k in (*ours, "q", "cos_prev", "tail", "gain", "center_step_px")},
+                max_update_px=limit,
+                stall_px=stall,
+                meets=not why,
+                why=why,
+            )
+        )
+    outside = [x.volume for x in states if not x.meets]
+    if p.gate and outside:
+        raise Refused("loops outside the curve rule: " + "; ".join(f"{x.volume}: {x.why}" for x in states if not x.meets))
+    return LoopReportResult(min_gain=p.min_gain, max_center_px=p.max_center_px, loops=states, outside=outside)
 
 
 # The climb's levels: (the frames binned by this over the scan's, L-BFGS-B's

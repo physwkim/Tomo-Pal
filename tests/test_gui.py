@@ -1321,6 +1321,33 @@ def test_auto_curve_submits_the_picked_method_on_the_volume_in_view_under_a_free
     assert submitted[-1] == ("align.geometry_loop", loop | {"method": "climb"})
 
 
+def test_a_loop_that_ended_another_way_than_its_change_rule_says_which(app, win):
+    at = win.tabs["Align"]
+    win.show_tab("Align")
+    rounds = [{"center_px": 64.0, "band_focus": 1.0, "gain": g, "cc_median": 0.9, "mean_dx_px": 0.0,
+               "next_center_px": 64.0, "change_px": c, "curve": "artifacts/a.h5"} for g, c in ((None, None), (0.0, 0.3))]
+
+    def shown(**result):
+        result = {"rounds": rounds, "curve": "artifacts/a.h5", "artifacts": []} | result
+        at.on_job(
+            JobState(
+                id="j", project="", op="align.curve_loop", params={"tag": "s", "max_rounds": 12}, caller="gui",
+                gpu=None, status="done", created="", result=result,
+            )
+        )
+        return re.sub("<[^>]+>", "", at.verdict.text())
+
+    # A job from before loops said why they ended, and the change rule's two ways: as before.
+    assert shown(converged=True).endswith("; converged")
+    assert shown(converged=True, stop_reason="converged").endswith("; converged")
+    still = "; not converged within 12 rounds: the curve still moving 0.30 px"
+    assert shown(converged=False).endswith(still) and shown(converged=False, stop_reason="budget").endswith(still)
+    # The curve rule's others.
+    assert shown(converged=True, stop_reason="stalled").endswith("; converged: stalled")
+    assert shown(converged=True, stop_reason="focus fell").endswith("; converged: focus fell")
+    assert shown(converged=False, stop_reason="cycle").endswith("; not converged: cycle")
+
+
 def test_a_stage_curve_is_picked_shown_and_made_of_curves_kept_on_the_shelf(app, win, monkeypatch, shelf_dir):
     at, wd = win.tabs["Align"], win.project.work_dir
     win.show_tab("Align")

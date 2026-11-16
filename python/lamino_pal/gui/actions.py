@@ -52,6 +52,7 @@ ACTIONS = {
     "align.curve_climb": "Align",
     "align.curve_loop": "Align",
     "align.curve_holdout": "Align",
+    "align.loop_report": "Align",
     "align.roll_scan": "Align",
     "align.roll_apply": "Align",
     "align.geometry_loop": "Align",
