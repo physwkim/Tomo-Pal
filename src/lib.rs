@@ -9,6 +9,7 @@ pub const TOMOXIDE_CUDA_ARCH: &str = env!("TOMOXIDE_CUDA_ARCH");
 
 pub mod bl7c;
 pub mod prep;
+pub mod register;
 
 #[cfg(feature = "python")]
 mod bind;

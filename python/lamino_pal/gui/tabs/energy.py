@@ -14,7 +14,7 @@ from lamino_pal.jobs import JobState
 from lamino_pal.ops.curve import _moved_from
 from lamino_pal.ops.energy import registration, scales
 
-COLUMNS = ("E (eV)", "tag", "kind", "bin", "group", "scale", "shift x, y, z (vox)", "residual", "state")
+COLUMNS = ("E (eV)", "tag", "kind", "bin", "group", "scale", "shift x, y, z (vox)", "fit", "residual", "state")
 
 
 class EnergyTab(Tab):
@@ -34,12 +34,11 @@ class EnergyTab(Tab):
         self.table.horizontalHeader().setStretchLastSection(True)
         tip = "to the reference's magnification: frames read at c + scale (o - c) about the optical axis c"
         self.table.horizontalHeaderItem(COLUMNS.index("scale")).setToolTip(tip)
-        tip = "where the reference's voxel lies in this energy's final volume, as energy.register found it"
+        tip = "what the middle of the registered band moves by in this energy's final volume, as energy.register found it"
         self.table.horizontalHeaderItem(COLUMNS.index("shift x, y, z (vox)")).setToolTip(tip)
-        tip = (
-            "RMS of the shifts the object's corners still find after it: a scale or turn left shows here; "
-            "its tooltip holds the spread of the mask levels, a phase that moved apart"
-        )
+        tip = "the magnification, turn (°) and longest deformation (vox) energy.register found from paired particles"
+        self.table.horizontalHeaderItem(COLUMNS.index("fit")).setToolTip(tip)
+        tip = "RMS of the shifts object masks still find in the object's quarters once read through the fit"
         self.table.horizontalHeaderItem(COLUMNS.index("residual")).setToolTip(tip)
         top = qt.QHBoxLayout()
         top.addWidget(qt.QLabel("series"))
@@ -83,10 +82,10 @@ class EnergyTab(Tab):
 
         reg = self.section("3D registration to reference", "energy.register")
         self.limit = qt.QLineEdit(placeholderText="0.5")
-        self.limit.setToolTip("voxels: an energy whose residual or spread exceeds it reads check")
+        self.limit.setToolTip("voxels: an energy whose residual exceeds it reads check")
         reg.addRow("residual limit vox", self.limit)
         tip = (
-            "each energy's final volume translated onto the reference's by object masks, "
+            "each energy's final volume moved, turned, magnified and bent onto the reference's, "
             "over the group's sample band once decided"
         )
         self.register_all = button("Register all to the reference", self.register, tip)
@@ -110,6 +109,7 @@ class EnergyTab(Tab):
             e = done.get(s.tag) if s.tag not in stale else None
             e = None if e is None or e.state == "reference" else e
             shift = "" if e is None else ", ".join(f"{v:+.2f}" for v in e.shift_vox)
+            fit = "" if e is None else f"x{e.scale:.5f}, {e.turn_deg:.3f}°, {e.bend_vox:.2f}"
             res = "" if e is None else "unmeasured" if e.residual_vox is None else f"{e.residual_vox:.2f}"
             marks = (
                 ("reference", s.energy_ev == ref),
@@ -118,10 +118,8 @@ class EnergyTab(Tab):
                 ("registration stale", s.tag in stale),
             )
             state = ", ".join(w for w, on in marks if on)
-            cells = (f"{s.energy_ev:.2f}", s.tag, s.kind, str(s.bin), s.group or "", sc, shift, res, state)
+            cells = (f"{s.energy_ev:.2f}", s.tag, s.kind, str(s.bin), s.group or "", sc, shift, fit, res, state)
             items = [qt.QTableWidgetItem(text) for text in cells]
-            if e is not None:
-                items[COLUMNS.index("residual")].setToolTip(f"spread of the mask levels {e.spread_vox:.2f} vox")
             if s.tag in stale or (e is not None and e.state == "check"):
                 items[-1].setForeground(qt.QColor(WARN))
             elif s.energy_ev == ref:

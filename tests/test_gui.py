@@ -388,7 +388,7 @@ def test_a_xanes_project_puts_scans_in_a_series_in_data_and_picks_the_reference_
     win.on_project()
     assert data.table.item(0, col).text() == "x"
     assert [energy.table.item(0, c).text() for c in range(energy.table.columnCount())] == [
-        "8333.00", "s", "step", "2", "m", "", "", "", "",
+        "8333.00", "s", "step", "2", "m", "", "", "", "", "",
     ]
     st = status.status(win.project, g)
     assert (st.next_tab, st.next_why) == ("Energy", "pick the reference energy")
@@ -455,16 +455,16 @@ def test_energy_registers_a_series_to_the_reference_and_shows_what_each_energy_m
     assert pump(app, 5, lambda: win.statusBar().currentMessage() == said)
     at = ENERGY_COLUMNS.index("shift x, y, z (vox)")
     row = [[energy.table.item(r, c).text() for c in range(at, len(ENERGY_COLUMNS))] for r in (0, 1)]
-    assert row[0] == ["", "", "reference"]
+    assert row[0] == ["", "", "", "reference"]
     assert [float(v) for v in row[1][0].split(",")] == pytest.approx([-1.5, 2.0, 0.5], abs=0.05)
-    assert float(row[1][1]) < 0.1 and row[1][2] == "registered"
-    spread = energy.table.item(1, at + 1).toolTip()
-    assert spread.startswith("spread of the mask levels ") and float(spread.split()[-2]) <= 0.1
+    scale, turn, bend = (float(v.strip("x°")) for v in row[1][1].split(", "))
+    assert (scale, turn, bend) == pytest.approx((1.0, 0.0, 0.0), abs=0.1) and scale == pytest.approx(1.0, abs=2e-3)
+    assert float(row[1][2]) < 0.2 and row[1][3] == "registered"
     assert (status.status(p, g).next_tab, status.status(p, g).next_why) == ("Chemistry", "fit the spectra")
     # A final volume made again leaves its registration stale.
     _final(p, "t", _sample((0.5, 2.0, -1.5), seed=3))
     win.on_project()
-    assert [energy.table.item(1, c).text() for c in range(at, len(ENERGY_COLUMNS))] == ["", "", "registration stale"]
+    assert [energy.table.item(1, c).text() for c in range(at, len(ENERGY_COLUMNS))] == ["", "", "", "registration stale"]
     assert energy.table.item(1, len(ENERGY_COLUMNS) - 1).foreground().color() == qt.QColor(WARN)
     assert status.status(p, g).next_tab == "Energy"
 

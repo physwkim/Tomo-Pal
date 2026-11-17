@@ -45,7 +45,7 @@ tomoxide `docs/LAMINOGRAPHY_ALIGNMENT.md`.
 | 기준 에너지(REF) 결정 | `energy.reference` | instant | Python |
 | zone plate 배율, 광축 | `energy.optics` | instant | Python |
 | E별 frame을 기준 E 배율로 | `energy.apply` | job | tomoxide `warp_frames` |
-| E별 최종 볼륨을 기준 E 볼륨에 3D 정합 | `energy.register` | job | Python |
+| E별 최종 볼륨을 기준 E 볼륨에 3D 정합 | `energy.register` | job | sitk-rs (`register_volume`) |
 | 정합된 E별 볼륨 stack(`final_recon.py` 출력) | `energy.stack` | job | Python |
 | voxel별 edge jump, e50, white line, 농도(`xanes_fit.py`) | `chem.fit` | job | Python |
 | 원본 projection 확인 | `raw.frame` | instant | tomoxide `read_h5_frame` |
@@ -461,19 +461,28 @@ Chemistry의 피팅이 온다.
      resample해 새 scan(`<scan>_m`)으로 쓰고, 그 scan이 series에서 그 E 자리를
      넘겨받는다(원본은 series에서 빠진다). shift curve를 주면 frame마다 옮기고
      curve의 축을 group center에 맞춘다. 표의 state에 corrected로 보인다.
-   - 3D 정합(`energy.register`): E마다 최종 볼륨을 기준 E 볼륨에 평행이동으로
-     맞춘다(group sample band가 정해졌으면 그 band에서). 두 볼륨을 각자 99.5
-     백분위의 0.2, 0.3, 0.45를 넘는 물체 mask로 보고(흡수단은 값을 바꿔도 윤곽은
-     옮기지 않는다) 0.3 mask에서 이동을 찾는다. 세 mask가 찾은 이동의 축별 최대
-     차가 spread(다르게 움직인 상), 물체 모서리 창들의 남은 이동 RMS가
-     residual(배율·회전이 남은 것)이고, 어느 쪽이든 limit을 넘으면 check. 표에
-     shift x, y, z와 residual(spread는 그 tooltip)을 보이고, 최종 볼륨이 다시
+   - 3D 정합(`energy.register`): E마다 최종 볼륨을 기준 E 볼륨에 sitk-rs로
+     맞춘다(group sample band가 정해졌으면 그 band에서). 두 볼륨을 한 변이 256
+     voxel 이하가 되는 cube 평균으로 읽고, 평행이동을 correlation으로 찾는다.
+     이어서 band 가운데를 기준으로 한 회전과 배율 하나, B-spline 변형(y, x로
+     최대 6 patch)은 값이 아니라 입자의 자리로 찾는다: 각 볼륨에서 99.5
+     percentile의 0.3을 넘는 연결 조각이 입자이고, 두 볼륨의 입자를 짝지어 그
+     중심들을 최소제곱으로 맞춘다. 입자 안에서 화학 상태가 달라지면 입자의
+     겉보기 크기가 변해 값을 맞추는 정합은 그것을 배율로 읽지만, 중심은 그대로
+     있기 때문이다. 짝이 8개 미만이면 평행이동만 찾고(particles 0), 변형의
+     patch 하나는 평균 8개 이상의 짝을 가진다. 결과는 E마다 matrix·offset과
+     변형 field다: 기준의
+     voxel p가 그 볼륨의 matrix (p + field(p)) + offset에 있다. 찾은 변환으로
+     읽은 뒤에도 물체 mask가 물체 네 구역에서 찾는 남은 이동의 RMS가 residual
+     이고, limit을 넘거나 잴 수 없으면 check. 표에 shift x, y, z(band 가운데의
+     이동), fit(배율, 회전 °, 변형 최대 vox), residual을 보이고, 최종 볼륨이 다시
      만들어지거나 기준이 바뀌면 registration stale로 보인다.
-   - 정합 stack(`energy.stack`): E마다 최종 볼륨을 정합 이동만큼 cubic spline으로
-     한 번 옮겨 기준 E의 voxel에 놓고, xanes_tools 배치(`reconstructions/<E>`,
-     `energies`)로 쓴다. 범위는 정합한 band 안의 기준 E 물체 box와 그 둘레
-     full-resolution 24 voxel이고, 모든 E 볼륨이 가진 voxel만 둔다. 정합이 없거나
-     어느 E에 더는 맞지 않거나 check인 E가 있으면 거절한다. chem.fit이 읽는다.
+   - 정합 stack(`energy.stack`): E마다 최종 볼륨을 정합 변환(이동, 회전, 배율,
+     변형)이 가리키는 자리에서 cubic spline으로 한 번 읽어 기준 E의 voxel에
+     놓고, xanes_tools 배치(`reconstructions/<E>`, `energies`)로 쓴다. 범위는
+     정합한 band 안의 기준 E 물체 box와 그 둘레 full-resolution 24 voxel이고,
+     모든 E 볼륨이 가진 voxel만 둔다. 정합이 없거나 어느 E에 더는 맞지 않거나
+     check인 E가 있으면 거절한다. chem.fit이 읽는다.
    - XANES 피팅(`chem.fit`): stack의 voxel마다 post-edge 평균에서 pre-edge 평균을
      뺀 edge jump로 스펙트럼을 정규화해 e50(pre-edge 위에서 처음 0.5를 넘는 E),
      white line(범위 안 최대: 최대 표본 둘레 quadratic, 또는 Gaussian kernel

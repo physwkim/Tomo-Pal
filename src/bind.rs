@@ -105,6 +105,34 @@ fn register_shift(
         .map_err(tomoxide_err)
 }
 
+/// `moving` registered onto `fixed`, both `[z, y, x]`, by
+/// `register::register`: its result as JSON and its field, components
+/// `(x, y, z)`, `[3, z, y, x]` over `lattice` `(x, y, z)`.
+#[pyfunction]
+fn register_volume<'py>(
+    py: Python<'py>,
+    fixed: PyReadonlyArray3<f32>,
+    moving: PyReadonlyArray3<f32>,
+    levels: [f64; 2],
+    mesh: [usize; 3],
+    lattice: [usize; 3],
+) -> PyResult<(String, Bound<'py, PyAny>)> {
+    let (f, m) = (array3(&fixed), array3(&moving));
+    let (nz, ny, nx) = f.dim();
+    let r = py
+        .detach(|| {
+            let (f, m) = (f.as_slice().expect("owned"), m.as_slice().expect("owned"));
+            crate::register::register(f, m, [nx, ny, nz], levels, mesh, lattice)
+        })
+        .map_err(LaminoPalError::new_err)?;
+    let field =
+        PyArray1::from_vec(py, r.field.clone()).reshape([3, lattice[2], lattice[1], lattice[0]])?;
+    Ok((
+        serde_json::to_string(&r).expect("plain data"),
+        field.into_any(),
+    ))
+}
+
 fn array3(a: &PyReadonlyArray3<f32>) -> Array3<f32> {
     let v = a.as_array();
     Array3::from_shape_vec(v.dim(), v.iter().copied().collect()).expect("its own elements")
@@ -1037,6 +1065,7 @@ pub(crate) fn add(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(mean_projection, m)?)?;
     m.add_function(wrap_pyfunction!(rings_from_mean, m)?)?;
     m.add_function(wrap_pyfunction!(register_shift, m)?)?;
+    m.add_function(wrap_pyfunction!(register_volume, m)?)?;
     m.add_function(wrap_pyfunction!(grid, m)?)?;
     m.add_function(wrap_pyfunction!(judge_sweep, m)?)?;
     m.add_function(wrap_pyfunction!(recipe_config, m)?)?;

@@ -447,7 +447,7 @@ selected out**은 series에서 뺀다.
 ### 8.2 Energy: 기준 energy, 배율 보정, 3D 정합
 
 위의 **series**에서 series를 고르면 그 scan들이 energy 순으로 나온다: E, tag,
-kind, bin, group, scale, shift x, y, z, residual, state. 오른쪽 위 badge는 기준
+kind, bin, group, scale, shift x, y, z, fit, residual, state. 오른쪽 위 badge는 기준
 energy다(`reference: undecided`는 빨강).
 
 1. **Reference energy**: 행을 고르고 **Make selected the reference**를
@@ -468,11 +468,14 @@ energy다(`reference: undecided`는 빨강).
 4. energy마다 Batch에서 최종 volume을 만든다(5장).
 5. **3D registration to reference**: **Register all to …**를 누르면
    (`energy.register`, 작업) energy마다 최종 volume을 기준 energy의 volume에
-   평행이동으로 맞춘다(group의 sample band가 정해졌으면 그 band에서). 표에
-   `shift x, y, z`(voxel)와 `residual`이 나온다. residual은 물체 모서리에 남은
-   이동의 RMS로, 배율이나 회전이 남았다는 뜻이다. 그 칸의 tooltip에 있는
-   spread는 mask 수준마다 찾은 이동의 차로, 상이 따로 움직였다는 뜻이다. 둘 중
-   하나가 **residual limit vox**(기본 0.5)를 넘으면 state가 `check`(주황)다.
+   평행이동, 회전, 배율, 변형의 순서로 맞춘다(group의 sample band가 정해졌으면
+   그 band에서). 회전, 배율, 변형은 두 volume에서 짝지은 입자들의 중심으로
+   찾으므로, 입자 안의 화학 상태 차이가 배율로 읽히지 않는다. 짝이 8개
+   미만이면(물체가 한 덩어리인 시료 등) 평행이동만 찾는다. 표의 `shift x, y, z`(voxel)는 band 가운데가 옮겨진 양이고,
+   `fit`은 찾은 배율(`x1.00000`), 회전(°), 변형의 최대 길이(voxel)다.
+   `residual`은 찾은 변환으로 읽은 뒤에도 물체 네 구역에 남은 이동의 RMS로,
+   정합을 다른 방법으로 확인한 값이다. **residual limit vox**(기본 0.5)를
+   넘으면 state가 `check`(주황)다.
    최종 volume을 다시 만들거나 기준을 바꾸면 `registration stale`로 바뀌고
    숫자가 지워진다. 다시 정합한다.
 
