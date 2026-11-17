@@ -151,7 +151,8 @@ class AlignTab(Tab):
         tip = "each tilt's band-middle slice, by the group's center (job)"
         tilt.addRow(button("Tilt scan", self.tilt_scan, tip), button("Decide selected tilt", self.decide_tilt))
 
-        curve = self.section("4. Shift curve", *CURVE_METHODS.values())
+        # Its rounds, roll and hold-out are a tilted axis's: a tomo project climbs through Run op.
+        curve = self.section("4. Shift curve", "align.curve_loop")
         self.new_tag = qt.QLineEdit(placeholderText="<scan>_curve, the first free")
         self.rounds = spin(1, 100, 12)
         self.rounds.setPrefix("at most ")

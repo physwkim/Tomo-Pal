@@ -958,7 +958,6 @@ def _climb(
     default_out=_climb_out,
     prepare=_build_cli,
     writes_scan="new_tag",
-    kinds=LAMINO,
 )
 def curve_climb(ctx: Context, p: ClimbParams) -> ClimbResult:
     """The shift curve and the center in one job, climbed on the focus of one
@@ -983,6 +982,8 @@ def curve_climb(ctx: Context, p: ClimbParams) -> ClimbResult:
     center at an edge of the frames, a harmonic 20 px from where it
     started, a frame 20 px from the harmonics' curve). Refused for a recipe with stripe or phase
     prep, which the band's back-projection does not apply.
+    In a tomo project the band is back-projected in parallel beam, the
+    tilt-0 case, and `volume_out` reconstructed so.
 
     `curve_out` is an `align.curve_measure` artifact of `tag` at the climbed
     center, its `dy_px`, `dx_px` each frame's shift as moved and `dy_smooth`,
@@ -1014,9 +1015,11 @@ def curve_climb(ctx: Context, p: ClimbParams) -> ClimbResult:
     if prov.get("bin", scan.bin) != scan.bin:
         raise Refused(f"{p.volume} is bin {prov['bin']}; scan {p.tag} is bin {scan.bin}")
     _refuse_part(p.volume, prov)
-    if "center_px" not in prov or "tilt_deg" not in prov:
+    # Parallel beam is the tilt-0 case of the band's back-projection.
+    tomo = ctx.project.data.geometry.kind == "tomo"
+    if "center_px" not in prov or not (tomo or "tilt_deg" in prov):
         raise Refused(f"{p.volume} has no provenance: the climb starts at its center and tilt")
-    center, tilt = float(prov["center_px"]), float(prov["tilt_deg"])
+    center, tilt = float(prov["center_px"]), 0.0 if tomo else float(prov["tilt_deg"])
     recipe = json.loads(prov["recipe"]) if "recipe" in prov else _checked(dict(ctx.project.data.recon))
     theta = scans.theta_deg(path)
     with h5py.File(path, "r") as f:
@@ -1116,7 +1119,7 @@ def curve_climb(ctx: Context, p: ClimbParams) -> ClimbResult:
     save_h5(p.curve_out, meta, theta_deg=theta, dy_px=dy, dx_px=dx, dy_smooth=dy_smooth, dx_smooth=dx_smooth)
     moved = {"tag": p.tag, "curve": p.curve_out, "new_tag": p.new_tag, "roll_deg": p.roll_deg, "out": p.out}
     _within(ctx, "align.curve_apply", moved | {"overwrite": p.overwrite}, (0.6, 0.7), "moving the frames")
-    run = {"tag": p.new_tag, "center_px": c, "tilt_deg": tilt, "recipe": recipe, "out": p.volume_out}
+    run = {"tag": p.new_tag, "center_px": c, "recipe": recipe, "out": p.volume_out} | ({} if tomo else {"tilt_deg": tilt})
     _within(ctx, "recon.run", run | {"overwrite": p.overwrite}, (0.7, 0.97), "reconstructing")
     end = _profile(ctx, p.volume_out, (0.97, 1.0), "scoring")
     return ClimbResult(
