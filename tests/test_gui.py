@@ -328,7 +328,7 @@ def test_each_tab_shows_ops_whose_action_is_on_it(win):
 def test_a_tomo_project_hides_what_only_a_tilted_axis_has_and_empties_its_tilts(app, win):
     align, raw, preview, batch = (win.tabs[n] for n in ("Align", "Raw", "Preview", "Batch"))
     sweep, geo = align.tilt.parentWidget().layout(), preview.tilt.parentWidget().layout()
-    boxes = [w.parentWidget() for w in (align.tilts, align.method, raw.flow_out)]
+    boxes = [align.tilts.parentWidget(), raw.flow_out.parentWidget(), align.with_roll, align.rolls, align.rounds]
     tilt_col = COLUMNS.index("tilt °")
 
     def shown() -> list[bool]:
@@ -348,11 +348,20 @@ def test_a_tomo_project_hides_what_only_a_tilted_axis_has_and_empties_its_tilts(
     dispatch.run("project.workflow", workflow, project=win.project, caller="gui")
     win.on_project()
     assert not any(shown()) and align.tilt.text() == preview.tilt.text() == ""
+    # The shift curve stays, with the one method parallel beam has and no roll.
+    methods = lambda: [align.method.itemText(i) for i in range(align.method.count())]
+    assert not align.method.parentWidget().isHidden() and methods() == ["focus climb"]
+    win.set_context(volume="v.h5")
+    submitted = []
+    align.submit = lambda op, p: submitted.append((op, p))
+    align.curve_loop()
+    assert submitted == [("align.curve_climb", {"tag": "s", "volume": "v.h5", "new_tag": "s_curve"})]
     ops = RunOpDialog(win, None)._names
     assert "align.center_estimate" in ops and not {"align.rings", "align.tilt_scan", "raw.tilt_flow"} & set(ops)
     dispatch.run("project.workflow", {**workflow, "kind": "lamino"}, project=win.project, caller="gui")
     win.on_project()
     assert all(shown()) and "align.center_estimate" not in RunOpDialog(win, None)._names
+    assert methods() == ["focus climb", "reprojection rounds"]
     energy = {"energy.series", "energy.reference"}
     assert not energy & set(RunOpDialog(win, None)._names)
     dispatch.run("project.workflow", {"kind": "lamino", "xanes": True}, project=win.project, caller="gui")
@@ -1337,6 +1346,15 @@ def test_a_curve_climb_shows_each_levels_focus_and_its_curve_feeds_the_roll_scan
     assert "not converged: STOP: TOTAL NO. of f AND g EVALUATIONS EXCEEDS LIMIT" in at.verdict.text()
     at.roll_scan()
     assert submitted == [("align.roll_scan", {"tag": "s", "curve": "c.h5", "rolls_deg": [-0.4, -0.2, 0.0, 0.2, 0.4]})]
+    # The climb's center is the group's to decide; a tomo project's verdict says so.
+    decided = []
+    monkeypatch.setattr(at, "decide", lambda *a: decided.append(a))
+    at.decide_center()
+    assert decided == [("center_px", 64.9, ["c.h5"], "focus")]
+    assert "Roll scan and Apply roll apply its curve" in at.verdict.text()
+    dispatch.run("project.workflow", {"kind": "tomo", "xanes": False}, project=win.project, caller="gui")
+    at.on_job(done("align.curve_climb", {"tag": "s"}, stopped))
+    assert "Decide selected center decides it" in at.verdict.text()
 
 
 def test_a_curve_loop_shows_each_rounds_focus_and_its_last_curve_feeds_the_roll_scan(app, win, monkeypatch):

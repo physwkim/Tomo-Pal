@@ -17,7 +17,7 @@ from silx.gui import qt
 from lamino_pal import scans, units
 from lamino_pal.artifacts import load_h5
 from lamino_pal.gui.actions import figure_name
-from lamino_pal.gui.tabs.base import BAD, GOOD, WARN, Tab, badge, button, dspin, floats, spin
+from lamino_pal.gui.tabs.base import BAD, GOOD, WARN, Tab, badge, button, dspin, floats, offers, spin, tilted
 from lamino_pal.jobs import JobState
 from lamino_pal.mcp import figures
 from lamino_pal.ops.curve import runout, stage_mean
@@ -151,8 +151,7 @@ class AlignTab(Tab):
         tip = "each tilt's band-middle slice, by the group's center (job)"
         tilt.addRow(button("Tilt scan", self.tilt_scan, tip), button("Decide selected tilt", self.decide_tilt))
 
-        # Its rounds, roll and hold-out are a tilted axis's: a tomo project climbs through Run op.
-        curve = self.section("4. Shift curve", "align.curve_loop")
+        curve = self.section("4. Shift curve", *CURVE_METHODS.values())
         self.new_tag = qt.QLineEdit(placeholderText="<scan>_curve, the first free")
         self.rounds = spin(1, 100, 12)
         self.rounds.setPrefix("at most ")
@@ -181,12 +180,11 @@ class AlignTab(Tab):
         keep = button("Keep curve", self.keep_curve, "the shown loop's curve kept on the shelf, outside projects")
         curve.addRow(stage, keep)
         self.method = qt.QComboBox()
-        self.method.addItems(list(CURVE_METHODS))
         self.method.setToolTip(
             "focus climb: the curve and the center climbed on the focus of a band of the volume;"
             " reprojection rounds: each round the frames measured against the volume, which the next round rebuilds"
         )
-        self.method.currentTextChanged.connect(lambda m: self.rounds.setEnabled(CURVE_METHODS[m] == "align.curve_loop"))
+        self.method.currentTextChanged.connect(lambda m: self.rounds.setEnabled(CURVE_METHODS.get(m) == "align.curve_loop"))
         self.rounds.setEnabled(False)
         self.on_gpu = qt.QCheckBox("on GPU", checked=True)
         self.on_gpu.setToolTip(
@@ -206,10 +204,13 @@ class AlignTab(Tab):
             "whether the method finds the stage's motion or fits the frames' noise: the even and the odd frames"
             " aligned apart, each half's curve scored on the other half (job, about as long as Auto curve)"
         )
+        holdout = button("Hold-out", self.curve_holdout, tip)
         run = qt.QHBoxLayout()
         run.addWidget(self.rounds, 1)
-        run.addWidget(button("Hold-out", self.curve_holdout, tip))
+        run.addWidget(holdout)
         curve.addRow(auto, run)
+        self.gate(self.rounds.setVisible, offers("align.curve_loop"))
+        self.gate(holdout.setVisible, offers("align.curve_holdout"))
         self.rolls = qt.QLineEdit("-0.4 -0.2 0 0.2 0.4", toolTip="rolls °")
         tip = "the shown loop's curve applied, the frames turned by each roll and reconstructed (job)"
         curve.addRow(button("Roll scan", self.roll_scan, tip), self.rolls)
@@ -218,12 +219,34 @@ class AlignTab(Tab):
             button("Decide roll", self.decide_roll, "the picked roll tile, else the roll scan's found roll"),
             button("Apply roll", self.apply_roll, tip),
         )
+        # A roll is a tilted axis's: without it the rows go, and the box unchecks so no call states one.
+        rows = curve.rowCount()
+
+        def roll(on: bool) -> None:
+            for r in (rows - 2, rows - 1):
+                curve.setRowVisible(r, on)
+            self.with_roll.setVisible(on)
+            if not on:
+                self.with_roll.setChecked(False)
+
+        self.gate(roll, offers("align.roll_scan"))
         self.panel.addStretch(1)
 
     # Context ---------------------------------------------------------------
 
+    def _offer_methods(self, f: ProjectFile) -> None:
+        """The curve methods project file `f` runs, the picked one kept if it is one."""
+        names = [m for m, o in CURVE_METHODS.items() if REGISTRY[o].refusal(f) is None]
+        if names != [self.method.itemText(i) for i in range(self.method.count())]:
+            picked = self.method.currentText()
+            self.method.clear()
+            self.method.addItems(names)
+            if picked in names:
+                self.method.setCurrentText(picked)
+
     def follow(self, f: ProjectFile) -> None:
         super().follow(f)
+        self._offer_methods(f)
         names = [n for n, (op, _) in ESTIMATES.items() if REGISTRY[op].refusal(f) is None]
         # Every project.toml change calls this: the method picked stays.
         if names != [self.estimator.itemText(i) for i in range(self.estimator.count())]:
@@ -518,8 +541,12 @@ class AlignTab(Tab):
             c = self._picked("center_px")
             if c is not None:
                 self.decide("center_px", c, [self.job_figure(self._job)], "eye")
+        elif self.mode == "loop" and self._loop is not None and "levels" in self._loop.result:
+            # A climb's center is the one its moved frames were reconstructed at.
+            r = self._loop.result
+            self.decide("center_px", round(r["center_px"], 2), [r["curve"]], "focus")
         else:
-            self.say("Align: sweep or compare first, then pick a center")
+            self.say("Align: sweep or compare first, then pick a center; or run a focus climb")
 
     def _candidate(self, c: float) -> str:
         """The picked candidate alone, as shown, saved to cite."""
@@ -675,8 +702,8 @@ class AlignTab(Tab):
         self.plot.setGraphTitle("each evaluation's band focus over its level's start, the coarsest level first")
         self.plot.getXAxis().setLabel("evaluation")
         head = (
-            f"job {st.id}: center {r['center_px']:.2f} px, focus {r['end_focus'] / r['start_focus'] - 1:+.0%};"
-            " Roll scan and Apply roll apply its curve"
+            f"job {st.id}: center {r['center_px']:.2f} px, focus {r['end_focus'] / r['start_focus'] - 1:+.0%}; "
+            + ("Roll scan and Apply roll apply its curve" if tilted(self.project.data) else "Decide selected center decides it")
         )
         if r.get("seed_gain") is not None:
             head += f"; the stage curve gave the band focus {r['seed_gain']:+.0%}"
