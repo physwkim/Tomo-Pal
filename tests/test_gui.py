@@ -533,6 +533,24 @@ def test_chemistry_fits_a_series_and_shows_its_maps_a_clicked_spectrum_and_the_w
     assert ch.split.text() == split(8352.0)
     drag("start", 8345.0)
     assert ch.image.getImage("map").getColormap().getVMin() == 8345.0
+    # The range typed is the map's, and the histogram's start and stop; what is no range is left as it was.
+    def typed(text):
+        ch.range.setText(text)
+        ch.range.editingFinished.emit()
+        c = ch.image.getImage("map").getColormap()
+        return c.getVMin(), c.getVMax(), ch.range.text()
+
+    assert ch.range.text() == f"8345.00, {hi:.2f}" and not ch.range.isHidden()
+    assert typed("8349.5 8351.5") == (8349.5, 8351.5, "8349.50, 8351.50")
+    assert [ch.hist._getMarker(n).getXPosition() for n in ("start", "split", "stop")] == [8349.5, 8352.0, 8351.5]
+    for wrong in ("8351, 8350", "8350", "here"):
+        assert typed(wrong) == (8349.5, 8351.5, "8349.50, 8351.50")
+    ch.map.setCurrentText("e50")
+    assert typed("8340, 8342.25") == (8340.0, 8342.25, "8340.00, 8342.25") and ch.marks[0] == 8349.5
+    ch.map.setCurrentText("Edge jump")
+    assert ch.range.isHidden() and ch.span_label.isHidden()
+    ch.map.setCurrentText("White-line energy")
+    assert ch.range.text() == "8349.50, 8351.50"
     # A click: the stack's spectrum about it, normalised by its own edge jump.
     ys, xs = np.nonzero(np.isfinite(wl))
     y, x = ys[len(ys) // 2], xs[len(xs) // 2]

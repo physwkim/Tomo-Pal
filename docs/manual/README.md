@@ -506,12 +506,13 @@ stack or registration: Run fit again`(주황)이면 다시 돌려야 한다. 파
 
 - **map**: **map**에서 White-line energy, e50, Edge jump, Absorbance at one
   energy(옆에서 energy를 고른다)를 고르고 **z** 슬라이더로 slice를 옮긴다. mask
-  밖의 white line과 e50은 투명하다.
+  밖의 white line과 e50은 투명하다. White-line energy와 e50은 **range**에
+  `from, to` eV를 적어 색 범위를 정한다.
 - **spectrum**: map을 클릭하면 그 둘레 3×3×3 voxel의 평균 스펙트럼(검정)이
   mask 평균(회색 점선), 그 voxel의 white line(빨강)과 함께 나온다. 제목에 그
   자리의 white line과 e50이 적힌다.
 - **white-line histogram**: start, split, stop 세 선을 끌어 옮긴다. start와
-  stop은 white-line map의 색 범위고, 아래 줄에 split 아래·위 voxel 비율이
+  stop은 white-line map의 색 범위고(**range**에 적은 값과 같다), 아래 줄에 split 아래·위 voxel 비율이
   나온다(`<n>% below <split> eV, <m>% above, of the mask's <N> voxels with a white line`).
 
 **Save results h5**는 보이는 fit을 고른 곳에 복사한다(peak_energies,

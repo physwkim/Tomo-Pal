@@ -538,6 +538,7 @@ Chemistry의 피팅이 온다.
      평균 스펙트럼과 그 voxel의 white line을 함께 그린다.
    - white line histogram에 start/split/stop marker를 끌어 놓는다. start와
      stop은 white line map의 색 범위이고, split 아래·위 voxel 비율을 보인다.
+     white line과 e50 map의 색 범위는 map 옆 range에 숫자로도 적는다.
    - Save results h5는 fit을 복사하고 attr `input_file`을 새 위치 기준으로
      다시 쓴다.
 9. **Export**

@@ -45,6 +45,10 @@ class ChemistryTab(Tab):
         self.energy.setToolTip("the stack's energy, eV")
         self.energy.currentTextChanged.connect(lambda _: self._draw())
         self.energy.hide()
+        self.span_label = qt.QLabel("range")
+        self.range = qt.QLineEdit(placeholderText="from, to eV")
+        self.range.setToolTip("the map's color range; the white line's is the histogram's start and stop")
+        self.range.editingFinished.connect(self._ranged)
         self.z = qt.QSlider(qt.Qt.Horizontal)
         self.z.valueChanged.connect(lambda _: self._moved_z())
         self.z_at = qt.QLabel()
@@ -70,6 +74,8 @@ class ChemistryTab(Tab):
         row.addWidget(qt.QLabel("map"))
         row.addWidget(self.map)
         row.addWidget(self.energy)
+        row.addWidget(self.span_label)
+        row.addWidget(self.range)
         row.addWidget(qt.QLabel("z"))
         row.addWidget(self.z, 1)
         row.addWidget(self.z_at)
@@ -144,6 +150,7 @@ class ChemistryTab(Tab):
         self.meta: FitResult | None = None
         self.attrs: dict = {}
         self.marks = [0.0, 0.0, 0.0]  # start, split and stop on the histogram, eV
+        self.e50: tuple[float, float] | None = None  # the e50 map's color range, eV
         self.at: tuple[int, int] | None = None  # the (y, x) clicked
         self._seen: tuple | None = None  # _newest_of the series when it was last shown
         self._chain: tuple[str, dict] | None = None  # the stack's job id, and chem.fit's params waiting on it
@@ -214,6 +221,7 @@ class ChemistryTab(Tab):
         self.z.setValue(self.shape[0] // 2)
         self.z.blockSignals(False)
         self.marks = list(m.white_line_ev) if m.white_line_ev else [lo, (lo + hi) / 2, hi]
+        self.e50 = (m.e50_ev[0], m.e50_ev[2]) if m.e50_ev else None
         self._fresh = True
         self._draw()
         self._draw_hist()
@@ -272,10 +280,12 @@ class ChemistryTab(Tab):
         else:
             with h5py.File(self.path, "r") as h:
                 a = h[key][z]
-        if key == "peak_energies":
-            cmap = Colormap("coolwarm", vmin=self.marks[0], vmax=self.marks[2])
-        elif key == "e50" and self.meta.e50_ev:
-            cmap = Colormap("coolwarm", vmin=self.meta.e50_ev[0], vmax=self.meta.e50_ev[2])
+        span = self._span(key)
+        self.span_label.setVisible(span is not None)
+        self.range.setVisible(span is not None)
+        if span is not None:
+            self.range.setText(f"{span[0]:.2f}, {span[1]:.2f}")
+            cmap = Colormap("coolwarm", vmin=span[0], vmax=span[1])
         else:
             lo, hi = window(a)
             cmap = Colormap("gray", vmin=lo, vmax=hi)
@@ -283,6 +293,28 @@ class ChemistryTab(Tab):
         self._fresh = False
         self.image.setGraphTitle(f"{name}, z {z}")
         self._cursor()
+
+    def _span(self, key: str | None) -> tuple[float, float] | None:
+        """The color range of an energy map, eV; None: the map is no energy's."""
+        if key == "peak_energies":
+            return self.marks[0], self.marks[2]
+        return self.e50 if key == "e50" else None
+
+    def _ranged(self) -> None:
+        """The range as typed, if it is one: the white line's moves the
+        histogram's start and stop with it."""
+        key = MAPS[self.map.currentText()]
+        try:
+            lo, hi = floats(self.range.text())
+            typed = lo < hi
+        except ValueError:
+            typed = False
+        if typed and key == "peak_energies":
+            self.marks[0], self.marks[2] = lo, hi
+            self._draw_hist()
+        elif typed and key == "e50":
+            self.e50 = (lo, hi)
+        self._draw()
 
     def _cursor(self) -> None:
         if self.at is None:
