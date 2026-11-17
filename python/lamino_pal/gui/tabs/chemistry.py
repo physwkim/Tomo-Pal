@@ -3,15 +3,15 @@ the spectrum under a click, and the white line's histogram split in two."""
 
 from __future__ import annotations
 
+import math
 import os
 import shutil
 from pathlib import Path
 
 import h5py
 import numpy as np
+from napari.layers import Points
 from silx.gui import qt
-from silx.gui.colors import Colormap
-from silx.gui.plot import Plot2D
 
 from lamino_pal import Refused
 from lamino_pal.gui.tabs.base import GOOD, WARN, Tab, badge, button, dspin, floats, spin
@@ -20,8 +20,11 @@ from lamino_pal.ops.chem import FitParams, FitResult, fit_holds, fits
 from lamino_pal.ops.energy import _stamp, stacked
 from lamino_pal.render import window
 
-# Each map's dataset in the fit; None: the stack's, at one energy.
-MAPS = {"White-line energy": "peak_energies", "e50": "e50", "Edge jump": "edge_jump", "Absorbance at one energy": None}
+# The viewer's layers, bottom to top: the stack at one energy, then each map's
+# dataset in the fit.
+ABSORBANCE = "Absorbance"
+MAPS = {"Edge jump": "edge_jump", "e50": "e50", "White-line energy": "peak_energies"}
+SHOWN = (ABSORBANCE, "White-line energy")  # at first; the rest are a click in the layer list
 SMOOTH = {"Gaussian, 3D": "gaussian", "Savitzky–Golay, energy": "savgol", "Median, energy": "median"}
 METRIC = {"White line, quadratic": "quadratic", "White line, Gaussian kernel": "kernel"}
 MARKS = ("start", "split", "stop")
@@ -38,24 +41,19 @@ class ChemistryTab(Tab):
         self.series.currentTextChanged.connect(lambda _: self._newest())
         self.held = qt.QLabel()
         self.info = qt.QLabel(wordWrap=True)
-        self.map = qt.QComboBox()
-        self.map.addItems(list(MAPS))
-        self.map.currentTextChanged.connect(lambda _: self._draw())
         self.energy = qt.QComboBox()
-        self.energy.setToolTip("the stack's energy, eV")
-        self.energy.currentTextChanged.connect(lambda _: self._draw())
-        self.energy.hide()
+        self.energy.setToolTip("the energy of the Absorbance layer, eV")
+        self.energy.currentTextChanged.connect(lambda _: self._draw(levels=True))
         self.span_label = qt.QLabel("range")
         self.range = qt.QLineEdit(placeholderText="from, to eV")
-        self.range.setToolTip("the map's color range; the white line's is the histogram's start and stop")
+        self.range.setToolTip("the color range of the layer picked, White-line energy or e50; the white line's is the histogram's start and stop")
         self.range.editingFinished.connect(self._ranged)
         self.z = qt.QSlider(qt.Qt.Horizontal)
         self.z.valueChanged.connect(lambda _: self._moved_z())
         self.z_at = qt.QLabel()
-        self.image = self.graph("map", "x (vox)", "y (vox)", Plot2D, empty="Run fit draws the series' maps here")
-        self.image.setKeepDataAspectRatio(True)
-        self.image.setYAxisInverted(True)
-        self.image.sigPlotSignal.connect(self._clicked)
+        self.view = self.viewer("map")
+        self.view.model.mouse_drag_callbacks.append(self._press)
+        self.view.model.layers.selection.events.active.connect(lambda _: self._say_range())
         self.spectrum = self.graph(
             "spectrum", "energy (eV)", "μ normalized", empty="Run fit, then a click on its map, draws a spectrum here"
         )
@@ -71,8 +69,7 @@ class ChemistryTab(Tab):
         top.addStretch(1)
         top.addWidget(self.held)
         row = qt.QHBoxLayout()
-        row.addWidget(qt.QLabel("map"))
-        row.addWidget(self.map)
+        row.addWidget(qt.QLabel("absorbance at"))
         row.addWidget(self.energy)
         row.addWidget(self.span_label)
         row.addWidget(self.range)
@@ -86,7 +83,7 @@ class ChemistryTab(Tab):
         lay.addWidget(self.split)
         # One row: two graphs stacked hold the tab taller than its page.
         page = qt.QSplitter(qt.Qt.Horizontal)
-        for w in (self.image, self.spectrum, hist):
+        for w in (self.view, self.spectrum, hist):
             page.addWidget(w)
         page.setSizes([600, 400, 400])
         layout = qt.QVBoxLayout(self)
@@ -179,7 +176,8 @@ class ChemistryTab(Tab):
         self.spectrum.clear()
         if path is None:
             self.meta, self.attrs = None, {}
-            self.image.clear()
+            self.view.clear()
+            self._say_range()
             self.hist.clear()
             self.split.clear()
             badge(self.held, "")
@@ -222,8 +220,7 @@ class ChemistryTab(Tab):
         self.z.blockSignals(False)
         self.marks = list(m.white_line_ev) if m.white_line_ev else [lo, (lo + hi) / 2, hi]
         self.e50 = (m.e50_ev[0], m.e50_ev[2]) if m.e50_ev else None
-        self._fresh = True
-        self._draw()
+        self._draw(levels=True)
         self._draw_hist()
 
     def _fill(self, p: FitParams) -> None:
@@ -261,72 +258,114 @@ class ChemistryTab(Tab):
         if self.at is not None:
             self._spectrum()
 
-    def _draw(self) -> None:
+    def _draw(self, levels: bool = False) -> None:
+        """Slice z of every layer; with `levels`, the gray ones windowed anew:
+        of another fit or energy."""
         if self.path is None:
             return
         z = self.z.value()
         self.z_at.setText(f"{z} of {self.shape[0]}")
-        name = self.map.currentText()
-        key = MAPS[name]
-        self.energy.setVisible(key is None)
-        if key is None:
-            stack = self._stack()
-            if stack is None:
-                self.image.clear()
-                return
+        layers = self.view.model.layers
+        stack = self._stack()
+        if stack is not None:
             with h5py.File(stack, "r") as h:
-                a = h[f"reconstructions/{self.energy.currentText()}"][z]
-            name = f"absorbance at {self.energy.currentText()} eV"
-        else:
-            with h5py.File(self.path, "r") as h:
-                a = h[key][z]
-        span = self._span(key)
-        self.span_label.setVisible(span is not None)
-        self.range.setVisible(span is not None)
-        if span is not None:
-            self.range.setText(f"{span[0]:.2f}, {span[1]:.2f}")
-            cmap = Colormap("coolwarm", vmin=span[0], vmax=span[1])
-        else:
-            lo, hi = window(a)
-            cmap = Colormap("gray", vmin=lo, vmax=hi)
-        self.image.addImage(a, legend="map", colormap=cmap, resetzoom=self._fresh)
-        self._fresh = False
-        self.image.setGraphTitle(f"{name}, z {z}")
+                self._layer(ABSORBANCE, h[f"reconstructions/{self.energy.currentText()}"][z], levels)
+            layers.move(layers.index(ABSORBANCE), 0)
+        elif ABSORBANCE in layers:
+            layers.remove(ABSORBANCE)
+        with h5py.File(self.path, "r") as h:
+            for name, key in MAPS.items():
+                self._layer(name, h[key][z], levels)
+        if layers.selection.active is None:
+            layers.selection.active = layers["White-line energy"]
         self._cursor()
+        self._say_range()
 
-    def _span(self, key: str | None) -> tuple[float, float] | None:
-        """The color range of an energy map, eV; None: the map is no energy's."""
-        if key == "peak_energies":
+    def _layer(self, name: str, a: np.ndarray, levels: bool) -> None:
+        layers = self.view.model.layers
+        made = name not in layers
+        layer = self.view.replace(name, a)
+        if made:
+            layer.visible = name in SHOWN
+            layer.events.contrast_limits.connect(lambda _, name=name: self._limits(name))
+        span = self._span(name)
+        if span is not None:
+            layer.colormap = "coolwarm"
+            layer.contrast_limits = span
+        elif made or levels:
+            layer.contrast_limits = window(a)
+
+    def _span(self, name: str | None) -> tuple[float, float] | None:
+        """The color range of an energy layer, eV; None: the layer is no energy's."""
+        if name == "White-line energy":
             return self.marks[0], self.marks[2]
-        return self.e50 if key == "e50" else None
+        return self.e50 if name == "e50" else None
+
+    def _set_span(self, name: str, lo: float, hi: float) -> None:
+        if name == "White-line energy":
+            self.marks[0], self.marks[2] = lo, hi
+            self._draw_hist()
+        else:
+            self.e50 = (lo, hi)
+        self.view.model.layers[name].contrast_limits = (lo, hi)
+        self._say_range()
+
+    def _limits(self, name: str) -> None:
+        """An energy layer's contrast set in its controls is its range."""
+        span = self._span(name)
+        lo, hi = (float(v) for v in self.view.model.layers[name].contrast_limits)
+        if span is not None and (lo, hi) != tuple(span):
+            self._set_span(name, lo, hi)
+
+    def _picked(self) -> str | None:
+        """The energy layer picked in the layer list."""
+        active = self.view.model.layers.selection.active
+        return None if active is None or self._span(active.name) is None else active.name
+
+    def _say_range(self) -> None:
+        name = self._picked()
+        self.span_label.setVisible(name is not None)
+        self.range.setVisible(name is not None)
+        if name is not None:
+            lo, hi = self._span(name)
+            self.range.setText(f"{lo:.2f}, {hi:.2f}")
 
     def _ranged(self) -> None:
-        """The range as typed, if it is one: the white line's moves the
-        histogram's start and stop with it."""
-        key = MAPS[self.map.currentText()]
+        """The range as typed, if it is one, of the layer picked."""
+        name = self._picked()
         try:
             lo, hi = floats(self.range.text())
             typed = lo < hi
         except ValueError:
             typed = False
-        if typed and key == "peak_energies":
-            self.marks[0], self.marks[2] = lo, hi
-            self._draw_hist()
-        elif typed and key == "e50":
-            self.e50 = (lo, hi)
-        self._draw()
+        if typed and name is not None:
+            self._set_span(name, lo, hi)
+        else:
+            self._say_range()
 
     def _cursor(self) -> None:
+        layers = self.view.model.layers
         if self.at is None:
-            self.image.remove("cursor", kind="marker")
+            if "cursor" in layers:
+                layers.remove("cursor")
+        elif "cursor" in layers:
+            layers["cursor"].data = [self.at]
         else:
-            y, x = self.at
-            self.image.addMarker(x + 0.5, y + 0.5, legend="cursor", symbol="+", color="black")
+            self.view.add_overlay(
+                Points([self.at], name="cursor", symbol="cross", size=12, face_color="black", border_color="white")
+            )
 
-    def _clicked(self, event: dict) -> None:
-        if event.get("event") != "mouseClicked" or self.path is None:
+    def _press(self, viewer, event):
+        """A click on the map, not a drag of the view, draws the spectrum there."""
+        if event.button != 1 or self.path is None:
             return
-        y, x = int(np.floor(event["y"])), int(np.floor(event["x"]))
+        at, pos = event.position[-2:], np.asarray(event.pos)
+        yield
+        while event.type == "mouse_move":
+            yield
+        if np.hypot(*(np.asarray(event.pos) - pos)) > 4:
+            return
+        y, x = (math.floor(p + 0.5) for p in at)
         if 0 <= y < self.shape[1] and 0 <= x < self.shape[2]:
             self.at = (y, x)
             self._cursor()
@@ -377,8 +416,9 @@ class ChemistryTab(Tab):
             return
         self.marks[MARKS.index(event["label"])] = float(event["x"])
         self._said_split()
-        if MAPS[self.map.currentText()] == "peak_energies":
-            self._draw()
+        if self.path is not None and event["label"] != "split":
+            self.view.model.layers["White-line energy"].contrast_limits = (self.marks[0], self.marks[2])
+            self._say_range()
 
     def _said_split(self) -> None:
         cum = np.concatenate([[0], np.cumsum(self.counts)])

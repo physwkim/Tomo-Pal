@@ -532,13 +532,14 @@ Chemistry의 피팅이 온다.
      보이고, 파라미터 칸은 그 fit을 실행한 값으로 채운다. tree에서 고른 fit도
      같은 식으로 보인다. Run fit은 stack이 없거나 지금 정합의 것이 아니면
      `energy.stack` job을 먼저 내고, 그 job이 끝나면 `chem.fit`을 낸다.
-   - map(silx Plot2D): white line, e50, edge jump, 한 E의 흡수를 z slice 하나씩
-     그린다. mask 밖의 white line과 e50은 투명하다. 클릭하면 그 둘레 3×3×3
-     voxel 평균 스펙트럼을 stack에서 읽어 자기 edge jump로 정규화하고, mask
+   - map(napari viewer): 한 E의 흡수, edge jump, e50, white line을 layer
+     하나씩, z slice 하나씩 그려 겹쳐 본다. mask 밖의 white line과 e50은
+     투명하다. 클릭하면 그 둘레 3×3×3 voxel 평균 스펙트럼을 stack에서 읽어 자기 edge jump로 정규화하고, mask
      평균 스펙트럼과 그 voxel의 white line을 함께 그린다.
    - white line histogram에 start/split/stop marker를 끌어 놓는다. start와
      stop은 white line map의 색 범위이고, split 아래·위 voxel 비율을 보인다.
-     white line과 e50 map의 색 범위는 map 옆 range에 숫자로도 적는다.
+     white line과 e50 layer의 색 범위는 range에 숫자로도 적고, layer의
+     contrast limits로도 정한다. 셋은 한 값이다.
    - Save results h5는 fit을 복사하고 attr `input_file`을 새 위치 기준으로
      다시 쓴다.
 9. **Export**

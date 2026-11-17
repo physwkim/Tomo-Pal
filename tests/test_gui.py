@@ -37,7 +37,7 @@ from PIL import Image as PILImage
 from silx.gui import qt
 from silx.gui.plot import Plot1D
 from silx.gui.plot.items import MarkerBase, Shape
-from silx.gui.plot.PlotEvents import prepareMarkerSignal, prepareMouseSignal
+from silx.gui.plot.PlotEvents import prepareMarkerSignal
 from test_chem import EV, FIT, stacked  # noqa: F401  # stacked: a fixture
 from test_energy import _final, _sample
 from test_recon import _scan
@@ -512,12 +512,14 @@ def test_chemistry_fits_a_series_and_shows_its_maps_a_clicked_spectrum_and_the_w
         z = h["mask"].shape[0] // 2
         wl, e50 = h["peak_energies"][z], h["e50"][z]
         counts, edges = h["histogram"][()], h["histogram_edges"][()]
-    image = ch.image.getImage("map")
-    np.testing.assert_array_equal(image.getData(copy=False), wl)
-    cmap = image.getColormap()
-    assert (cmap.getName(), cmap.getVMin(), cmap.getVMax(), ch.image.getGraphTitle()) == (
-        "coolwarm", lo, hi, f"White-line energy, z {z}",
-    )
+    # One layer a map, over the stack at one energy; the white line shown over it at first.
+    layers = ch.view.model.layers
+    white = layers["White-line energy"]
+    assert [(lay.name, lay.visible) for lay in layers] == [
+        ("Absorbance", True), ("Edge jump", False), ("e50", False), ("White-line energy", True),
+    ]
+    np.testing.assert_array_equal(white.data, wl)
+    assert (white.colormap.name, white.contrast_limits, layers.selection.active) == ("coolwarm", [lo, hi], white)
     # The split at the median halves the voxels; dragged, it counts off the histogram.
     cum = np.concatenate([[0], np.cumsum(counts)])
 
@@ -532,32 +534,42 @@ def test_chemistry_fits_a_series_and_shows_its_maps_a_clicked_spectrum_and_the_w
     drag("split", 8352.0)
     assert ch.split.text() == split(8352.0)
     drag("start", 8345.0)
-    assert ch.image.getImage("map").getColormap().getVMin() == 8345.0
-    # The range typed is the map's, and the histogram's start and stop; what is no range is left as it was.
+    assert white.contrast_limits == [8345.0, hi]
+    # The range typed is the picked layer's, and the histogram's start and stop; what is no range is left as it was.
     def typed(text):
         ch.range.setText(text)
         ch.range.editingFinished.emit()
-        c = ch.image.getImage("map").getColormap()
-        return c.getVMin(), c.getVMax(), ch.range.text()
+        return (*layers.selection.active.contrast_limits, ch.range.text())
+
+    def marks():
+        return [ch.hist._getMarker(n).getXPosition() for n in ("start", "split", "stop")]
 
     assert ch.range.text() == f"8345.00, {hi:.2f}" and not ch.range.isHidden()
-    assert typed("8349.5 8351.5") == (8349.5, 8351.5, "8349.50, 8351.50")
-    assert [ch.hist._getMarker(n).getXPosition() for n in ("start", "split", "stop")] == [8349.5, 8352.0, 8351.5]
+    assert typed("8349.5 8351.5") == (8349.5, 8351.5, "8349.50, 8351.50") and marks() == [8349.5, 8352.0, 8351.5]
     for wrong in ("8351, 8350", "8350", "here"):
         assert typed(wrong) == (8349.5, 8351.5, "8349.50, 8351.50")
-    ch.map.setCurrentText("e50")
-    assert typed("8340, 8342.25") == (8340.0, 8342.25, "8340.00, 8342.25") and ch.marks[0] == 8349.5
-    ch.map.setCurrentText("Edge jump")
+    # Set in the layer's controls, it is the range too.
+    white.contrast_limits = (8350.0, 8353.0)
+    assert marks() == [8350.0, 8352.0, 8353.0] and ch.range.text() == "8350.00, 8353.00"
+    layers.selection.active = layers["e50"]
+    assert typed("8340, 8342.25") == (8340.0, 8342.25, "8340.00, 8342.25") and ch.marks[0] == 8350.0
+    layers.selection.active = layers["Edge jump"]
     assert ch.range.isHidden() and ch.span_label.isHidden()
-    ch.map.setCurrentText("White-line energy")
-    assert ch.range.text() == "8349.50, 8351.50"
+    layers.selection.active = white
+    assert ch.range.text() == "8350.00, 8353.00"
+    # Another slice refills the layers, each keeping its range and whether it shows.
+    layers["e50"].visible = True
+    ch.z.setValue(z + 1)
+    with h5py.File(fit, "r") as h:
+        np.testing.assert_array_equal(layers["e50"].data, h["e50"][z + 1])
+    assert layers["e50"].visible and layers["e50"].contrast_limits == [8340.0, 8342.25]
+    ch.z.setValue(z)
     # A click: the stack's spectrum about it, normalised by its own edge jump.
     ys, xs = np.nonzero(np.isfinite(wl))
     y, x = ys[len(ys) // 2], xs[len(xs) // 2]
 
     def click():
-        at = (x + 0.4, y + 0.7)
-        ch.image.sigPlotSignal.emit(prepareMouseSignal("mouseClicked", "left", *at, *ch.image.dataToPixel(*at)))
+        _click(ch.view, y + 0.2, x - 0.1)
 
     click()
     with h5py.File(stack, "r") as h:
@@ -570,11 +582,10 @@ def test_chemistry_fits_a_series_and_shows_its_maps_a_clicked_spectrum_and_the_w
     assert [m.getXPosition() for m in ch.spectrum.getItems() if isinstance(m, MarkerBase)] == [wl[y, x]]
     title = f"x {x}, y {y}, z {z} (cube r 1): white line {wl[y, x]:.1f} eV, e50 {e50[y, x]:.1f} eV"
     assert ch.spectrum.getGraphTitle().startswith(title)
-    ch.map.setCurrentText("Absorbance at one energy")
+    np.testing.assert_array_equal(layers["cursor"].data, [[y, x]])
     ch.energy.setCurrentText("8350.00")
     with h5py.File(stack, "r") as h:
-        np.testing.assert_array_equal(ch.image.getImage("map").getData(copy=False), h["reconstructions/8350.00"][z])
-    assert not ch.energy.isHidden() and ch.image.getGraphTitle() == f"absorbance at 8350.00 eV, z {z}"
+        np.testing.assert_array_equal(layers["Absorbance"].data, h["reconstructions/8350.00"][z])
     # Saved elsewhere, the copy still finds the stack.
     dest = tmp_path / "out/copy.h5"
     dest.parent.mkdir()

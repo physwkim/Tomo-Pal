@@ -504,10 +504,14 @@ stack or registration: Run fit again`(주황)이면 다시 돌려야 한다. 파
 
 결과는 세 그래프다.
 
-- **map**: **map**에서 White-line energy, e50, Edge jump, Absorbance at one
-  energy(옆에서 energy를 고른다)를 고르고 **z** 슬라이더로 slice를 옮긴다. mask
-  밖의 white line과 e50은 투명하다. White-line energy와 e50은 **range**에
-  `from, to` eV를 적어 색 범위를 정한다.
+- **map**(napari viewer): Absorbance(**absorbance at**에서 고른 energy의
+  stack), Edge jump, e50, White-line energy가 layer 하나씩이다. 처음에는
+  Absorbance 위에 White-line energy가 보이고, 나머지는 layer list에서 켠다.
+  겹쳐 보기, 투명도, contrast, colormap은 다른 탭의 viewer처럼 layer list와
+  layer controls에서 정한다. **z** 슬라이더로 slice를 옮긴다. mask 밖의 white
+  line과 e50은 투명하다. layer list에서 White-line energy나 e50을 고르면
+  **range**에 `from, to` eV를 적어 그 layer의 색 범위를 정한다(layer controls의
+  contrast limits와 같은 값이다).
 - **spectrum**: map을 클릭하면 그 둘레 3×3×3 voxel의 평균 스펙트럼(검정)이
   mask 평균(회색 점선), 그 voxel의 white line(빨강)과 함께 나온다. 제목에 그
   자리의 white line과 e50이 적힌다.
