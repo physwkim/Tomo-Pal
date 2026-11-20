@@ -524,3 +524,26 @@ stack or registration: Run fit again`(주황)이면 다시 돌려야 한다. 파
 
 **Save results h5**는 보이는 fit을 고른 곳에 복사한다(peak_energies,
 concentration, e50, edge_jump, mask, energies, histogram).
+
+### 8.4 Chemistry: 방향성(texture) 보정
+
+결정이 입자 반경을 따라 정렬된 입자는, 조성이 고르더라도 white-line map에
+붉은 테두리(가짜 쉘)가 보인다. 빔이 수평 편광이라 결정 방향에 따라 흡수가
+달라지기 때문이다(선형 이색성). **Texture** 칸이 이를 frame에서 뺀다.
+CT(tomo) 프로젝트와 laminography 프로젝트에서 똑같이 쓴다.
+
+1. series를 fit까지 마친다(8.3).
+2. **corrected series**에 보정된 series의 이름을 적는다. 비우면
+   `<series>_tex`다.
+3. **Run texture correction**을 누른다(`chem.texture`, 작업). 입자를 나누고,
+   energy별 이색성 계수를 frame에서 읽고, 세기 0.5와 1.0으로 series 전체를
+   다시 만들어 입자·층별 정렬 세기를 구한 뒤, 그 세기로 한 번 더 만든다.
+   series 전체를 세 번 재구성하므로 몇 시간이 걸린다. 원래 series는 바뀌지
+   않는다.
+4. 끝나면 보정된 series의 fit이 보인다. **Show before / after**로 보정 전과
+   후를 오간다. 상태 줄에 층별(안쪽부터 넷) "적도 − 중위도" white line 차가
+   보정 전·후로 나온다. 0에 가까울수록 방향성이 남지 않은 것이다.
+
+회전축 방향으로 정렬된 성분은 각도를 돌려도 변하지 않아 이 방법으로는
+보정되지 않는다. 입자가 둥글지 않거나 서로 맞닿은 곳에서는 반경 방향이
+맞지 않아 얼룩이 남을 수 있다.

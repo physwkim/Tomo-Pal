@@ -48,6 +48,11 @@ tomoxide `docs/LAMINOGRAPHY_ALIGNMENT.md`.
 | E별 최종 볼륨을 기준 E 볼륨에 3D 정합 | `energy.register` | job | sitk-rs (`register_volume`) |
 | 정합된 E별 볼륨 stack(`final_recon.py` 출력) | `energy.stack` | job | Python |
 | voxel별 edge jump, e50, white line, 농도(`xanes_fit.py`) | `chem.fit` | job | Python |
+| 기준 E 볼륨을 입자로 나누기 | `chem.particles` | job | Python (scikit-image watershed) |
+| E별 선형 이색성 계수(frame에서) | `chem.texture_spectrum` | job | tomoxide `LaminoReprojector` |
+| 방사 정렬 이색성을 frame에서 빼고 다시 fit | `chem.texture_run` | job | tomoxide `LaminoReprojector` |
+| 입자·층별 정렬 세기 | `chem.texture_strengths` | job | Python |
+| 위 넷을 이어 보정된 series 만들기 | `chem.texture` | job | Python |
 | 원본 projection 확인 | `raw.frame` | instant | tomoxide `read_h5_frame` |
 | 360° 평균 projection | `raw.mean_projection` | interactive | tomoxide `mean_projection` |
 | ALIGNMENT §5 각도 범위 확인 | `raw.range_check` | instant | Python |
@@ -496,6 +501,25 @@ Chemistry의 피팅이 온다.
      하나를 chunk로 두고 white line histogram(`histogram`, `histogram_edges`)과
      mask 평균 정규화 스펙트럼(`mean_spectrum`), 실행 파라미터(attr `params`)도
      쓴다. stack이 없거나 그 정합이 더는 맞지 않으면 거절한다.
+   - 방향성 보정(`chem.texture`): 결정이 입자 반경을 따라 정렬된 입자는 선형
+     이색성 때문에 white line map에 가짜 쉘이 생긴다. 빔 편광은 검출기 열
+     방향, 시료면에서 ê(θ) = (cos θ, sin θ)다. 회전축이 편광에
+     수직인 것은 tomo와 lamino가 같아 두 kind 모두에서 돌고, tomo의 무늬 투영은
+     tilt 0(평행빔)으로 만든다. 밀도 ρ, 반경 방향 단위벡터 g,
+     정렬 세기 k인 voxel은 frame 흡수에 계수(E) × k ρ (1/6 − (ê·g)²/2)를
+     더한다. `chem.particles`가 기준 E 볼륨을 입자로 나누고(표면 깊이의
+     watershed; 중심은 가장 깊은 voxel, 반경은 그 깊이), `chem.texture_spectrum`이
+     E별 계수를 frame에서 읽는다(구조 방향에 따른 edge jump 추종의 cos 2ψ 성분,
+     64–128·128–256 px 구조). `chem.texture_run`은 세기 표로 만든 무늬의
+     투영을 frame 투과에 exp(계수 × 무늬)로 곱해 새 series로 쓰고 재구성,
+     정합, stack, fit까지 다시 한다. 그 fit에서 입자·층(r/R 0.3–0.55, 0.55–0.8,
+     0.8–1.0, 1.0–1.15)별로 적도(g_z² < 0.15)와 중위도(0.3–0.6)의 white line
+     차를 잰다. 화학적 쉘은 이 차가 0이고 이색성만 0이 아니다.
+     `chem.texture_strengths`는 run마다의 (세기, 차)에 직선을 맞춰 차가 0이
+     되는 세기를 입자·층마다 구한다. 반경 방향 white line에는 아무 가정도
+     두지 않는다. `chem.texture`는 세기 0.5와 1.0의 run, 세기 측정, 그 세기의
+     run을 잇는다(series 전체를 세 번 다시 만든다). 원래 series는 그대로 둔다.
+     회전축 방향으로 정렬된 성분은 θ에 따라 변하지 않아 보정하지 못한다.
 5. **Preview**
    - algorithm/filter/stripe/phase로 단일 slice와 ortho를 미리 본다. algorithm은
      CUDA laminography가 받는 fourierrec, fbp, linerec 셋뿐이다.
@@ -544,6 +568,9 @@ Chemistry의 피팅이 온다.
      contrast limits로도 정한다. 셋은 한 값이다.
    - Save results h5는 fit을 복사하고 attr `input_file`을 새 위치 기준으로
      다시 쓴다.
+   - Texture: Run texture correction이 `chem.texture`를 낸다. 보정된 series
+     이름은 corrected series 칸(기본 `<series>_tex`)이다. Show before / after는
+     보정 전 series와 보정된 series의 fit을 오간다.
 9. **Export**
    - z 범위 기본값은 group z-band이다. 16-bit window histogram 미리보기(silx),
      bin 출력.
