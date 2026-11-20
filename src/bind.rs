@@ -133,6 +133,28 @@ fn register_volume<'py>(
     ))
 }
 
+/// `v` `[z, y, x]`, each voxel the median of the `size`-voxel cube about it,
+/// the volume folded at its ends: scipy's `median_filter(v, size)`. With
+/// `mask` among its non-zero voxels alone, NaN off it. CUDA.
+#[pyfunction]
+#[pyo3(signature = (v, mask, size))]
+fn median3d<'py>(
+    py: Python<'py>,
+    v: PyReadonlyArray3<f32>,
+    mask: Option<PyReadonlyArray3<u8>>,
+    size: usize,
+) -> PyResult<Bound<'py, PyAny>> {
+    let v = array3(&v);
+    let mask = mask.map(|m| {
+        let m = m.as_array();
+        Array3::from_shape_vec(m.dim(), m.iter().copied().collect()).expect("its own elements")
+    });
+    let out = py
+        .detach(|| tomoxide::cuda::median3d(v.view(), mask.as_ref().map(|m| m.view()), size))
+        .map_err(tomoxide_err)?;
+    numpy(py, &out)
+}
+
 fn array3(a: &PyReadonlyArray3<f32>) -> Array3<f32> {
     let v = a.as_array();
     Array3::from_shape_vec(v.dim(), v.iter().copied().collect()).expect("its own elements")
@@ -1066,6 +1088,7 @@ pub(crate) fn add(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(rings_from_mean, m)?)?;
     m.add_function(wrap_pyfunction!(register_shift, m)?)?;
     m.add_function(wrap_pyfunction!(register_volume, m)?)?;
+    m.add_function(wrap_pyfunction!(median3d, m)?)?;
     m.add_function(wrap_pyfunction!(grid, m)?)?;
     m.add_function(wrap_pyfunction!(judge_sweep, m)?)?;
     m.add_function(wrap_pyfunction!(recipe_config, m)?)?;

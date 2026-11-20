@@ -25,7 +25,8 @@ from lamino_pal.render import window
 ABSORBANCE = "Absorbance"
 MAPS = {"Edge jump": "edge_jump", "e50": "e50", "White-line energy": "peak_energies"}
 SHOWN = (ABSORBANCE, "White-line energy")  # at first; the rest are a click in the layer list
-SMOOTH = {"Gaussian, 3D": "gaussian", "Savitzky–Golay, energy": "savgol", "Median, energy": "median"}
+SPACE = {"Gaussian, 3D": "gaussian", "Median, 3D": "median"}
+SPECTRUM = {"None": "none", "Savitzky–Golay": "savgol", "Median": "median"}
 METRIC = {"White line, quadratic": "quadratic", "White line, Gaussian kernel": "kernel"}
 MARKS = ("start", "split", "stop")
 CUBE = 1  # the spectrum at a click: the mean of the cube of this radius about it
@@ -107,13 +108,23 @@ class ChemistryTab(Tab):
         self.largest.setChecked(True)
         mask.addRow(self.largest)
         sm = self.section("Smoothing", "chem.fit")
-        self.smooth = qt.QComboBox()
-        self.smooth.addItems(list(SMOOTH))
-        self.smooth.currentTextChanged.connect(lambda _: self._rows())
-        sm.addRow("method", self.smooth)
+        self.space = qt.QComboBox()
+        self.space.addItems(list(SPACE))
+        self.space.setToolTip("how each energy's volume is smoothed, among the mask's voxels alone")
+        self.space.currentTextChanged.connect(lambda _: self._rows())
+        sm.addRow("voxels", self.space)
         self.sigma = dspin(0.0, 10.0, 1.0, 1, 0.5)
         self.sigma.setToolTip("of the Gaussian each energy's volume is smoothed by; 0: none")
         sm.addRow("sigma (voxels)", self.sigma)
+        self.size = spin(3, 9, 3)
+        self.size.setSingleStep(2)
+        self.size.setToolTip("voxels across the median's cube, odd")
+        sm.addRow("size (voxels)", self.size)
+        self.smooth = qt.QComboBox()
+        self.smooth.addItems(list(SPECTRUM))
+        self.smooth.setToolTip("how each voxel's spectrum is smoothed after")
+        self.smooth.currentTextChanged.connect(lambda _: self._rows())
+        sm.addRow("spectra", self.smooth)
         self.span = spin(3, 99, 5)
         self.span.setSingleStep(2)
         self.span.setToolTip("energies in each spectrum's window, odd")
@@ -153,9 +164,10 @@ class ChemistryTab(Tab):
         self._chain: tuple[str, dict] | None = None  # the stack's job id, and chem.fit's params waiting on it
 
     def _rows(self) -> None:
-        gauss = SMOOTH[self.smooth.currentText()] == "gaussian"
+        gauss = SPACE[self.space.currentText()] == "gaussian"
         self._smooth_form.setRowVisible(self.sigma, gauss)
-        self._smooth_form.setRowVisible(self.span, not gauss)
+        self._smooth_form.setRowVisible(self.size, not gauss)
+        self._smooth_form.setRowVisible(self.span, SPECTRUM[self.smooth.currentText()] != "none")
         quad = METRIC[self.wl_method.currentText()] == "quadratic"
         self._fit_form.setRowVisible(self.points, quad)
         self._fit_form.setRowVisible(self.kernel, not quad)
@@ -230,8 +242,10 @@ class ChemistryTab(Tab):
         self.wl_range.setText(f"{p.wl_range_ev[0]:g}, {p.wl_range_ev[1]:g}")
         self.fraction.setValue(p.mask_fraction)
         self.largest.setChecked(p.largest)
-        self.smooth.setCurrentText(next(k for k, v in SMOOTH.items() if v == p.smooth))
+        self.space.setCurrentText(next(k for k, v in SPACE.items() if v == p.space))
         self.sigma.setValue(p.sigma_vox)
+        self.size.setValue(p.size)
+        self.smooth.setCurrentText(next(k for k, v in SPECTRUM.items() if v == p.spectrum))
         self.span.setValue(p.width)
         self.wl_method.setCurrentText(next(k for k, v in METRIC.items() if v == p.wl))
         self.points.setValue(p.points)
@@ -455,8 +469,10 @@ class ChemistryTab(Tab):
             "wl_range_ev": wl,
             "mask_fraction": self.fraction.value(),
             "largest": self.largest.isChecked(),
-            "smooth": SMOOTH[self.smooth.currentText()],
+            "space": SPACE[self.space.currentText()],
             "sigma_vox": self.sigma.value(),
+            "size": self.size.value(),
+            "spectrum": SPECTRUM[self.smooth.currentText()],
             "width": self.span.value(),
             "wl": METRIC[self.wl_method.currentText()],
             "points": self.points.value(),

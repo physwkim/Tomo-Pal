@@ -13,7 +13,7 @@ import numpy as np
 from pydantic import Field, model_validator
 from scipy import ndimage, signal
 
-from lamino_pal import Refused
+from lamino_pal import Refused, _core
 from lamino_pal.artifacts import written
 from lamino_pal.dispatch import Context
 from lamino_pal.ops.energy import StackParams, _stack_out, _stack_reads, _stamp, stacked
@@ -32,13 +32,25 @@ class FitParams(OutputParams):
     wl_range_ev: tuple[float, float]  # where the white line is looked for; concentration runs 0..1 across it
     mask_fraction: float = Field(0.25, gt=0, lt=1)  # of the edge jump's 99.5th percentile
     largest: bool = True  # only the mask's largest connected object
-    smooth: Literal["gaussian", "savgol", "median"] = "gaussian"  # each energy in 3D, or each spectrum
-    sigma_vox: float = Field(1.0, ge=0)  # gaussian
+    space: Literal["gaussian", "median"] = "gaussian"  # each energy in 3D, among the mask's voxels alone
+    sigma_vox: float = Field(1.0, ge=0)  # gaussian; 0: none
+    size: int = Field(3, ge=3, le=9)  # median: voxels across its cube, odd
+    spectrum: Literal["none", "savgol", "median"] = "none"  # each spectrum, after its voxels
     width: int = Field(5, ge=3)  # savgol, median: energies in the window, odd
     wl: Literal["quadratic", "kernel"] = "quadratic"
     points: int = Field(5, ge=3)  # quadratic: energies fitted about the maximum, odd
     kernel_sigma_ev: float = Field(1.5, gt=0)  # kernel
     out: OptOutPath = None  # default artifacts/<series>_chem_fit_wl_quad<points>.h5 or _chem_fit_wl_kernel.h5
+
+    @model_validator(mode="before")
+    @classmethod
+    def _one_smoothing(cls, v):
+        """The params of a fit written when it smoothed one way, `smooth`."""
+        if isinstance(v, dict) and "smooth" in v:
+            v = dict(v)
+            old = v.pop("smooth")
+            v |= {"space": "gaussian"} if old == "gaussian" else {"space": "gaussian", "sigma_vox": 0.0, "spectrum": old}
+        return v
 
     @model_validator(mode="after")
     def _ordered(self) -> FitParams:
@@ -46,8 +58,8 @@ class FitParams(OutputParams):
             raise ValueError("pre_below_ev is above post_above_ev")
         if not self.wl_range_ev[0] < self.wl_range_ev[1]:
             raise ValueError("wl_range_ev is empty")
-        if self.width % 2 == 0 or self.points % 2 == 0:
-            raise ValueError("width and points are odd")
+        if self.size % 2 == 0 or self.width % 2 == 0 or self.points % 2 == 0:
+            raise ValueError("size, width and points are odd")
         return self
 
 
@@ -133,22 +145,78 @@ def white_line_kernel(E: np.ndarray, mu: np.ndarray, wl: tuple[float, float], si
     return out
 
 
+def _reach(p: FitParams) -> int:
+    """Rows past its own a row's smoothing in space reads."""
+    return int(4 * p.sigma_vox + 0.5) if p.space == "gaussian" else p.size // 2
+
+
+def _spectra(v: np.ndarray, p: FitParams) -> np.ndarray:
+    """`v`, energies first, each spectrum smoothed as `p` says."""
+    if p.spectrum == "savgol":
+        return signal.savgol_filter(v, p.width, 2, axis=0, mode="interp").astype(np.float32)
+    if p.spectrum == "median":
+        return ndimage.median_filter(v, (p.width,) + (1,) * (v.ndim - 1), mode="nearest")
+    return v
+
+
+def _gpu() -> bool:
+    """Whether the medians in space run on a GPU."""
+    return _core.cuda_enabled() and bool(_core.cuda_devices())
+
+
 def _smoothed(V: list[h5py.Dataset], rows: tuple[int, int], p: FitParams) -> np.ndarray:
-    """[nE, rows, y, x] of the stack's energies `V`, smoothed as `p` says. A
-    gaussian reads past the rows by its reach, so the rows come out as the
-    whole volume's filtered would."""
-    gauss = p.smooth == "gaussian" and p.sigma_vox > 0
-    reach = int(4 * p.sigma_vox + 0.5) if gauss else 0
-    a, b = max(0, rows[0] - reach), min(V[0].shape[0], rows[1] + reach)
+    """[nE, rows, y, x] of the stack's energies `V`, smoothed as `p` says
+    among every voxel: what the mask is found in. It reads past the rows by
+    the smoothing's reach, so the rows come out as the whole volume's would."""
+    a, b = max(0, rows[0] - _reach(p)), min(V[0].shape[0], rows[1] + _reach(p))
     out = np.empty((len(V), rows[1] - rows[0], *V[0].shape[1:]), np.float32)
     for i, d in enumerate(V):
         v = np.asarray(d[a:b], np.float32)
-        out[i] = (ndimage.gaussian_filter(v, p.sigma_vox) if gauss else v)[rows[0] - a : rows[1] - a]
-    if p.smooth == "savgol":
-        return signal.savgol_filter(out, p.width, 2, axis=0, mode="interp").astype(np.float32)
-    if p.smooth == "median":
-        return ndimage.median_filter(out, (p.width, 1, 1, 1), mode="nearest")
-    return out
+        if p.space == "median":
+            v = _core.median3d(v, None, p.size) if _gpu() else ndimage.median_filter(v, p.size)
+        elif p.sigma_vox > 0:
+            v = ndimage.gaussian_filter(v, p.sigma_vox)
+        out[i] = v[rows[0] - a : rows[1] - a]
+    return _spectra(out, p)
+
+
+def _within(V: list[h5py.Dataset], rows: tuple[int, int], mask: np.ndarray, p: FitParams) -> np.ndarray:
+    """[nE, N] of the stack's energies `V` at the `mask`'s N voxels in the
+    rows, smoothed as `p` says among the mask's voxels alone: a voxel at an
+    object's rim is not thinned by the ground beside it."""
+    a, b = max(0, rows[0] - _reach(p)), min(V[0].shape[0], rows[1] + _reach(p))
+    m, own = mask[a:b], slice(rows[0] - a, rows[1] - a)
+    idx = np.flatnonzero(m[own])
+    out = np.empty((len(V), idx.size), np.float32)
+    gauss = p.space == "gaussian" and p.sigma_vox > 0
+    if gauss:
+        weight = ndimage.gaussian_filter(m.astype(np.float32), p.sigma_vox)[own].ravel()[idx]
+    elif p.space == "median" and not _gpu():
+        h = p.size // 2
+        # Flat places in the rows padded by h each way: the mask's voxels, and a cube's about its middle.
+        ny, nx = m.shape[1] + 2 * h, m.shape[2] + 2 * h
+        z, y, x = np.nonzero(m[own])
+        at = ((z + own.start + h) * ny + y + h) * nx + x + h
+        dz, dy, dx = np.meshgrid(*[np.arange(-h, h + 1)] * 3, indexing="ij")
+        cube = ((dz * ny + dy) * nx + dx).ravel()
+        per = max(1, (64 << 20) // (4 * cube.size))
+    for i, d in enumerate(V):
+        v = np.asarray(d[a:b], np.float32)
+        if gauss:
+            out[i] = ndimage.gaussian_filter(v * m, p.sigma_vox)[own].ravel()[idx] / weight
+        elif p.space == "median" and _gpu():
+            out[i] = _core.median3d(v, m.view(np.uint8), p.size)[own].ravel()[idx]
+        elif p.space == "median":
+            # Folded at the volume's ends, as scipy's filters and the GPU's median.
+            flat = np.pad(np.where(m, v, np.nan), h, mode="symmetric").ravel()
+            for s in range(0, at.size, per):
+                near = np.sort(flat[at[s : s + per, None] + cube], 1)  # NaN, the voxels off the mask, last
+                n = np.isfinite(near).sum(1)
+                r = np.arange(n.size)
+                out[i, s : s + per] = (near[r, (n - 1) // 2] + near[r, n // 2]) / 2
+        else:
+            out[i] = v[own].ravel()[idx]
+    return _spectra(out, p)
 
 
 def _spread(v: np.ndarray) -> tuple[float, float, float] | None:
@@ -172,7 +240,10 @@ def fit(ctx: Context, p: FitParams) -> FitResult:
     `wl_range_ev`, by a quadratic about the largest sample or a kernel
     regression), and the concentration, the white line's place across
     `wl_range_ev`, all over the mask: J over `mask_fraction` of its 99.5th
-    percentile, holes filled, its largest object. Written in the xanes_tools
+    percentile, holes filled, its largest object. The mask is found in the
+    energies smoothed among every voxel, and that J is the one written; the
+    spectra fitted are smoothed among the mask's voxels alone and normalised
+    by their own jump. Written in the xanes_tools
     fitted layout with e50, the white line's histogram across `wl_range_ev`
     and the mask's mean normalised spectrum. Refused while the stack does
     not hold."""
@@ -186,15 +257,17 @@ def fit(ctx: Context, p: FitParams) -> FitResult:
         if not pre.any() or not post.any():
             side = "below pre_below_ev" if not pre.any() else "above post_above_ev"
             raise Refused(f"series {p.series} has no energy {side}: its energies run {E[0]:g}..{E[-1]:g} eV")
-        if p.smooth != "gaussian" and len(E) < p.width:
+        if p.spectrum != "none" and len(E) < p.width:
             raise Refused(f"series {p.series} has {len(E)} energies; a window of {p.width} needs as many")
         shape = V[0].shape
         rows = max(1, BUDGET // (4 * len(E) * shape[1] * shape[2]))
         J = np.empty(shape, np.float32)
+        # Spectra left as they are, the jump is of the edge's two sides alone.
+        use = pre | post if p.spectrum == "none" else np.ones(len(E), bool)
         for a in range(0, shape[0], rows):
             b = min(shape[0], a + rows)
-            v = _smoothed(V, (a, b), p)
-            J[a:b] = v[post].mean(0) - v[pre].mean(0)
+            v = _smoothed([V[i] for i in np.flatnonzero(use)], (a, b), p)
+            J[a:b] = v[post[use]].mean(0) - v[pre[use]].mean(0)
             ctx.progress(b / shape[0] / 2, "edge jump")
         top = float(np.percentile(J, 99.5))
         if not top > 0:
@@ -222,10 +295,10 @@ def fit(ctx: Context, p: FitParams) -> FitResult:
                 b = min(shape[0], a + rows)
                 idx = np.flatnonzero(mask[a:b])
                 if idx.size:
-                    v = _smoothed(V, (a, b), p).reshape(len(E), -1)[:, idx]
+                    v = _within(V, (a, b), mask, p)
                     base = v[pre].mean(0)
                     with np.errstate(divide="ignore", invalid="ignore"):
-                        mun = (v - base) / J[a:b].ravel()[idx]
+                        mun = (v - base) / (v[post].mean(0) - base)
                         got = {
                             "e50": e50(E, mun, p.pre_below_ev),
                             "peak_energies": white_line_quadratic(E, mun, p.wl_range_ev, p.points)
@@ -260,7 +333,7 @@ def fit(ctx: Context, p: FitParams) -> FitResult:
                 pre_max=p.pre_below_ev,
                 post_min=p.post_above_ev,
                 wl_range=p.wl_range_ev,
-                sigma=p.sigma_vox if p.smooth == "gaussian" else 0.0,
+                sigma=p.sigma_vox if p.space == "gaussian" else 0.0,
                 mask_frac=p.mask_fraction,
                 wl_method=f"quad{p.points}" if p.wl == "quadratic" else "kernel",
                 wl_sigma=p.kernel_sigma_ev if p.wl == "kernel" else 0.0,

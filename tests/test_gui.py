@@ -501,8 +501,11 @@ def test_chemistry_fits_a_series_and_shows_its_maps_a_clicked_spectrum_and_the_w
     win.jobs.ended.connect(ended.append)
     by_hand(ch.fit)
     assert pump(app, 60, lambda: ended) and ended[0].status == "done", ended and ended[0].error
-    sent = {k: ended[0].params[k] for k in (*FIT, "smooth", "wl", "overwrite")}
-    assert sent == {**FIT, "wl_range_ev": [8344.0, 8356.0], "smooth": "gaussian", "wl": "quadratic", "overwrite": True}
+    sent = {k: ended[0].params[k] for k in (*FIT, "space", "spectrum", "wl", "overwrite")}
+    assert sent == {
+        **FIT, "wl_range_ev": [8344.0, 8356.0], "space": "gaussian", "spectrum": "none", "wl": "quadratic",
+        "overwrite": True,
+    }
     r = ended[0].result
     lo, mid, hi = r["white_line_ev"]
     said = f"Chemistry: job {ended[0].id} fit {r['voxels']} voxels; white line median {mid:.1f} eV"

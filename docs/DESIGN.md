@@ -488,7 +488,9 @@ Chemistry의 피팅이 온다.
      white line(범위 안 최대: 최대 표본 둘레 quadratic, 또는 Gaussian kernel
      국소 회귀), 농도(white line의 범위 안 위치)를 구한다. mask는 edge jump가
      99.5 백분위의 비율을 넘는 곳의 구멍을 메우고 가장 큰 물체만 둔다. smoothing은
-     E마다 3D gaussian, 또는 스펙트럼마다 Savitzky–Golay·median. xanes_tools 배치
+     E마다 3D gaussian이나 median, 이어서 스펙트럼마다 Savitzky–Golay·median.
+     mask는 모든 voxel로 다듬은 edge jump에서 찾고, 피팅하는 스펙트럼은 mask 안
+     voxel끼리만 다듬어 그 자신의 jump로 정규화한다. xanes_tools 배치
      (`energies`, `edge_jump`, `e50`, `peak_energies`, `concentration`, `mask`)와
      `xanes_fit.py`의 attrs로 쓴다. Chemistry 탭이 볼륨 전체를 읽지 않도록 z slice
      하나를 chunk로 두고 white line histogram(`histogram`, `histogram_edges`)과

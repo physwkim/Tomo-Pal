@@ -491,8 +491,11 @@ stack or registration: Run fit again`(주황)이면 다시 돌려야 한다. 파
 2. **Mask**: edge jump가 99.5 백분위의 **jump fraction**(기본 0.25)을 넘는
    voxel만 남기고 구멍을 메운다. **Largest connected component**는 가장 큰
    덩어리만 둔다.
-3. **Smoothing**: energy마다 volume을 3D Gaussian으로(**sigma**, 0이면 안 함),
-   또는 스펙트럼마다 Savitzky–Golay나 median으로(**width**, 홀수) 다듬는다.
+3. **Smoothing**: 둘을 차례로 한다. **voxels**는 energy마다 volume을 3D
+   Gaussian(**sigma**, 0이면 안 함)이나 3D median(**size**, 홀수)으로 다듬는데,
+   mask 안 voxel끼리만 써서 입자 가장자리가 바깥 배경과 섞이지 않는다.
+   **spectra**는 그 뒤 voxel마다 스펙트럼을 Savitzky–Golay나 median(**width**,
+   홀수)으로 다듬는다. None이면 안 한다.
 4. **Fit**: **metric**은 white line을 찾는 법이다. quadratic은 최대 둘레 **fit
    points**개 energy에 2차식을 맞추고, Gaussian kernel은 **kernel sigma eV**의
    국소 회귀다. **WL range**(from, to eV)는 white line을 찾는 범위고, 농도는 그
