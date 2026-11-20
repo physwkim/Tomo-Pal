@@ -18,6 +18,7 @@ from lamino_pal.gui.tabs.base import GOOD, WARN, Tab, badge, button, dspin, floa
 from lamino_pal.jobs import JobState
 from lamino_pal.ops.chem import FitParams, FitResult, fit_holds, fits
 from lamino_pal.ops.energy import _stamp, stacked
+from lamino_pal.ops.texture import pair
 from lamino_pal.render import window
 
 # The viewer's layers, bottom to top: the stack at one energy, then each map's
@@ -151,6 +152,17 @@ class ChemistryTab(Tab):
         res = self.section("Results", "chem.fit")
         tip = "a copy of the fit shown: peak_energies, concentration, e50, edge_jump, mask, energies, histogram"
         res.addRow(button("Save results h5", self.save, tip))
+        tex = self.section("Texture", "chem.texture")
+        self.corrected = qt.QLineEdit(placeholderText="<series>_tex")
+        self.corrected.setToolTip("the series the corrected frames, volumes, stack and fit are written as")
+        tex.addRow("corrected series", self.corrected)
+        tip = (
+            "takes the linear dichroism of radially textured particles out of the series' frames (job): "
+            "three rebuilds of the whole series, as the corrected series; the series itself is left as it is"
+        )
+        tex.addRow(button("Run texture correction", self.texture, tip))
+        self.other = button("Show before / after", self.swap, "the fit of the series before the correction, or after it")
+        tex.addRow(self.other)
         self.panel.addStretch(1)
         self._rows()
 
@@ -495,6 +507,22 @@ class ChemistryTab(Tab):
         self._chain = None
         self.submit("chem.fit", p)
 
+    def texture(self) -> None:
+        series = self.series.currentText()
+        if not series:
+            self.say("Chemistry: put scans in an energy series first")
+            return
+        new = self.corrected.text().strip() or f"{series}_tex"
+        self.submit("chem.texture", {"series": series, "new_series": new, "overwrite": True})
+
+    def swap(self) -> None:
+        series = self.series.currentText()
+        found = pair(self.project, series) if series else None
+        if found is None or self.series.findText(found[found[0] == series]) < 0:
+            self.say(f"Chemistry: series {series} has no texture correction: Run texture correction first")
+            return
+        self.series.setCurrentText(found[found[0] == series])
+
     def save(self) -> None:
         if self.path is None:
             self.say("Chemistry: no fit to save: Run fit first")
@@ -523,6 +551,14 @@ class ChemistryTab(Tab):
             params, self._chain = self._chain[1], None
             if st.status == "done":
                 self.submit("chem.fit", params)
+        if st.status == "done" and st.op == "chem.texture":
+            self.on_project()  # the corrected series, among those to pick
+            self.series.setCurrentText(st.params["new_series"])
+            before, after = (
+                ", ".join("-" if x is None else f"{x:+.2f}" for x in st.result[k]) for k in ("before_ev", "after_ev")
+            )
+            self.say(f"Chemistry: job {st.id} equator less mid-latitude per layer, eV: {before} before, {after} after", 20)
+            return
         if st.status != "done" or st.op not in ("energy.stack", "chem.fit"):
             return
         if st.op == "energy.stack":
