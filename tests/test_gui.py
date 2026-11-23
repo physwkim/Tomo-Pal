@@ -639,6 +639,51 @@ def test_chemistry_fits_a_series_and_shows_its_maps_a_clicked_spectrum_and_the_w
     assert ch.path == out
 
 
+def test_chemistry_finds_grains_and_fits_the_box_of_the_one_picked(app, chem_win):
+    from lamino_pal.ops.texture import grains
+
+    win = chem_win
+    p, ch, says = win.project, win.tabs["Chemistry"], win.statusBar().currentMessage
+    win.on_project()
+    ended = []
+    win.jobs.ended.connect(ended.append)
+    # No particles of the reference's volume yet: chem.particles finds them, then the grains list.
+    assert grains(p, "s") is None and ACTIONS["chem.particles"] == "Chemistry"
+    by_hand(ch.find)
+    assert pump(app, 60, lambda: ended) and (ended[0].op, ended[0].status) == ("chem.particles", "done"), ended[0].error
+    found = grains(p, "s")
+    n = len(found)
+    assert n and pump(app, 5, lambda: says() == f"Chemistry: series s's {n} largest grain{'s' * (n > 1)}: pick one, then Run fit")
+    box, voxels, radius = found[0]
+    said = ", ".join(f"{k} {a}-{b}" for k, (a, b) in zip("zyx", box))
+    assert ch._region_form.isRowVisible(ch.grains) and ch.grains.count() == n
+    assert ch.grains.itemText(0) == f"{said}: {voxels} voxels, {radius:.0f} deep"
+    # Found already, they list without a job.
+    ended.clear()
+    by_hand(ch.find)
+    pump(app, 0.5)
+    assert not ended and ch.grains.count() == n
+    ch.grains.setCurrentIndex(0)
+    ch.grains.activated.emit(0)
+    assert (ch.box.text(), ch.neck.value()) == (said, 3)
+    ch.neck.setValue(1)
+    ch.pre.setText("8334")
+    ch.post.setText("8370")
+    ch.wl_range.setText("8344, 8356")
+    ch.box.setText("8-20, 17-30")
+    by_hand(ch.fit)
+    assert says() == "Chemistry: a box is six voxels: z from-to, y from-to, x from-to"
+    ch.box.setText(said)
+    by_hand(ch.fit)
+    assert pump(app, 60, lambda: ended) and ended[0].status == "done", ended and ended[0].error
+    assert (ended[0].params["box"], ended[0].params["neck_vox"]) == ([list(b) for b in box], 1)
+    name = "s_chem_fit_wl_quad5" + "".join(f"_{k}{a}-{b}" for k, (a, b) in zip("zyx", box)) + ".h5"
+    assert pump(app, 5, lambda: ch.path is not None and ch.path.name == name)
+    # The fit's own slice shows first, and its box and neck fill the form again.
+    assert (ch.z.value(), ch.box.text(), ch.neck.value()) == (sum(box[0]) // 2, said, 1)
+    assert np.isfinite(ch.view.model.layers["White-line energy"].data).any()
+
+
 def test_the_center_estimate_offers_the_kinds_methods_and_its_center_starts_the_sweep(app, win):
     align = win.tabs["Align"]
 

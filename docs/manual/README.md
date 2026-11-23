@@ -492,16 +492,23 @@ stack or registration: Run fit again`(주황)이면 다시 돌려야 한다. 파
    voxel만 남기고 구멍을 메운다. **Largest connected component**는 가장 큰
    덩어리만 둔다. 모든 투영이 본 원판(기준 볼륨의 valid FOV) 밖은 mask에
    들지 않는다: 일부 각도만 본 곳이라 값을 믿을 수 없다.
-3. **Smoothing**: 둘을 차례로 한다. **voxels**는 energy마다 volume을 3D
+3. **Region**: 입자가 여럿 맞닿은 시료는 전체를 한 번에 피팅하면 어느 입자의
+   것도 아닌 결과가 된다. **Find grains**는 기준 energy 볼륨을 입자로 나눈
+   것(`chem.particles`; 아직 없으면 그 작업을 먼저 낸다)에서 stack 안에 온전히
+   든 가장 큰 입자들의 box를 큰 순으로 보이고, **grain**에서 하나를 고르면
+   **box**(z, y, x의 시작-끝 voxel)와 **neck**이 채워진다. box를 직접 써도
+   된다. neck은 Largest connected component와 함께, mask를 그 voxel만큼 깎아
+   맞닿은 이웃을 떼어낸다. box를 비우면 stack 전체를 피팅한다.
+4. **Smoothing**: 둘을 차례로 한다. **voxels**는 energy마다 volume을 3D
    Gaussian(**sigma**, 0이면 안 함)이나 3D median(**size**, 홀수)으로 다듬는데,
    mask 안 voxel끼리만 써서 입자 가장자리가 바깥 배경과 섞이지 않는다.
    **spectra**는 그 뒤 voxel마다 스펙트럼을 Savitzky–Golay나 median(**width**,
    홀수)으로 다듬는다. None이면 안 한다.
-4. **Fit**: **metric**은 white line을 찾는 법이다. quadratic은 최대 둘레 **fit
+5. **Fit**: **metric**은 white line을 찾는 법이다. quadratic은 최대 둘레 **fit
    points**개 energy에 2차식을 맞추고, Gaussian kernel은 **kernel sigma eV**의
    국소 회귀다. **WL range**(from, to eV)는 white line을 찾는 범위고, 농도는 그
    범위 안에서 0..1이다.
-5. **Run fit**을 누른다(`chem.fit`, 작업). 정합된 stack이 없거나 지금 정합의
+6. **Run fit**을 누른다(`chem.fit`, 작업). 정합된 stack이 없거나 지금 정합의
    것이 아니면 `energy.stack` 작업이 먼저 돌고, 끝나면 피팅이 이어진다. 정합이
    없거나 stale이거나 `check`인 energy가 있으면 stack이 거절된다. Energy 탭에서
    먼저 고친다.

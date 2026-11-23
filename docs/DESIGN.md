@@ -565,6 +565,10 @@ Chemistry의 피팅이 온다.
      보이고, 파라미터 칸은 그 fit을 실행한 값으로 채운다. tree에서 고른 fit도
      같은 식으로 보인다. Run fit은 stack이 없거나 지금 정합의 것이 아니면
      `energy.stack` job을 먼저 내고, 그 job이 끝나면 `chem.fit`을 낸다.
+     Region의 Find grains는 `chem.particles`가 남긴 입자 중 stack 안에 온전히
+     든 가장 큰 것들의 box를 보이고(입자가 없으면 그 job을 먼저 낸다), 고른
+     입자의 box와 neck을 채운다. box가 있는 fit은 그 box의 가운데 z slice부터
+     보인다.
    - map(napari viewer): 한 E의 흡수, edge jump, e50, white line을 layer
      하나씩, z slice 하나씩 그려 겹쳐 본다. mask 밖의 white line과 e50은
      투명하다. 클릭하면 그 둘레 3×3×3 voxel 평균 스펙트럼을 stack에서 읽어 자기 edge jump로 정규화하고, mask
