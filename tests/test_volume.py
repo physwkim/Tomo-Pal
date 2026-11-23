@@ -215,6 +215,10 @@ def test_valid_fov_of_a_volume_of_fewer_slices_is_of_the_slices_it_holds(project
     r = run(project, "volume.valid_fov", volume=path)
     assert (depth, full["full_z"], r.full_z) == (36, [13, 23], (5, 15))
     assert r.arrays["radius"].tolist() == full["radius"][8:28]
+    # A box of its voxels: those within each slice's radius of the volume's middle column.
+    y, x = np.ogrid[10:40, 0:64]
+    want = np.hypot(y - 32, x - 32)[None] <= np.array(full["radius"][10:16])[:, None, None]
+    np.testing.assert_array_equal(volume.seen(project, path, [(2, 8), (10, 40), (0, 64)]), want)
     # Binned, its own pairs: slices 14..23 of the whole are its 3..7.
     binned = run_job(project, "export.bin", {"volume": path}).artifacts[0]
     r = run(project, "volume.valid_fov", volume=binned)

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import math
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Literal
 
@@ -299,15 +300,18 @@ def apply(ctx: Context, p: ApplyParams) -> ApplyResult:
     )
 
 
-SIDE = 96  # voxels a side a correlation reads at most: the volume coarsely, then windows on the object finer
-UPSAMPLE = 20  # a shift is found to 1/UPSAMPLE of the voxels correlated
-LEVELS = (0.2, 0.3, 0.45)  # object masks where a volume exceeds these fractions of its 99.5th percentile
-AT = 1  # the level the shift is taken at; the others measure its spread
+SIDE = 96  # voxels a side the reference's object is found at
+REG_SIDE = 256  # voxels a side at most two volumes are registered at
+MESH = 6  # B-spline patches the deformation has at most along y and x; one along z
+LATTICE = 33  # points an axis at most the deformation is kept at
+UPSAMPLE = 20  # the residual's shifts are found to 1/UPSAMPLE of the voxels correlated
+LEVEL = 0.3  # the object is where a volume exceeds this fraction of its 99.5th percentile
+REGISTERING = 4  # energies registered at a time
 
 
 class RegisterParams(OutputParams):
     series: Tag
-    residual_limit_vox: float = Field(0.5, gt=0)  # an energy whose residual or spread exceeds it reads "check"
+    residual_limit_vox: float = Field(0.5, gt=0)  # an energy whose residual exceeds it reads "check"
     out: OptOutPath = None  # default artifacts/<series>_register.h5
 
 
@@ -316,9 +320,15 @@ class Registered(BaseModel):
     energy_ev: float
     volume: str  # its final volume
     stamp: tuple[int, int]  # the volume's mtime_ns and size as read
-    shift_vox: tuple[float, float, float]  # (x, y, z): the reference's voxel o lies at o + shift in this volume
-    residual_vox: float | None  # RMS of the shifts left at the object's corners; None: under four hold it
-    spread_vox: float | None  # widest range on an axis of the shifts the mask levels find; None: the reference
+    # The reference's voxel p (x, y, z) lies at matrix (p + field(p)) + offset in this volume.
+    matrix: tuple[float, float, float, float, float, float, float, float, float]  # row-major: scale times a rotation
+    offset: tuple[float, float, float]
+    scale: float
+    turn_deg: float
+    particles: int  # those found in it and the reference that scale and turn are fitted to; 0: neither is
+    bend_vox: float  # the longest displacement of its field
+    shift_vox: tuple[float, float, float]  # (x, y, z): what the middle of the registered band moves by
+    residual_vox: float | None  # RMS of the shifts left in the object's quarters; None: under four hold it
     state: Literal["reference", "registered", "check"]
 
 
@@ -326,7 +336,8 @@ class RegisterResult(Result):
     series: str
     reference: str  # the reference energy's scan
     z: tuple[int, int]  # the slices registered, inclusive
-    scans: list[Registered]  # in energy order
+    lattice: tuple[tuple[float, float], tuple[float, float], tuple[float, float]]  # (z, y, x) voxels its first and last points lie at
+    scans: list[Registered]  # in energy order; dataset `field` holds each one's [3 (x, y, z), z, y, x] voxels
 
 
 def _register_out(p: RegisterParams, _: Project) -> dict[str, str]:
@@ -380,26 +391,23 @@ def _block(d: h5py.Dataset, f: int, box: list[tuple[int, int]]) -> np.ndarray:
 
 
 def _top(v: np.ndarray, whose: str) -> float:
-    """`v`'s 99.5th percentile, what the mask levels are fractions of."""
+    """`v`'s 99.5th percentile, what the object's level is a fraction of."""
     top = float(np.percentile(v, 99.5))
     if not top > 0:
         raise Refused(f"{whose} final volume holds no object: its 99.5th percentile is {top:g}")
     return top
 
 
-def _object(
-    d: h5py.Dataset, box: list[tuple[int, int]], whose: str
-) -> tuple[int, np.ndarray, float, np.ndarray, np.ndarray]:
-    """Volume `d` over `box` in f-voxel cubes, f the fewest that keep SIDE a
-    side; their 99.5th percentile; and the (z, y, x) [lo, hi) voxels of the
-    cubes over LEVELS[AT] of it: the object."""
+def _object(d: h5py.Dataset, box: list[tuple[int, int]], whose: str) -> tuple[np.ndarray, np.ndarray]:
+    """The (z, y, x) [lo, hi) voxels of the f-voxel cubes of volume `d` over
+    `box` that exceed LEVEL of their 99.5th percentile, f the fewest that
+    keep SIDE a side: the object."""
     ext = np.array([b - a for a, b in box])
     f = max(1, min(math.ceil(ext.max() / SIDE), ext.min()))
     coarse = _block(d, f, box)
-    top = _top(coarse, whose)
-    obj = np.argwhere(coarse > LEVELS[AT] * top)
+    obj = np.argwhere(coarse > LEVEL * _top(coarse, whose))
     start = np.array([a for a, _ in box])
-    return f, coarse, top, start + obj.min(0) * f, start + (obj.max(0) + 1) * f
+    return start + obj.min(0) * f, start + (obj.max(0) + 1) * f
 
 
 def _taper(shape: tuple[int, ...]) -> np.ndarray:
@@ -420,89 +428,102 @@ def _mask(v: np.ndarray, level: float, taper: np.ndarray) -> np.ndarray:
     return (m - m.mean()) * taper
 
 
-def _shift(a: np.ndarray, b: np.ndarray, pad: bool = False) -> np.ndarray:
+def _shift(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     """The k, in voxels to 1/UPSAMPLE, with b(o + k) most like a(o): the
     cross-correlation's peak, refined by an upsampled DFT about it
-    (Guizar-Sicairos 2008). `pad` zero-pads to twice the size: no wrap."""
-    shape = [2 * n for n in a.shape] if pad else a.shape
-    R = np.conj(sfft.fftn(a, shape, workers=-1)) * sfft.fftn(b, shape, workers=-1)
+    (Guizar-Sicairos 2008)."""
+    R = np.conj(sfft.fftn(a, workers=-1)) * sfft.fftn(b, workers=-1)
     c = np.abs(sfft.ifftn(R, workers=-1))
     p = np.unravel_index(np.argmax(c), c.shape)
     m = math.ceil(1.5 * UPSAMPLE)
-    start = [(q if q < n // 2 else q - n) - (m // 2) / UPSAMPLE for q, n in zip(p, shape)]
+    start = [(q if q < n // 2 else q - n) - (m // 2) / UPSAMPLE for q, n in zip(p, a.shape)]
     up = R
-    for ax, n in enumerate(shape):
+    for ax, n in enumerate(a.shape):
         k = start[ax] + np.arange(m) / UPSAMPLE
         up = np.moveaxis(np.tensordot(np.exp(2j * np.pi * np.outer(k, sfft.fftfreq(n))), up, (1, ax)), 0, ax)
     q = np.unravel_index(np.argmax(np.abs(up)), up.shape)
     return np.array([s + i / UPSAMPLE for s, i in zip(start, q)])
 
 
+def _carried(e: Registered, lattice, field: np.ndarray, p) -> np.ndarray:
+    """The (z, y, x) voxels of `e`'s volume that the reference's voxels `p`,
+    (z, y, x) arrays of one shape, lie at; `field` is `e`'s over `lattice`,
+    read between its points linearly and past them as at the nearest."""
+    x = np.stack([p[2], p[1], p[0]]).astype(np.float64)
+    if field.any():
+        at = [
+            (c - a) / (b - a) * (n - 1) if n > 1 else np.zeros(x.shape[1:])
+            for c, (a, b), n in zip(p, lattice, field.shape[1:])
+        ]
+        for i in range(3):
+            x[i] += ndimage.map_coordinates(field[i], at, order=1, mode="nearest")
+    q = np.tensordot(np.array(e.matrix).reshape(3, 3), x, 1)
+    return (q + np.array(e.offset).reshape(3, *[1] * (x.ndim - 1)))[::-1]
+
+
 class _Reference:
-    """The reference volume's side of every correlation, read once: masks of
-    its sample band whole at f, of a window on its object's middle at
-    g = f/4 at each level, and of windows at the object's corners."""
+    """The reference volume's side of every registration, read once: its
+    sample band in f-voxel cubes, f the fewest that keep REG_SIDE a side."""
 
     def __init__(self, d: h5py.Dataset, z: tuple[int, int]):
-        self.box = [(z[0], z[1] + 1), (0, d.shape[1]), (0, d.shape[2])]
-        self.f, coarse, top, lo, hi = _object(d, self.box, "the reference's")
-        self.taper = _taper(coarse.shape)
-        self.coarse = _mask(coarse, LEVELS[AT] * top, self.taper)
-        self.g = g = max(1, self.f // 4)
-        mid, ext = (lo + hi) // 2, hi - lo
-        half = np.minimum(ext // 2 + np.maximum(4 * g, ext // 4), SIDE * g // 2)
-        self.middle, _ = self._window(d, top, mid, half, LEVELS)
-        half = np.minimum(ext // 4 + np.maximum(2 * g, ext // 8), SIDE * g // 4)
-        corners = (
-            self._window(d, top, mid + (2 * np.array(s) - 1) * (ext // 4), half, LEVELS[AT : AT + 1])
-            for s in np.ndindex(2, 2, 2)
+        box = [(z[0], z[1] + 1), (0, d.shape[1]), (0, d.shape[2])]
+        ext = [b - a for a, b in box]
+        self.f = f = max(1, min(math.ceil(max(ext) / REG_SIDE), min(ext)))
+        self.box = [(a, a + (b - a) // f * f) for a, b in box]
+        self.v = _block(d, f, self.box)
+        self.top = _top(self.v, "the reference's")
+        n = self.v.shape
+        self.points = tuple(min(LATTICE, k) for k in n)
+        self.mesh = (1, *(min(MESH, max(1, k // 16)) for k in n[1:]))
+        # Cube c (z, y, x) is voxel first + f c.
+        self.first = np.array([a for a, _ in self.box]) + (f - 1) / 2
+        self.lattice = tuple((float(a), float(a + f * (k - 1))) for a, k in zip(self.first, n))
+        obj = np.argwhere(self.v > LEVEL * self.top)
+        lo, hi = obj.min(0), obj.max(0) + 1
+        cut = [[(lo[i], (lo[i] + hi[i]) // 2), ((lo[i] + hi[i]) // 2, hi[i])] for i in (1, 2)]
+        quarters = [(slice(lo[0], hi[0]), slice(*y), slice(*x)) for y in cut[0] for x in cut[1]]
+        # A quarter the object leaves almost empty has nothing to register.
+        self.quarters = [
+            (q, _taper(self.v[q].shape))
+            for q in quarters
+            if min(self.v[q].shape) >= 2 and (self.v[q] > LEVEL * self.top).mean() >= 0.02
+        ]
+        self.masks = [_mask(self.v[q], LEVEL * self.top, t) for q, t in self.quarters]
+
+    def register(self, d: h5py.Dataset, e: Registered, whose: str) -> tuple[Registered, np.ndarray]:
+        """`e` with the transform that carries the reference's voxels onto
+        `d`'s, and its field over the lattice: `_core.register_volume`'s, of
+        cubes, in voxels. Its residual is the RMS of the shifts the object
+        masks of the reference and of `d` read through the transform still
+        find in the quarters of the object, None for under four."""
+        f, v = self.f, _block(d, self.f, self.box)
+        top = _top(v, whose)
+        levels = (LEVEL * self.top, LEVEL * top)
+        found, field = _core.register_volume(self.v, v, levels, self.mesh[::-1], self.points[::-1])
+        found = json.loads(found)
+        m, o = np.array(found["matrix"]).reshape(3, 3), self.first[::-1]
+        field = field * np.float32(f)
+        e = e.model_copy(
+            update=dict(
+                matrix=tuple(float(k) for k in m.ravel()),
+                offset=tuple(float(k) for k in o - m @ o + f * np.array(found["offset"])),
+                scale=found["scale"],
+                turn_deg=found["turn_deg"],
+                particles=found["particles"],
+                bend_vox=float(np.sqrt((field**2).sum(0)).max()),
+            )
         )
-        # A corner the object leaves almost empty has nothing to register.
-        self.corners = [w for w, full in corners if full >= 0.02]
-
-    def _window(self, d: h5py.Dataset, top: float, mid: np.ndarray, half: np.ndarray, levels) -> tuple[tuple, float]:
-        """The window of half-sides `half` about `mid`, its masks at
-        `levels`, and the fraction of it the object fills."""
-        box = [(int(c - h), int(c + h)) for c, h in zip(mid, half)]
-        v = _block(d, self.g, box)
-        taper = _taper(v.shape)
-        masks = [_mask(v, k * top, taper) for k in levels]
-        return (box, levels, masks, taper), float((v > LEVELS[AT] * top).mean())
-
-    def _left(self, d: h5py.Dataset, top: float, window, t: np.ndarray, i: int, read: dict) -> np.ndarray:
-        """The shift, voxels, left between the reference's `window` and `d`'s
-        read at it moved by `t`, both masked at the window's level `i`;
-        `read` keeps the blocks read."""
-        box, levels, masks, taper = window
-        r = np.round(t).astype(int)
-        at = tuple((lo + k, hi + k) for (lo, hi), k in zip(box, r))
-        if at not in read:
-            read[at] = _block(d, self.g, list(at))
-        b = ndimage.shift(read[at], -(t - r) / self.g, order=3, mode="nearest")
-        return _shift(masks[i], _mask(b, levels[i] * top, taper)) * self.g
-
-    def register(self, d: h5py.Dataset, whose: str) -> tuple[np.ndarray, float | None, float]:
-        """The (z, y, x) voxels the reference's object lies moved by in `d`
-        at the level AT, the RMS of what the corners still find after it
-        (None for under four corners), and the widest range on an axis of
-        what the levels find."""
-        coarse = _block(d, self.f, self.box)
-        top = _top(coarse, whose)
-        t = _shift(self.coarse, _mask(coarse, LEVELS[AT] * top, self.taper), pad=True) * self.f
-        read: dict = {}
-        found = {}
-        for i in sorted(range(len(LEVELS)), key=lambda i: i != AT):
-            ti = found.get(AT, t)
-            for _ in range(4):
-                dt = self._left(d, top, self.middle, ti, i, read)
-                ti = ti + dt
-                if np.all(np.abs(dt) < 0.02 * self.g):
-                    break
-            found[i] = ti
-        t = found[AT]
-        left = [self._left(d, top, w, t, 0, read) for w in self.corners]
+        p = np.meshgrid(*(a + f * np.arange(k) for a, k in zip(self.first, v.shape)), indexing="ij")
+        q = _carried(e, self.lattice, field, p)
+        at = [(c - a) / f for c, a in zip(q, self.first)]
+        seen = ndimage.map_coordinates(v, at, order=3, mode="nearest")
+        left = [
+            _shift(mask, _mask(seen[w], LEVEL * top, t)) * f for mask, (w, t) in zip(self.masks, self.quarters)
+        ]
+        mid = [np.array([(a + b) / 2]) for a, b in self.lattice]
+        moved = (_carried(e, self.lattice, field, mid)[:, 0] - np.concatenate(mid))[::-1]
         res = None if len(left) < 4 else float(np.sqrt(np.mean(np.sum(np.square(left), 1))))
-        return t, res, float(np.ptp(list(found.values()), 0).max())
+        return e.model_copy(update=dict(shift_vox=tuple(float(k) for k in moved), residual_vox=res)), field
 
 
 @op(
@@ -517,15 +538,20 @@ class _Reference:
 def register(ctx: Context, p: RegisterParams) -> RegisterResult:
     """Register every energy of series `series` to the reference energy in
     3D, final volume to final volume, over the reference group's sample band
-    once decided: the translation that carries the reference's object onto
-    each. Both are read as object masks where each exceeds 0.2, 0.3 and 0.45
-    of its own 99.5th percentile (an absorption edge changes the values, not
-    the outline). The shift is found at 0.3 on the band whole, coarsely, then
-    on a window about the object's middle to 1/20 voxel. `spread_vox`, the
-    widest range on an axis of what the three levels find, shows a phase
-    that moved apart; `residual_vox`, the RMS of what windows at the object's
-    corners still find, a magnification, turn or deformation left. Both at
-    most `residual_limit_vox` read "registered", more or unmeasured "check"."""
+    once decided, on sitk: a translation by correlation, then a turn and one
+    magnification about the band's middle and a B-spline deformation of at
+    most 6 patches along y and x, both from where the particles lie, each
+    volume's connected pieces above 0.3 of its 99.5th percentile, paired
+    between the two. Chemistry that varies across a particle changes how large
+    it looks and leaves its middle in place, so values are not fitted. Under 8
+    pairs fit the translation alone, `particles` 0; a patch holds 8 at least.
+    The volumes are read in cubes that keep 256 voxels a side.
+    `scale`, `turn_deg` and `bend_vox`, the field's longest
+    displacement, say what was found; `shift_vox` what the band's middle
+    moves by. `residual_vox`, the RMS of the shifts object masks still find
+    in the quarters of the reference's object once read through the
+    transform, checks it by other means: at most `residual_limit_vox` reads
+    "registered", more or unmeasured "check"."""
     f = ctx.project.reload()
     members = sorted((s for s in f.scan if s.series == p.series), key=lambda s: s.energy_ev)
     if not members:
@@ -546,32 +572,50 @@ def register(ctx: Context, p: RegisterParams) -> RegisterResult:
             prov = provenance(vols[ref.tag])
             z = units.band_for(g.z_band, prov.get("bin", ref.bin), tilt_of(prov), shape[0])
         reference = _Reference(d, z)
-    out = []
-    for i, s in enumerate(members):
-        t, res, spread = np.zeros(3), None, None
-        if s is not ref:
-            with h5py.File(vols[s.tag], "r") as h:
-                d = h["exchange/data"]
-                if d.shape != shape:
-                    raise Refused(f"scan {s.tag}'s final volume is {d.shape}; the reference's is {shape}")
-                t, res, spread = reference.register(d, f"scan {s.tag}'s")
-        held = res is not None and max(res, spread) <= p.residual_limit_vox
-        state = "reference" if s is ref else "registered" if held else "check"
-        out.append(
-            Registered(
-                tag=s.tag,
-                energy_ev=s.energy_ev,
-                volume=_relative(ctx, str(vols[s.tag])),
-                stamp=stamps[s.tag],
-                shift_vox=(float(t[2]), float(t[1]), float(t[0])),
-                residual_vox=res,
-                spread_vox=spread,
-                state=state,
-            )
+    for s in members:
+        with h5py.File(vols[s.tag], "r") as h:
+            if h["exchange/data"].shape != shape:
+                raise Refused(
+                    f"scan {s.tag}'s final volume is {h['exchange/data'].shape}; the reference's is {shape}"
+                )
+
+    def one(s: Scan) -> tuple[Registered, np.ndarray]:
+        e = Registered(
+            tag=s.tag,
+            energy_ev=s.energy_ev,
+            volume=_relative(ctx, str(vols[s.tag])),
+            stamp=stamps[s.tag],
+            matrix=(1, 0, 0, 0, 1, 0, 0, 0, 1),
+            offset=(0, 0, 0),
+            scale=1,
+            turn_deg=0,
+            particles=0,
+            bend_vox=0,
+            shift_vox=(0, 0, 0),
+            residual_vox=None,
+            state="reference",
         )
-        ctx.progress((i + 1) / len(members), f"{s.tag} at {s.energy_ev:g} eV")
-    r = RegisterResult(series=p.series, reference=ref.tag, z=z, scans=out, artifacts=[p.out])
-    save_h5(p.out, r.model_dump(mode="json", exclude={"artifacts"}))
+        if s is ref:
+            return e, np.zeros((3, *reference.points), np.float32)
+        with h5py.File(vols[s.tag], "r") as h:
+            e, field = reference.register(h["exchange/data"], e, f"scan {s.tag}'s")
+        held = e.residual_vox is not None and e.residual_vox <= p.residual_limit_vox
+        return e.model_copy(update=dict(state="registered" if held else "check")), field
+
+    with ThreadPoolExecutor(REGISTERING) as pool:
+        jobs = [pool.submit(one, s) for s in members]
+        for i, _ in enumerate(as_completed(jobs)):
+            ctx.progress((i + 1) / len(members), f"{i + 1} of {len(members)} energies")
+        out = [j.result() for j in jobs]
+    r = RegisterResult(
+        series=p.series,
+        reference=ref.tag,
+        z=z,
+        lattice=reference.lattice,
+        scans=[e for e, _ in out],
+        artifacts=[p.out],
+    )
+    save_h5(p.out, r.model_dump(mode="json", exclude={"artifacts"}), field=np.stack([k for _, k in out]))
     return r
 
 
@@ -603,7 +647,7 @@ def registration(project: Project, series: str) -> tuple[RegisterResult, set[str
 
 
 STACK_ROWS = 32  # slices of an energy moved and written at a time
-HALO = 8  # voxels read past a block on each side for the spline: its prefilter's tail is below 3e-5 there
+HALO = 8  # voxels read past what a block reads for the spline: its prefilter's tail is below 3e-5 there
 MARGIN = 24  # full-resolution voxels the stack keeps about the reference's object
 
 
@@ -615,7 +659,7 @@ class StackParams(OutputParams):
 class Stacked(BaseModel):
     tag: str
     energy_ev: float
-    shift_vox: tuple[float, float, float]  # (x, y, z): its final volume was read at the reference's voxels + this
+    shift_vox: tuple[float, float, float]  # (x, y, z): what its registration moves the band's middle by
 
 
 class StackResult(Result):
@@ -664,8 +708,9 @@ def _stack_reads(p: StackParams, project: Project) -> list[str]:
     reads=_stack_reads,
 )
 def stack(ctx: Context, p: StackParams) -> StackResult:
-    """Every energy of series `series` moved onto the reference's voxels by
-    its registration, by one cubic spline, and written as
+    """Every energy of series `series` read at where its registration
+    carries the reference's voxels (translation, turn, magnification and
+    deformation at once), by one cubic spline, and written as
     reconstructions/<energy eV> beside `energies` (the xanes_tools layout):
     what chem.fit reads. It keeps the reference's object in the registered
     band and 24 full-resolution voxels about it, and only voxels every
@@ -673,35 +718,48 @@ def stack(ctx: Context, p: StackParams) -> StackResult:
     not hold for a scan of the series, or reads check for one."""
     f = ctx.project.reload()
     r, stamp = _held(ctx.project, p.series)
+    reg = ctx.project.work_dir / _register_out(RegisterParams(series=p.series), ctx.project)["out"]
+    fields = load_h5(reg)[1]["field"]
     vol = ctx.project.work_dir / next(e.volume for e in r.scans if e.tag == r.reference)
     with h5py.File(vol, "r") as h:
         n = h["exchange/data"].shape
         band = [(r.z[0], r.z[1] + 1), (0, n[1]), (0, n[2])]
-        *_, lo, hi = _object(h["exchange/data"], band, "the reference's")
+        lo, hi = _object(h["exchange/data"], band, "the reference's")
     m = round(MARGIN / provenance(vol).get("bin", f.find_scan(r.reference).bin))
-    ts = np.array([e.shift_vox[::-1] for e in r.scans])
-    # A voxel o of the stack reads o + t of each energy's volume.
-    inside = zip(np.ceil(-ts.min(0)), n - np.ceil(ts.max(0)))
-    box = [(int(max(a, u - m, i)), int(min(b, v + m, j))) for (a, b), u, v, (i, j) in zip(band, lo, hi, inside)]
+    box = [(int(max(a, u - m)), int(min(b, v + m))) for (a, b), u, v in zip(band, lo, hi)]
+    # A voxel o of the stack reads o + u of an energy's volume: u is the
+    # transform's part without the field, widest at the box's corners, and
+    # the field's, widest at a point of its lattice.
+    corners = np.array(list(np.ndindex(2, 2, 2))).T
+    at = [np.array(k)[c].astype(float) - c for k, c in zip(box, corners)]
+    none = np.zeros((3, 1, 1, 1), np.float32)
+    us = []
+    for e, field in zip(r.scans, fields):
+        u = _carried(e, r.lattice, none, at) - at
+        bent = np.tensordot(np.array(e.matrix).reshape(3, 3), field.astype(float), 1)[::-1].reshape(3, -1)
+        us.append((u.min(1) + bent.min(1), u.max(1) + bent.max(1)))
+    least, most = np.min([u for u, _ in us], 0), np.max([u for _, u in us], 0)
+    box = [(int(max(a, np.ceil(-i))), int(min(b, k - np.ceil(j)))) for (a, b), i, j, k in zip(box, least, most, n)]
     if any(b <= a for a, b in box):
-        raise Refused(f"series {p.series}'s shifts leave no voxel of the reference's object in every volume")
+        raise Refused(f"series {p.series}'s registration leaves no voxel of the reference's object in every volume")
     shape = tuple(b - a for a, b in box)
     with written(p.out) as part, h5py.File(part, "w") as out:
         g = out.create_group("reconstructions")
-        for i, (e, t) in enumerate(zip(r.scans, ts)):
-            k = np.round(t).astype(int)
+        for i, (e, field) in enumerate(zip(r.scans, fields)):
             ds = g.create_dataset(f"{e.energy_ev:.2f}", shape, np.float32, compression="lzf", chunks=True)
             with h5py.File(ctx.project.work_dir / e.volume, "r") as h:
                 d = h["exchange/data"]
                 for a in range(0, shape[0], STACK_ROWS):
                     b = min(shape[0], a + STACK_ROWS)
                     rows = [(box[0][0] + a, box[0][0] + b), *box[1:]]
-                    if np.array_equal(t, k):
-                        ds[a:b] = _block(d, 1, [(s0 + j, s1 + j) for (s0, s1), j in zip(rows, k)])
+                    if e.tag == r.reference:
+                        ds[a:b] = _block(d, 1, rows)
                     else:
-                        v = _block(d, 1, [(s0 + j - HALO, s1 + j + HALO) for (s0, s1), j in zip(rows, k)])
-                        ds[a:b] = ndimage.shift(v, k - t, order=3, mode="nearest")[(slice(HALO, -HALO),) * 3]
-                    ctx.progress((i * shape[0] + b) / (len(ts) * shape[0]), f"{e.tag} at {e.energy_ev:g} eV")
+                        q = _carried(e, r.lattice, field, np.meshgrid(*(np.arange(*k) for k in rows), indexing="ij"))
+                        read = [(int(np.floor(c.min())) - HALO, int(np.ceil(c.max())) + HALO + 1) for c in q]
+                        q -= np.array([k for k, _ in read]).reshape(3, 1, 1, 1)
+                        ds[a:b] = ndimage.map_coordinates(_block(d, 1, read), q, order=3, mode="nearest")
+                    ctx.progress((i * shape[0] + b) / (len(r.scans) * shape[0]), f"{e.tag} at {e.energy_ev:g} eV")
         out["energies"] = np.array([e.energy_ev for e in r.scans])
         res = StackResult(
             series=p.series,

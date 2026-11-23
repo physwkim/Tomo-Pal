@@ -37,8 +37,8 @@ from PIL import Image as PILImage
 from silx.gui import qt
 from silx.gui.plot import Plot1D
 from silx.gui.plot.items import MarkerBase, Shape
-from silx.gui.plot.PlotEvents import prepareMarkerSignal, prepareMouseSignal
-from test_chem import EV, FIT, stacked  # noqa: F401  # stacked: a fixture
+from silx.gui.plot.PlotEvents import prepareMarkerSignal
+from test_chem import EV, FIT, _dichroism, stacked  # noqa: F401  # stacked: a fixture
 from test_energy import _final, _sample
 from test_recon import _scan
 from test_scan import _frames
@@ -53,6 +53,7 @@ from lamino_pal.gui.form import ParamsForm
 from lamino_pal.gui.runner import Runner, by_hand
 from lamino_pal.gui.table import fill
 from lamino_pal.gui.tabs.base import BAD, WARN
+from lamino_pal.ops.chem import spectrum_path
 from lamino_pal.gui.tabs.batch import COLUMNS
 from lamino_pal.gui.tabs.data import COLUMNS as DATA_COLUMNS
 from lamino_pal.gui.tabs.energy import COLUMNS as ENERGY_COLUMNS
@@ -388,7 +389,7 @@ def test_a_xanes_project_puts_scans_in_a_series_in_data_and_picks_the_reference_
     win.on_project()
     assert data.table.item(0, col).text() == "x"
     assert [energy.table.item(0, c).text() for c in range(energy.table.columnCount())] == [
-        "8333.00", "s", "step", "2", "m", "", "", "", "",
+        "8333.00", "s", "step", "2", "m", "", "", "", "", "",
     ]
     st = status.status(win.project, g)
     assert (st.next_tab, st.next_why) == ("Energy", "pick the reference energy")
@@ -455,16 +456,16 @@ def test_energy_registers_a_series_to_the_reference_and_shows_what_each_energy_m
     assert pump(app, 5, lambda: win.statusBar().currentMessage() == said)
     at = ENERGY_COLUMNS.index("shift x, y, z (vox)")
     row = [[energy.table.item(r, c).text() for c in range(at, len(ENERGY_COLUMNS))] for r in (0, 1)]
-    assert row[0] == ["", "", "reference"]
+    assert row[0] == ["", "", "", "reference"]
     assert [float(v) for v in row[1][0].split(",")] == pytest.approx([-1.5, 2.0, 0.5], abs=0.05)
-    assert float(row[1][1]) < 0.1 and row[1][2] == "registered"
-    spread = energy.table.item(1, at + 1).toolTip()
-    assert spread.startswith("spread of the mask levels ") and float(spread.split()[-2]) <= 0.1
+    scale, turn, bend = (float(v.strip("x°")) for v in row[1][1].split(", "))
+    assert (scale, turn, bend) == pytest.approx((1.0, 0.0, 0.0), abs=0.1) and scale == pytest.approx(1.0, abs=2e-3)
+    assert float(row[1][2]) < 0.2 and row[1][3] == "registered"
     assert (status.status(p, g).next_tab, status.status(p, g).next_why) == ("Chemistry", "fit the spectra")
     # A final volume made again leaves its registration stale.
     _final(p, "t", _sample((0.5, 2.0, -1.5), seed=3))
     win.on_project()
-    assert [energy.table.item(1, c).text() for c in range(at, len(ENERGY_COLUMNS))] == ["", "", "registration stale"]
+    assert [energy.table.item(1, c).text() for c in range(at, len(ENERGY_COLUMNS))] == ["", "", "", "registration stale"]
     assert energy.table.item(1, len(ENERGY_COLUMNS) - 1).foreground().color() == qt.QColor(WARN)
     assert status.status(p, g).next_tab == "Energy"
 
@@ -501,8 +502,11 @@ def test_chemistry_fits_a_series_and_shows_its_maps_a_clicked_spectrum_and_the_w
     win.jobs.ended.connect(ended.append)
     by_hand(ch.fit)
     assert pump(app, 60, lambda: ended) and ended[0].status == "done", ended and ended[0].error
-    sent = {k: ended[0].params[k] for k in (*FIT, "smooth", "wl", "overwrite")}
-    assert sent == {**FIT, "wl_range_ev": [8344.0, 8356.0], "smooth": "gaussian", "wl": "quadratic", "overwrite": True}
+    sent = {k: ended[0].params[k] for k in (*FIT, "space", "spectrum", "wl", "overwrite")}
+    assert sent == {
+        **FIT, "wl_range_ev": [8344.0, 8356.0], "space": "gaussian", "spectrum": "none", "wl": "quadratic",
+        "overwrite": True,
+    }
     r = ended[0].result
     lo, mid, hi = r["white_line_ev"]
     said = f"Chemistry: job {ended[0].id} fit {r['voxels']} voxels; white line median {mid:.1f} eV"
@@ -512,12 +516,14 @@ def test_chemistry_fits_a_series_and_shows_its_maps_a_clicked_spectrum_and_the_w
         z = h["mask"].shape[0] // 2
         wl, e50 = h["peak_energies"][z], h["e50"][z]
         counts, edges = h["histogram"][()], h["histogram_edges"][()]
-    image = ch.image.getImage("map")
-    np.testing.assert_array_equal(image.getData(copy=False), wl)
-    cmap = image.getColormap()
-    assert (cmap.getName(), cmap.getVMin(), cmap.getVMax(), ch.image.getGraphTitle()) == (
-        "coolwarm", lo, hi, f"White-line energy, z {z}",
-    )
+    # One layer a map, over the stack at one energy; the white line shown over it at first.
+    layers = ch.view.model.layers
+    white = layers["White-line energy"]
+    assert [(lay.name, lay.visible) for lay in layers] == [
+        ("Absorbance", True), ("Edge jump", False), ("e50", False), ("White-line energy", True),
+    ]
+    np.testing.assert_array_equal(white.data, wl)
+    assert (white.colormap.name, white.contrast_limits, layers.selection.active) == ("coolwarm", [lo, hi], white)
     # The split at the median halves the voxels; dragged, it counts off the histogram.
     cum = np.concatenate([[0], np.cumsum(counts)])
 
@@ -532,14 +538,42 @@ def test_chemistry_fits_a_series_and_shows_its_maps_a_clicked_spectrum_and_the_w
     drag("split", 8352.0)
     assert ch.split.text() == split(8352.0)
     drag("start", 8345.0)
-    assert ch.image.getImage("map").getColormap().getVMin() == 8345.0
+    assert white.contrast_limits == [8345.0, hi]
+    # The range typed is the picked layer's, and the histogram's start and stop; what is no range is left as it was.
+    def typed(text):
+        ch.range.setText(text)
+        ch.range.editingFinished.emit()
+        return (*layers.selection.active.contrast_limits, ch.range.text())
+
+    def marks():
+        return [ch.hist._getMarker(n).getXPosition() for n in ("start", "split", "stop")]
+
+    assert ch.range.text() == f"8345.00, {hi:.2f}" and not ch.range.isHidden()
+    assert typed("8349.5 8351.5") == (8349.5, 8351.5, "8349.50, 8351.50") and marks() == [8349.5, 8352.0, 8351.5]
+    for wrong in ("8351, 8350", "8350", "here"):
+        assert typed(wrong) == (8349.5, 8351.5, "8349.50, 8351.50")
+    # Set in the layer's controls, it is the range too.
+    white.contrast_limits = (8350.0, 8353.0)
+    assert marks() == [8350.0, 8352.0, 8353.0] and ch.range.text() == "8350.00, 8353.00"
+    layers.selection.active = layers["e50"]
+    assert typed("8340, 8342.25") == (8340.0, 8342.25, "8340.00, 8342.25") and ch.marks[0] == 8350.0
+    layers.selection.active = layers["Edge jump"]
+    assert ch.range.isHidden() and ch.span_label.isHidden()
+    layers.selection.active = white
+    assert ch.range.text() == "8350.00, 8353.00"
+    # Another slice refills the layers, each keeping its range and whether it shows.
+    layers["e50"].visible = True
+    ch.z.setValue(z + 1)
+    with h5py.File(fit, "r") as h:
+        np.testing.assert_array_equal(layers["e50"].data, h["e50"][z + 1])
+    assert layers["e50"].visible and layers["e50"].contrast_limits == [8340.0, 8342.25]
+    ch.z.setValue(z)
     # A click: the stack's spectrum about it, normalised by its own edge jump.
     ys, xs = np.nonzero(np.isfinite(wl))
     y, x = ys[len(ys) // 2], xs[len(xs) // 2]
 
     def click():
-        at = (x + 0.4, y + 0.7)
-        ch.image.sigPlotSignal.emit(prepareMouseSignal("mouseClicked", "left", *at, *ch.image.dataToPixel(*at)))
+        _click(ch.view, y + 0.2, x - 0.1)
 
     click()
     with h5py.File(stack, "r") as h:
@@ -552,11 +586,10 @@ def test_chemistry_fits_a_series_and_shows_its_maps_a_clicked_spectrum_and_the_w
     assert [m.getXPosition() for m in ch.spectrum.getItems() if isinstance(m, MarkerBase)] == [wl[y, x]]
     title = f"x {x}, y {y}, z {z} (cube r 1): white line {wl[y, x]:.1f} eV, e50 {e50[y, x]:.1f} eV"
     assert ch.spectrum.getGraphTitle().startswith(title)
-    ch.map.setCurrentText("Absorbance at one energy")
+    np.testing.assert_array_equal(layers["cursor"].data, [[y, x]])
     ch.energy.setCurrentText("8350.00")
     with h5py.File(stack, "r") as h:
-        np.testing.assert_array_equal(ch.image.getImage("map").getData(copy=False), h["reconstructions/8350.00"][z])
-    assert not ch.energy.isHidden() and ch.image.getGraphTitle() == f"absorbance at 8350.00 eV, z {z}"
+        np.testing.assert_array_equal(layers["Absorbance"].data, h["reconstructions/8350.00"][z])
     # Saved elsewhere, the copy still finds the stack.
     dest = tmp_path / "out/copy.h5"
     dest.parent.mkdir()
@@ -581,6 +614,19 @@ def test_chemistry_fits_a_series_and_shows_its_maps_a_clicked_spectrum_and_the_w
     assert pump(app, 120, lambda: len(ended) == 2), [(e.op, e.status, e.error) for e in ended]
     assert [(e.op, e.status) for e in ended] == [("energy.stack", "done"), ("chem.fit", "done")]
     assert pump(app, 5, lambda: "of the stack as it stands" in ch.held.text()) and status.fitted(p, g)
+    # Show before / after goes between the fit with the dichroism in and the one with it out.
+    by_hand(ch.swap)
+    assert says() == "Chemistry: series s has no texture correction: Run texture correction first"
+    save_h5(spectrum_path(p, "s"), {"energies_ev": EV, "coefficient": _dichroism(EV).tolist()})
+    ended.clear()
+    ch.submit("chem.fit", {**FIT, "dichroism": True})
+    assert pump(app, 120, lambda: ended) and ended[0].status == "done", ended and ended[0].error
+    out = art / "s_chem_fit_wl_quad5_tex.h5"
+    assert pump(app, 5, lambda: ch.path == out) and "dichroism taken out" in ch.info.text()
+    by_hand(ch.swap)
+    assert ch.path == fit and "dichroism" not in ch.info.text()
+    by_hand(ch.swap)
+    assert ch.path == out
 
 
 def test_the_center_estimate_offers_the_kinds_methods_and_its_center_starts_the_sweep(app, win):

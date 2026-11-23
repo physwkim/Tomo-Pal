@@ -7,7 +7,19 @@ from pydantic import ValidationError
 from test_energy import _blob, _decided, _final, _frames, run
 
 from lamino_pal import Refused
-from lamino_pal.ops.chem import FitParams, fit_holds, fits
+from lamino_pal.artifacts import save_h5
+from lamino_pal.ops.chem import (
+    FitParams,
+    _smoothed,
+    _spectra,
+    _within,
+    dichroic_part,
+    fit_holds,
+    fits,
+    spectrum_path,
+    took_dichroism,
+    white_line_quadratic,
+)
 
 EV = [8300.0, 8320.0, *np.arange(8336.0, 8365.0, 2.0), 8380.0, 8420.0, 8460.0]
 SHAPE = (32, 64, 64)
@@ -19,15 +31,23 @@ def _mu(e, wl):
     return 0.3 + 1 / (1 + np.exp(-(e - (wl - 8)) / 2.2)) + 0.5 * np.exp(-(((e - wl) / 5.5) ** 2))
 
 
+def _speck():
+    """The distance from the speck's middle, 18 voxels off the rotation axis
+    where the slices' disks are less than 15 across."""
+    z, y, x = np.indices(SHAPE)
+    return np.sqrt((z - 3) ** 2 + (y - 32) ** 2 + (x - 50) ** 2)
+
+
 def _model():
     """The distance from the ball's middle, about the bead apart, the
-    density of the ball of radius 11 with a void of radius 3 and of the bead,
-    and the white line: rising by 6 eV from the ball's middle to its rim, the
-    bead's at 8350 eV."""
+    density of the ball of radius 11 with a void of radius 3, of the bead and
+    of the speck not every projection saw, and the white line:
+    rising by 6 eV from the ball's middle to its rim, the bead's at 8350 eV."""
     z, y, x = np.indices(SHAPE)
     r = np.sqrt((z - 16) ** 2 + (y - 32) ** 2 + (x - 26) ** 2)
     rb = np.sqrt((z - 16) ** 2 + (y - 32) ** 2 + (x - 52) ** 2)
     density = 1 / (1 + np.exp(2 * (r - 11))) - 1 / (1 + np.exp(2 * (r - 3))) + 1 / (1 + np.exp(2 * (rb - 3)))
+    density = density + 1 / (1 + np.exp(2 * (_speck() - 3)))
     return r, rb < 6, density, np.where(rb < 6, 8350.0, 8347 + 6 * np.minimum(r / 11, 1) ** 2)
 
 
@@ -38,7 +58,7 @@ def stacked(project, run_job):
     run(project, "project.workflow", kind="lamino", xanes=True)
     tags = [f"e{i}" for i in range(len(EV))]
     for t in tags:
-        _frames(project, t, np.stack([_blob((24, 20))] * 4))
+        _frames(project, t, np.stack([_blob((24, 20), (30, 64))] * 4))  # 20° makes SHAPE of them
     run(project, "scan.assign_group", tags=tags, group="g")
     run(project, "energy.series", tags=tags, series="s", energies_ev=EV)
     run(project, "energy.reference", ref_ev=8350.0)
@@ -74,7 +94,9 @@ def test_the_fit_finds_each_voxels_white_line_and_e50_over_the_largest_object(st
     dist, bead, _, wl = (v[tuple(slice(a, b) for a, b in box)] for v in _model())
     mask = got["mask"] > 0
     assert r.voxels == mask.sum()
-    # The void is filled in; the bead is another object.
+    # The void is filled in; the bead is another object, the speck none: it lies off volume.valid_fov's disk.
+    speck = _speck()[tuple(slice(a, b) for a, b in box)] < 2
+    assert speck.sum() > 20 and not mask[speck].any()
     assert (mask[dist < 2].all(), mask[(dist > 4.5) & (dist < 9)].all(), mask[bead].any()) == (True, True, False)
     assert np.isnan(got["peak_energies"][~mask]).all() and np.isnan(got["e50"][~mask]).all()
     lo, hi = FIT["wl_range_ev"]
@@ -107,6 +129,11 @@ def test_the_fit_finds_each_voxels_white_line_and_e50_over_the_largest_object(st
     got, attrs = _maps(r.artifacts[0])
     assert (attrs["wl_method"], attrs["wl_sigma"], attrs["sigma"]) == ("kernel", 1.5, 1.0)
     assert np.sqrt(np.mean((got["peak_energies"][inner] - (wl[inner] + top)) ** 2)) < 0.3
+    r = run_job(p, "chem.fit", {**FIT, "space": "median", "spectrum": "savgol", "overwrite": True})
+    got, attrs = _maps(r.artifacts[0])
+    assert FitParams.model_validate_json(attrs["params"]) == FitParams(**FIT, space="median", spectrum="savgol")
+    assert attrs["sigma"] == 0.0 and got["mask"][inner].all()
+    assert np.sqrt(np.mean((got["peak_energies"][inner] - (wl[inner] + top)) ** 2)) < 0.4
     r = run_job(p, "chem.fit", {**FIT, "largest": False, "overwrite": True})
     assert _maps(r.artifacts[0])[0]["mask"][bead].any()
     assert fits(p, "s") == [p.work_dir / f"artifacts/s_chem_fit_wl_{k}.h5" for k in ("quad5", "kernel")]
@@ -119,7 +146,7 @@ def test_the_fit_is_refused_while_the_stack_does_not_hold_or_an_edge_side_has_no
     with pytest.raises(Refused, match="series s has no energy above post_above_ev"):
         run_job(p, "chem.fit", {**FIT, "post_above_ev": 8460.0})
     with pytest.raises(Refused, match="series s has 20 energies; a window of 21 needs as many"):
-        run_job(p, "chem.fit", {**FIT, "smooth": "savgol", "width": 21})
+        run_job(p, "chem.fit", {**FIT, "spectrum": "savgol", "width": 21})
     fit = Path(run_job(p, "chem.fit", FIT).artifacts[0])
     assert fits(p, "s") == [fit] and fit_holds(p, fit)
     run_job(p, "energy.register", {"series": "s", "residual_limit_vox": 5.0, "overwrite": True})
@@ -147,5 +174,105 @@ def test_the_fits_ranges_are_ordered_and_its_windows_odd():
         FitParams(**{**FIT, "pre_below_ev": 8380.0})
     with pytest.raises(ValidationError, match="wl_range_ev is empty"):
         FitParams(**{**FIT, "wl_range_ev": (8350.0, 8350.0)})
-    with pytest.raises(ValidationError, match="width and points are odd"):
-        FitParams(**{**FIT, "points": 4})
+    for even in ("size", "width", "points"):
+        with pytest.raises(ValidationError, match="size, width and points are odd"):
+            FitParams(**{**FIT, even: 4})
+    # A fit written when it smoothed one way.
+    assert FitParams(**FIT, smooth="gaussian", sigma_vox=2.0) == FitParams(**FIT, sigma_vox=2.0)
+    assert FitParams(**FIT, smooth="savgol", width=7) == FitParams(**FIT, sigma_vox=0.0, spectrum="savgol", width=7)
+
+
+@pytest.mark.parametrize("how", [{"sigma_vox": 1.5}, {"space": "median"}, {"space": "median", "size": 5}])
+def test_the_fitted_spectra_are_smoothed_among_the_masks_voxels_alone_and_then_each_in_energy(how):
+    rng = np.random.default_rng(0)
+    z, y, x = np.indices((14, 20, 20))
+    mask = (z - 7) ** 2 + (y - 9) ** 2 + (x - 10) ** 2 < 36
+    mask[:, 0, 0] = True  # a column along the volume's edge
+    # In the mask each energy is level but for a little noise; off it, far away.
+    level = np.linspace(1.0, 3.0, 9) ** 2
+    V = [np.where(mask, e + 0.01 * rng.standard_normal(mask.shape), 50 * rng.standard_normal(mask.shape)) for e in level]
+    V = [v.astype("f4") for v in V]
+    p = FitParams(**FIT, **how)
+    got = _within(V, (0, 14), mask, p)
+    assert got.shape == (9, mask.sum()) and np.abs(got - level[:, None]).max() < 0.03
+    # The mask's noise is smoothed: less than a voxel's own.
+    raw = np.stack([v[mask] for v in V])
+    assert np.abs(got - level[:, None]).std() < 0.6 * np.abs(raw - level[:, None]).std()
+    # Among every voxel, as the mask is found, the rim takes the ground in.
+    assert np.abs(_smoothed(V, (0, 14), p)[:, mask] - level[:, None]).max() > 1
+    # Rows read apart come out as the whole's.
+    parts = [_within(V, r, mask, p) for r in ((0, 3), (3, 4), (4, 14))]
+    np.testing.assert_array_equal(np.concatenate(parts, 1), got)
+    # Each spectrum after: a quadratic in energy passes Savitzky-Golay, order 2, as it is.
+    both = _spectra(got, p.model_copy(update={"spectrum": "savgol"}))
+    assert np.abs(both - level[:, None]).max() < 0.03 and not np.array_equal(both, got)
+    assert np.abs(both - level[:, None]).std() < np.abs(got - level[:, None]).std()
+
+
+@pytest.mark.parametrize("size", [3, 5])
+def test_the_gpus_median_is_the_hosts(size, monkeypatch):
+    """`_smoothed` and `_within` give the same medians on a GPU and off it,
+    the volume's ends included."""
+    from lamino_pal.ops import chem
+
+    if not chem._gpu():
+        pytest.skip("no CUDA device")
+    rng = np.random.default_rng(3)
+    V = [rng.normal(size=(7, 12, 13)).astype(np.float32) for _ in range(2)]
+    mask = rng.random((7, 12, 13)) < 0.6
+    p = FitParams(series="s", pre_below_ev=1, post_above_ev=2, wl_range_ev=(1, 2), space="median", size=size)
+    got = [_smoothed(V, (0, 7), p), _within(V, (2, 7), mask, p)]
+    monkeypatch.setattr(chem, "_gpu", lambda: False)
+    want = [_smoothed(V, (0, 7), p), _within(V, (2, 7), mask, p)]
+    for g, w in zip(got, want):
+        np.testing.assert_array_equal(g, w)
+
+
+def _dichroism(e):
+    """A coefficient spectrum about the white line, 0 at the edge's two sides."""
+    e = np.asarray(e)
+    return np.where((e > 8334) & (e < 8370), -0.4 * np.exp(-(((e - 8354) / 5.0) ** 2)), 0.0)
+
+
+def test_a_spectrums_dichroic_part_is_what_follows_the_coefficients_and_a_moved_white_line_has_none():
+    E = np.array(EV)
+    mean, g = _mu(E, 8350.0) - _mu(E[0], 8350.0), _dichroism(E)
+    part = dichroic_part(E, mean, g)
+    assert part @ (2.5 * mean + 0.7 * g) == pytest.approx(0.7)
+    moved = _mu(E, 8350.3) - _mu(E[0], 8350.3)
+    assert abs(part @ moved) < 0.02 and abs(np.linalg.pinv(np.c_[mean, g])[1] @ moved) > 0.1
+
+
+def test_the_fit_takes_each_voxels_dichroism_out_by_the_texture_spectrum(stacked, run_job):
+    p, box = stacked
+    with pytest.raises(Refused, match="series s has no texture spectrum: read it with chem.texture_spectrum"):
+        run_job(p, "chem.fit", {**FIT, "dichroism": True})
+    save_h5(spectrum_path(p, "s"), {"energies_ev": EV[:-1], "coefficient": [0.0] * (len(EV) - 1)})
+    with pytest.raises(Refused, match="series s's texture spectrum is of other energies than its stack"):
+        run_job(p, "chem.fit", {**FIT, "dichroism": True})
+    save_h5(spectrum_path(p, "s"), {"energies_ev": EV, "coefficient": [0.0] * len(EV)})
+    with pytest.raises(Refused, match="series s's texture spectrum names no dichroism to take out of 20 energies"):
+        run_job(p, "chem.fit", {**FIT, "dichroism": True})
+    save_h5(spectrum_path(p, "s"), {"energies_ev": EV, "coefficient": _dichroism(EV).tolist()})
+    # A ball of one white line, the dichroism of its upper half the reverse of its lower's: none in the mean.
+    z = np.indices(SHAPE)[0]
+    r, _, density, _ = _model()
+    for i, e in enumerate(EV):
+        noise = 0.002 * np.random.default_rng(i).standard_normal(SHAPE)
+        _final(p, f"e{i}", (density * (_mu(e, 8350.0) + np.sign(16 - z) * _dichroism(e)) + noise).astype("f4"))
+    run_job(p, "energy.register", {"series": "s", "residual_limit_vox": 5.0, "overwrite": True})
+    run_job(p, "energy.stack", {"series": "s", "overwrite": True})
+    plain = Path(run_job(p, "chem.fit", {**FIT, "sigma_vox": 0.0}).artifacts[0])
+    out = Path(run_job(p, "chem.fit", {**FIT, "sigma_vox": 0.0, "dichroism": True}).artifacts[0])
+    assert out.name == "s_chem_fit_wl_quad5_tex.h5" and (took_dichroism(plain), took_dichroism(out)) == (False, True)
+    assert fits(p, "s") == [out, plain] and fits(p, "s", dichroism=False) == [plain] and fits(p, "s", dichroism=True) == [out]
+    upper, lower = ((s * (z - 16) > 0)[tuple(slice(a, b) for a, b in box)] for s in (-1, 1))
+    got = {q: _maps(q)[0] for q in (plain, out)}
+    mask = got[out]["mask"] > 0
+    np.testing.assert_array_equal(mask, got[plain]["mask"] > 0)
+    split = {q: [float(np.nanmedian(m["peak_energies"][mask & s])) for s in (upper, lower)] for q, m in got.items()}
+    assert split[plain][1] - split[plain][0] > 1.0
+    E = np.array(EV)
+    clean = float(white_line_quadratic(E, _mu(E, 8350.0)[:, None], FIT["wl_range_ev"], 5)[0])  # as a fit reads the ball's
+    assert split[out] == pytest.approx([clean, clean], abs=0.05)
+    assert np.nanstd(got[out]["peak_energies"][mask]) < 0.25 * np.nanstd(got[plain]["peak_energies"][mask])

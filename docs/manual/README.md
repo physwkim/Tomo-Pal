@@ -447,7 +447,7 @@ selected out**은 series에서 뺀다.
 ### 8.2 Energy: 기준 energy, 배율 보정, 3D 정합
 
 위의 **series**에서 series를 고르면 그 scan들이 energy 순으로 나온다: E, tag,
-kind, bin, group, scale, shift x, y, z, residual, state. 오른쪽 위 badge는 기준
+kind, bin, group, scale, shift x, y, z, fit, residual, state. 오른쪽 위 badge는 기준
 energy다(`reference: undecided`는 빨강).
 
 1. **Reference energy**: 행을 고르고 **Make selected the reference**를
@@ -468,11 +468,14 @@ energy다(`reference: undecided`는 빨강).
 4. energy마다 Batch에서 최종 volume을 만든다(5장).
 5. **3D registration to reference**: **Register all to …**를 누르면
    (`energy.register`, 작업) energy마다 최종 volume을 기준 energy의 volume에
-   평행이동으로 맞춘다(group의 sample band가 정해졌으면 그 band에서). 표에
-   `shift x, y, z`(voxel)와 `residual`이 나온다. residual은 물체 모서리에 남은
-   이동의 RMS로, 배율이나 회전이 남았다는 뜻이다. 그 칸의 tooltip에 있는
-   spread는 mask 수준마다 찾은 이동의 차로, 상이 따로 움직였다는 뜻이다. 둘 중
-   하나가 **residual limit vox**(기본 0.5)를 넘으면 state가 `check`(주황)다.
+   평행이동, 회전, 배율, 변형의 순서로 맞춘다(group의 sample band가 정해졌으면
+   그 band에서). 회전, 배율, 변형은 두 volume에서 짝지은 입자들의 중심으로
+   찾으므로, 입자 안의 화학 상태 차이가 배율로 읽히지 않는다. 짝이 8개
+   미만이면(물체가 한 덩어리인 시료 등) 평행이동만 찾는다. 표의 `shift x, y, z`(voxel)는 band 가운데가 옮겨진 양이고,
+   `fit`은 찾은 배율(`x1.00000`), 회전(°), 변형의 최대 길이(voxel)다.
+   `residual`은 찾은 변환으로 읽은 뒤에도 물체 네 구역에 남은 이동의 RMS로,
+   정합을 다른 방법으로 확인한 값이다. **residual limit vox**(기본 0.5)를
+   넘으면 state가 `check`(주황)다.
    최종 volume을 다시 만들거나 기준을 바꾸면 `registration stale`로 바뀌고
    숫자가 지워진다. 다시 정합한다.
 
@@ -487,9 +490,13 @@ stack or registration: Run fit again`(주황)이면 다시 돌려야 한다. 파
    위 energy들의 평균 차가 edge jump고, 스펙트럼은 이것으로 정규화한다.
 2. **Mask**: edge jump가 99.5 백분위의 **jump fraction**(기본 0.25)을 넘는
    voxel만 남기고 구멍을 메운다. **Largest connected component**는 가장 큰
-   덩어리만 둔다.
-3. **Smoothing**: energy마다 volume을 3D Gaussian으로(**sigma**, 0이면 안 함),
-   또는 스펙트럼마다 Savitzky–Golay나 median으로(**width**, 홀수) 다듬는다.
+   덩어리만 둔다. 모든 투영이 본 원판(기준 볼륨의 valid FOV) 밖은 mask에
+   들지 않는다: 일부 각도만 본 곳이라 값을 믿을 수 없다.
+3. **Smoothing**: 둘을 차례로 한다. **voxels**는 energy마다 volume을 3D
+   Gaussian(**sigma**, 0이면 안 함)이나 3D median(**size**, 홀수)으로 다듬는데,
+   mask 안 voxel끼리만 써서 입자 가장자리가 바깥 배경과 섞이지 않는다.
+   **spectra**는 그 뒤 voxel마다 스펙트럼을 Savitzky–Golay나 median(**width**,
+   홀수)으로 다듬는다. None이면 안 한다.
 4. **Fit**: **metric**은 white line을 찾는 법이다. quadratic은 최대 둘레 **fit
    points**개 energy에 2차식을 맞추고, Gaussian kernel은 **kernel sigma eV**의
    국소 회귀다. **WL range**(from, to eV)는 white line을 찾는 범위고, 농도는 그
@@ -501,15 +508,42 @@ stack or registration: Run fit again`(주황)이면 다시 돌려야 한다. 파
 
 결과는 세 그래프다.
 
-- **map**: **map**에서 White-line energy, e50, Edge jump, Absorbance at one
-  energy(옆에서 energy를 고른다)를 고르고 **z** 슬라이더로 slice를 옮긴다. mask
-  밖의 white line과 e50은 투명하다.
+- **map**(napari viewer): Absorbance(**absorbance at**에서 고른 energy의
+  stack), Edge jump, e50, White-line energy가 layer 하나씩이다. 처음에는
+  Absorbance 위에 White-line energy가 보이고, 나머지는 layer list에서 켠다.
+  겹쳐 보기, 투명도, contrast, colormap은 다른 탭의 viewer처럼 layer list와
+  layer controls에서 정한다. **z** 슬라이더로 slice를 옮긴다. mask 밖의 white
+  line과 e50은 투명하다. layer list에서 White-line energy나 e50을 고르면
+  **range**에 `from, to` eV를 적어 그 layer의 색 범위를 정한다(layer controls의
+  contrast limits와 같은 값이다).
 - **spectrum**: map을 클릭하면 그 둘레 3×3×3 voxel의 평균 스펙트럼(검정)이
   mask 평균(회색 점선), 그 voxel의 white line(빨강)과 함께 나온다. 제목에 그
   자리의 white line과 e50이 적힌다.
 - **white-line histogram**: start, split, stop 세 선을 끌어 옮긴다. start와
-  stop은 white-line map의 색 범위고, 아래 줄에 split 아래·위 voxel 비율이
+  stop은 white-line map의 색 범위고(**range**에 적은 값과 같다), 아래 줄에 split 아래·위 voxel 비율이
   나온다(`<n>% below <split> eV, <m>% above, of the mask's <N> voxels with a white line`).
 
 **Save results h5**는 보이는 fit을 고른 곳에 복사한다(peak_energies,
 concentration, e50, edge_jump, mask, energies, histogram).
+
+### 8.4 Chemistry: 방향성(texture) 보정
+
+결정이 입자 반경을 따라 정렬된 입자는, 조성이 고르더라도 white-line map에
+붉은 테두리(가짜 쉘)가 보인다. 빔이 수평 편광이라 결정 방향에 따라 흡수가
+달라지기 때문이다(선형 이색성). **Texture** 칸이 이를 voxel마다의
+스펙트럼에서 뺀다.
+CT(tomo) 프로젝트와 laminography 프로젝트에서 똑같이 쓴다.
+
+1. series를 fit까지 마친다(8.3).
+2. **Run texture correction**을 누른다(`chem.texture`, 작업). 입자를 나누고,
+   energy별 이색성 계수를 frame에서 읽은 뒤, series의 가장 새 fit을 같은
+   설정으로 다시 하되 voxel마다 스펙트럼에서 이색성 몫을 먼저 뺀다.
+   재구성과 정합은 다시 하지 않는다. 결과는 같은 series의 fit
+   `…_tex.h5`이고 원래 fit은 그대로 남는다.
+3. 끝나면 이색성을 뺀 fit이 보인다. **Show before / after**로 보정 전과
+   후를 오간다. 상태 줄에 층별(안쪽부터 넷) "적도 − 중위도" white line 차가
+   보정 전·후로 나온다. 0에 가까울수록 방향성이 남지 않은 것이다.
+
+white line이 실제로 이동한 것은 보존되지만, 이색성 계수 스펙트럼과 모양이
+같은 실제 스펙트럼 변화는 함께 빠진다. 입자가 서로 맞닿은 곳의 값은 보정
+후에도 믿기 어렵다.

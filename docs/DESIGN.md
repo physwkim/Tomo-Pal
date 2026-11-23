@@ -45,9 +45,12 @@ tomoxide `docs/LAMINOGRAPHY_ALIGNMENT.md`.
 | 기준 에너지(REF) 결정 | `energy.reference` | instant | Python |
 | zone plate 배율, 광축 | `energy.optics` | instant | Python |
 | E별 frame을 기준 E 배율로 | `energy.apply` | job | tomoxide `warp_frames` |
-| E별 최종 볼륨을 기준 E 볼륨에 3D 정합 | `energy.register` | job | Python |
+| E별 최종 볼륨을 기준 E 볼륨에 3D 정합 | `energy.register` | job | sitk-rs (`register_volume`) |
 | 정합된 E별 볼륨 stack(`final_recon.py` 출력) | `energy.stack` | job | Python |
 | voxel별 edge jump, e50, white line, 농도(`xanes_fit.py`) | `chem.fit` | job | Python |
+| 기준 E 볼륨을 입자로 나누기 | `chem.particles` | job | Python (scikit-image watershed) |
+| E별 선형 이색성 계수(frame에서) | `chem.texture_spectrum` | job | tomoxide `LaminoReprojector` |
+| 위 둘과 이색성을 뺀 fit(`chem.fit`의 `dichroism`)을 잇기 | `chem.texture` | job | Python |
 | 원본 projection 확인 | `raw.frame` | instant | tomoxide `read_h5_frame` |
 | 360° 평균 projection | `raw.mean_projection` | interactive | tomoxide `mean_projection` |
 | ALIGNMENT §5 각도 범위 확인 | `raw.range_check` | instant | Python |
@@ -461,30 +464,66 @@ Chemistry의 피팅이 온다.
      resample해 새 scan(`<scan>_m`)으로 쓰고, 그 scan이 series에서 그 E 자리를
      넘겨받는다(원본은 series에서 빠진다). shift curve를 주면 frame마다 옮기고
      curve의 축을 group center에 맞춘다. 표의 state에 corrected로 보인다.
-   - 3D 정합(`energy.register`): E마다 최종 볼륨을 기준 E 볼륨에 평행이동으로
-     맞춘다(group sample band가 정해졌으면 그 band에서). 두 볼륨을 각자 99.5
-     백분위의 0.2, 0.3, 0.45를 넘는 물체 mask로 보고(흡수단은 값을 바꿔도 윤곽은
-     옮기지 않는다) 0.3 mask에서 이동을 찾는다. 세 mask가 찾은 이동의 축별 최대
-     차가 spread(다르게 움직인 상), 물체 모서리 창들의 남은 이동 RMS가
-     residual(배율·회전이 남은 것)이고, 어느 쪽이든 limit을 넘으면 check. 표에
-     shift x, y, z와 residual(spread는 그 tooltip)을 보이고, 최종 볼륨이 다시
+   - 3D 정합(`energy.register`): E마다 최종 볼륨을 기준 E 볼륨에 sitk-rs로
+     맞춘다(group sample band가 정해졌으면 그 band에서). 두 볼륨을 한 변이 256
+     voxel 이하가 되는 cube 평균으로 읽고, 평행이동을 correlation으로 찾는다.
+     이어서 band 가운데를 기준으로 한 회전과 배율 하나, B-spline 변형(y, x로
+     최대 6 patch)은 값이 아니라 입자의 자리로 찾는다: 각 볼륨에서 99.5
+     percentile의 0.3을 넘는 연결 조각이 입자이고, 두 볼륨의 입자를 짝지어 그
+     중심들을 최소제곱으로 맞춘다. 입자 안에서 화학 상태가 달라지면 입자의
+     겉보기 크기가 변해 값을 맞추는 정합은 그것을 배율로 읽지만, 중심은 그대로
+     있기 때문이다. 짝이 8개 미만이면 평행이동만 찾고(particles 0), 변형의
+     patch 하나는 평균 8개 이상의 짝을 가진다. 결과는 E마다 matrix·offset과
+     변형 field다: 기준의
+     voxel p가 그 볼륨의 matrix (p + field(p)) + offset에 있다. 찾은 변환으로
+     읽은 뒤에도 물체 mask가 물체 네 구역에서 찾는 남은 이동의 RMS가 residual
+     이고, limit을 넘거나 잴 수 없으면 check. 표에 shift x, y, z(band 가운데의
+     이동), fit(배율, 회전 °, 변형 최대 vox), residual을 보이고, 최종 볼륨이 다시
      만들어지거나 기준이 바뀌면 registration stale로 보인다.
-   - 정합 stack(`energy.stack`): E마다 최종 볼륨을 정합 이동만큼 cubic spline으로
-     한 번 옮겨 기준 E의 voxel에 놓고, xanes_tools 배치(`reconstructions/<E>`,
-     `energies`)로 쓴다. 범위는 정합한 band 안의 기준 E 물체 box와 그 둘레
-     full-resolution 24 voxel이고, 모든 E 볼륨이 가진 voxel만 둔다. 정합이 없거나
-     어느 E에 더는 맞지 않거나 check인 E가 있으면 거절한다. chem.fit이 읽는다.
+   - 정합 stack(`energy.stack`): E마다 최종 볼륨을 정합 변환(이동, 회전, 배율,
+     변형)이 가리키는 자리에서 cubic spline으로 한 번 읽어 기준 E의 voxel에
+     놓고, xanes_tools 배치(`reconstructions/<E>`, `energies`)로 쓴다. 범위는
+     정합한 band 안의 기준 E 물체 box와 그 둘레 full-resolution 24 voxel이고,
+     모든 E 볼륨이 가진 voxel만 둔다. 정합이 없거나 어느 E에 더는 맞지 않거나
+     check인 E가 있으면 거절한다. chem.fit이 읽는다.
    - XANES 피팅(`chem.fit`): stack의 voxel마다 post-edge 평균에서 pre-edge 평균을
      뺀 edge jump로 스펙트럼을 정규화해 e50(pre-edge 위에서 처음 0.5를 넘는 E),
      white line(범위 안 최대: 최대 표본 둘레 quadratic, 또는 Gaussian kernel
      국소 회귀), 농도(white line의 범위 안 위치)를 구한다. mask는 edge jump가
-     99.5 백분위의 비율을 넘는 곳의 구멍을 메우고 가장 큰 물체만 둔다. smoothing은
-     E마다 3D gaussian, 또는 스펙트럼마다 Savitzky–Golay·median. xanes_tools 배치
+     99.5 백분위의 비율을 넘는 곳의 구멍을 메우고 가장 큰 물체만 둔다. 백분위와
+     mask는 모든 투영이 본 곳(기준 볼륨의 `volume.valid_fov` 원판) 안에서만
+     잡는다: 그 밖은 일부 각도만 본 재구성이다. smoothing은
+     E마다 3D gaussian이나 median, 이어서 스펙트럼마다 Savitzky–Golay·median.
+     mask는 모든 voxel로 다듬은 edge jump에서 찾고, 피팅하는 스펙트럼은 mask 안
+     voxel끼리만 다듬어 그 자신의 jump로 정규화한다. xanes_tools 배치
      (`energies`, `edge_jump`, `e50`, `peak_energies`, `concentration`, `mask`)와
      `xanes_fit.py`의 attrs로 쓴다. Chemistry 탭이 볼륨 전체를 읽지 않도록 z slice
      하나를 chunk로 두고 white line histogram(`histogram`, `histogram_edges`)과
      mask 평균 정규화 스펙트럼(`mean_spectrum`), 실행 파라미터(attr `params`)도
      쓴다. stack이 없거나 그 정합이 더는 맞지 않으면 거절한다.
+   - 방향성 보정(`chem.texture`): 결정이 입자 반경을 따라 정렬된 입자는 선형
+     이색성 때문에 white line map에 가짜 쉘이 생긴다. 빔 편광은 검출기 열
+     방향, 시료면에서 ê(θ) = (cos θ, sin θ)다. 회전축이 편광에
+     수직인 것은 tomo와 lamino가 같아 두 kind 모두에서 돌고, tomo의 무늬 투영은
+     tilt 0(평행빔)으로 만든다. 밀도 ρ, 반경 방향 단위벡터 g,
+     정렬 세기 k인 voxel은 frame 흡수에 계수(E) × k ρ (1/6 − (ê·g)²/2)를
+     더한다. `chem.particles`가 기준 E 볼륨을 입자로 나누고(표면 깊이의
+     watershed; 중심은 가장 깊은 voxel, 반경은 그 깊이; 그 원판을 벗어나는
+     voxel이 있는 입자는 뺀다), `chem.texture_spectrum`이
+     E별 계수를 frame에서 읽는다(구조 방향에 따른 edge jump 추종의 cos 2ψ 성분,
+     64–128·128–256 px 구조). 빼는 것은 `chem.fit`의 `dichroism`이 한다:
+     공간 평활한 voxel 스펙트럼(pre-edge를 뺀 것)을 mask 평균 스펙트럼, 그
+     에너지 기울기, 계수 스펙트럼 셋에 최소제곱으로 맞추고 계수 스펙트럼
+     몫만 뺀 뒤 white line을 구한다. 기울기 항이 있어 white line의 실제
+     이동은 이색성으로 읽히지 않는다. voxel이 입자의 어디에 있는지는 쓰지
+     않고, frame·볼륨·정합·stack은 그대로 둔다. 결과는 같은 series의 다른
+     fit(`…_tex.h5`)이다. `chem.texture`는 `chem.particles`,
+     `chem.texture_spectrum`, 이 fit을 잇고, 입자·층(r/R 0.3–0.55, 0.55–0.8,
+     0.8–1.0, 1.0–1.15)별 적도(g_z² < 0.15)와 중위도(0.3–0.6)의 white line
+     차를 보정 전·후로 낸다. 화학적 쉘은 이 차가 0이고 이색성만 0이 아니다.
+     frame에 입자 모형의 무늬를 곱해 빼는 방식은 입자 안에 새 얼룩을
+     더해서 버렸다. 계수 스펙트럼과 모양이 같은 실제 스펙트럼 변화는 함께
+     빠진다.
 5. **Preview**
    - algorithm/filter/stripe/phase로 단일 slice와 ortho를 미리 본다. algorithm은
      CUDA laminography가 받는 fourierrec, fbp, linerec 셋뿐이다.
@@ -523,14 +562,18 @@ Chemistry의 피팅이 온다.
      보이고, 파라미터 칸은 그 fit을 실행한 값으로 채운다. tree에서 고른 fit도
      같은 식으로 보인다. Run fit은 stack이 없거나 지금 정합의 것이 아니면
      `energy.stack` job을 먼저 내고, 그 job이 끝나면 `chem.fit`을 낸다.
-   - map(silx Plot2D): white line, e50, edge jump, 한 E의 흡수를 z slice 하나씩
-     그린다. mask 밖의 white line과 e50은 투명하다. 클릭하면 그 둘레 3×3×3
-     voxel 평균 스펙트럼을 stack에서 읽어 자기 edge jump로 정규화하고, mask
+   - map(napari viewer): 한 E의 흡수, edge jump, e50, white line을 layer
+     하나씩, z slice 하나씩 그려 겹쳐 본다. mask 밖의 white line과 e50은
+     투명하다. 클릭하면 그 둘레 3×3×3 voxel 평균 스펙트럼을 stack에서 읽어 자기 edge jump로 정규화하고, mask
      평균 스펙트럼과 그 voxel의 white line을 함께 그린다.
    - white line histogram에 start/split/stop marker를 끌어 놓는다. start와
      stop은 white line map의 색 범위이고, split 아래·위 voxel 비율을 보인다.
+     white line과 e50 layer의 색 범위는 range에 숫자로도 적고, layer의
+     contrast limits로도 정한다. 셋은 한 값이다.
    - Save results h5는 fit을 복사하고 attr `input_file`을 새 위치 기준으로
      다시 쓴다.
+   - Texture: Run texture correction이 `chem.texture`를 낸다. Show before /
+     after는 같은 series의 이색성을 둔 fit과 뺀 fit을 오간다.
 9. **Export**
    - z 범위 기본값은 group z-band이다. 16-bit window histogram 미리보기(silx),
      bin 출력.

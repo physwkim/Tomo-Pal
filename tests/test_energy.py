@@ -45,6 +45,9 @@ def test_the_energy_ops_are_refused_in_a_project_without_energy_series(project):
         "energy.register",
         "energy.stack",
         "chem.fit",
+        "chem.particles",
+        "chem.texture_spectrum",
+        "chem.texture",
     }
     with pytest.raises(Refused, match="energy.reference is for a XANES project; this one has no \\[energy\\]"):
         run(project, "energy.reference", ref_ev=None)
@@ -245,48 +248,44 @@ def test_a_curves_axis_lands_on_the_groups_center_and_at_the_reference_it_is_cur
 SHAPE = (40, 128, 128)
 
 
-def _sample(shift=(0.0, 0.0, 0.0), scale=1.0, seed=0, shape=SHAPE):
-    """A textured plate in slices 12..27 that runs past the volume's sides,
-    its voxel o seen at the middle + scale (o - middle) + `shift` (z, y, x),
-    with noise by `seed`."""
+def _seen(obj, pad, shift, scale, seed, shape, turn_deg):
+    """`obj`, padded by `pad` a side, with its voxel o seen at the middle +
+    scale R (o - middle) + `shift` (z, y, x), R a turn of `turn_deg` about z
+    that carries x towards y, with noise by `seed`."""
+    c = (np.array(shape) - 1) / 2
+    t = np.radians(turn_deg)
+    # Its voxel q holds the object's at inv (q - middle - shift) + middle.
+    inv = np.array([[1, 0, 0], [0, np.cos(t), -np.sin(t)], [0, np.sin(t), np.cos(t)]]) / scale
+    v = ndimage.affine_transform(obj, inv, c + pad - inv @ (np.array(shift) + c), shape, order=3, mode="nearest")
+    return (v + 0.05 * np.random.default_rng(seed).standard_normal(shape)).astype("f4")
+
+
+def _sample(shift=(0.0, 0.0, 0.0), scale=1.0, seed=0, shape=SHAPE, turn_deg=0.0):
+    """A textured plate in slices 12..27 that runs past the volume's sides:
+    one object, no particles."""
     pad = np.array([0, 16, 16])
     tex = ndimage.gaussian_filter(np.random.default_rng(5).normal(size=np.array(shape) + 2 * pad), 1.5)
     z = np.arange(shape[0])[:, None, None]
     plate = (1 + 0.3 * tex / tex.std()) / (1 + np.exp(12 - z)) / (1 + np.exp(z - 27))
-    c = (np.array(shape) - 1) / 2
-    v = ndimage.affine_transform(
-        plate, np.diag(np.full(3, 1 / scale)), c + pad - (np.array(shift) + c) / scale, shape, order=3, mode="nearest"
-    )
-    return (v + 0.05 * np.random.default_rng(seed).standard_normal(shape)).astype("f4")
+    return _seen(plate, pad, shift, scale, seed, shape, turn_deg)
 
 
-def _phases(shift, apart, seed):
-    """Soft particles in slices 13..26 that run past the volume's sides, of
-    one phase at 0.5..1 and twice as many of another at 0.38, seen moved by
-    `shift` (z, y, x) and the second phase by `apart` more, with noise by
-    `seed`."""
-    pad = 16
-    full = (SHAPE[0], SHAPE[1] + 2 * pad, SHAPE[2] + 2 * pad)
-    rng = np.random.default_rng(5)
-    out = np.zeros(SHAPE, np.float32)
-    for n, by in ((1, shift), (2, np.add(shift, apart))):
-        v = np.zeros(full, np.float32)
-        for _ in range(n * full[1] * full[2] // 60):
-            c, r = rng.uniform((13, 0, 0), (26, *full[1:])), rng.uniform(2, 4)
-            box = tuple(slice(max(0, int(k - r - 2)), min(m, int(k + r + 3))) for k, m in zip(c, full))
-            d = np.sqrt(sum((g - k) ** 2 for g, k in zip(np.ogrid[box], c)))
-            value = rng.uniform(0.5, 1.0) if n == 1 else 0.38
-            v[box] = np.maximum(v[box], value / (1 + np.exp(4 * (d - r))))
-        out = np.maximum(out, ndimage.shift(v, by, order=3, mode="nearest")[:, pad:-pad, pad:-pad])
-    return out + 0.05 * np.random.default_rng(seed).standard_normal(SHAPE).astype("f4")
+def _grains(shift=(0.0, 0.0, 0.0), scale=1.0, seed=0, turn_deg=0.0):
+    """16 balls of radius 5 clear of the volume's faces: particles."""
+    z, y, x = np.indices(SHAPE)
+    at = [(14 + 4 * ((i + j) % 4), 22 + 28 * i + 5 * (j % 2), 22 + 28 * j + 5 * (i % 2)) for i in range(4) for j in range(4)]
+    balls = sum(1 / (1 + np.exp(2 * (np.sqrt((z - a) ** 2 + (y - b) ** 2 + (x - c) ** 2) - 5))) for a, b, c in at)
+    return _seen(balls, 0, shift, scale, seed, SHAPE, turn_deg)
 
 
 def _final(project, tag, vol):
-    """`vol` as scan `tag`'s final volume, where recon.run names it."""
+    """`vol` as scan `tag`'s final volume, where recon.run names it, made
+    about column 54.5 at 20°."""
     out = dispatch.resolve(REGISTRY["recon.run"], {"tag": tag}, project).out
     with h5py.File(out, "w") as f:
         f["exchange/data"] = vol
-        f.create_group("lamino_pal/provenance").attrs.update({"bin": 2, "tilt_deg": 20.0})
+        made = {"bin": 2, "tilt_deg": 20.0, "tag": tag, "center_px": 54.5}
+        f.create_group("lamino_pal/provenance").attrs.update(made)
     return out
 
 
@@ -298,7 +297,7 @@ def _decided(project):
     project.commit(set_)
 
 
-def test_each_energys_final_volume_registers_to_the_references_by_a_translation(energies, run_job):
+def test_each_energys_final_volume_registers_to_the_references_moved_turned_and_magnified(energies, run_job):
     p = energies
     run(p, "energy.reference", ref_ev=6000.0)
     with pytest.raises(Refused, match="scan lo has no final volume: .*lo has no decided center"):
@@ -312,23 +311,34 @@ def test_each_energys_final_volume_registers_to_the_references_by_a_translation(
     r = run_job(p, "energy.register", {"series": "s"})
     assert (r.reference, r.z, r.artifacts) == ("lo", (0, 39), [str(p.work_dir / "artifacts/s_register.h5")])
     lo, hi = r.scans
-    assert (lo.tag, lo.shift_vox, lo.residual_vox, lo.spread_vox, lo.state) == (
-        "lo", (0.0, 0.0, 0.0), None, None, "reference",
+    assert (lo.tag, lo.shift_vox, lo.scale, lo.turn_deg, lo.bend_vox, lo.residual_vox, lo.state) == (
+        "lo", (0.0, 0.0, 0.0), 1.0, 0.0, 0.0, None, "reference",
     )
     assert (hi.tag, hi.energy_ev, hi.state) == ("hi", 7000.0, "registered")
-    assert hi.shift_vox == pytest.approx((4.18, -2.71, 1.33), abs=0.05)
-    assert hi.residual_vox < 0.1 and hi.spread_vox <= 0.1
+    assert hi.shift_vox == pytest.approx((4.18, -2.71, 1.33), abs=0.1)
+    assert hi.residual_vox < 0.2
+    # One object is no particle: only its shift is fitted.
+    assert (hi.scale, hi.turn_deg, hi.bend_vox, hi.particles) == (1.0, 0.0, 0.0, 0)
     got, stale = registration(p, "s")
     assert (got.scans, stale) == (r.scans, set())
-    # A magnification left moves the corners apart: the residual flags it.
-    _final(p, "hi", _sample((1.33, -2.71, 4.18), scale=1.03, seed=2))
-    assert registration(p, "s")[1] == {"hi"}
+    # Particles give a magnification and a turn about z with the shift.
+    _final(p, "lo", _grains(seed=1))
+    _final(p, "hi", _grains((1.33, -2.71, 4.18), scale=1.03, turn_deg=1.0, seed=2))
+    assert registration(p, "s")[1] == {"lo", "hi"}
     r = run_job(p, "energy.register", {"series": "s", "overwrite": True})
-    assert r.scans[1].shift_vox == pytest.approx((4.18, -2.71, 1.33), abs=0.1)
-    assert (r.scans[1].residual_vox > 1, r.scans[1].state) == (True, "check")
+    hi = r.scans[1]
+    assert hi.particles == 16
+    assert hi.shift_vox == pytest.approx((4.18, -2.71, 1.33), abs=0.1)
+    assert (hi.scale, hi.turn_deg) == (pytest.approx(1.03, abs=2e-3), pytest.approx(1.0, abs=0.05))
+    c, m = (np.array(SHAPE[::-1]) - 1) / 2, np.array(hi.matrix).reshape(3, 3)
+    t = np.radians(1.0)
+    want = 1.03 * np.array([[np.cos(t), -np.sin(t), 0], [np.sin(t), np.cos(t), 0], [0, 0, 1]])
+    np.testing.assert_allclose(m, want, atol=2e-3)
+    np.testing.assert_allclose(m @ c + hi.offset, c + (4.18, -2.71, 1.33), atol=0.1)
+    assert (hi.residual_vox < 0.2, hi.state) == (True, "registered")
     assert registration(p, "s")[1] == set()
-    r = run_job(p, "energy.register", {"series": "s", "residual_limit_vox": 2.0, "overwrite": True})
-    assert r.scans[1].state == "registered"
+    r = run_job(p, "energy.register", {"series": "s", "residual_limit_vox": 1e-6, "overwrite": True})
+    assert r.scans[1].state == "check"
     # Another center names other final volumes: none of it holds.
     p.commit(lambda f: setattr(f.group[0], "center_px", 55.0))
     assert registration(p, "s")[1] == {"lo", "hi"}
@@ -337,20 +347,6 @@ def test_each_energys_final_volume_registers_to_the_references_by_a_translation(
     # Another reference energy: none of it holds.
     run(p, "energy.reference", ref_ev=7000.0)
     assert registration(p, "s")[1] == {"lo", "hi"}
-
-
-def test_a_phase_that_moved_apart_spreads_what_the_mask_levels_find(energies, run_job):
-    p = energies
-    run(p, "energy.reference", ref_ev=6000.0)
-    _decided(p)
-    _final(p, "lo", _phases((0.0, 0.0, 0.0), (0.0, 0.0, 0.0), seed=1))
-    _final(p, "hi", _phases((1.33, -2.71, 4.18), (0.0, 0.0, 0.0), seed=2))
-    r = run_job(p, "energy.register", {"series": "s", "residual_limit_vox": 1.0})
-    assert (r.scans[1].spread_vox <= 0.1, r.scans[1].state) == (True, "registered")
-    # Only the levels under 0.38 of the top see the second phase, 3 voxels on in x.
-    _final(p, "hi", _phases((1.33, -2.71, 4.18), (0.0, 0.0, 3.0), seed=2))
-    r = run_job(p, "energy.register", {"series": "s", "residual_limit_vox": 1.0, "overwrite": True})
-    assert (r.scans[1].residual_vox < 1.0, r.scans[1].spread_vox > 1.0, r.scans[1].state) == (True, True, "check")
 
 
 def test_a_registration_reads_the_groups_sample_band_once_decided_and_volumes_alike(energies, run_job):
@@ -427,7 +423,7 @@ def test_the_stack_is_refused_while_the_registration_does_not_hold_or_reads_chec
     _decided(p)
     _final(p, "lo", _sample(seed=1))
     _final(p, "hi", _sample((1.33, -2.71, 4.18), scale=1.03, seed=2))
-    run_job(p, "energy.register", {"series": "s"})
+    run_job(p, "energy.register", {"series": "s", "residual_limit_vox": 1e-6})
     with pytest.raises(Refused, match="hi of series s read check: register again with a larger residual_limit_vox"):
         run_job(p, "energy.stack", {"series": "s"})
     _final(p, "hi", _sample((1.33, -2.71, 4.18), seed=2))

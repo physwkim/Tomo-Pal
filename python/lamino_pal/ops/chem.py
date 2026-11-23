@@ -1,5 +1,6 @@
 """Chemistry (XANES): per-voxel edge metrics of a series' registered stack,
-as the reference xanes_fit.py fits them."""
+as the reference xanes_fit.py fits them, with or without each voxel's linear
+dichroism."""
 
 from __future__ import annotations
 
@@ -12,12 +13,14 @@ import h5py
 import numpy as np
 from pydantic import Field, model_validator
 from scipy import ndimage, signal
+from scipy.interpolate import CubicSpline
 
-from lamino_pal import Refused
-from lamino_pal.artifacts import written
+from lamino_pal import Refused, _core
+from lamino_pal.artifacts import load_h5, written
 from lamino_pal.dispatch import Context
-from lamino_pal.ops.energy import StackParams, _stack_out, _stack_reads, _stamp, stacked
+from lamino_pal.ops.energy import StackParams, _final, _stack_out, _stack_reads, _stamp, stacked
 from lamino_pal.ops.registry import OptOutPath, OutputParams, Result, op
+from lamino_pal.ops.volume import seen
 from lamino_pal.project import Project, Tag
 
 BUDGET = 512 << 20  # bytes of every energy's slices held at a time
@@ -32,13 +35,27 @@ class FitParams(OutputParams):
     wl_range_ev: tuple[float, float]  # where the white line is looked for; concentration runs 0..1 across it
     mask_fraction: float = Field(0.25, gt=0, lt=1)  # of the edge jump's 99.5th percentile
     largest: bool = True  # only the mask's largest connected object
-    smooth: Literal["gaussian", "savgol", "median"] = "gaussian"  # each energy in 3D, or each spectrum
-    sigma_vox: float = Field(1.0, ge=0)  # gaussian
+    space: Literal["gaussian", "median"] = "gaussian"  # each energy in 3D, among the mask's voxels alone
+    sigma_vox: float = Field(1.0, ge=0)  # gaussian; 0: none
+    size: int = Field(3, ge=3, le=9)  # median: voxels across its cube, odd
+    spectrum: Literal["none", "savgol", "median"] = "none"  # each spectrum, after its voxels
     width: int = Field(5, ge=3)  # savgol, median: energies in the window, odd
     wl: Literal["quadratic", "kernel"] = "quadratic"
     points: int = Field(5, ge=3)  # quadratic: energies fitted about the maximum, odd
     kernel_sigma_ev: float = Field(1.5, gt=0)  # kernel
-    out: OptOutPath = None  # default artifacts/<series>_chem_fit_wl_quad<points>.h5 or _chem_fit_wl_kernel.h5
+    dichroism: bool = False  # each voxel's is taken out of its spectrum, by chem.texture_spectrum's coefficients
+    # Default artifacts/<series>_chem_fit_wl_quad<points>.h5 or _chem_fit_wl_kernel.h5; with dichroism, _tex.h5.
+    out: OptOutPath = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _one_smoothing(cls, v):
+        """The params of a fit written when it smoothed one way, `smooth`."""
+        if isinstance(v, dict) and "smooth" in v:
+            v = dict(v)
+            old = v.pop("smooth")
+            v |= {"space": "gaussian"} if old == "gaussian" else {"space": "gaussian", "sigma_vox": 0.0, "spectrum": old}
+        return v
 
     @model_validator(mode="after")
     def _ordered(self) -> FitParams:
@@ -46,8 +63,8 @@ class FitParams(OutputParams):
             raise ValueError("pre_below_ev is above post_above_ev")
         if not self.wl_range_ev[0] < self.wl_range_ev[1]:
             raise ValueError("wl_range_ev is empty")
-        if self.width % 2 == 0 or self.points % 2 == 0:
-            raise ValueError("width and points are odd")
+        if self.size % 2 == 0 or self.width % 2 == 0 or self.points % 2 == 0:
+            raise ValueError("size, width and points are odd")
         return self
 
 
@@ -63,13 +80,44 @@ class FitResult(Result):
 
 def _fit_out(p: FitParams, _: Project) -> dict[str, str]:
     how = f"quad{p.points}" if p.wl == "quadratic" else "kernel"
-    return {"out": f"artifacts/{p.series}_chem_fit_wl_{how}.h5"}
+    return {"out": f"artifacts/{p.series}_chem_fit_wl_{how}{'_tex' if p.dichroism else ''}.h5"}
+
+
+def spectrum_path(project: Project, series: str) -> Path:
+    """Where chem.texture_spectrum leaves series `series`' coefficients."""
+    return project.work_dir / f"artifacts/{series}_texture_spectrum.h5"
 
 
 def _fit_reads(p: FitParams, project: Project) -> list[str]:
-    """The stack of series `series` and what it holds by."""
+    """The stack of series `series` and what it holds by; its dichroism's
+    coefficients where they are used."""
     s = StackParams(series=p.series)
-    return [*_stack_reads(s, project), str(project.work_dir / _stack_out(s, project)["out"])]
+    more = [str(spectrum_path(project, p.series))] if p.dichroism else []
+    return [*_stack_reads(s, project), str(project.work_dir / _stack_out(s, project)["out"]), *more]
+
+
+def _coefficients(project: Project, series: str, E: np.ndarray) -> np.ndarray:
+    """The dichroism's coefficient at each of the stack's energies `E`, as
+    chem.texture_spectrum left them."""
+    path = spectrum_path(project, series)
+    if not path.is_file():
+        raise Refused(f"series {series} has no texture spectrum: read it with chem.texture_spectrum")
+    meta = load_h5(path)[0]
+    at, g = np.array(meta["energies_ev"]), np.array(meta["coefficient"])
+    if len(at) != len(E) or not np.allclose(at, E, atol=0.005):
+        raise Refused(f"series {series}'s texture spectrum is of other energies than its stack: read it again")
+    if len(E) < 4 or not g.any():
+        raise Refused(f"series {series}'s texture spectrum names no dichroism to take out of {len(E)} energies")
+    return g
+
+
+def dichroic_part(E: np.ndarray, mean: np.ndarray, g: np.ndarray) -> np.ndarray:
+    """[nE]: what, times a spectrum less its pre-edge, is the amplitude of
+    the coefficients `g` in it: by least squares beside the normalised mean
+    spectrum `mean` and that one's slope along energy. A spectrum that is the
+    mean's, scaled or moved along energy, has none: a chemical shift stays."""
+    basis = np.c_[mean, g, CubicSpline(E, mean).derivative()(E)]
+    return np.linalg.pinv(basis)[1]
 
 
 def e50(E: np.ndarray, mun: np.ndarray, pre_below: float) -> np.ndarray:
@@ -133,21 +181,77 @@ def white_line_kernel(E: np.ndarray, mu: np.ndarray, wl: tuple[float, float], si
     return out
 
 
+def _reach(p: FitParams) -> int:
+    """Rows past its own a row's smoothing in space reads."""
+    return int(4 * p.sigma_vox + 0.5) if p.space == "gaussian" else p.size // 2
+
+
+def _spectra(v: np.ndarray, p: FitParams) -> np.ndarray:
+    """`v`, energies first, each spectrum smoothed as `p` says."""
+    if p.spectrum == "savgol":
+        return signal.savgol_filter(v, p.width, 2, axis=0, mode="interp").astype(np.float32)
+    if p.spectrum == "median":
+        return ndimage.median_filter(v, (p.width,) + (1,) * (v.ndim - 1), mode="nearest")
+    return v
+
+
+def _gpu() -> bool:
+    """Whether the medians in space run on a GPU."""
+    return _core.cuda_enabled() and bool(_core.cuda_devices())
+
+
 def _smoothed(V: list[h5py.Dataset], rows: tuple[int, int], p: FitParams) -> np.ndarray:
-    """[nE, rows, y, x] of the stack's energies `V`, smoothed as `p` says. A
-    gaussian reads past the rows by its reach, so the rows come out as the
-    whole volume's filtered would."""
-    gauss = p.smooth == "gaussian" and p.sigma_vox > 0
-    reach = int(4 * p.sigma_vox + 0.5) if gauss else 0
-    a, b = max(0, rows[0] - reach), min(V[0].shape[0], rows[1] + reach)
+    """[nE, rows, y, x] of the stack's energies `V`, smoothed as `p` says
+    among every voxel: what the mask is found in. It reads past the rows by
+    the smoothing's reach, so the rows come out as the whole volume's would."""
+    a, b = max(0, rows[0] - _reach(p)), min(V[0].shape[0], rows[1] + _reach(p))
     out = np.empty((len(V), rows[1] - rows[0], *V[0].shape[1:]), np.float32)
     for i, d in enumerate(V):
         v = np.asarray(d[a:b], np.float32)
-        out[i] = (ndimage.gaussian_filter(v, p.sigma_vox) if gauss else v)[rows[0] - a : rows[1] - a]
-    if p.smooth == "savgol":
-        return signal.savgol_filter(out, p.width, 2, axis=0, mode="interp").astype(np.float32)
-    if p.smooth == "median":
-        return ndimage.median_filter(out, (p.width, 1, 1, 1), mode="nearest")
+        if p.space == "median":
+            v = _core.median3d(v, None, p.size) if _gpu() else ndimage.median_filter(v, p.size)
+        elif p.sigma_vox > 0:
+            v = ndimage.gaussian_filter(v, p.sigma_vox)
+        out[i] = v[rows[0] - a : rows[1] - a]
+    return _spectra(out, p)
+
+
+def _within(V: list[h5py.Dataset], rows: tuple[int, int], mask: np.ndarray, p: FitParams) -> np.ndarray:
+    """[nE, N] of the stack's energies `V` at the `mask`'s N voxels in the
+    rows, smoothed in space as `p` says among the mask's voxels alone: a voxel
+    at an object's rim is not thinned by the ground beside it."""
+    a, b = max(0, rows[0] - _reach(p)), min(V[0].shape[0], rows[1] + _reach(p))
+    m, own = mask[a:b], slice(rows[0] - a, rows[1] - a)
+    idx = np.flatnonzero(m[own])
+    out = np.empty((len(V), idx.size), np.float32)
+    gauss = p.space == "gaussian" and p.sigma_vox > 0
+    if gauss:
+        weight = ndimage.gaussian_filter(m.astype(np.float32), p.sigma_vox)[own].ravel()[idx]
+    elif p.space == "median" and not _gpu():
+        h = p.size // 2
+        # Flat places in the rows padded by h each way: the mask's voxels, and a cube's about its middle.
+        ny, nx = m.shape[1] + 2 * h, m.shape[2] + 2 * h
+        z, y, x = np.nonzero(m[own])
+        at = ((z + own.start + h) * ny + y + h) * nx + x + h
+        dz, dy, dx = np.meshgrid(*[np.arange(-h, h + 1)] * 3, indexing="ij")
+        cube = ((dz * ny + dy) * nx + dx).ravel()
+        per = max(1, (64 << 20) // (4 * cube.size))
+    for i, d in enumerate(V):
+        v = np.asarray(d[a:b], np.float32)
+        if gauss:
+            out[i] = ndimage.gaussian_filter(v * m, p.sigma_vox)[own].ravel()[idx] / weight
+        elif p.space == "median" and _gpu():
+            out[i] = _core.median3d(v, m.view(np.uint8), p.size)[own].ravel()[idx]
+        elif p.space == "median":
+            # Folded at the volume's ends, as scipy's filters and the GPU's median.
+            flat = np.pad(np.where(m, v, np.nan), h, mode="symmetric").ravel()
+            for s in range(0, at.size, per):
+                near = np.sort(flat[at[s : s + per, None] + cube], 1)  # NaN, the voxels off the mask, last
+                n = np.isfinite(near).sum(1)
+                r = np.arange(n.size)
+                out[i, s : s + per] = (near[r, (n - 1) // 2] + near[r, n // 2]) / 2
+        else:
+            out[i] = v[own].ravel()[idx]
     return out
 
 
@@ -172,13 +276,25 @@ def fit(ctx: Context, p: FitParams) -> FitResult:
     `wl_range_ev`, by a quadratic about the largest sample or a kernel
     regression), and the concentration, the white line's place across
     `wl_range_ev`, all over the mask: J over `mask_fraction` of its 99.5th
-    percentile, holes filled, its largest object. Written in the xanes_tools
+    percentile where every projection saw (volume.valid_fov's disk of the
+    reference's volume), holes filled, its largest object. The mask is found in the
+    energies smoothed among every voxel, and that J is the one written; the
+    spectra fitted are smoothed among the mask's voxels alone and normalised
+    by their own jump. With `dichroism`, each voxel's spectrum, smoothed in
+    space and less its pre-edge, first loses the part that follows
+    chem.texture_spectrum's coefficients: its amplitude by least squares
+    beside the mask's mean spectrum and that one's slope along energy, so
+    that a white line moved along energy is not read as dichroism. Nothing
+    is assumed of where a voxel lies in its particle. Written in the xanes_tools
     fitted layout with e50, the white line's histogram across `wl_range_ev`
     and the mask's mean normalised spectrum. Refused while the stack does
     not hold."""
     ctx.project.reload()
-    _, path = stacked(ctx.project, p.series)
+    stack, path = stacked(ctx.project, p.series)
     stamp = _stamp(path)
+    disk = seen(ctx.project, _final(ctx.project, stack.reference), stack.box)
+    if not disk.any():
+        raise Refused(f"series {p.series}'s stack lies outside what every projection saw")
     with h5py.File(path, "r") as h:
         E = h["energies"][()]
         V = [h[f"reconstructions/{e:.2f}"] for e in E]
@@ -186,24 +302,33 @@ def fit(ctx: Context, p: FitParams) -> FitResult:
         if not pre.any() or not post.any():
             side = "below pre_below_ev" if not pre.any() else "above post_above_ev"
             raise Refused(f"series {p.series} has no energy {side}: its energies run {E[0]:g}..{E[-1]:g} eV")
-        if p.smooth != "gaussian" and len(E) < p.width:
+        if p.spectrum != "none" and len(E) < p.width:
             raise Refused(f"series {p.series} has {len(E)} energies; a window of {p.width} needs as many")
         shape = V[0].shape
         rows = max(1, BUDGET // (4 * len(E) * shape[1] * shape[2]))
         J = np.empty(shape, np.float32)
+        # Spectra left as they are, the jump is of the edge's two sides alone.
+        use = pre | post if p.spectrum == "none" else np.ones(len(E), bool)
         for a in range(0, shape[0], rows):
             b = min(shape[0], a + rows)
-            v = _smoothed(V, (a, b), p)
-            J[a:b] = v[post].mean(0) - v[pre].mean(0)
+            v = _smoothed([V[i] for i in np.flatnonzero(use)], (a, b), p)
+            J[a:b] = v[post[use]].mean(0) - v[pre[use]].mean(0)
             ctx.progress(b / shape[0] / 2, "edge jump")
-        top = float(np.percentile(J, 99.5))
+        top = float(np.percentile(J[disk], 99.5))
         if not top > 0:
             raise Refused(f"series {p.series} shows no edge: its edge jump's 99.5th percentile is {top:g}")
-        mask = ndimage.binary_fill_holes(J > p.mask_fraction * top)
+        mask = ndimage.binary_fill_holes((J > p.mask_fraction * top) & disk)
         lab, n = ndimage.label(mask)
         if p.largest:
             mask = lab == 1 + int(np.argmax(np.bincount(lab.ravel())[1:]))
         del lab
+        amplitude = None
+        if p.dichroism:
+            g = _coefficients(ctx.project, p.series, E)
+            cuts = range(0, shape[0], rows)
+            m = np.array([sum(float(d[a : a + rows][mask[a : a + rows]].sum()) for a in cuts) for d in V])
+            mean = (m - m[pre].mean()) / (m[post].mean() - m[pre].mean())
+            amplitude = dichroic_part(E, mean, g).astype(np.float32)
         # A z slice a chunk: what the Chemistry tab reads.
         chunk = (1, *shape[1:])
         with written(p.out) as part, h5py.File(part, "w") as out:
@@ -222,10 +347,13 @@ def fit(ctx: Context, p: FitParams) -> FitResult:
                 b = min(shape[0], a + rows)
                 idx = np.flatnonzero(mask[a:b])
                 if idx.size:
-                    v = _smoothed(V, (a, b), p).reshape(len(E), -1)[:, idx]
+                    v = _within(V, (a, b), mask, p)
+                    if amplitude is not None:
+                        v -= np.outer(g, amplitude @ (v - v[pre].mean(0))).astype(np.float32)
+                    v = _spectra(v, p)
                     base = v[pre].mean(0)
                     with np.errstate(divide="ignore", invalid="ignore"):
-                        mun = (v - base) / J[a:b].ravel()[idx]
+                        mun = (v - base) / (v[post].mean(0) - base)
                         got = {
                             "e50": e50(E, mun, p.pre_below_ev),
                             "peak_energies": white_line_quadratic(E, mun, p.wl_range_ev, p.points)
@@ -260,7 +388,7 @@ def fit(ctx: Context, p: FitParams) -> FitResult:
                 pre_max=p.pre_below_ev,
                 post_min=p.post_above_ev,
                 wl_range=p.wl_range_ev,
-                sigma=p.sigma_vox if p.smooth == "gaussian" else 0.0,
+                sigma=p.sigma_vox if p.space == "gaussian" else 0.0,
                 mask_frac=p.mask_fraction,
                 wl_method=f"quad{p.points}" if p.wl == "quadratic" else "kernel",
                 wl_sigma=p.kernel_sigma_ev if p.wl == "kernel" else 0.0,
@@ -271,10 +399,18 @@ def fit(ctx: Context, p: FitParams) -> FitResult:
     return res
 
 
-def fits(project: Project, series: str) -> list[Path]:
-    """Series `series`' fits at their default outs, newest first."""
+def fits(project: Project, series: str, dichroism: bool | None = None) -> list[Path]:
+    """Series `series`' fits at their default outs, newest first; with
+    `dichroism`, those that took it out, or those that left it in."""
     found = (project.work_dir / "artifacts").glob(f"{series}_chem_fit_wl_*.h5")
-    return sorted(found, key=lambda q: q.stat().st_mtime_ns, reverse=True)
+    found = sorted(found, key=lambda q: q.stat().st_mtime_ns, reverse=True)
+    return [q for q in found if dichroism is None or took_dichroism(q) == dichroism]
+
+
+def took_dichroism(path: Path) -> bool:
+    """Whether fit `path` took each voxel's dichroism out."""
+    with h5py.File(path, "r") as h:
+        return FitParams.model_validate_json(h.attrs["params"]).dichroism
 
 
 def fit_holds(project: Project, path: Path) -> bool:

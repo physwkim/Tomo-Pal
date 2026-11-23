@@ -7,7 +7,7 @@ name = "lamino-pal"
 version = "0.1.1"
 description = "BL7C laminography reconstruction GUI and MCP server on tomoxide"
 requires-python = ">=3.12"
-dependencies = ["numpy", "h5py", "pydantic>=2", "tomli-w", "tifffile", "mcp>=2.3,<3", "pillow", "matplotlib>=3.10.7", "psutil", "scipy"]
+dependencies = ["numpy", "h5py", "pydantic>=2", "tomli-w", "tifffile", "mcp>=2.3,<3", "pillow", "matplotlib>=3.10.7", "psutil", "scipy", "scikit-image"]
 
 [project.optional-dependencies]
 # The CLI and the MCP server run without Qt.
