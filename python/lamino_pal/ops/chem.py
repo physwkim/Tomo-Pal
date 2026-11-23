@@ -18,8 +18,9 @@ from scipy.interpolate import CubicSpline
 from lamino_pal import Refused, _core
 from lamino_pal.artifacts import load_h5, written
 from lamino_pal.dispatch import Context
-from lamino_pal.ops.energy import StackParams, _stack_out, _stack_reads, _stamp, stacked
+from lamino_pal.ops.energy import StackParams, _final, _stack_out, _stack_reads, _stamp, stacked
 from lamino_pal.ops.registry import OptOutPath, OutputParams, Result, op
+from lamino_pal.ops.volume import seen
 from lamino_pal.project import Project, Tag
 
 BUDGET = 512 << 20  # bytes of every energy's slices held at a time
@@ -275,7 +276,8 @@ def fit(ctx: Context, p: FitParams) -> FitResult:
     `wl_range_ev`, by a quadratic about the largest sample or a kernel
     regression), and the concentration, the white line's place across
     `wl_range_ev`, all over the mask: J over `mask_fraction` of its 99.5th
-    percentile, holes filled, its largest object. The mask is found in the
+    percentile where every projection saw (volume.valid_fov's disk of the
+    reference's volume), holes filled, its largest object. The mask is found in the
     energies smoothed among every voxel, and that J is the one written; the
     spectra fitted are smoothed among the mask's voxels alone and normalised
     by their own jump. With `dichroism`, each voxel's spectrum, smoothed in
@@ -288,8 +290,11 @@ def fit(ctx: Context, p: FitParams) -> FitResult:
     and the mask's mean normalised spectrum. Refused while the stack does
     not hold."""
     ctx.project.reload()
-    _, path = stacked(ctx.project, p.series)
+    stack, path = stacked(ctx.project, p.series)
     stamp = _stamp(path)
+    disk = seen(ctx.project, _final(ctx.project, stack.reference), stack.box)
+    if not disk.any():
+        raise Refused(f"series {p.series}'s stack lies outside what every projection saw")
     with h5py.File(path, "r") as h:
         E = h["energies"][()]
         V = [h[f"reconstructions/{e:.2f}"] for e in E]
@@ -309,10 +314,10 @@ def fit(ctx: Context, p: FitParams) -> FitResult:
             v = _smoothed([V[i] for i in np.flatnonzero(use)], (a, b), p)
             J[a:b] = v[post[use]].mean(0) - v[pre[use]].mean(0)
             ctx.progress(b / shape[0] / 2, "edge jump")
-        top = float(np.percentile(J, 99.5))
+        top = float(np.percentile(J[disk], 99.5))
         if not top > 0:
             raise Refused(f"series {p.series} shows no edge: its edge jump's 99.5th percentile is {top:g}")
-        mask = ndimage.binary_fill_holes(J > p.mask_fraction * top)
+        mask = ndimage.binary_fill_holes((J > p.mask_fraction * top) & disk)
         lab, n = ndimage.label(mask)
         if p.largest:
             mask = lab == 1 + int(np.argmax(np.bincount(lab.ravel())[1:]))

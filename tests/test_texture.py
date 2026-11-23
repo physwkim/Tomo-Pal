@@ -27,7 +27,8 @@ def fitted(project, run_job, request):
     run(project, "project.workflow", kind=kind, xanes=True)
     tags = [f"e{i}" for i in range(len(EV))]
     for t in tags:
-        _frames(project, t, np.stack([_blob((24, 20))] * 4))
+        # The frames SHAPE is made of: 20° adds 2 slices to their rows.
+        _frames(project, t, np.stack([_blob((24, 20), (32 if kind == "tomo" else 30, 64))] * 4))
     run(project, "scan.assign_group", tags=tags, group="g")
     run(project, "energy.series", tags=tags, series="s", energies_ev=EV)
     run(project, "energy.reference", ref_ev=8350.0)
@@ -137,6 +138,17 @@ def test_the_contrast_is_the_white_line_at_the_equator_less_that_at_mid_latitude
         T.contrast(parts, tmp_path / "fit.h5", ((2, 50), *box[1:]))
 
 
+def test_a_particle_with_a_voxel_off_what_every_projection_saw_is_left_out():
+    lab = np.zeros((1, 4, 9), np.int32)
+    lab[0, :, :2], lab[0, :, 3:6], lab[0, :, 7:] = 1, 2, 3
+    center, radius = np.arange(9, dtype="f4").reshape(3, 3), np.array([1, 2, 3], "f4")
+    within = np.ones(lab.shape, bool)
+    within[0, 0, 4] = within[0, 3, 6] = False  # one of particle 2's voxels, and one of none's
+    got = T.whole(lab, center, radius, within)
+    np.testing.assert_array_equal(got[0], np.where(lab == 3, 2, np.where(lab == 1, 1, 0)))
+    assert (got[1].tolist(), got[2].tolist()) == (center[[0, 2]].tolist(), [1, 3])
+
+
 def test_the_particles_are_those_of_the_references_volume_as_it_stands(fitted, run_job):
     p = fitted
     r = run_job(p, "chem.particles", {"series": "s"})
@@ -151,7 +163,7 @@ def test_the_particles_are_those_of_the_references_volume_as_it_stands(fitted, r
     with pytest.raises(Refused, match="no series t"):
         run_job(p, "chem.particles", {"series": "t"})
     with pytest.raises(Refused, match="names no center: its lines cannot be drawn"):
-        T._Lines(parts, 40, parts.density()[None])
+        T._Lines(replace(parts, column=None), 40, parts.density()[None])
     _final(p, "e9", _ball().astype("f4"))
     with pytest.raises(Refused, match="series s's particles are of another reference volume: find them again"):
         T._parts(p, "s")

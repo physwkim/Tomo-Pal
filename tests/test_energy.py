@@ -279,11 +279,13 @@ def _grains(shift=(0.0, 0.0, 0.0), scale=1.0, seed=0, turn_deg=0.0):
 
 
 def _final(project, tag, vol):
-    """`vol` as scan `tag`'s final volume, where recon.run names it."""
+    """`vol` as scan `tag`'s final volume, where recon.run names it, made
+    about column 54.5 at 20°."""
     out = dispatch.resolve(REGISTRY["recon.run"], {"tag": tag}, project).out
     with h5py.File(out, "w") as f:
         f["exchange/data"] = vol
-        f.create_group("lamino_pal/provenance").attrs.update({"bin": 2, "tilt_deg": 20.0})
+        made = {"bin": 2, "tilt_deg": 20.0, "tag": tag, "center_px": 54.5}
+        f.create_group("lamino_pal/provenance").attrs.update(made)
     return out
 
 

@@ -490,7 +490,8 @@ stack or registration: Run fit again`(주황)이면 다시 돌려야 한다. 파
    위 energy들의 평균 차가 edge jump고, 스펙트럼은 이것으로 정규화한다.
 2. **Mask**: edge jump가 99.5 백분위의 **jump fraction**(기본 0.25)을 넘는
    voxel만 남기고 구멍을 메운다. **Largest connected component**는 가장 큰
-   덩어리만 둔다.
+   덩어리만 둔다. 모든 투영이 본 원판(기준 볼륨의 valid FOV) 밖은 mask에
+   들지 않는다: 일부 각도만 본 곳이라 값을 믿을 수 없다.
 3. **Smoothing**: 둘을 차례로 한다. **voxels**는 energy마다 volume을 3D
    Gaussian(**sigma**, 0이면 안 함)이나 3D median(**size**, 홀수)으로 다듬는데,
    mask 안 voxel끼리만 써서 입자 가장자리가 바깥 배경과 섞이지 않는다.

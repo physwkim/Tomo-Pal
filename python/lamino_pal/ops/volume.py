@@ -11,6 +11,7 @@ import json
 import os
 import threading
 from pathlib import Path
+from collections.abc import Sequence
 from typing import Any
 
 import h5py
@@ -21,6 +22,7 @@ from pydantic import Field
 from lamino_pal import Refused, _core, scans, units
 from lamino_pal.dispatch import Context
 from lamino_pal.ops.registry import InPath, Params, Result, op
+from lamino_pal.project import Project
 from lamino_pal.render import window
 
 _lock = threading.Lock()
@@ -262,41 +264,60 @@ class FovResult(Result):
     full_z: tuple[int, int] | None  # the slices whose whole r_lateral disk is valid
 
 
+def _seen(project: Project, volume: str | Path, tag: str | None, c: float | None, t: float | None):
+    """Volume `volume`'s scan, center and tilt, the provenance's where not
+    given, and what `_core.valid_fov` makes of them in the volume's voxels:
+    the radius the detector's width allows and each slice's."""
+    prov = provenance(volume)
+    tag = tag if tag is not None else prov.get("tag")
+    c = c if c is not None else prov.get("center_px")
+    missing = f"{volume} has no provenance: pass tag, center_px and tilt_deg"
+    t = t if t is not None else tilt_of(prov, missing)
+    if tag is None or c is None:
+        raise Refused(missing)
+    scan, path = scans.find(project, tag)
+    with h5py.File(path, "r") as f:
+        _, h, w = f["exchange/data"].shape
+    fov = json.loads(_core.valid_fov(w, h, units.center_for_scan(scan, c), t))
+    k, rem = divmod(prov.get("bin", scan.bin), scan.bin)
+    if rem or not k:
+        raise Refused(f"{volume} is bin {prov['bin']}, not a multiple of scan {tag}'s bin {scan.bin}")
+    nz, ny, nx = data(volume).shape
+    # Of recon.run's depth, the scan's own slices from z0 on.
+    z0 = prov.get("z0", 0)
+    want = ((fov["depth"] - 2 * z0) // k, w // k, w // k)
+    if (nz, ny, nx) != want:
+        made = "x".join(map(str, want))
+        raise Refused(f"{volume} is {nz}x{ny}x{nx}; scan {tag} reconstructs {made} ({units.beam(t)})")
+    # export.bin's k-block means: a slice is as valid as its block's least
+    # valid slice.
+    radius = np.array(fov["radius"])[z0 : z0 + nz * k].reshape(nz, k).min(1)
+    return tag, c, t, fov["r_lateral"] / k, radius / k
+
+
+def seen(project: Project, volume: str | Path, box: Sequence[tuple[int, int]]) -> np.ndarray:
+    """Which of `volume`'s voxels in `box`, (z, y, x) [start, stop), every
+    projection saw: each slice's disk about the volume's middle. The rest is
+    reconstructed from part of the turn."""
+    radius = _seen(project, volume, None, None, None)[4]
+    _, ny, nx = data(volume).shape
+    (z0, z1), (y0, y1), (x0, x1) = box
+    y, x = np.ogrid[y0:y1, x0:x1]
+    return np.hypot(y - ny / 2, x - nx / 2)[None] <= radius[z0:z1, None, None]
+
+
 @op("volume.valid_fov", cost="instant", params=FovParams, result=FovResult)
 def valid_fov(ctx: Context, p: FovParams) -> FovResult:
     """The disk of volume `volume` every projection saw: what lies outside it
     is reconstructed from part of the turn. Its radius is at most `r_lateral`,
     reached on the slices `full_z`. The scan, center and tilt come from the
     volume's provenance unless given."""
-    prov = provenance(p.volume)
-    tag = p.tag if p.tag is not None else prov.get("tag")
-    c = p.center_px if p.center_px is not None else prov.get("center_px")
-    missing = f"{p.volume} has no provenance: pass tag, center_px and tilt_deg"
-    t = p.tilt_deg if p.tilt_deg is not None else tilt_of(prov, missing)
-    if tag is None or c is None:
-        raise Refused(missing)
-    scan, path = scans.find(ctx.project, tag)
-    with h5py.File(path, "r") as f:
-        _, h, w = f["exchange/data"].shape
-    fov = json.loads(_core.valid_fov(w, h, units.center_for_scan(scan, c), t))
-    k, rem = divmod(prov.get("bin", scan.bin), scan.bin)
-    if rem or not k:
-        raise Refused(f"{p.volume} is bin {prov['bin']}, not a multiple of scan {tag}'s bin {scan.bin}")
-    nz, ny, nx = data(p.volume).shape
-    # Of recon.run's depth, the scan's own slices from z0 on.
-    z0 = prov.get("z0", 0)
-    want = ((fov["depth"] - 2 * z0) // k, w // k, w // k)
-    if (nz, ny, nx) != want:
-        made = "x".join(map(str, want))
-        raise Refused(f"{p.volume} is {nz}x{ny}x{nx}; scan {tag} reconstructs {made} ({units.beam(t)})")
-    # export.bin's k-block means: a slice is as valid as its block's least
-    # valid slice.
-    radius = np.array(fov["radius"])[z0 : z0 + nz * k].reshape(nz, k).min(1)
-    full = np.flatnonzero(radius >= fov["r_lateral"])
+    tag, c, t, lateral, radius = _seen(ctx.project, p.volume, p.tag, p.center_px, p.tilt_deg)
+    full = np.flatnonzero(radius >= lateral)
     return FovResult(
         tag=tag,
         center_px=c,
         tilt_deg=t,
-        r_lateral=fov["r_lateral"] / k,
+        r_lateral=lateral,
         full_z=(int(full[0]), int(full[-1])) if full.size else None,
-    ).with_arrays(radius=radius / k)
+    ).with_arrays(radius=radius)

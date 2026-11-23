@@ -31,15 +31,23 @@ def _mu(e, wl):
     return 0.3 + 1 / (1 + np.exp(-(e - (wl - 8)) / 2.2)) + 0.5 * np.exp(-(((e - wl) / 5.5) ** 2))
 
 
+def _speck():
+    """The distance from the speck's middle, 18 voxels off the rotation axis
+    where the slices' disks are less than 15 across."""
+    z, y, x = np.indices(SHAPE)
+    return np.sqrt((z - 3) ** 2 + (y - 32) ** 2 + (x - 50) ** 2)
+
+
 def _model():
     """The distance from the ball's middle, about the bead apart, the
-    density of the ball of radius 11 with a void of radius 3 and of the bead,
-    and the white line: rising by 6 eV from the ball's middle to its rim, the
-    bead's at 8350 eV."""
+    density of the ball of radius 11 with a void of radius 3, of the bead and
+    of the speck not every projection saw, and the white line:
+    rising by 6 eV from the ball's middle to its rim, the bead's at 8350 eV."""
     z, y, x = np.indices(SHAPE)
     r = np.sqrt((z - 16) ** 2 + (y - 32) ** 2 + (x - 26) ** 2)
     rb = np.sqrt((z - 16) ** 2 + (y - 32) ** 2 + (x - 52) ** 2)
     density = 1 / (1 + np.exp(2 * (r - 11))) - 1 / (1 + np.exp(2 * (r - 3))) + 1 / (1 + np.exp(2 * (rb - 3)))
+    density = density + 1 / (1 + np.exp(2 * (_speck() - 3)))
     return r, rb < 6, density, np.where(rb < 6, 8350.0, 8347 + 6 * np.minimum(r / 11, 1) ** 2)
 
 
@@ -50,7 +58,7 @@ def stacked(project, run_job):
     run(project, "project.workflow", kind="lamino", xanes=True)
     tags = [f"e{i}" for i in range(len(EV))]
     for t in tags:
-        _frames(project, t, np.stack([_blob((24, 20))] * 4))
+        _frames(project, t, np.stack([_blob((24, 20), (30, 64))] * 4))  # 20° makes SHAPE of them
     run(project, "scan.assign_group", tags=tags, group="g")
     run(project, "energy.series", tags=tags, series="s", energies_ev=EV)
     run(project, "energy.reference", ref_ev=8350.0)
@@ -86,7 +94,9 @@ def test_the_fit_finds_each_voxels_white_line_and_e50_over_the_largest_object(st
     dist, bead, _, wl = (v[tuple(slice(a, b) for a, b in box)] for v in _model())
     mask = got["mask"] > 0
     assert r.voxels == mask.sum()
-    # The void is filled in; the bead is another object.
+    # The void is filled in; the bead is another object, the speck none: it lies off volume.valid_fov's disk.
+    speck = _speck()[tuple(slice(a, b) for a, b in box)] < 2
+    assert speck.sum() > 20 and not mask[speck].any()
     assert (mask[dist < 2].all(), mask[(dist > 4.5) & (dist < 9)].all(), mask[bead].any()) == (True, True, False)
     assert np.isnan(got["peak_energies"][~mask]).all() and np.isnan(got["e50"][~mask]).all()
     lo, hi = FIT["wl_range_ev"]

@@ -490,7 +490,9 @@ Chemistry의 피팅이 온다.
      뺀 edge jump로 스펙트럼을 정규화해 e50(pre-edge 위에서 처음 0.5를 넘는 E),
      white line(범위 안 최대: 최대 표본 둘레 quadratic, 또는 Gaussian kernel
      국소 회귀), 농도(white line의 범위 안 위치)를 구한다. mask는 edge jump가
-     99.5 백분위의 비율을 넘는 곳의 구멍을 메우고 가장 큰 물체만 둔다. smoothing은
+     99.5 백분위의 비율을 넘는 곳의 구멍을 메우고 가장 큰 물체만 둔다. 백분위와
+     mask는 모든 투영이 본 곳(기준 볼륨의 `volume.valid_fov` 원판) 안에서만
+     잡는다: 그 밖은 일부 각도만 본 재구성이다. smoothing은
      E마다 3D gaussian이나 median, 이어서 스펙트럼마다 Savitzky–Golay·median.
      mask는 모든 voxel로 다듬은 edge jump에서 찾고, 피팅하는 스펙트럼은 mask 안
      voxel끼리만 다듬어 그 자신의 jump로 정규화한다. xanes_tools 배치
@@ -506,7 +508,8 @@ Chemistry의 피팅이 온다.
      tilt 0(평행빔)으로 만든다. 밀도 ρ, 반경 방향 단위벡터 g,
      정렬 세기 k인 voxel은 frame 흡수에 계수(E) × k ρ (1/6 − (ê·g)²/2)를
      더한다. `chem.particles`가 기준 E 볼륨을 입자로 나누고(표면 깊이의
-     watershed; 중심은 가장 깊은 voxel, 반경은 그 깊이), `chem.texture_spectrum`이
+     watershed; 중심은 가장 깊은 voxel, 반경은 그 깊이; 그 원판을 벗어나는
+     voxel이 있는 입자는 뺀다), `chem.texture_spectrum`이
      E별 계수를 frame에서 읽는다(구조 방향에 따른 edge jump 추종의 cos 2ψ 성분,
      64–128·128–256 px 구조). 빼는 것은 `chem.fit`의 `dichroism`이 한다:
      공간 평활한 voxel 스펙트럼(pre-edge를 뺀 것)을 mask 평균 스펙트럼, 그

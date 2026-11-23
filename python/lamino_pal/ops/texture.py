@@ -30,7 +30,7 @@ from lamino_pal.ops.chem import FitParams, fit_holds, fits, spectrum_path
 from lamino_pal.ops.curve import _refuse_part, _within
 from lamino_pal.ops.energy import _final, _stamp, stacked
 from lamino_pal.ops.registry import OptOutPath, OutputParams, Result, op
-from lamino_pal.ops.volume import provenance, tilt_of
+from lamino_pal.ops.volume import provenance, seen, tilt_of
 from lamino_pal.project import Project, Scan, Tag
 
 LEVEL = 0.2  # a particle is where the reference exceeds this fraction of its sample band's 99.9th percentile
@@ -125,6 +125,15 @@ def segment(s: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     return lab, center, np.asarray(ndimage.maximum(dep, lab, idx), np.float32).reshape(-1)
 
 
+def whole(lab: np.ndarray, center: np.ndarray, radius: np.ndarray, within: np.ndarray):
+    """`segment`'s particles less those with a voxel off `within`, numbered anew."""
+    keep = np.ones(len(radius) + 1, bool)
+    keep[np.unique(lab[~within])] = False
+    keep[0] = False
+    new = np.where(keep, np.cumsum(keep), 0).astype(np.int32)
+    return new[lab], center[keep[1:]], radius[keep[1:]]
+
+
 def _density(volume: Path, z: tuple[int, int], floor: float) -> np.ndarray:
     """Slices `z` of `volume`, zero where not above `floor`."""
     with h5py.File(volume, "r") as h:
@@ -148,7 +157,8 @@ def particles(ctx: Context, p: ParticlesParams) -> ParticlesResult:
     its group's sample band (of `z` where it has none), parted at the saddles of their depth below the surface
     (a watershed from that depth's peaks, 5 voxels apart at least). Each
     particle's middle is its deepest voxel and its radius that depth: what
-    chem.texture_spectrum takes the direction along the radius from."""
+    chem.texture_spectrum takes the direction along the radius from. Kept are
+    the particles whole within what every projection saw (volume.valid_fov)."""
     ref, vol = _reference(ctx.project, p.series)
     prov = provenance(vol)
     _refuse_part(str(vol), prov)
@@ -176,7 +186,7 @@ def particles(ctx: Context, p: ParticlesParams) -> ParticlesResult:
         raise Refused(f"slices {band[0]}-{band[1]} of {vol.name} hold no object: their 99.9th percentile is {floor / LEVEL:g}")
     s[s < floor] = 0
     ctx.progress(0.2, "parting the particles")
-    lab, center, radius = segment(s)
+    lab, center, radius = whole(*segment(s), seen(ctx.project, vol, [z, *((0, n) for n in s.shape[1:])]))
     if not len(radius):
         raise Refused(f"slices {z[0]}-{z[1]} of {vol.name} hold no particle")
     res = ParticlesResult(
