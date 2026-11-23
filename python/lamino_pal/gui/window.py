@@ -114,7 +114,8 @@ class MainWindow(qt.QMainWindow):
         self.project = project
         self.setWindowTitle(f"Lamino-Pal — {project.path}")
         self.workflow_bar = WorkflowBar(self)
-        self.layoutCentral.insertWidget(0, self.workflow_bar)
+        # Beside the menus: a row of its own would take the tabs' height.
+        self.menuBar().setCornerWidget(self.workflow_bar)
         self.group: str | None = None
         self.tag: str | None = None
         self.volume: str | None = None
