@@ -895,15 +895,17 @@ def _climb_out(p: ClimbParams, project: Project) -> dict[str, str]:
     return _loop_out(p, project) | {"curve_out": f"artifacts/{p.new_tag}_curve.h5"}
 
 
-def _basis(theta: np.ndarray) -> tuple[np.ndarray, np.ndarray, list[str]]:
+def _basis(theta: np.ndarray, paired: bool = False) -> tuple[np.ndarray, np.ndarray, list[str]]:
     """The climbed harmonics at angles `theta` as columns of dx and of dy,
     each a cos or sin of k·θ less its mean, and the names of the climb's
     parameters: the center's offset, dx's k = 2..HARMONICS, dy's k =
     1..HARMONICS. dx's first harmonic is left out: with the sine of the tilt
     times it in dy it is an in-plane move of the object (`_less_move`), which
-    moves the band without blurring it."""
+    moves the band without blurring it. `paired`, of a full turn in parallel
+    beam: dx's even k and dy's odd only, the parts a frame and its half-turn
+    partner share of dx and differ by of dy (`align.curve_loop`)."""
     t = np.radians(theta)
-    dx, dy = range(2, HARMONICS + 1), range(1, HARMONICS + 1)
+    dx, dy = range(2, HARMONICS + 1, 1 + paired), range(1, HARMONICS + 1, 1 + paired)
 
     def cols(ks: range) -> np.ndarray:
         m = np.column_stack([f(k * t) for k in ks for f in (np.cos, np.sin)])
@@ -1025,7 +1027,11 @@ def curve_climb(ctx: Context, p: ClimbParams) -> ClimbResult:
     started, a frame 20 px from the harmonics' curve). Refused for a recipe with stripe or phase
     prep, which the band's back-projection does not apply.
     In a tomo project the band is back-projected in parallel beam, the
-    tilt-0 case, and `volume_out` reconstructed so.
+    tilt-0 case, and `volume_out` reconstructed so; of a scan whose frames
+    are pairs half a turn apart only what `align.curve_loop` finds there is
+    climbed, the dx such a pair shares and the dy it differs by. The rest the focus
+    barely tells: climbed too, it came to 16 px of dx on the 251030 LFP
+    scan at 7123 eV, whose volume then sat 10.6 voxels from its neighbours'.
 
     `curve_out` is an `align.curve_measure` artifact of `tag` at the climbed
     center, its `dy_px`, `dx_px` each frame's shift as moved and `dy_smooth`,
@@ -1079,8 +1085,18 @@ def curve_climb(ctx: Context, p: ClimbParams) -> ClimbResult:
         raise Refused(f"z {z}: not inside the volume's {depth} rows")
     # The parameters: the center's offset, the harmonics of dx and of dy, and
     # each frame's own dx and dy, less what `_fixed` leaves to the others.
-    dx_cols, dy_cols, names = _basis(theta)
+    h = _half_turn(theta) if ctx.project.data.geometry.kind == "tomo" else 0
+    dx_cols, dy_cols, names = _basis(theta, bool(h))
     qx, qy = _fixed(theta)
+
+    def own_x(w: np.ndarray) -> np.ndarray:
+        w = _less(qx, w)
+        return _paired(w, h)[0] if h else w
+
+    def own_y(w: np.ndarray) -> np.ndarray:
+        w = _less(qy, w)
+        return _paired(w, h)[1] if h else w
+
     n, mx, my = theta.size, dx_cols.shape[1], dy_cols.shape[1]
     names += [f"{a} frame {j}" for a in ("dx", "dy") for j in range(n)]
     harmonics, frames = np.arange(1, 1 + mx + my), np.arange(1 + mx + my, 1 + mx + my + 2 * n)
@@ -1095,7 +1111,7 @@ def curve_climb(ctx: Context, p: ClimbParams) -> ClimbResult:
         """The center, the smooth dy, dx and each frame's."""
         a, b, u, v = np.split(q[1:], np.cumsum([mx, my, n]))
         dy, dx = seed_dy + dy_cols @ b, seed_dx + dx_cols @ a
-        return center + q[0], dy, dx, dy + _less(qy, v), dx + _less(qx, u)
+        return center + q[0], dy, dx, dy + own_y(v), dx + own_x(u)
 
     ctx.progress(0.05, f"loading scan {p.tag}")
     stack = _core.Stack(path)
@@ -1123,7 +1139,7 @@ def curve_climb(ctx: Context, p: ClimbParams) -> ClimbResult:
             c, _, _, dy, dx = curve(whole)
             prof, g, gc = bf.gradient((dy / at.bin).tolist(), (dx / at.bin).tolist(), units.center_for_scan(at, c))
             gx, gy = g[:, 0], g[:, 1]
-            grad = np.concatenate([[gc], dx_cols.T @ gx, dy_cols.T @ gy, _less(qx, gx), _less(qy, gy)])
+            grad = np.concatenate([[gc], dx_cols.T @ gx, dy_cols.T @ gy, own_x(gx), own_y(gy)])
             return float(np.mean(prof)), grad[free] / at.bin
 
         def on_eval(gain: float) -> None:
@@ -1151,7 +1167,7 @@ def curve_climb(ctx: Context, p: ClimbParams) -> ClimbResult:
     del stack
     c, dy_smooth, dx_smooth, dy, dx = curve(q)
     own = dy - dy_smooth, dx - dx_smooth
-    kept = _less(qy, _agreed(own[0])), _less(qx, _agreed(own[1]))
+    kept = own_y(_agreed(own[0])), own_x(_agreed(own[1]))
     dy, dx = dy_smooth + kept[0], dx_smooth + kept[1]
     meta = {"tag": p.tag, "center_px": c, "next_center_px": c, "tilt_deg": tilt, "roll_deg": p.roll_deg, "z": z}
     if p.seed:
