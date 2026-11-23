@@ -38,7 +38,7 @@ from silx.gui import qt
 from silx.gui.plot import Plot1D
 from silx.gui.plot.items import MarkerBase, Shape
 from silx.gui.plot.PlotEvents import prepareMarkerSignal
-from test_chem import EV, FIT, stacked  # noqa: F401  # stacked: a fixture
+from test_chem import EV, FIT, _dichroism, stacked  # noqa: F401  # stacked: a fixture
 from test_energy import _final, _sample
 from test_recon import _scan
 from test_scan import _frames
@@ -53,6 +53,7 @@ from lamino_pal.gui.form import ParamsForm
 from lamino_pal.gui.runner import Runner, by_hand
 from lamino_pal.gui.table import fill
 from lamino_pal.gui.tabs.base import BAD, WARN
+from lamino_pal.ops.chem import spectrum_path
 from lamino_pal.gui.tabs.batch import COLUMNS
 from lamino_pal.gui.tabs.data import COLUMNS as DATA_COLUMNS
 from lamino_pal.gui.tabs.energy import COLUMNS as ENERGY_COLUMNS
@@ -613,6 +614,19 @@ def test_chemistry_fits_a_series_and_shows_its_maps_a_clicked_spectrum_and_the_w
     assert pump(app, 120, lambda: len(ended) == 2), [(e.op, e.status, e.error) for e in ended]
     assert [(e.op, e.status) for e in ended] == [("energy.stack", "done"), ("chem.fit", "done")]
     assert pump(app, 5, lambda: "of the stack as it stands" in ch.held.text()) and status.fitted(p, g)
+    # Show before / after goes between the fit with the dichroism in and the one with it out.
+    by_hand(ch.swap)
+    assert says() == "Chemistry: series s has no texture correction: Run texture correction first"
+    save_h5(spectrum_path(p, "s"), {"energies_ev": EV, "coefficient": _dichroism(EV).tolist()})
+    ended.clear()
+    ch.submit("chem.fit", {**FIT, "dichroism": True})
+    assert pump(app, 120, lambda: ended) and ended[0].status == "done", ended and ended[0].error
+    out = art / "s_chem_fit_wl_quad5_tex.h5"
+    assert pump(app, 5, lambda: ch.path == out) and "dichroism taken out" in ch.info.text()
+    by_hand(ch.swap)
+    assert ch.path == fit and "dichroism" not in ch.info.text()
+    by_hand(ch.swap)
+    assert ch.path == out
 
 
 def test_the_center_estimate_offers_the_kinds_methods_and_its_center_starts_the_sweep(app, win):

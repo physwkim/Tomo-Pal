@@ -47,8 +47,6 @@ def test_the_energy_ops_are_refused_in_a_project_without_energy_series(project):
         "chem.fit",
         "chem.particles",
         "chem.texture_spectrum",
-        "chem.texture_run",
-        "chem.texture_strengths",
         "chem.texture",
     }
     with pytest.raises(Refused, match="energy.reference is for a XANES project; this one has no \\[energy\\]"):

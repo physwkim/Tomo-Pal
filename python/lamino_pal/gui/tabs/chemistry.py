@@ -16,9 +16,8 @@ from silx.gui import qt
 from lamino_pal import Refused
 from lamino_pal.gui.tabs.base import GOOD, WARN, Tab, badge, button, dspin, floats, spin
 from lamino_pal.jobs import JobState
-from lamino_pal.ops.chem import FitParams, FitResult, fit_holds, fits
+from lamino_pal.ops.chem import FitParams, FitResult, fit_holds, fits, took_dichroism
 from lamino_pal.ops.energy import _stamp, stacked
-from lamino_pal.ops.texture import pair
 from lamino_pal.render import window
 
 # The viewer's layers, bottom to top: the stack at one energy, then each map's
@@ -153,15 +152,12 @@ class ChemistryTab(Tab):
         tip = "a copy of the fit shown: peak_energies, concentration, e50, edge_jump, mask, energies, histogram"
         res.addRow(button("Save results h5", self.save, tip))
         tex = self.section("Texture", "chem.texture")
-        self.corrected = qt.QLineEdit(placeholderText="<series>_tex")
-        self.corrected.setToolTip("the series the corrected frames, volumes, stack and fit are written as")
-        tex.addRow("corrected series", self.corrected)
         tip = (
-            "takes the linear dichroism of radially textured particles out of the series' frames (job): "
-            "three rebuilds of the whole series, as the corrected series; the series itself is left as it is"
+            "takes the linear dichroism of radially textured particles out of each voxel's spectrum (job): "
+            "its spectrum read from the frames, then the series' newest fit run again without it, as a fit of its own"
         )
         tex.addRow(button("Run texture correction", self.texture, tip))
-        self.other = button("Show before / after", self.swap, "the fit of the series before the correction, or after it")
+        self.other = button("Show before / after", self.swap, "the series' fit with the dichroism in, or with it out")
         tex.addRow(self.other)
         self.panel.addStretch(1)
         self._rows()
@@ -227,6 +223,8 @@ class ChemistryTab(Tab):
             how = f"quadratic vertex, {p.points} points"
         else:
             how = f"Gaussian kernel, {p.kernel_sigma_ev:g} eV"
+        if p.dichroism:
+            how += ", each voxel's dichroism taken out"
         m = self.meta
         self.info.setText(
             f"<b>{path.name}</b>: {len(m.energies_ev)} energies; white line by {how}, in {lo:g}–{hi:g} eV; "
@@ -512,16 +510,18 @@ class ChemistryTab(Tab):
         if not series:
             self.say("Chemistry: put scans in an energy series first")
             return
-        new = self.corrected.text().strip() or f"{series}_tex"
-        self.submit("chem.texture", {"series": series, "new_series": new, "overwrite": True})
+        self.submit("chem.texture", {"series": series, "overwrite": True})
 
     def swap(self) -> None:
         series = self.series.currentText()
-        found = pair(self.project, series) if series else None
-        if found is None or self.series.findText(found[found[0] == series]) < 0:
+        if self.path is None:
+            self.say(f"Chemistry: series {series} has no fit: Run fit first")
+            return
+        found = fits(self.project, series, dichroism=not took_dichroism(self.path))
+        if not found:
             self.say(f"Chemistry: series {series} has no texture correction: Run texture correction first")
             return
-        self.series.setCurrentText(found[found[0] == series])
+        self._show(found[0])
 
     def save(self) -> None:
         if self.path is None:
@@ -552,8 +552,9 @@ class ChemistryTab(Tab):
             if st.status == "done":
                 self.submit("chem.fit", params)
         if st.status == "done" and st.op == "chem.texture":
-            self.on_project()  # the corrected series, among those to pick
-            self.series.setCurrentText(st.params["new_series"])
+            self.series.setCurrentText(st.params["series"])
+            self._seen = self._newest_of(st.params["series"])
+            self._show(Path(st.result["artifacts"][0]))
             before, after = (
                 ", ".join("-" if x is None else f"{x:+.2f}" for x in st.result[k]) for k in ("before_ev", "after_ev")
             )

@@ -7,7 +7,7 @@ from test_chem import EV, FIT, SHAPE, _mu
 from test_energy import _blob, _decided, _final, _frames, run
 
 from lamino_pal import Refused
-from lamino_pal.artifacts import load_h5, save_h5
+from lamino_pal.artifacts import save_h5
 from lamino_pal.ops import texture as T
 
 MIDDLE, RADIUS = (16, 32, 32), 13
@@ -137,36 +137,6 @@ def test_the_contrast_is_the_white_line_at_the_equator_less_that_at_mid_latitude
         T.contrast(parts, tmp_path / "fit.h5", ((2, 50), *box[1:]))
 
 
-def test_a_layers_strength_is_where_the_line_through_its_runs_contrasts_crosses_zero():
-    S = np.array([0.0, 0.5, 1.0])[:, None, None] * np.ones((3, 5, 2))
-    C = np.empty((3, 5, 2))
-    C[:, 0] = (0.3 - 0.4 * S[:, 0])  # crosses at 0.75
-    C[:, 1] = (0.3 - 0.01 * S[:, 1])  # hardly falls
-    C[:, 2] = (0.3 - 0.4 * S[:, 2]) + np.array([0.2, -0.4, 0.2])[:, None]  # off the line
-    C[:, 3] = (2.0 - 0.4 * S[:, 3])  # crosses past the most
-    C[:, 4] = (-0.1 - 0.4 * S[:, 4])  # overdone at 0 already
-    ok = np.ones((5, 2), bool)
-    ok[0, 1] = False
-    new, own, slope, res = T.null(S, C, ok)
-    assert own.tolist() == [[True, False], [False, False], [False, False], [True, True], [True, True]]
-    np.testing.assert_allclose(new[own], [0.75, T.MOST, T.MOST, 0, 0])
-    assert np.isnan(new[~own]).all()
-    np.testing.assert_allclose(slope[[0, 3, 4]], -0.4)
-    np.testing.assert_allclose(res[[0, 1, 3, 4]], 0, atol=1e-12)
-
-
-def test_an_unmeasured_layer_moves_as_the_measured_of_its_size_class_did():
-    radius = np.array([5.0] * 8 + [20.0] * 3)
-    ok = np.array([[True]] * 6 + [[False]] * 2 + [[True], [True], [False]])
-    last = np.full((11, 1), 0.5)
-    new = np.where(ok, np.array([[0.25]] * 8 + [[1.0]] * 3), np.nan)
-    out = T.spread(new, ok, last, radius, np.array([8.0]))
-    # Six measured small ones halved theirs; the large class measures two, so every measured one's median.
-    np.testing.assert_allclose(out[:, 0], [0.25] * 6 + [0.25] * 2 + [1.0, 1.0, 0.25])
-    none = T.spread(np.full((11, 1), np.nan), np.zeros((11, 1), bool), last, radius, np.array([8.0]))
-    np.testing.assert_array_equal(none, last)
-
-
 def test_the_particles_are_those_of_the_references_volume_as_it_stands(fitted, run_job):
     p = fitted
     r = run_job(p, "chem.particles", {"series": "s"})
@@ -187,30 +157,14 @@ def test_the_particles_are_those_of_the_references_volume_as_it_stands(fitted, r
         T._parts(p, "s")
 
 
-def test_the_strengths_come_of_the_fit_and_the_runs_contrasts(fitted, run_job):
+def test_the_correction_starts_from_the_newest_fit_that_left_the_dichroism_in(fitted, run_job):
     p = fitted
-    run_job(p, "chem.particles", {"series": "s"})
-    with pytest.raises(Refused, match="runs: a line and its residual take two runs"):
-        run_job(p, "chem.texture_strengths", {"series": "s", "runs": ["a"]})
-    with pytest.raises(Refused, match="series s has no run a: make it with chem.texture_run"):
-        run_job(p, "chem.texture_strengths", {"series": "s", "runs": ["a", "b"]})
-    parts = T._parts(p, "s")
-    base, count = T.contrast(parts, T._base_fit(p, "s"), T.stacked(p, "s")[0].box)
-    assert (count[0, :3] >= T.VOXELS).all() and np.abs(base[0, :3]).max() < 0.3
-    for name, k in (("a", 0.5), ("b", 1.0)):
-        fell = base - k * np.array([0.4, 0.2, 0.01, 0.4])
-        many = np.where(np.arange(4)[:, None] < 3, 1000, 0) * np.ones((1, 4, 2), int)
-        save_h5(
-            p.work_dir / f"artifacts/s_texture_run_{name}.h5",
-            {"series": "s", "new_series": "c", "name": name, "tags": [], "fit": "", "particles": [], "contrast_ev": []},
-            strengths=np.full((1, 4), k), contrast=fell, count=many,
-        )
-    r = run_job(p, "chem.texture_strengths", {"series": "s", "runs": ["a", "b"]})
-    # The third layer hardly falls, the fourth was read in too few voxels: they keep the last run's 1.
-    assert (r.particles, r.own, r.artifacts) == (1, [1, 1, 0, 0], [str(p.work_dir / "artifacts/s_texture_strengths.h5")])
-    want = np.clip(base[0, :2] / [0.4, 0.2], 0, T.MOST)
-    np.testing.assert_allclose(r.strength[:2], want, atol=1e-6)
-    assert r.strength[2:] == [None, None] and r.slope_ev[:2] == pytest.approx([-0.4, -0.2])
-    np.testing.assert_allclose(load_h5(r.artifacts[0])[1]["strengths"], [[*want, 1, 1]], atol=1e-6)
-    np.testing.assert_allclose(T._table(p, "s", parts), [[*want, 1, 1]], atol=1e-6)
-    assert T.pair(p, "s") == T.pair(p, "c") == ("s", "c") and T.pair(p, "x") is None
+    plain = p.work_dir / "artifacts/s_chem_fit_wl_quad5.h5"
+    assert T._base_fit(p, "s") == plain
+    save_h5(T.spectrum_path(p, "s"), {"energies_ev": EV, "coefficient": [0.0, 0.0, *[0.1] * 15, 0.0, 0.0, 0.0]})
+    out = run_job(p, "chem.fit", {**FIT, "dichroism": True})
+    assert out.artifacts == [str(p.work_dir / "artifacts/s_chem_fit_wl_quad5_tex.h5")]
+    assert T._base_fit(p, "s") == plain
+    plain.unlink()
+    with pytest.raises(Refused, match="series s has no fit: fit it with chem.fit"):
+        T._base_fit(p, "s")

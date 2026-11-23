@@ -1,5 +1,6 @@
 """Chemistry (XANES): per-voxel edge metrics of a series' registered stack,
-as the reference xanes_fit.py fits them."""
+as the reference xanes_fit.py fits them, with or without each voxel's linear
+dichroism."""
 
 from __future__ import annotations
 
@@ -12,9 +13,10 @@ import h5py
 import numpy as np
 from pydantic import Field, model_validator
 from scipy import ndimage, signal
+from scipy.interpolate import CubicSpline
 
 from lamino_pal import Refused, _core
-from lamino_pal.artifacts import written
+from lamino_pal.artifacts import load_h5, written
 from lamino_pal.dispatch import Context
 from lamino_pal.ops.energy import StackParams, _stack_out, _stack_reads, _stamp, stacked
 from lamino_pal.ops.registry import OptOutPath, OutputParams, Result, op
@@ -40,7 +42,9 @@ class FitParams(OutputParams):
     wl: Literal["quadratic", "kernel"] = "quadratic"
     points: int = Field(5, ge=3)  # quadratic: energies fitted about the maximum, odd
     kernel_sigma_ev: float = Field(1.5, gt=0)  # kernel
-    out: OptOutPath = None  # default artifacts/<series>_chem_fit_wl_quad<points>.h5 or _chem_fit_wl_kernel.h5
+    dichroism: bool = False  # each voxel's is taken out of its spectrum, by chem.texture_spectrum's coefficients
+    # Default artifacts/<series>_chem_fit_wl_quad<points>.h5 or _chem_fit_wl_kernel.h5; with dichroism, _tex.h5.
+    out: OptOutPath = None
 
     @model_validator(mode="before")
     @classmethod
@@ -75,13 +79,44 @@ class FitResult(Result):
 
 def _fit_out(p: FitParams, _: Project) -> dict[str, str]:
     how = f"quad{p.points}" if p.wl == "quadratic" else "kernel"
-    return {"out": f"artifacts/{p.series}_chem_fit_wl_{how}.h5"}
+    return {"out": f"artifacts/{p.series}_chem_fit_wl_{how}{'_tex' if p.dichroism else ''}.h5"}
+
+
+def spectrum_path(project: Project, series: str) -> Path:
+    """Where chem.texture_spectrum leaves series `series`' coefficients."""
+    return project.work_dir / f"artifacts/{series}_texture_spectrum.h5"
 
 
 def _fit_reads(p: FitParams, project: Project) -> list[str]:
-    """The stack of series `series` and what it holds by."""
+    """The stack of series `series` and what it holds by; its dichroism's
+    coefficients where they are used."""
     s = StackParams(series=p.series)
-    return [*_stack_reads(s, project), str(project.work_dir / _stack_out(s, project)["out"])]
+    more = [str(spectrum_path(project, p.series))] if p.dichroism else []
+    return [*_stack_reads(s, project), str(project.work_dir / _stack_out(s, project)["out"]), *more]
+
+
+def _coefficients(project: Project, series: str, E: np.ndarray) -> np.ndarray:
+    """The dichroism's coefficient at each of the stack's energies `E`, as
+    chem.texture_spectrum left them."""
+    path = spectrum_path(project, series)
+    if not path.is_file():
+        raise Refused(f"series {series} has no texture spectrum: read it with chem.texture_spectrum")
+    meta = load_h5(path)[0]
+    at, g = np.array(meta["energies_ev"]), np.array(meta["coefficient"])
+    if len(at) != len(E) or not np.allclose(at, E, atol=0.005):
+        raise Refused(f"series {series}'s texture spectrum is of other energies than its stack: read it again")
+    if len(E) < 4 or not g.any():
+        raise Refused(f"series {series}'s texture spectrum names no dichroism to take out of {len(E)} energies")
+    return g
+
+
+def dichroic_part(E: np.ndarray, mean: np.ndarray, g: np.ndarray) -> np.ndarray:
+    """[nE]: what, times a spectrum less its pre-edge, is the amplitude of
+    the coefficients `g` in it: by least squares beside the normalised mean
+    spectrum `mean` and that one's slope along energy. A spectrum that is the
+    mean's, scaled or moved along energy, has none: a chemical shift stays."""
+    basis = np.c_[mean, g, CubicSpline(E, mean).derivative()(E)]
+    return np.linalg.pinv(basis)[1]
 
 
 def e50(E: np.ndarray, mun: np.ndarray, pre_below: float) -> np.ndarray:
@@ -182,8 +217,8 @@ def _smoothed(V: list[h5py.Dataset], rows: tuple[int, int], p: FitParams) -> np.
 
 def _within(V: list[h5py.Dataset], rows: tuple[int, int], mask: np.ndarray, p: FitParams) -> np.ndarray:
     """[nE, N] of the stack's energies `V` at the `mask`'s N voxels in the
-    rows, smoothed as `p` says among the mask's voxels alone: a voxel at an
-    object's rim is not thinned by the ground beside it."""
+    rows, smoothed in space as `p` says among the mask's voxels alone: a voxel
+    at an object's rim is not thinned by the ground beside it."""
     a, b = max(0, rows[0] - _reach(p)), min(V[0].shape[0], rows[1] + _reach(p))
     m, own = mask[a:b], slice(rows[0] - a, rows[1] - a)
     idx = np.flatnonzero(m[own])
@@ -216,7 +251,7 @@ def _within(V: list[h5py.Dataset], rows: tuple[int, int], mask: np.ndarray, p: F
                 out[i, s : s + per] = (near[r, (n - 1) // 2] + near[r, n // 2]) / 2
         else:
             out[i] = v[own].ravel()[idx]
-    return _spectra(out, p)
+    return out
 
 
 def _spread(v: np.ndarray) -> tuple[float, float, float] | None:
@@ -243,7 +278,12 @@ def fit(ctx: Context, p: FitParams) -> FitResult:
     percentile, holes filled, its largest object. The mask is found in the
     energies smoothed among every voxel, and that J is the one written; the
     spectra fitted are smoothed among the mask's voxels alone and normalised
-    by their own jump. Written in the xanes_tools
+    by their own jump. With `dichroism`, each voxel's spectrum, smoothed in
+    space and less its pre-edge, first loses the part that follows
+    chem.texture_spectrum's coefficients: its amplitude by least squares
+    beside the mask's mean spectrum and that one's slope along energy, so
+    that a white line moved along energy is not read as dichroism. Nothing
+    is assumed of where a voxel lies in its particle. Written in the xanes_tools
     fitted layout with e50, the white line's histogram across `wl_range_ev`
     and the mask's mean normalised spectrum. Refused while the stack does
     not hold."""
@@ -277,6 +317,13 @@ def fit(ctx: Context, p: FitParams) -> FitResult:
         if p.largest:
             mask = lab == 1 + int(np.argmax(np.bincount(lab.ravel())[1:]))
         del lab
+        amplitude = None
+        if p.dichroism:
+            g = _coefficients(ctx.project, p.series, E)
+            cuts = range(0, shape[0], rows)
+            m = np.array([sum(float(d[a : a + rows][mask[a : a + rows]].sum()) for a in cuts) for d in V])
+            mean = (m - m[pre].mean()) / (m[post].mean() - m[pre].mean())
+            amplitude = dichroic_part(E, mean, g).astype(np.float32)
         # A z slice a chunk: what the Chemistry tab reads.
         chunk = (1, *shape[1:])
         with written(p.out) as part, h5py.File(part, "w") as out:
@@ -296,6 +343,9 @@ def fit(ctx: Context, p: FitParams) -> FitResult:
                 idx = np.flatnonzero(mask[a:b])
                 if idx.size:
                     v = _within(V, (a, b), mask, p)
+                    if amplitude is not None:
+                        v -= np.outer(g, amplitude @ (v - v[pre].mean(0))).astype(np.float32)
+                    v = _spectra(v, p)
                     base = v[pre].mean(0)
                     with np.errstate(divide="ignore", invalid="ignore"):
                         mun = (v - base) / (v[post].mean(0) - base)
@@ -344,10 +394,18 @@ def fit(ctx: Context, p: FitParams) -> FitResult:
     return res
 
 
-def fits(project: Project, series: str) -> list[Path]:
-    """Series `series`' fits at their default outs, newest first."""
+def fits(project: Project, series: str, dichroism: bool | None = None) -> list[Path]:
+    """Series `series`' fits at their default outs, newest first; with
+    `dichroism`, those that took it out, or those that left it in."""
     found = (project.work_dir / "artifacts").glob(f"{series}_chem_fit_wl_*.h5")
-    return sorted(found, key=lambda q: q.stat().st_mtime_ns, reverse=True)
+    found = sorted(found, key=lambda q: q.stat().st_mtime_ns, reverse=True)
+    return [q for q in found if dichroism is None or took_dichroism(q) == dichroism]
+
+
+def took_dichroism(path: Path) -> bool:
+    """Whether fit `path` took each voxel's dichroism out."""
+    with h5py.File(path, "r") as h:
+        return FitParams.model_validate_json(h.attrs["params"]).dichroism
 
 
 def fit_holds(project: Project, path: Path) -> bool:

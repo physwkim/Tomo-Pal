@@ -1,5 +1,6 @@
 """Chemistry (XANES): the linear dichroism of particles whose crystallites
-lie along the radius, measured and taken out of a series' frames.
+lie along the radius, its spectrum measured in a series' frames and taken out
+of each voxel's by chem.fit.
 
 The beam is polarised along the detector's columns, ê = (cos θ, sin θ) over
 the volume's (x, y) at angle θ, in parallel beam as at a tilt: the axis is
@@ -11,29 +12,26 @@ as no density's do, and a reconstruction reads them as a shell."""
 from __future__ import annotations
 
 import json
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import h5py
 import numpy as np
-from pydantic import Field, model_validator
+from pydantic import Field
 from scipy import ndimage
 from skimage.feature import peak_local_max
-from skimage.registration import phase_cross_correlation
 from skimage.segmentation import watershed
 
 from lamino_pal import Refused, _core, scans, units
-from lamino_pal.artifacts import load_h5, save_h5, scratch, written
-from lamino_pal.dispatch import Context, refuse_scan_file
-from lamino_pal.ops.chem import FitParams, fit_holds, fits
-from lamino_pal.ops.curve import WORKERS, _refuse_part, _within, _write_moved
+from lamino_pal.artifacts import save_h5, written
+from lamino_pal.dispatch import Context
+from lamino_pal.ops.chem import FitParams, fit_holds, fits, spectrum_path
+from lamino_pal.ops.curve import _refuse_part, _within
 from lamino_pal.ops.energy import _final, _stamp, stacked
 from lamino_pal.ops.registry import OptOutPath, OutputParams, Result, op
-from lamino_pal.ops.scan import _import_lock, _put
 from lamino_pal.ops.volume import provenance, tilt_of
-from lamino_pal.project import Project, ProjectFile, Scan, Tag
+from lamino_pal.project import Project, Scan, Tag
 
 LEVEL = 0.2  # a particle is where the reference exceeds this fraction of its sample band's 99.9th percentile
 REACH = 80  # full-resolution voxels past the group's sample band the particles are found in
@@ -47,14 +45,9 @@ EDGES = (0.3, 0.55, 0.8, 1.0, 1.15)  # r/R of the layers a strength is measured 
 EQUATOR = 0.15  # g_z² below it: the directions the dichroism raises the white line in
 MID = (0.3, 0.6)  # g_z² within it: those it lowers it in; a chemical shell reads the same in both
 VOXELS = (60, 120)  # a layer's voxels at least, equator and mid-latitude, for a contrast of its own
-SLOPE = -0.03  # eV per unit strength: a layer's contrast falls at least so fast, or it measures nothing
-RESIDUAL = 0.08  # eV: the runs' contrasts lie as near the line at least
-MOST = 2.5  # the largest strength a layer is given
-CLASSES = (0, 16, 24, 32, 48)  # full-resolution voxels of radius: where the classes of particle size start
 BANDS = ((64, 128), (128, 256))  # full-resolution pixels: the structure sizes the coefficients are read in
 SECTORS = 12  # directions of structure, over half a turn
 NEAR = 60  # full-resolution pixels two energies' frames lie apart at most
-EVERY = 8  # frames between those the lines are laid on their frame anew
 SLAB = 16  # slices a band's voxels are worked at a time
 
 
@@ -106,16 +99,7 @@ def _particles_out(p: Any, project: Project) -> dict[str, str]:
 
 
 def _spectrum_out(p: Any, project: Project) -> dict[str, str]:
-    return {"out": _left(project, p.series, "texture_spectrum").relative_to(project.work_dir).as_posix()}
-
-
-def _strengths_out(p: Any, project: Project) -> dict[str, str]:
-    return {"out": _left(project, p.series, "texture_strengths").relative_to(project.work_dir).as_posix()}
-
-
-def _run_path(project: Project, series: str, name: str) -> Path:
-    """Where chem.texture_run leaves run `name` of series `series`."""
-    return project.work_dir / f"artifacts/{series}_texture_run_{name}.h5"
+    return {"out": spectrum_path(project, p.series).relative_to(project.work_dir).as_posix()}
 
 
 def _reference_reads(p: Any, project: Project) -> list[str]:
@@ -164,7 +148,7 @@ def particles(ctx: Context, p: ParticlesParams) -> ParticlesResult:
     its group's sample band (of `z` where it has none), parted at the saddles of their depth below the surface
     (a watershed from that depth's peaks, 5 voxels apart at least). Each
     particle's middle is its deepest voxel and its radius that depth: what
-    chem.texture_run takes the direction along the radius from."""
+    chem.texture_spectrum takes the direction along the radius from."""
     ref, vol = _reference(ctx.project, p.series)
     prov = provenance(vol)
     _refuse_part(str(vol), prov)
@@ -440,6 +424,11 @@ def spectrum(ctx: Context, p: SpectrumParams) -> SpectrumResult:
         ]
         for lo, hi in BANDS
     ]
+    if not all(m.any() for row in sel for m in row):
+        raise Refused(
+            f"scan {members[0].tag}'s frames of {shape[1]}x{shape[2]} are too small for structure of"
+            f" {BANDS[-1][1]} pixels in every direction"
+        )
     mid = (np.arange(SECTORS) + 0.5) * np.pi / SECTORS
     cos2 = np.linalg.pinv(np.stack([np.ones(SECTORS), np.cos(2 * mid), np.sin(2 * mid)], 1))[1]
     win = np.outer(np.hanning(shape[1]), np.hanning(shape[2])).astype(np.float32)
@@ -486,65 +475,10 @@ def spectrum(ctx: Context, p: SpectrumParams) -> SpectrumResult:
     return res
 
 
-def _coefficients(project: Project, series: str) -> dict[float, float]:
-    """Each energy of series `series` to its coefficient, as
-    chem.texture_spectrum left them at its default out."""
-    path = _left(project, series, "texture_spectrum")
-    if not path.is_file():
-        raise Refused(f"series {series} has no texture spectrum: read it with chem.texture_spectrum")
-    r = SpectrumResult.model_validate(load_h5(path)[0])
-    return dict(zip(r.energies_ev, r.coefficient))
-
-
-class RunParams(OutputParams):
-    series: Tag
-    new_series: Tag  # the series the corrected scans form; its scans are replaced
-    name: Tag  # the run's
-    strength: float | None = Field(None, ge=0)  # of every particle alike; default: chem.texture_strengths' of the series
-    fit: dict[str, Any] | None = None  # chem.fit's params; default: those of the series' newest fit
-    residual_limit_vox: float = Field(0.5, gt=0)  # energy.register's
-    out: OptOutPath = None  # default artifacts/<series>_texture_run_<name>.h5
-
-    @model_validator(mode="after")
-    def _apart(self) -> RunParams:
-        if self.new_series == self.series:
-            raise ValueError("new_series is the series itself")
-        return self
-
-
-class RunResult(Result):
-    series: str
-    new_series: str
-    name: str
-    tags: list[str]  # the corrected scans, in energy order
-    fit: str
-    particles: list[int]  # per layer of r/R, those the contrast is read in
-    contrast_ev: list[float | None]  # per layer, their median: equator less mid-latitude
-
-
-def _run_out(p: RunParams, project: Project) -> dict[str, str]:
-    return {"out": _run_path(project, p.series, p.name).relative_to(project.work_dir).as_posix()}
-
-
-def _run_reads(p: RunParams, project: Project) -> list[str]:
-    more = [_spectrum_out(p, project)] + ([] if p.strength is not None else [_strengths_out(p, project)])
-    return [*_particles_reads(p, project), *(str(project.work_dir / o["out"]) for o in more)]
-
-
-def _table(project: Project, series: str, parts: _Parts) -> np.ndarray:
-    """Series `series`' strengths [P, 4] as chem.texture_strengths left them."""
-    path = _left(project, series, "texture_strengths")
-    if not path.is_file():
-        raise Refused(f"series {series} has no strengths: pass strength, or measure them with chem.texture_strengths")
-    table = load_h5(path)[1]["strengths"]
-    if len(table) != len(parts.radius):
-        raise Refused(f"series {series}'s strengths are of other particles: measure them again")
-    return table
-
-
 def _base_fit(project: Project, series: str) -> Path:
-    """Series `series`' newest fit, while it is of the stack as that stands."""
-    found = fits(project, series)
+    """Series `series`' newest fit with its dichroism left in, while it is of
+    the stack as that stands."""
+    found = fits(project, series, dichroism=False)
     if not found:
         raise Refused(f"series {series} has no fit: fit it with chem.fit")
     if not fit_holds(project, found[0]):
@@ -552,354 +486,54 @@ def _base_fit(project: Project, series: str) -> Path:
     return found[0]
 
 
-def _new_tag(new_series: str, ev: float) -> str:
-    return f"{new_series}_{ev:.2f}".replace(".", "p")
-
-
-def _corrected(ctx: Context, p: RunParams, parts: _Parts, table: np.ndarray, span: tuple[float, float]) -> list[str]:
-    """Write series `series`' scans with the texture of strengths `table`
-    out of their frames as the scans of `new_series`; their tags."""
-    lo, hi = span
-    members = _members(ctx.project, p.series)
-    coef = _coefficients(ctx.project, p.series)
-    missing = [s.tag for s in members if s.energy_ev not in coef]
-    if missing:
-        raise Refused(f"series {p.series}'s texture spectrum does not hold {missing}: read it again")
-    new = {s.tag: _new_tag(p.new_series, s.energy_ev) for s in members}
-    wd = ctx.project.work_dir
-    with _import_lock(ctx, p.new_series):
-        f = ctx.project.reload()
-        other = [s.tag for s in f.scan if s.series == p.new_series and s.tag not in new.values()]
-        if other:
-            raise Refused(f"new_series: series {p.new_series} holds scans {other}, which are not this series' corrected")
-        taken = [t for t in new.values() if (s := f.find_scan(t)) is not None and s.series != p.new_series]
-        if taken:
-            raise Refused(f"new_series: scans {taken} exist outside series {p.new_series}")
-        if not p.overwrite and any(f.find_scan(t) for t in new.values()):
-            raise Refused(f"new_series: series {p.new_series} exists; pass overwrite to replace it")
-        s = parts.density()
-        bands = np.concatenate([s[None], components(s, parts, table)])
-        del s
-        made: list[np.ndarray] = []  # the angles the lines on disk are of
-        entries = []
-        with scratch(wd / "artifacts" / f".{p.new_series}_texture_lines.h5") as tmp:
-            tmp.parent.mkdir(parents=True, exist_ok=True)
-            for k, scan in enumerate(members):
-                path = scans.find(ctx.project, scan.tag)[1]
-                n, rows, cols = _rows(path)
-                theta = scans.theta_deg(path)
-                at = (lo + (hi - lo) * k / len(members), lo + (hi - lo) * (k + 1) / len(members))
-                if not made or not np.array_equal(made[0], theta) or made[1] != (rows, cols):
-                    lines = _Lines(parts, rows, bands)
-                    with h5py.File(tmp, "w") as h:
-                        tex = h.create_dataset("texture", (n, rows, cols), np.float32)
-                        den = h.create_dataset("density", (len(range(0, n, EVERY)), rows, cols), np.float32)
-                        for a in range(0, n, 40):
-                            tex[a : a + 40] = lines.texture(1, theta[a : a + 40])
-                            ctx.progress(at[0], f"the texture's lines, {min(n, a + 40)}/{n} frames")
-                        every = theta[::EVERY]
-                        for a in range(0, len(every), 40):
-                            den[a : a + 40] = lines.frames(0, every[a : a + 40])
-                    del lines
-                    made = [theta, (rows, cols)]
-                out = wd / "h5" / f"{new[scan.tag]}_bin{scan.bin}.h5"
-                refuse_scan_file(ctx.project, "new_series", out.resolve(), new[scan.tag])
-                m = coef[scan.energy_ev]
-                with h5py.File(tmp, "r") as h, written(out) as part, ThreadPoolExecutor(WORKERS) as pool:
-                    tex, den = h["texture"], h["density"]
-                    wy, wx = rows * 25 // 128, cols * 25 // 128
-                    win = (slice(wy, rows - wy), slice(wx, cols - wx))
-
-                    def move(t: np.ndarray, a: int, b: int) -> np.ndarray:
-                        if not m:
-                            return t
-                        lines = tex[a:b]
-                        shift = {}
-                        for i in range(a, b, EVERY):
-                            absorbance = -np.log(np.maximum(t[i - a][win], 1e-4))
-                            shift[i] = phase_cross_correlation(absorbance, den[i // EVERY][win], upsample_factor=4)[0]
-
-                        def one(i: int) -> np.ndarray:
-                            at = shift[i - i % EVERY]
-                            return t[i - a] * np.exp(m * ndimage.shift(lines[i - a], at, order=1, mode="nearest"))
-
-                        return np.stack(list(pool.map(one, range(a, b))))
-
-                    mark = {"source": scan.tag, "texture": {"series": p.series, "run": p.name, "coefficient": m}}
-                    _write_moved(
-                        path,
-                        part,
-                        move,
-                        mark,
-                        lambda e, n: ctx.progress(at[0] + (at[1] - at[0]) * e / n, f"{scan.tag}, {e}/{n} frames"),
-                    )
-                entries.append(
-                    Scan(
-                        tag=new[scan.tag],
-                        kind=scan.kind,
-                        raw=scan.raw,
-                        h5=out.relative_to(wd).as_posix(),
-                        bin=scan.bin,
-                        group=scan.group,
-                        series=p.new_series,
-                        energy_ev=scan.energy_ev,
-                    )
-                )
-
-        def mutate(f: ProjectFile) -> None:
-            for e in entries:
-                _put(f, e, True)
-
-        ctx.project.commit(mutate)
-    return [e.tag for e in entries]
-
-
-@op(
-    "chem.texture_run",
-    cost="job",
-    params=RunParams,
-    result=RunResult,
-    gpu=True,
-    default_out=_run_out,
-    xanes=True,
-    reads=_run_reads,
-)
-def run(ctx: Context, p: RunParams) -> RunResult:
-    """Take the dichroism of series `series`' particles out of its frames at
-    strength `strength`, or at each particle's own as chem.texture_strengths
-    left them, and fit the result: each frame's transmission is multiplied by
-    exp(coefficient × lines), the coefficient its energy's by
-    chem.texture_spectrum and the lines the frames of the particles' texture
-    at its angle, laid on the frame every 8th frame by the phase correlation
-    of its absorbance with the density's lines. The frames become series
-    `new_series`, whose scans this replaces; they are reconstructed,
-    registered, stacked and fitted as `fit` says, by default as `series`'
-    newest fit was. `out` holds, per particle and layer of r/R (0.3-0.55,
-    0.55-0.8, 0.8-1.0, 1.0-1.15), the white line at the equator (g_z² < 0.15)
-    less that at mid-latitude (0.3-0.6) and the strengths applied: what
-    chem.texture_strengths reads. A dichroism left in reads positive there,
-    one overdone negative; a chemical shell reads 0."""
-    parts = _parts(ctx.project, p.series)
-    table = (
-        np.full((len(parts.radius), len(NODES)), p.strength)
-        if p.strength is not None
-        else _table(ctx.project, p.series, parts)
-    )
-    fit = p.fit
-    if fit is None:
-        with h5py.File(_base_fit(ctx.project, p.series), "r") as h:
-            fit = json.loads(h.attrs["params"])
-    fit = FitParams.model_validate({**fit, "series": p.new_series, "out": None, "overwrite": True}).model_dump(mode="json")
-    tags = _corrected(ctx, p, parts, table, (0.0, 0.2))
-    what = f"run {p.name}"
-    for k, t in enumerate(tags):
-        at = (0.2 + 0.5 * k / len(tags), 0.2 + 0.5 * (k + 1) / len(tags))
-        _within(ctx, "recon.run", {"tag": t, "overwrite": True}, at, what)
-    reg = {"series": p.new_series, "residual_limit_vox": p.residual_limit_vox, "overwrite": True}
-    _within(ctx, "energy.register", reg, (0.7, 0.8), what)
-    box = _within(ctx, "energy.stack", {"series": p.new_series, "overwrite": True}, (0.8, 0.92), what).box
-    made = Path(_within(ctx, "chem.fit", fit, (0.92, 1.0), what).artifacts[0])
-    con, count = contrast(parts, made, box)
-    own = (count >= VOXELS).all(-1)
-    res = RunResult(
-        series=p.series,
-        new_series=p.new_series,
-        name=p.name,
-        tags=tags,
-        fit=made.relative_to(ctx.project.work_dir).as_posix(),
-        particles=[int(x) for x in own.sum(0)],
-        contrast_ev=[float(np.median(con[own[:, j], j])) if own[:, j].any() else None for j in range(len(NODES))],
-        artifacts=[p.out],
-    )
-    save_h5(p.out, res.model_dump(mode="json", exclude={"artifacts"}), strengths=table, contrast=con, count=count)
-    return res
-
-
-def pair(project: Project, series: str) -> tuple[str, str] | None:
-    """The series chem.texture_run last corrected and the series it made,
-    `series` being either; None while it is neither."""
-    runs = sorted(
-        (project.work_dir / "artifacts").glob("*_texture_run_*.h5"), key=lambda q: q.stat().st_mtime_ns, reverse=True
-    )
-    for path in runs:
-        try:
-            r = RunResult.model_validate(load_h5(path)[0])
-        except (OSError, KeyError, ValueError):
-            continue  # half written, or another's file
-        if series in (r.series, r.new_series):
-            return r.series, r.new_series
-    return None
-
-
-class StrengthsParams(OutputParams):
-    series: Tag
-    runs: list[Tag] = Field(min_length=1)  # chem.texture_run's names, the last the profile unmeasured particles keep
-    out: OptOutPath = None  # default artifacts/<series>_texture_strengths.h5
-
-
-class StrengthsResult(Result):
-    series: str
-    runs: list[str]
-    particles: int
-    own: list[int]  # per layer of r/R, the particles with a strength of their own
-    strength: list[float | None]  # per layer, their median
-    slope_ev: list[float | None]  # per layer, their median contrast per unit strength
-    residual_ev: list[float | None]  # per layer, the median distance of their runs' contrasts from the line
-
-
-def _strengths_reads(p: StrengthsParams, project: Project) -> list[str]:
-    return [*_particles_reads(p, project), *(str(_run_path(project, p.series, n)) for n in p.runs)]
-
-
-def null(S: np.ndarray, C: np.ndarray, ok: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """From strengths `S` and contrasts `C`, both [runs, P, layers]: the
-    strength each layer's contrast is 0 at by the line through its runs
-    (NaN: none), whether it has one, the line's slope and the runs' RMS
-    distance from it. `ok` says where every run read a contrast."""
-    sm, cm = S.mean(0), C.mean(0)
-    slope = ((S - sm) * (C - cm)).sum(0) / np.maximum(((S - sm) ** 2).sum(0), 1e-9)
-    at0 = cm - slope * sm
-    res = np.sqrt(((C - at0 - slope * S) ** 2).mean(0))
-    ok = ok & (slope < SLOPE) & (res < RESIDUAL)
-    return np.where(ok, np.clip(-at0 / np.where(ok, slope, -1), 0, MOST), np.nan), ok, slope, res
-
-
-def spread(new: np.ndarray, ok: np.ndarray, last: np.ndarray, radius: np.ndarray, starts: np.ndarray) -> np.ndarray:
-    """`new` with the layers that have no strength of their own given their
-    `last` one, moved as the measured layers of the particles of their size
-    class moved (the median ratio; of every class where a class measures 5
-    or fewer; unmoved where none does)."""
-    out = new.copy()
-    cls = np.digitize(radius, starts)
-    for j in range(new.shape[1]):
-        ratio = np.where(ok[:, j], new[:, j] / np.maximum(last[:, j], 1e-3), np.nan)
-        every = np.nanmedian(ratio) if ok[:, j].any() else 1.0
-        for c in np.unique(cls):
-            v = (cls == c) & ok[:, j]
-            rest = (cls == c) & ~ok[:, j]
-            out[rest, j] = last[rest, j] * (np.median(ratio[v]) if v.sum() > 5 else every)
-    return out
-
-
-@op(
-    "chem.texture_strengths",
-    cost="job",
-    params=StrengthsParams,
-    result=StrengthsResult,
-    default_out=_strengths_out,
-    xanes=True,
-    reads=_strengths_reads,
-)
-def strengths(ctx: Context, p: StrengthsParams) -> StrengthsResult:
-    """Each particle's strength of alignment per layer of r/R, from series
-    `series`' newest fit (strength 0) and the chem.texture_run runs `runs`,
-    two at least: the strength at which the layer's white line stops
-    depending on the direction from the particle's middle, by the line
-    through the runs' contrasts against the strengths they applied. Nothing
-    is assumed of the white line along the radius. A layer has a strength of
-    its own, at most 2.5, where every run read 60 voxels at the equator and
-    120 at mid-latitude, the contrast falls by 0.03 eV per unit strength at
-    least and the runs lie within 0.08 eV RMS of the line; the others keep
-    the last run's, moved as the measured layers of the particles of their
-    radius class (from 0, 16, 24, 32 and 48 full-resolution voxels) moved."""
-    if len(p.runs) < 2:
-        raise Refused("runs: a line and its residual take two runs besides the uncorrected fit")
-    parts = _parts(ctx.project, p.series)
-    n = len(parts.radius)
-    base = _base_fit(ctx.project, p.series)
-    ctx.progress(0.0, f"the contrast of {base.name}")
-    con, count = contrast(parts, base, stacked(ctx.project, p.series)[0].box)
-    S, C, ok = [np.zeros((n, len(NODES)))], [con], (count >= VOXELS).all(-1)
-    for name in p.runs:
-        path = _run_path(ctx.project, p.series, name)
-        if not path.is_file():
-            raise Refused(f"series {p.series} has no run {name}: make it with chem.texture_run")
-        a = load_h5(path)[1]
-        if len(a["strengths"]) != n:
-            raise Refused(f"run {name} is of other particles: make it again")
-        S.append(a["strengths"])
-        C.append(a["contrast"])
-        ok &= (a["count"] >= VOXELS).all(-1)
-    new, ok, slope, res = null(np.array(S), np.array(C), ok)
-    out = spread(new, ok, S[-1], parts.radius, np.array(CLASSES[1:]) / parts.meta.bin)
-
-    def median(x: np.ndarray) -> list[float | None]:
-        return [float(np.median(x[ok[:, j], j])) if ok[:, j].any() else None for j in range(len(NODES))]
-
-    r = StrengthsResult(
-        series=p.series,
-        runs=p.runs,
-        particles=n,
-        own=[int(x) for x in ok.sum(0)],
-        strength=median(new),
-        slope_ev=median(slope),
-        residual_ev=median(res),
-        artifacts=[p.out],
-    )
-    save_h5(p.out, r.model_dump(mode="json", exclude={"artifacts"}), strengths=out, own=ok, slope=slope, residual=res)
-    return r
-
-
 class TextureParams(OutputParams):
     series: Tag
-    new_series: Tag  # the corrected series
-    trial_strengths: list[float] = Field([0.5, 1.0], min_length=2)  # of the runs the strengths are first measured from
-    refine: int = Field(0, ge=0)  # times the strengths are measured again from every run so far, and applied
-    residual_limit_vox: float = Field(0.5, gt=0)  # energy.register's
+    fit: dict[str, Any] | None = None  # chem.fit's params; default: those of the series' newest fit
 
 
 class TextureResult(Result):
     series: str
-    new_series: str
-    runs: list[str]  # in order; the last is what `new_series` holds
-    fit: str  # of `new_series`
+    fit: str  # with the dichroism out
+    particles: list[int]  # per layer of r/R, those the contrast is read in
     before_ev: list[float | None]  # per layer, the median contrast of the series' own fit
-    after_ev: list[float | None]  # and of the last run's
+    after_ev: list[float | None]  # and of the fit with the dichroism out
 
 
 @op("chem.texture", cost="job", params=TextureParams, result=TextureResult, gpu=True, xanes=True)
 def texture(ctx: Context, p: TextureParams) -> TextureResult:
     """Take the dichroism of radially textured particles out of series
-    `series`, leaving the corrected frames as series `new_series` with its
-    volumes, registration, stack and fit: chem.particles, then
-    chem.texture_spectrum, a chem.texture_run at each of `trial_strengths`
-    (every particle alike), chem.texture_strengths from them, and a run at
-    those strengths; `refine` times more, the strengths from every run so
-    far and a run at them. Each run rebuilds the whole series. `series` is
-    read and left as it is: it needs its final volumes, stack and fit."""
+    `series`' fit: chem.particles, then chem.texture_spectrum, then a
+    chem.fit with `dichroism`, as `fit` says and by default as the series'
+    newest fit was. The frames, volumes, registration and stack are read and
+    left as they are; the series needs its final volumes, stack and a fit.
+    The result holds, per layer of r/R (0.3-0.55, 0.55-0.8, 0.8-1.0,
+    1.0-1.15), the median over the particles of the white line at the equator
+    (g_z² < 0.15) less that at mid-latitude (0.3-0.6), before and after: a
+    dichroism left in reads positive there, one overdone negative; a chemical
+    shell reads 0."""
+    base = _base_fit(ctx.project, p.series)
+    fit = p.fit
+    if fit is None:
+        with h5py.File(base, "r") as h:
+            fit = json.loads(h.attrs["params"])
+    fit = FitParams.model_validate({**fit, "series": p.series, "dichroism": True, "out": None, "overwrite": True})
     over = {"series": p.series, "overwrite": p.overwrite}
-    n = len(p.trial_strengths) + 1 + p.refine
-    step = 0.9 / n
-    _base_fit(ctx.project, p.series)
-    _within(ctx, "chem.particles", over, (0.0, 0.02), "the particles")
-    _within(ctx, "chem.texture_spectrum", over, (0.02, 0.1), "the coefficients")
-    run = {"series": p.series, "new_series": p.new_series, "residual_limit_vox": p.residual_limit_vox}
-    names: list[str] = []
-    last = None
-
-    def one(name: str, more: dict[str, Any]) -> None:
-        nonlocal last
-        at = 0.1 + step * len(names)
-        # A later run replaces what an earlier one of this job made of the new series.
-        replace = {"overwrite": p.overwrite or bool(names)}
-        last = _within(ctx, "chem.texture_run", run | more | replace | {"name": name}, (at, at + step), name)
-        names.append(name)
-
-    for k in p.trial_strengths:
-        one(f"trial{k:g}".replace(".", "p"), {"strength": k})
-    for i in range(1 + p.refine):
-        measured = {"runs": list(names), "overwrite": p.overwrite or i > 0}
-        _within(ctx, "chem.texture_strengths", {"series": p.series} | measured, (0.1 + step * len(names),) * 2, "strengths")
-        one(f"fitted{i + 1}", {})
+    _within(ctx, "chem.particles", over, (0.0, 0.05), "the particles")
+    _within(ctx, "chem.texture_spectrum", over, (0.05, 0.5), "the coefficients")
+    made = Path(_within(ctx, "chem.fit", fit.model_dump(mode="json"), (0.5, 1.0), "the fit").artifacts[0])
     parts = _parts(ctx.project, p.series)
-    con, count = contrast(parts, _base_fit(ctx.project, p.series), stacked(ctx.project, p.series)[0].box)
-    own = (count >= VOXELS).all(-1)
+    box = stacked(ctx.project, p.series)[0].box
+    read = [contrast(parts, q, box) for q in (base, made)]
+    own = (read[0][1] >= VOXELS).all(-1) & (read[1][1] >= VOXELS).all(-1)
+
+    def median(con: np.ndarray) -> list[float | None]:
+        return [float(np.median(con[own[:, j], j])) if own[:, j].any() else None for j in range(len(NODES))]
+
     return TextureResult(
         series=p.series,
-        new_series=p.new_series,
-        runs=names,
-        fit=last.fit,
-        before_ev=[float(np.median(con[own[:, j], j])) if own[:, j].any() else None for j in range(len(NODES))],
-        after_ev=last.contrast_ev,
-        artifacts=[*last.artifacts, str(ctx.project.work_dir / last.fit)],
+        fit=made.relative_to(ctx.project.work_dir).as_posix(),
+        particles=[int(x) for x in own.sum(0)],
+        before_ev=median(read[0][0]),
+        after_ev=median(read[1][0]),
+        artifacts=[str(made)],
     )

@@ -31,8 +31,6 @@ ACTIONS = {
     "chem.fit": "Chemistry",
     "chem.particles": "Chemistry",
     "chem.texture_spectrum": "Chemistry",
-    "chem.texture_run": "Chemistry",
-    "chem.texture_strengths": "Chemistry",
     "chem.texture": "Chemistry",
     "project.workflow": "Data",
     "raw.frame": "Raw",
