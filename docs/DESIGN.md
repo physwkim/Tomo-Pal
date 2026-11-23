@@ -473,12 +473,18 @@ Chemistry의 피팅이 온다.
      중심들을 최소제곱으로 맞춘다. 입자 안에서 화학 상태가 달라지면 입자의
      겉보기 크기가 변해 값을 맞추는 정합은 그것을 배율로 읽지만, 중심은 그대로
      있기 때문이다. 짝이 8개 미만이면 평행이동만 찾고(particles 0), 변형의
-     patch 하나는 평균 8개 이상의 짝을 가진다. 결과는 E마다 matrix·offset과
+     patch 하나는 평균 8개 이상의 짝을 가진다. 그 위에 stretch를 얹는다: 그
+     변환으로 읽은 볼륨과 기준의 물체를 한 변 32 cube의 block(절반씩 겹침,
+     물체가 15 %를 넘는 것, 최대 256개)으로 나누어, 값의 phase만으로 block마다
+     남은 이동을 재고, 그 이동들에 affine 하나를 최소제곱으로(가장 벗어난
+     block은 빼고) 맞춘다. 입자가 붙어 한 덩어리가 되어 짝을 못 찾는 시료에서
+     E에 따라 변하는 배율(축마다)이 여기서 잡힌다. 네 구역의 남은 이동이 줄
+     때만 받아들이고 matrix·offset에 곱해 넣는다. 결과는 E마다 matrix·offset과
      변형 field다: 기준의
      voxel p가 그 볼륨의 matrix (p + field(p)) + offset에 있다. 찾은 변환으로
      읽은 뒤에도 물체 mask가 물체 네 구역에서 찾는 남은 이동의 RMS가 residual
      이고, limit을 넘거나 잴 수 없으면 check. 표에 shift x, y, z(band 가운데의
-     이동), fit(배율, 회전 °, 변형 최대 vox), residual을 보이고, 최종 볼륨이 다시
+     이동), fit(배율, 회전 °, 변형 최대 vox; tooltip에 stretch의 축별 %), residual을 보이고, 최종 볼륨이 다시
      만들어지거나 기준이 바뀌면 registration stale로 보인다.
    - 정합 stack(`energy.stack`): E마다 최종 볼륨을 정합 변환(이동, 회전, 배율,
      변형)이 가리키는 자리에서 cubic spline으로 한 번 읽어 기준 E의 voxel에

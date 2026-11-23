@@ -120,6 +120,9 @@ class EnergyTab(Tab):
             state = ", ".join(w for w, on in marks if on)
             cells = (f"{s.energy_ev:.2f}", s.tag, s.kind, str(s.bin), s.group or "", sc, shift, fit, res, state)
             items = [qt.QTableWidgetItem(text) for text in cells]
+            if e is not None:
+                more = ", ".join(f"{k} {100 * (e.stretch[i][i] - 1):+.2f} %" for i, k in enumerate("xyz"))
+                items[cells.index(fit)].setToolTip(f"stretched on top by its blocks' shifts: {more}")
             if s.tag in stale or (e is not None and e.state == "check"):
                 items[-1].setForeground(qt.QColor(WARN))
             elif s.energy_ev == ref:
