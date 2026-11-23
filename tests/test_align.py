@@ -646,6 +646,34 @@ def test_curve_climb_in_a_tomo_project_climbs_in_parallel_beam(project, run_job)
 
 
 @pytest.mark.gpu
+def test_curve_loop_in_a_tomo_project_rounds_in_parallel_beam(project, run_job):
+    # The dy frames half a turn apart differ by and the dx they share: the rounds'.
+    _, c, _, _, dy, dx = _curve_scan(project, tilt=0.0, harmonics=(3, 2))
+    run(project, "project.workflow", kind="tomo", xanes=False)
+    v = run_job(project, "recon.run", {"tag": "m", "center_px": c}).artifacts[0]
+    r = run_job(project, "align.curve_loop", {"tag": "m", "volume": v, "new_tag": "m2"})
+    assert r.converged and r.center_px == pytest.approx(c, abs=0.5)
+    meta, a = load_h5(r.curve)
+    assert meta["tilt_deg"] == 0.0
+    for axis, want in (("dy", dy), ("dx", dx)):
+        assert np.sqrt(np.mean((a[f"{axis}_px"] - (want - want.mean())) ** 2)) < 0.5
+    with h5py.File(r.artifacts[1]) as f:
+        prov = f["lamino_pal/provenance"].attrs
+        assert (prov["tag"], prov["kind"], "tilt_deg" in prov) == ("m2", "tomo", False)
+
+
+@pytest.mark.gpu
+def test_curve_loop_in_a_tomo_project_leaves_what_half_turn_partners_hand_back(project, run_job):
+    # The dy they share and the dx they differ by.
+    _, c, _, _, _, _ = _curve_scan(project, tilt=0.0)
+    run(project, "project.workflow", kind="tomo", xanes=False)
+    v = run_job(project, "recon.run", {"tag": "m", "center_px": c}).artifacts[0]
+    r = run_job(project, "align.curve_loop", {"tag": "m", "volume": v, "new_tag": "m3"})
+    a = load_h5(r.curve)[1]
+    assert r.converged and max(a["dy_px"].std(), a["dx_px"].std()) < 0.3
+
+
+@pytest.mark.gpu
 def test_curve_holdout_scores_each_halfs_curve_on_the_half_it_never_saw(project, run_job):
     _, c, _, tilt, _, _ = _curve_scan(project, n=180)
     v = run_job(project, "recon.run", {"tag": "m", "center_px": c, "tilt_deg": tilt}).artifacts[0]

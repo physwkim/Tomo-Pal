@@ -248,6 +248,18 @@ class _Sight:
         return self.tilt, units.center_for_scan(self.scan, center), self.rows
 
 
+def _tilt(project: Project, prov: dict[str, Any]) -> float | None:
+    """The tilt a volume of provenance `prov` was made at: a tomo project's
+    is 0, parallel beam being the tilt-0 case of every reprojection and
+    band here."""
+    return 0.0 if project.data.geometry.kind == "tomo" else prov.get("tilt_deg")
+
+
+def _at(project: Project, tilt: float) -> dict[str, float]:
+    """`tilt` as `recon.run` takes it: a tomo project's states none."""
+    return {} if project.data.geometry.kind == "tomo" else {"tilt_deg": tilt}
+
+
 def _sight(project: Project, p: MeasureParams) -> tuple[_Sight, float]:
     """What `p` measures, checked against its volume, and the center."""
     scan, path = scans.find(project, p.tag)
@@ -257,7 +269,7 @@ def _sight(project: Project, p: MeasureParams) -> tuple[_Sight, float]:
         raise Refused(f"{p.volume} is bin {prov['bin']}; scan {p.tag} is bin {scan.bin}")
     _refuse_part(p.volume, prov)
     center = p.center_px if p.center_px is not None else prov.get("center_px")
-    tilt = p.tilt_deg if p.tilt_deg is not None else prov.get("tilt_deg")
+    tilt = p.tilt_deg if p.tilt_deg is not None else _tilt(project, prov)
     if center is None or tilt is None:
         raise Refused(f"{p.volume} has no provenance: pass center_px and tilt_deg")
     theta = scans.theta_deg(path)
@@ -273,6 +285,21 @@ def _sight(project: Project, p: MeasureParams) -> tuple[_Sight, float]:
     stride = 1 if p.per_frame else max(1, round(p.step_deg / step))
     index = list(range(0, theta.size, stride))
     return _Sight(scan, path, theta, index, stride, step, rows, depth, float(tilt)), float(center)
+
+
+def _half_turn(theta: np.ndarray) -> int:
+    """How many frames on a frame's half-turn partner is; 0 for a scan whose
+    frames are not such pairs, a half turn's."""
+    h = theta.size // 2
+    paired = not theta.size % 2 and np.abs(theta[h:] - theta[:h] - 180).max() <= 0.25 * np.median(np.diff(theta))
+    return h if paired else 0
+
+
+def _paired(u: np.ndarray, h: int) -> tuple[np.ndarray, np.ndarray]:
+    """The parts of a per-frame curve a frame and its half-turn partner
+    share and differ by."""
+    even, odd = (u[:h] + u[h:]) / 2, (u[:h] - u[h:]) / 2
+    return np.r_[even, even], np.r_[odd, -odd]
 
 
 def _inside(z: tuple[int, int], depth: int) -> None:
@@ -314,17 +341,21 @@ def _fitted(
     center: float,
     m: np.ndarray,
     sharpest: Callable[[np.ndarray, np.ndarray, float], float] | None = None,
+    owned: Callable[[np.ndarray], np.ndarray] | None = None,
 ) -> MeasureResult:
     """`p`'s result of measurements `m` (`_registered`) against a volume at
     `center`, its curve saved as `p.out`. `next_center_px` is `center` moved
     by the mean dx or, with `sharpest`, what that gives for the frames' dy,
-    dx and that center."""
+    dx and that center. With `owned`, the curve and the frames' shifts are
+    what it makes of them."""
     theta, th = s.theta, s.theta[s.index]
     own, smooth, far = frame_shifts(th, m[:, :2], p.smooth_deg / (s.stride * s.step), p.far_px)
     keep = ~far
     # On every frame; with per_frame every frame is measured.
     curve = np.column_stack([np.interp(theta, th, smooth[:, i]) for i in (0, 1)])
     shifts = own if p.per_frame else curve
+    if owned:
+        curve, shifts = owned(curve), owned(shifts)
     mean = m[keep, :2].mean(axis=0)
     by_dx = center + float(mean[1])
     rms = m[keep, :2].std(axis=0)
@@ -367,7 +398,6 @@ def _fitted(
     result=MeasureResult,
     gpu=True,
     default_out=_measure_out,
-    kinds=LAMINO,
 )
 def curve_measure(ctx: Context, p: MeasureParams) -> MeasureResult:
     """Reproject the sample band of `volume` at the angles of scan `tag` and
@@ -606,7 +636,6 @@ def _band_focus(profile: np.ndarray, z: tuple[int, int]) -> float:
     default_out=_loop_out,
     prepare=_build_cli,
     writes_scan="new_tag",
-    kinds=LAMINO,
 )
 def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
     """The shift curve's rounds in one job, the frames held on the GPU or,
@@ -629,6 +658,13 @@ def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
     stripe or phase prep, which the band's back-projection does not apply.
     Each round's curve is kept as artifacts/<new_tag>_curve<round>.h5, and
     `curve` is the one to pass to `align.roll_scan` and `align.roll_apply`.
+    In a tomo project, of a scan whose frames are pairs half a turn apart,
+    the rounds find only the dx such a pair shares and the dy it differs
+    by: the dx they differ by and the dy they share stay as they
+    are. Unowned, those grew without end on the 251030 LFP scans, 25 px of
+    dy in 58 rounds with the focus where it began; their centers of mass,
+    which give that dx for an object alone in the field, tore those
+    volumes, the sample reaching the field's edge.
     `planes` holds a layer and an xz plane of each round's band and, last,
     of the band `band_focus` is of: `layer` [round, y, x], the row round
     0's band is sharpest at, and `xz` [round, z, x], the band's rows
@@ -666,7 +702,7 @@ def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
     if p.new_tag == p.tag:
         raise Refused(f"new_tag: scan {p.tag} keeps the original frames every round measures; name the moved ones")
     prov = provenance(p.volume)
-    if "center_px" not in prov or "tilt_deg" not in prov:
+    if "center_px" not in prov or _tilt(ctx.project, prov) is None:
         raise Refused(f"{p.volume} has no provenance: the rounds start at its center and tilt")
     recipe = json.loads(prov["recipe"]) if "recipe" in prov else _checked(dict(ctx.project.data.recon))
     measure = REGISTRY["align.curve_measure"]
@@ -689,6 +725,12 @@ def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
         stack = stack.moved(none, none, p.roll_deg)
     if stack.depth(s.tilt) != s.depth:
         raise Refused(f"{p.volume} is {s.depth} rows deep; scan {p.tag} reconstructs {stack.depth(s.tilt)} deep at its tilt")
+    owned = None
+    if ctx.project.data.geometry.kind == "tomo" and (h := _half_turn(s.theta)):
+        # A frame and its half-turn partner see the same line integrals: the
+        # volume hands back whatever dx they differ by and dy they share, and
+        # round on round that only piles up the measurement's bias.
+        owned = lambda c: np.column_stack([_paired(c[:, 0], h)[1], _paired(c[:, 1], h)[0]])
     ctx.progress(0.0, "holding the frames")
     bf = stack.band_focus(json.dumps(recipe), s.tilt, (z[0], z[1] - 1), p.frames_on_gpu)
 
@@ -749,7 +791,7 @@ def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
         rp = _core.LaminoReprojector(slices - slices.mean(axis=(1, 2), keepdims=True), z[0], s.depth, *s.geometry(c))
         del slices
         sub = replace(ctx, progress=lambda f, m, lo=lo, hi=hi, k=k: ctx.progress(lo + (hi - lo) * f, f"round {k}: {m}"))
-        m = _fitted(mp, s, z, c, _registered(sub, s, rp, stack.frames), sharpest)
+        m = _fitted(mp, s, z, c, _registered(sub, s, rp, stack.frames), sharpest, owned)
         del rp
         gain = sharp / rounds[-1].band_focus - 1 if rounds else None
         smooth = np.column_stack([m.arrays["dy_smooth"], m.arrays["dx_smooth"]])
@@ -781,7 +823,7 @@ def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
     del slices, bf, stack
     last = {"tag": p.tag, "curve": rounds[-1].curve, "new_tag": p.new_tag, "roll_deg": p.roll_deg, "out": p.out}
     _within(ctx, "align.curve_apply", last | {"overwrite": p.overwrite}, (0.7, 0.85), "moving the frames")
-    run = {"tag": p.new_tag, "center_px": c, "tilt_deg": s.tilt, "recipe": recipe, "out": p.volume_out}
+    run = {"tag": p.new_tag, "center_px": c, "recipe": recipe, "out": p.volume_out} | _at(ctx.project, s.tilt)
     _within(ctx, "recon.run", run | {"overwrite": p.overwrite}, (0.85, 1.0), "reconstructing")
     curves = [r.curve for r in rounds]
     return LoopResult(
@@ -1015,11 +1057,9 @@ def curve_climb(ctx: Context, p: ClimbParams) -> ClimbResult:
     if prov.get("bin", scan.bin) != scan.bin:
         raise Refused(f"{p.volume} is bin {prov['bin']}; scan {p.tag} is bin {scan.bin}")
     _refuse_part(p.volume, prov)
-    # Parallel beam is the tilt-0 case of the band's back-projection.
-    tomo = ctx.project.data.geometry.kind == "tomo"
-    if "center_px" not in prov or not (tomo or "tilt_deg" in prov):
+    if "center_px" not in prov or _tilt(ctx.project, prov) is None:
         raise Refused(f"{p.volume} has no provenance: the climb starts at its center and tilt")
-    center, tilt = float(prov["center_px"]), 0.0 if tomo else float(prov["tilt_deg"])
+    center, tilt = float(prov["center_px"]), float(_tilt(ctx.project, prov))
     recipe = json.loads(prov["recipe"]) if "recipe" in prov else _checked(dict(ctx.project.data.recon))
     theta = scans.theta_deg(path)
     with h5py.File(path, "r") as f:
@@ -1119,7 +1159,7 @@ def curve_climb(ctx: Context, p: ClimbParams) -> ClimbResult:
     save_h5(p.curve_out, meta, theta_deg=theta, dy_px=dy, dx_px=dx, dy_smooth=dy_smooth, dx_smooth=dx_smooth)
     moved = {"tag": p.tag, "curve": p.curve_out, "new_tag": p.new_tag, "roll_deg": p.roll_deg, "out": p.out}
     _within(ctx, "align.curve_apply", moved | {"overwrite": p.overwrite}, (0.6, 0.7), "moving the frames")
-    run = {"tag": p.new_tag, "center_px": c, "recipe": recipe, "out": p.volume_out} | ({} if tomo else {"tilt_deg": tilt})
+    run = {"tag": p.new_tag, "center_px": c, "recipe": recipe, "out": p.volume_out} | _at(ctx.project, tilt)
     _within(ctx, "recon.run", run | {"overwrite": p.overwrite}, (0.7, 0.97), "reconstructing")
     end = _profile(ctx, p.volume_out, (0.97, 1.0), "scoring")
     return ClimbResult(

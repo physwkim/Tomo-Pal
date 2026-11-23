@@ -328,7 +328,7 @@ def test_each_tab_shows_ops_whose_action_is_on_it(win):
 def test_a_tomo_project_hides_what_only_a_tilted_axis_has_and_empties_its_tilts(app, win):
     align, raw, preview, batch = (win.tabs[n] for n in ("Align", "Raw", "Preview", "Batch"))
     sweep, geo = align.tilt.parentWidget().layout(), preview.tilt.parentWidget().layout()
-    boxes = [align.tilts.parentWidget(), raw.flow_out.parentWidget(), align.with_roll, align.rolls, align.rounds]
+    boxes = [align.tilts.parentWidget(), raw.flow_out.parentWidget(), align.with_roll, align.rolls]
     tilt_col = COLUMNS.index("tilt °")
 
     def shown() -> list[bool]:
@@ -348,9 +348,10 @@ def test_a_tomo_project_hides_what_only_a_tilted_axis_has_and_empties_its_tilts(
     dispatch.run("project.workflow", workflow, project=win.project, caller="gui")
     win.on_project()
     assert not any(shown()) and align.tilt.text() == preview.tilt.text() == ""
-    # The shift curve stays, with the one method parallel beam has and no roll.
+    # The shift curve stays, with both methods and no roll.
     methods = lambda: [align.method.itemText(i) for i in range(align.method.count())]
-    assert not align.method.parentWidget().isHidden() and methods() == ["focus climb"]
+    assert not align.method.parentWidget().isHidden() and methods() == ["focus climb", "reprojection rounds"]
+    assert not align.rounds.isHidden()
     win.set_context(volume="v.h5")
     submitted = []
     align.submit = lambda op, p: submitted.append((op, p))
