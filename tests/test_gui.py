@@ -684,6 +684,53 @@ def test_chemistry_finds_grains_and_fits_the_box_of_the_one_picked(app, chem_win
     assert np.isfinite(ch.view.model.layers["White-line energy"].data).any()
 
 
+def test_chemistry_shows_a_fits_box_in_3d_coloured_as_its_map(app, chem_win):
+    win = chem_win
+    ch, says = win.tabs["Chemistry"], win.statusBar().currentMessage
+    win.on_project()
+    by_hand(ch.view3d)
+    assert says() == "Chemistry: no fit to view: Run fit first" and ch.volume is None
+    ch.pre.setText("8334")
+    ch.post.setText("8370")
+    ch.wl_range.setText("8344, 8356")
+    ch.box.setText("z 8-20, y 17-30, x 43-56")
+    ended = []
+    win.jobs.ended.connect(ended.append)
+    by_hand(ch.fit)
+    assert pump(app, 60, lambda: ended) and ended[0].status == "done", ended and ended[0].error
+    assert pump(app, 5, lambda: ch.path is not None)
+    by_hand(ch.view3d)
+    pump(app, 0.5)
+    v = ch.volume
+    assert v.isVisible() and v.box == ((8, 20), (17, 30), (43, 56)) and v.bin == 1
+    # The box alone, clear outside the mask and 0.1..1 across the tab's marks inside.
+
+    def drawn_as_the_marks():
+        drawn = np.asarray(v.volume._last_data)
+        with h5py.File(ch.path, "r") as h:
+            wl = h["peak_energies"][8:20, 17:30, 43:56]
+        inside = np.isfinite(wl)
+        assert drawn.shape == wl.shape and inside.any() and not drawn[~inside].any()
+        want = 0.1 + 0.9 * np.clip((wl[inside] - ch.marks[0]) / (ch.marks[2] - ch.marks[0]), 0, 1)
+        assert drawn[inside] == pytest.approx(want, abs=1e-5)
+        assert v.said.text().startswith(f"White-line energy, blue {ch.marks[0]:.1f} eV to red {ch.marks[2]:.1f} eV")
+
+    drawn_as_the_marks()
+    # The white line's range, dragged on the histogram or set on its layer, is the 3D view's.
+    lo = (ch.marks[0] + ch.marks[2]) / 2
+    ch.hist.sigPlotSignal.emit(prepareMarkerSignal("markerMoved", "left", "start", "marker", True, False, (lo, 0)))
+    assert (v.lo, v.hi) == (lo, ch.marks[2])
+    drawn_as_the_marks()
+    v.cut.setCurrentText("above a z slice")
+    assert v.at.value() == 14 and v.volume.clipping_planes.tolist() == [[[0.0, 0.0, 6.0], [0.0, 0.0, 1.0]]]
+    v.map.setCurrentText("e50")
+    assert v.said.text().startswith("e50, ")
+    # A second view takes the first one's place.
+    by_hand(ch.view3d)
+    pump(app, 0.2)
+    assert ch.volume is not v and ch.volume.isVisible() and not v.isVisible()
+
+
 def test_the_center_estimate_offers_the_kinds_methods_and_its_center_starts_the_sweep(app, win):
     align = win.tabs["Align"]
 

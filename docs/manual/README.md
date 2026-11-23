@@ -533,6 +533,11 @@ stack or registration: Run fit again`(주황)이면 다시 돌려야 한다. 파
 **Save results h5**는 보이는 fit을 고른 곳에 복사한다(peak_energies,
 concentration, e50, edge_jump, mask, energies, histogram).
 
+**3D view**는 보이는 fit의 box를 따로 뜨는 창에 3D로 그린다. voxel마다 white
+line(또는 **map**에서 e50)의 색이고 mask 밖은 투명하다. 색 범위는 histogram의
+start와 stop을 따른다. **opacity**를 낮추면 속이 비쳐 보이고, **cut away**로
+z, y, x 한 slice의 한쪽을 덜어내 단면을 본다. 끌면 돌고 휠로 확대한다.
+
 ### 8.4 Chemistry: 방향성(texture) 보정
 
 결정이 입자 반경을 따라 정렬된 입자는, 조성이 고르더라도 white-line map에

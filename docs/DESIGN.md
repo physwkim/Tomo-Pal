@@ -577,6 +577,9 @@ Chemistry의 피팅이 온다.
      stop은 white line map의 색 범위이고, split 아래·위 voxel 비율을 보인다.
      white line과 e50 layer의 색 범위는 range에 숫자로도 적고, layer의
      contrast limits로도 정한다. 셋은 한 값이다.
+   - Results의 3D view는 fit의 box를 따로 뜨는 창(`gui/charge3d.py`, vispy)에
+     white line이나 e50 색으로 그린다. mask 밖은 투명하고, 색 범위는 histogram의
+     start와 stop을 따르며, 긴 변이 256 voxel을 넘으면 묶어서 그린다.
    - Save results h5는 fit을 복사하고 attr `input_file`을 새 위치 기준으로
      다시 쓴다.
    - Texture: Run texture correction이 `chem.texture`를 낸다. Show before /

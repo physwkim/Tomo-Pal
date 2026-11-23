@@ -15,6 +15,7 @@ from napari.layers import Points
 from silx.gui import qt
 
 from lamino_pal import Refused
+from lamino_pal.gui.charge3d import Charge3D
 from lamino_pal.gui.tabs.base import GOOD, WARN, Tab, badge, button, dspin, floats, spin
 from lamino_pal.jobs import JobState
 from lamino_pal.ops.chem import FitParams, FitResult, fit_holds, fit_params, fits
@@ -179,6 +180,8 @@ class ChemistryTab(Tab):
         res = self.section("Results", "chem.fit")
         tip = "a copy of the fit shown: peak_energies, concentration, e50, edge_jump, mask, energies, histogram"
         res.addRow(button("Save results h5", self.save, tip))
+        tip = "the fit shown in 3D, in a window of its own: its box, coloured as the white-line map is"
+        res.addRow(button("3D view", self.view3d, tip))
         tex = self.section("Texture", "chem.texture")
         tip = (
             "takes the linear dichroism of radially textured particles out of each voxel's spectrum (job): "
@@ -197,6 +200,7 @@ class ChemistryTab(Tab):
         self.e50: tuple[float, float] | None = None  # the e50 map's color range, eV
         self.at: tuple[int, int] | None = None  # the (y, x) clicked
         self._seen: tuple | None = None  # _newest_of the series when it was last shown
+        self.volume: Charge3D | None = None  # the 3D view's window
         self._chain: tuple[str, dict] | None = None  # the stack's job id, and chem.fit's params waiting on it
 
     def _rows(self) -> None:
@@ -359,6 +363,8 @@ class ChemistryTab(Tab):
         if name == "White-line energy":
             self.marks[0], self.marks[2] = lo, hi
             self._draw_hist()
+            if self.volume is not None:
+                self.volume.set_range(lo, hi)
         else:
             self.e50 = (lo, hi)
         self.view.model.layers[name].contrast_limits = (lo, hi)
@@ -473,6 +479,8 @@ class ChemistryTab(Tab):
         if self.path is not None and event["label"] != "split":
             self.view.model.layers["White-line energy"].contrast_limits = (self.marks[0], self.marks[2])
             self._say_range()
+            if self.volume is not None:
+                self.volume.set_range(self.marks[0], self.marks[2])
 
     def _said_split(self) -> None:
         cum = np.concatenate([[0], np.cumsum(self.counts)])
@@ -586,6 +594,22 @@ class ChemistryTab(Tab):
             self.say(f"Chemistry: series {series} has no texture correction: Run texture correction first")
             return
         self._show(found[0])
+
+    def view3d(self) -> None:
+        if self.path is None:
+            self.say("Chemistry: no fit to view: Run fit first")
+            return
+        # The one window: a fit's box of a wide stack holds the GPU's memory twice over otherwise.
+        if self.volume is not None:
+            self.volume.close_canvas()
+        self.volume = Charge3D(self.path, self.marks[0], self.marks[2], self)
+        self.volume.show()
+
+    def close_viewers(self) -> None:
+        super().close_viewers()
+        if self.volume is not None:
+            self.volume.close_canvas()
+            self.volume = None
 
     def save(self) -> None:
         if self.path is None:
