@@ -182,6 +182,39 @@ def test_the_fits_ranges_are_ordered_and_its_windows_odd():
     assert FitParams(**FIT, smooth="savgol", width=7) == FitParams(**FIT, sigma_vox=0.0, spectrum="savgol", width=7)
 
 
+def test_a_box_fits_one_grain_cut_from_those_it_touches_on_the_stacks_voxels(stacked, run_job):
+    p, box = stacked
+    dist, bead, *_ = (v[tuple(slice(a, b) for a, b in box)] for v in _model())
+    whole_fit = run_job(p, "chem.fit", {**FIT, "largest": False}).artifacts[0]
+    whole = _maps(whole_fit)[0]
+    # The bead's box: the ball's rim runs into its side.
+    at = np.argwhere(bead)
+    cut = tuple((int(a) - 3, int(b) + 4) for a, b in zip(at.min(0), at.max(0)))
+    inside = tuple(slice(a, b) for a, b in cut)
+    r = run_job(p, "chem.fit", {**FIT, "box": cut, "neck_vox": 1})
+    name = "s_chem_fit_wl_quad5" + "".join(f"_{k}{a}-{b}" for k, (a, b) in zip("zyx", cut)) + ".h5"
+    assert (r.box, r.artifacts) == (cut, [str(p.work_dir / "artifacts" / name)])
+    got, _ = _maps(r.artifacts[0])
+    mask = got["mask"] > 0
+    assert got["mask"].shape == whole["mask"].shape and r.voxels == mask.sum() == mask[inside].sum()
+    assert mask[bead & (whole["mask"] > 0)].mean() > 0.9 and not mask[dist < 11].any()
+    assert np.isnan(got["edge_jump"][0, 0, 0]) and np.isfinite(got["edge_jump"][inside]).all()
+    # The jump is the whole stack's: the smoothing that finds the mask reads past the box.
+    np.testing.assert_allclose(got["edge_jump"][inside], whole["edge_jump"][inside], atol=1e-5)
+    assert abs(np.nanmedian(got["peak_energies"]) - 8350.3) < 0.5
+    # A box's fit is one of the series' fits, and not its whole stack's.
+    boxed = p.work_dir / "artifacts" / name
+    assert fits(p, "s") == [boxed, Path(whole_fit)] and fit_holds(p, boxed)
+    assert fits(p, "s", box=None) == [Path(whole_fit)] and fits(p, "s", box=cut) == [boxed]
+    with pytest.raises(Refused, match="no object of series s is 41 voxels thick: lower neck_vox"):
+        run_job(p, "chem.fit", {**FIT, "box": cut, "neck_vox": 20, "overwrite": True})
+    far = ((0, 4), (500, 600), (0, 4))
+    with pytest.raises(Refused, match=r"box .* holds no voxel of series s's stack, \("):
+        run_job(p, "chem.fit", {**FIT, "box": far})
+    with pytest.raises(ValidationError, match="box is empty on an axis"):
+        FitParams(**FIT, box=((3, 3), (0, 4), (0, 4)))
+
+
 @pytest.mark.parametrize("how", [{"sigma_vox": 1.5}, {"space": "median"}, {"space": "median", "size": 5}])
 def test_the_fitted_spectra_are_smoothed_among_the_masks_voxels_alone_and_then_each_in_energy(how):
     rng = np.random.default_rng(0)

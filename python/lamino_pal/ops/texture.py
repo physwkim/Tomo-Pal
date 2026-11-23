@@ -486,9 +486,9 @@ def spectrum(ctx: Context, p: SpectrumParams) -> SpectrumResult:
 
 
 def _base_fit(project: Project, series: str) -> Path:
-    """Series `series`' newest fit with its dichroism left in, while it is of
-    the stack as that stands."""
-    found = fits(project, series, dichroism=False)
+    """Series `series`' newest fit of its whole stack with its dichroism left
+    in, while it is of the stack as that stands."""
+    found = fits(project, series, dichroism=False, box=None)
     if not found:
         raise Refused(f"series {series} has no fit: fit it with chem.fit")
     if not fit_holds(project, found[0]):

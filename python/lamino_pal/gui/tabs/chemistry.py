@@ -16,7 +16,7 @@ from silx.gui import qt
 from lamino_pal import Refused
 from lamino_pal.gui.tabs.base import GOOD, WARN, Tab, badge, button, dspin, floats, spin
 from lamino_pal.jobs import JobState
-from lamino_pal.ops.chem import FitParams, FitResult, fit_holds, fits, took_dichroism
+from lamino_pal.ops.chem import FitParams, FitResult, fit_holds, fit_params, fits
 from lamino_pal.ops.energy import _stamp, stacked
 from lamino_pal.render import window
 
@@ -517,7 +517,8 @@ class ChemistryTab(Tab):
         if self.path is None:
             self.say(f"Chemistry: series {series} has no fit: Run fit first")
             return
-        found = fits(self.project, series, dichroism=not took_dichroism(self.path))
+        asked = fit_params(self.path)
+        found = fits(self.project, series, dichroism=not asked.dichroism, box=asked.box)
         if not found:
             self.say(f"Chemistry: series {series} has no texture correction: Run texture correction first")
             return

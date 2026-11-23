@@ -490,7 +490,10 @@ Chemistry의 피팅이 온다.
      뺀 edge jump로 스펙트럼을 정규화해 e50(pre-edge 위에서 처음 0.5를 넘는 E),
      white line(범위 안 최대: 최대 표본 둘레 quadratic, 또는 Gaussian kernel
      국소 회귀), 농도(white line의 범위 안 위치)를 구한다. mask는 edge jump가
-     99.5 백분위의 비율을 넘는 곳의 구멍을 메우고 가장 큰 물체만 둔다. 백분위와
+     99.5 백분위의 비율을 넘는 곳의 구멍을 메우고 가장 큰 물체만 둔다. `box`를
+     주면 stack의 그 box만 피팅하고 백분위도 그 안의 것이며, `neck_vox`는 mask를
+     그만큼 깎아 남은 가장 큰 core를 되키워 맞닿은 이웃 입자를 떼어낸다(결과
+     map은 stack의 voxel 그대로고, `chem.texture`는 box 없는 fit만 읽는다). 백분위와
      mask는 모든 투영이 본 곳(기준 볼륨의 `volume.valid_fov` 원판) 안에서만
      잡는다: 그 밖은 일부 각도만 본 재구성이다. smoothing은
      E마다 3D gaussian이나 median, 이어서 스펙트럼마다 Savitzky–Golay·median.

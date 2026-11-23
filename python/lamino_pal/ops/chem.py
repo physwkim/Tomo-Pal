@@ -28,13 +28,18 @@ KERNEL_STEP = 0.01  # eV between the points a kernel-smoothed spectrum is evalua
 HIST_BINS = 400  # of the white line's histogram, across wl_range_ev
 
 
+Box = tuple[tuple[int, int], tuple[int, int], tuple[int, int]]
+
+
 class FitParams(OutputParams):
     series: Tag
+    box: Box | None = None  # (z, y, x) [start, stop) of the stack's voxels fitted, one grain's; None: all
     pre_below_ev: float  # the pre-edge: the energies below it, averaged
     post_above_ev: float  # the post-edge: the energies above it, averaged
     wl_range_ev: tuple[float, float]  # where the white line is looked for; concentration runs 0..1 across it
     mask_fraction: float = Field(0.25, gt=0, lt=1)  # of the edge jump's 99.5th percentile
     largest: bool = True  # only the mask's largest connected object
+    neck_vox: int = Field(0, ge=0)  # largest: of what is left where the mask is cut this deep, grown back: a grain
     space: Literal["gaussian", "median"] = "gaussian"  # each energy in 3D, among the mask's voxels alone
     sigma_vox: float = Field(1.0, ge=0)  # gaussian; 0: none
     size: int = Field(3, ge=3, le=9)  # median: voxels across its cube, odd
@@ -44,7 +49,8 @@ class FitParams(OutputParams):
     points: int = Field(5, ge=3)  # quadratic: energies fitted about the maximum, odd
     kernel_sigma_ev: float = Field(1.5, gt=0)  # kernel
     dichroism: bool = False  # each voxel's is taken out of its spectrum, by chem.texture_spectrum's coefficients
-    # Default artifacts/<series>_chem_fit_wl_quad<points>.h5 or _chem_fit_wl_kernel.h5; with dichroism, _tex.h5.
+    # Default artifacts/<series>_chem_fit_wl_quad<points>.h5 or _chem_fit_wl_kernel.h5; of a box,
+    # _z<a>-<b>_y<a>-<b>_x<a>-<b>.h5; with dichroism, _tex.h5.
     out: OptOutPath = None
 
     @model_validator(mode="before")
@@ -65,6 +71,8 @@ class FitParams(OutputParams):
             raise ValueError("wl_range_ev is empty")
         if self.size % 2 == 0 or self.width % 2 == 0 or self.points % 2 == 0:
             raise ValueError("size, width and points are odd")
+        if self.box is not None and any(not 0 <= a < b for a, b in self.box):
+            raise ValueError("box is empty on an axis")
         return self
 
 
@@ -72,6 +80,7 @@ class FitResult(Result):
     series: str
     energies_ev: list[float]
     stack: tuple[int, int]  # the stack file's mtime_ns and size as read
+    box: Box | None = None  # (z, y, x) [start, stop) of the stack's voxels fitted; None, a fit from before it: all
     voxels: int  # in the mask
     objects: int  # connected objects over the mask's threshold, holes filled
     white_line_ev: tuple[float, float, float] | None  # 1st percentile, median, 99th of the mask's; None: none found
@@ -80,7 +89,8 @@ class FitResult(Result):
 
 def _fit_out(p: FitParams, _: Project) -> dict[str, str]:
     how = f"quad{p.points}" if p.wl == "quadratic" else "kernel"
-    return {"out": f"artifacts/{p.series}_chem_fit_wl_{how}{'_tex' if p.dichroism else ''}.h5"}
+    box = "" if p.box is None else "".join(f"_{k}{a}-{b}" for k, (a, b) in zip("zyx", p.box))
+    return {"out": f"artifacts/{p.series}_chem_fit_wl_{how}{box}{'_tex' if p.dichroism else ''}.h5"}
 
 
 def spectrum_path(project: Project, series: str) -> Path:
@@ -255,6 +265,30 @@ def _within(V: list[h5py.Dataset], rows: tuple[int, int], mask: np.ndarray, p: F
     return out
 
 
+class _Part:
+    """`box` of the stack's energy `d`, read by its own rows as `d` is."""
+
+    def __init__(self, d: h5py.Dataset, box: list[tuple[int, int]]):
+        self.d, self.box = d, box
+        self.shape = tuple(b - a for a, b in box)
+
+    def __getitem__(self, rows: slice) -> np.ndarray:
+        (z, _), *lat = self.box
+        a, b, _ = rows.indices(self.shape[0])
+        return self.d[(slice(z + a, z + b), *(slice(*s) for s in lat))]
+
+
+def _largest(mask: np.ndarray, neck: int) -> np.ndarray:
+    """`mask`'s largest connected object; with `neck`, the largest of what
+    is left where the mask is cut `neck` voxels deep, grown back by one
+    more within the mask: a grain without the neighbours it touches."""
+    lab, n = ndimage.label(ndimage.binary_erosion(mask, iterations=neck) if neck else mask)
+    if n == 0:
+        return np.zeros_like(mask)
+    big = lab == 1 + int(np.argmax(np.bincount(lab.ravel())[1:]))
+    return mask & ndimage.binary_dilation(big, iterations=neck + 1) if neck else big
+
+
 def _spread(v: np.ndarray) -> tuple[float, float, float] | None:
     v = v[np.isfinite(v)]
     return None if v.size == 0 else tuple(float(x) for x in np.percentile(v, (1, 50, 99)))
@@ -277,7 +311,10 @@ def fit(ctx: Context, p: FitParams) -> FitResult:
     regression), and the concentration, the white line's place across
     `wl_range_ev`, all over the mask: J over `mask_fraction` of its 99.5th
     percentile where every projection saw (volume.valid_fov's disk of the
-    reference's volume), holes filled, its largest object. The mask is found in the
+    reference's volume), holes filled, its largest object. With `box`, only
+    that box of the stack is fitted, the percentile its own; with `neck_vox`,
+    the object is cut from those it touches: one grain of many. The maps stay
+    on the stack's voxels. The mask is found in the
     energies smoothed among every voxel, and that J is the one written; the
     spectra fitted are smoothed among the mask's voxels alone and normalised
     by their own jump. With `dichroism`, each voxel's spectrum, smoothed in
@@ -297,7 +334,20 @@ def fit(ctx: Context, p: FitParams) -> FitResult:
         raise Refused(f"series {p.series}'s stack lies outside what every projection saw")
     with h5py.File(path, "r") as h:
         E = h["energies"][()]
-        V = [h[f"reconstructions/{e:.2f}"] for e in E]
+        whole = [h[f"reconstructions/{e:.2f}"] for e in E]
+        full = whole[0].shape
+        box = [(0, n) if p.box is None else (ab[0], min(n, ab[1])) for n, ab in zip(full, p.box or full)]
+        if any(b <= a for a, b in box):
+            raise Refused(f"box {p.box} holds no voxel of series {p.series}'s stack, {full}")
+        cut = tuple(slice(a, b) for a, b in box)
+        disk = disk[cut]
+        if not disk.any():
+            raise Refused(f"box {p.box} of series {p.series}'s stack lies outside what every projection saw")
+        # The box and the smoothing's reach about it: the box's voxels come out as the whole stack's would.
+        wide = [(max(0, a - _reach(p)), min(n, b + _reach(p))) for (a, b), n in zip(box, full)]
+        own = tuple(slice(a - w, b - w) for (a, b), (w, _) in zip(box, wide))
+        W = [_Part(d, wide) for d in whole]
+        V = [_Part(d, box) for d in whole]
         pre, post = E < p.pre_below_ev, E > p.post_above_ev
         if not pre.any() or not post.any():
             side = "below pre_below_ev" if not pre.any() else "above post_above_ev"
@@ -306,22 +356,24 @@ def fit(ctx: Context, p: FitParams) -> FitResult:
             raise Refused(f"series {p.series} has {len(E)} energies; a window of {p.width} needs as many")
         shape = V[0].shape
         rows = max(1, BUDGET // (4 * len(E) * shape[1] * shape[2]))
-        J = np.empty(shape, np.float32)
+        J = np.empty(W[0].shape, np.float32)
         # Spectra left as they are, the jump is of the edge's two sides alone.
         use = pre | post if p.spectrum == "none" else np.ones(len(E), bool)
-        for a in range(0, shape[0], rows):
-            b = min(shape[0], a + rows)
-            v = _smoothed([V[i] for i in np.flatnonzero(use)], (a, b), p)
+        for a in range(0, len(J), rows):
+            b = min(len(J), a + rows)
+            v = _smoothed([W[i] for i in np.flatnonzero(use)], (a, b), p)
             J[a:b] = v[post[use]].mean(0) - v[pre[use]].mean(0)
-            ctx.progress(b / shape[0] / 2, "edge jump")
+            ctx.progress(b / len(J) / 2, "edge jump")
+        J = J[own]
         top = float(np.percentile(J[disk], 99.5))
         if not top > 0:
             raise Refused(f"series {p.series} shows no edge: its edge jump's 99.5th percentile is {top:g}")
         mask = ndimage.binary_fill_holes((J > p.mask_fraction * top) & disk)
-        lab, n = ndimage.label(mask)
+        n = ndimage.label(mask)[1]
         if p.largest:
-            mask = lab == 1 + int(np.argmax(np.bincount(lab.ravel())[1:]))
-        del lab
+            mask = _largest(mask, p.neck_vox)
+            if not mask.any():
+                raise Refused(f"no object of series {p.series} is {2 * p.neck_vox + 1} voxels thick: lower neck_vox")
         amplitude = None
         if p.dichroism:
             g = _coefficients(ctx.project, p.series, E)
@@ -330,13 +382,14 @@ def fit(ctx: Context, p: FitParams) -> FitResult:
             mean = (m - m[pre].mean()) / (m[post].mean() - m[pre].mean())
             amplitude = dichroic_part(E, mean, g).astype(np.float32)
         # A z slice a chunk: what the Chemistry tab reads.
-        chunk = (1, *shape[1:])
+        chunk = (1, *full[1:])
         with written(p.out) as part, h5py.File(part, "w") as out:
             out["energies"] = E
-            out.create_dataset("edge_jump", data=J, compression="lzf", chunks=chunk)
-            out.create_dataset("mask", data=mask.astype(np.uint8), compression="lzf", chunks=chunk)
+            jump = out.create_dataset("edge_jump", full, np.float32, fillvalue=np.nan, compression="lzf", chunks=chunk)
+            jump[cut] = J
+            out.create_dataset("mask", full, np.uint8, compression="lzf", chunks=chunk)[cut] = mask
             maps = {
-                k: out.create_dataset(k, shape, np.float32, fillvalue=np.nan, compression="lzf", chunks=chunk)
+                k: out.create_dataset(k, full, np.float32, fillvalue=np.nan, compression="lzf", chunks=chunk)
                 for k in ("e50", "peak_energies", "concentration")
             }
             found = {"e50": [], "peak_energies": []}
@@ -367,7 +420,7 @@ def fit(ctx: Context, p: FitParams) -> FitResult:
                     for k, x in got.items():
                         m = np.full((b - a) * shape[1] * shape[2], np.nan, np.float32)
                         m[idx] = x
-                        maps[k][a:b] = m.reshape(b - a, *shape[1:])
+                        maps[k][(slice(box[0][0] + a, box[0][0] + b), *cut[1:])] = m.reshape(b - a, *shape[1:])
                         if k in found:
                             found[k].append(x)
                 ctx.progress(0.5 + b / shape[0] / 2, "e50 and white line")
@@ -375,6 +428,7 @@ def fit(ctx: Context, p: FitParams) -> FitResult:
                 series=p.series,
                 energies_ev=E.tolist(),
                 stack=stamp,
+                box=tuple(box),
                 voxels=int(mask.sum()),
                 objects=n,
                 white_line_ev=_spread(np.concatenate(found["peak_energies"])),
@@ -399,18 +453,29 @@ def fit(ctx: Context, p: FitParams) -> FitResult:
     return res
 
 
-def fits(project: Project, series: str, dichroism: bool | None = None) -> list[Path]:
+def fits(
+    project: Project, series: str, dichroism: bool | None = None, box: Box | None | Literal["any"] = "any"
+) -> list[Path]:
     """Series `series`' fits at their default outs, newest first; with
-    `dichroism`, those that took it out, or those that left it in."""
+    `dichroism`, those that took it out, or those that left it in; with
+    `box`, those asked for that box, None the whole stack."""
     found = (project.work_dir / "artifacts").glob(f"{series}_chem_fit_wl_*.h5")
     found = sorted(found, key=lambda q: q.stat().st_mtime_ns, reverse=True)
-    return [q for q in found if dichroism is None or took_dichroism(q) == dichroism]
+    asked = {q: fit_params(q) for q in found}
+    return [
+        q for q in found if (dichroism is None or asked[q].dichroism == dichroism) and box in ("any", asked[q].box)
+    ]
+
+
+def fit_params(path: Path) -> FitParams:
+    """What fit `path` was asked."""
+    with h5py.File(path, "r") as h:
+        return FitParams.model_validate_json(h.attrs["params"])
 
 
 def took_dichroism(path: Path) -> bool:
     """Whether fit `path` took each voxel's dichroism out."""
-    with h5py.File(path, "r") as h:
-        return FitParams.model_validate_json(h.attrs["params"]).dichroism
+    return fit_params(path).dichroism
 
 
 def fit_holds(project: Project, path: Path) -> bool:
