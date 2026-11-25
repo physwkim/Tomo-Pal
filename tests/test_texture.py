@@ -9,6 +9,7 @@ from test_energy import _blob, _decided, _final, _frames, run
 from lamino_pal import Refused
 from lamino_pal.artifacts import save_h5
 from lamino_pal.ops import texture as T
+from lamino_pal.ops.energy import stacked
 
 MIDDLE, RADIUS = (16, 32, 32), 13
 
@@ -151,6 +152,7 @@ def test_a_particle_with_a_voxel_off_what_every_projection_saw_is_left_out():
 
 def test_the_particles_are_those_of_the_references_volume_as_it_stands(fitted, run_job):
     p = fitted
+    assert T.grains(p, "s") is None
     r = run_job(p, "chem.particles", {"series": "s"})
     assert (r.reference, r.bin, r.z, r.particles) == ("e9", 2, (0, SHAPE[0]), 1)
     assert r.artifacts == [str(p.work_dir / "artifacts/s_particles.h5")]
@@ -158,6 +160,14 @@ def test_the_particles_are_those_of_the_references_volume_as_it_stands(fitted, r
     parts = T._parts(p, "s")
     np.testing.assert_allclose(parts.center, [MIDDLE], atol=1)
     np.testing.assert_array_equal(parts.labels > 0, parts.density() > 0)
+    # The one grain: its box of the stack's voxels, 3 wider each side and no wider than the stack.
+    stack = stacked(p, "s")[0].box
+    at = np.argwhere(parts.labels > 0)
+    ends = [
+        (max(0, int(a) - o - 3), min(n - o, int(b) + 1 - o + 3)) for a, b, (o, n) in zip(at.min(0), at.max(0), stack)
+    ]
+    assert T.grains(p, "s") == [(tuple(ends), len(at), pytest.approx(float(parts.radius[0])))]
+    assert T.grains(p, "s", count=0) == []
     with pytest.raises(Refused, match="z: 4-40 is not slices of the volume's 32"):
         run_job(p, "chem.particles", {"series": "s", "z": (4, 40), "overwrite": True})
     with pytest.raises(Refused, match="no series t"):

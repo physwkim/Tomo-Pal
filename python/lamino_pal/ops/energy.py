@@ -3,6 +3,7 @@ absorption edge, and the reference energy among them."""
 
 from __future__ import annotations
 
+import itertools
 import json
 import math
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -307,6 +308,12 @@ LATTICE = 33  # points an axis at most the deformation is kept at
 UPSAMPLE = 20  # the residual's shifts are found to 1/UPSAMPLE of the voxels correlated
 LEVEL = 0.3  # the object is where a volume exceeds this fraction of its 99.5th percentile
 REGISTERING = 4  # energies registered at a time
+BLOCK = 32  # cubes a side of the blocks whose shifts fit the stretch
+BLOCKS = 256  # of them at most
+LOWPASS = 0.16  # cycles a cube a block's correlation is low-passed at
+
+Matrix = tuple[tuple[float, float, float], tuple[float, float, float], tuple[float, float, float]]
+UNIT: Matrix = ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
 
 
 class RegisterParams(OutputParams):
@@ -321,11 +328,14 @@ class Registered(BaseModel):
     volume: str  # its final volume
     stamp: tuple[int, int]  # the volume's mtime_ns and size as read
     # The reference's voxel p (x, y, z) lies at matrix (p + field(p)) + offset in this volume.
-    matrix: tuple[float, float, float, float, float, float, float, float, float]  # row-major: scale times a rotation
+    # Row-major: scale times a rotation times stretch.
+    matrix: tuple[float, float, float, float, float, float, float, float, float]
     offset: tuple[float, float, float]
     scale: float
     turn_deg: float
     particles: int  # those found in it and the reference that scale and turn are fitted to; 0: neither is
+    # What the blocks' shifts still fit after those, (x, y, z): a magnification by axis, a shear, a turn.
+    stretch: Matrix = UNIT
     bend_vox: float  # the longest displacement of its field
     shift_vox: tuple[float, float, float]  # (x, y, z): what the middle of the registered band moves by
     residual_vox: float | None  # RMS of the shifts left in the object's quarters; None: under four hold it
@@ -445,6 +455,14 @@ def _shift(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     return np.array([s + i / UPSAMPLE for s, i in zip(start, q)])
 
 
+def _white(v: np.ndarray, window: np.ndarray, low: np.ndarray) -> np.ndarray:
+    """Block `v` windowed, every frequency at one amplitude, low-passed:
+    two of them correlate by their phases alone, which an absorption edge
+    that changes the values leaves."""
+    F = sfft.rfftn((v - v.mean()) * window, workers=-1)
+    return sfft.irfftn(F / (np.abs(F) + 1e-9 * np.abs(F).max()) * low, v.shape, workers=-1).astype(np.float32)
+
+
 def _carried(e: Registered, lattice, field: np.ndarray, p) -> np.ndarray:
     """The (z, y, x) voxels of `e`'s volume that the reference's voxels `p`,
     (z, y, x) arrays of one shape, lie at; `field` is `e`'s over `lattice`,
@@ -489,13 +507,63 @@ class _Reference:
             if min(self.v[q].shape) >= 2 and (self.v[q] > LEVEL * self.top).mean() >= 0.02
         ]
         self.masks = [_mask(self.v[q], LEVEL * self.top, t) for q, t in self.quarters]
+        self.side = side = tuple(min(BLOCK, k) for k in n)
+        w = np.ix_(*(np.hanning(k) for k in side))
+        self.window = (w[0] * w[1] * w[2]).astype(np.float32)
+        k = np.ix_(sfft.fftfreq(side[0]), sfft.fftfreq(side[1]), sfft.rfftfreq(side[2]))
+        # Each of the two correlated carries half of it.
+        self.low = np.exp(-sum(x * x for x in k) / (4 * LOWPASS**2)).astype(np.float32)
+        full = self.v > LEVEL * self.top
+        at = [
+            s
+            for s in itertools.product(*(range(0, a - m + 1, max(1, m // 2)) for a, m in zip(n, side)))
+            if full[self._cut(s)].mean() > 0.15
+        ]
+        # A block under 16 cubes thick holds no shift to a fraction of one.
+        at = at[:: -(-len(at) // BLOCKS)] if at and min(side) >= 16 else []
+        self.blocks = [(s, _white(self.v[self._cut(s)], self.window, self.low)) for s in at]
+
+    def _cut(self, s: tuple) -> tuple:
+        return tuple(slice(a, a + m) for a, m in zip(s, self.side))
+
+    def _stretch(self, seen: np.ndarray) -> tuple[np.ndarray, np.ndarray] | None:
+        """What the reference's blocks still find of `seen`, a volume's cubes
+        read through its transform: (S, s), (z, y, x) in voxels, the affine
+        map their shifts fit by least squares, the blocks farthest from it
+        left out; the reference's voxel o is like `seen` at S o + s. None for
+        under 8 blocks. An axis the blocks do not spread along keeps its scale."""
+        if len(self.blocks) < 8:
+            return None
+        k = self.f * np.array([_shift(w, _white(seen[self._cut(at)], self.window, self.low)) for at, w in self.blocks])
+        c = self.first + self.f * (np.array([at for at, _ in self.blocks]) + (np.array(self.side) - 1) / 2)
+        X = np.c_[c - c.mean(0), np.ones(len(c))]
+        ok = np.ones(len(c), bool)
+        for _ in range(3):
+            co = np.linalg.lstsq(X[ok], k[ok], rcond=None)[0]
+            r = np.linalg.norm(k - X @ co, axis=1)
+            ok = r <= max(3 * np.median(r), 0.3)
+        return np.eye(3) + co[:3].T, co[3] - co[:3].T @ c.mean(0)
+
+    def _left(self, e: Registered, field: np.ndarray, v: np.ndarray, top: float) -> tuple[np.ndarray, list]:
+        """`v`, a volume's cubes, read through `e`'s transform and `field`
+        at the reference's cubes, and the shift, in voxels, the object masks
+        still find in each quarter of the reference's object."""
+        f = self.f
+        p = np.meshgrid(*(a + f * np.arange(k) for a, k in zip(self.first, v.shape)), indexing="ij")
+        at = [(c - a) / f for c, a in zip(_carried(e, self.lattice, field, p), self.first)]
+        seen = ndimage.map_coordinates(v, at, order=3, mode="nearest")
+        return seen, [
+            _shift(mask, _mask(seen[w], LEVEL * top, t)) * f for mask, (w, t) in zip(self.masks, self.quarters)
+        ]
 
     def register(self, d: h5py.Dataset, e: Registered, whose: str) -> tuple[Registered, np.ndarray]:
         """`e` with the transform that carries the reference's voxels onto
         `d`'s, and its field over the lattice: `_core.register_volume`'s, of
-        cubes, in voxels. Its residual is the RMS of the shifts the object
-        masks of the reference and of `d` read through the transform still
-        find in the quarters of the object, None for under four."""
+        cubes, in voxels, and on it the stretch its blocks' shifts fit,
+        kept where the quarters agree with it better. Its residual is the
+        RMS of the shifts the object masks of the reference and of `d` read
+        through the transform still find in the quarters of the object,
+        None for under four."""
         f, v = self.f, _block(d, self.f, self.box)
         top = _top(v, whose)
         levels = (LEVEL * self.top, LEVEL * top)
@@ -513,13 +581,24 @@ class _Reference:
                 bend_vox=float(np.sqrt((field**2).sum(0)).max()),
             )
         )
-        p = np.meshgrid(*(a + f * np.arange(k) for a, k in zip(self.first, v.shape)), indexing="ij")
-        q = _carried(e, self.lattice, field, p)
-        at = [(c - a) / f for c, a in zip(q, self.first)]
-        seen = ndimage.map_coordinates(v, at, order=3, mode="nearest")
-        left = [
-            _shift(mask, _mask(seen[w], LEVEL * top, t)) * f for mask, (w, t) in zip(self.masks, self.quarters)
-        ]
+        seen, left = self._left(e, field, v, top)
+        more = self._stretch(seen) if left else None
+        if more is not None:
+            # Read at S o + s, the transform's matrix and offset take both in; the field's
+            # part moves by under a voxel of a field that bends over many.
+            S, s = more[0][::-1, ::-1], more[1][::-1]
+            m, o = np.array(e.matrix).reshape(3, 3), np.array(e.offset)
+            stretched = e.model_copy(
+                update=dict(
+                    matrix=tuple(float(k) for k in (m @ S).ravel()),
+                    offset=tuple(float(k) for k in m @ s + o),
+                    stretch=tuple(tuple(float(k) for k in row) for row in S),
+                )
+            )
+            # Blocks of two phases that moved apart fit a map of neither: the quarters judge it too.
+            after = self._left(stretched, field, v, top)[1]
+            if np.sum(np.square(after)) < np.sum(np.square(left)):
+                e, left = stretched, after
         mid = [np.array([(a + b) / 2]) for a, b in self.lattice]
         moved = (_carried(e, self.lattice, field, mid)[:, 0] - np.concatenate(mid))[::-1]
         res = None if len(left) < 4 else float(np.sqrt(np.mean(np.sum(np.square(left), 1))))
@@ -545,6 +624,10 @@ def register(ctx: Context, p: RegisterParams) -> RegisterResult:
     between the two. Chemistry that varies across a particle changes how large
     it looks and leaves its middle in place, so values are not fitted. Under 8
     pairs fit the translation alone, `particles` 0; a patch holds 8 at least.
+    Read through that, the shifts 32-cube blocks of the object still show
+    against the reference's, by the phases of their values, fit `stretch`:
+    the magnification an energy changes where the particles touch into one,
+    by axis, and a turn; it is kept only where the residual falls by it.
     The volumes are read in cubes that keep 256 voxels a side.
     `scale`, `turn_deg` and `bend_vox`, the field's longest
     displacement, say what was found; `shift_vox` what the band's middle

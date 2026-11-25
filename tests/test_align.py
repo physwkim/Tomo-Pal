@@ -282,17 +282,20 @@ def _blobs(shape, n=120, radius=40):
     return v
 
 
-def _curve_scan(project, n=90, size=128, center_b=66.0, tilt=20.0, roll=0.0, jitter_px=0.0, scrambled=(), depth=80):
+def _curve_scan(
+    project, n=90, size=128, center_b=66.0, tilt=20.0, roll=0.0, jitter_px=0.0, scrambled=(), depth=80, harmonics=(2, 3)
+):
     """A bin-2 scan whose frames are projections of a known volume, each moved
     by a known curve in full-resolution px and by `jitter_px` RMS of its own,
     then turned by `roll` degrees; frames `scrambled` have their pixels shuffled.
-    Slices from `depth` on are empty."""
+    Slices from `depth` on are empty. The curve is dy's and dx's `harmonics`
+    of the stage angle."""
     vol = _blobs((80, size, size))
     vol[depth:] = 0
     theta = np.arange(n) * 360.0 / n
     rng = np.random.default_rng(5)
-    dy = 6 * np.sin(np.radians(2 * theta)) + rng.normal(0, jitter_px, n)
-    dx = 8 * np.cos(np.radians(3 * theta)) + rng.normal(0, jitter_px, n)
+    dy = 6 * np.sin(np.radians(harmonics[0] * theta)) + rng.normal(0, jitter_px, n)
+    dx = 8 * np.cos(np.radians(harmonics[1] * theta)) + rng.normal(0, jitter_px, n)
     band = vol - vol.mean(axis=(1, 2), keepdims=True)
     frames = []
     for f, y, x in zip(_core.LaminoReprojector(band, 0, 80, tilt, center_b, size).project(theta.tolist()), dy / 2, dx / 2):
@@ -622,6 +625,52 @@ def test_curve_climb_climbs_the_curve_the_frames_were_moved_by(project, run_job)
         assert (f["lamino_pal/provenance"].attrs["tag"], f["lamino_pal/provenance"].attrs["center_px"]) == ("m2", r.center_px)
     with pytest.raises(Refused, match="out: .*m2_bin2.h5 exists"):
         run_job(project, "align.curve_climb", {"tag": "m", "volume": v, "new_tag": "m2"})
+
+
+@pytest.mark.gpu
+def test_curve_climb_in_a_tomo_project_climbs_in_parallel_beam(project, run_job):
+    # In parallel beam a curve the frames half a turn apart share blurs
+    # these blobs little: one they disagree on.
+    _, c, _, _, dy, dx = _curve_scan(project, tilt=0.0, harmonics=(3, 2))
+    run(project, "project.workflow", kind="tomo", xanes=False)
+    v = run_job(project, "recon.run", {"tag": "m", "center_px": c}).artifacts[0]
+    r = run_job(project, "align.curve_climb", {"tag": "m", "volume": v, "new_tag": "m2"})
+    assert r.converged and r.end_focus > 1.1 * r.start_focus and r.center_px == pytest.approx(c, abs=0.5)
+    meta, a = load_h5(r.curve)
+    assert meta["tilt_deg"] == 0.0
+    for axis, want in (("dy", dy), ("dx", dx)):
+        assert np.sqrt(np.mean((a[f"{axis}_px"] - (want - want.mean())) ** 2)) < 0.2
+    with h5py.File(r.artifacts[1]) as f:
+        prov = f["lamino_pal/provenance"].attrs
+        assert (prov["tag"], prov["kind"], "tilt_deg" in prov) == ("m2", "tomo", False)
+
+
+@pytest.mark.gpu
+def test_curve_loop_in_a_tomo_project_rounds_in_parallel_beam(project, run_job):
+    # The dy frames half a turn apart differ by and the dx they share: the rounds'.
+    _, c, _, _, dy, dx = _curve_scan(project, tilt=0.0, harmonics=(3, 2))
+    run(project, "project.workflow", kind="tomo", xanes=False)
+    v = run_job(project, "recon.run", {"tag": "m", "center_px": c}).artifacts[0]
+    r = run_job(project, "align.curve_loop", {"tag": "m", "volume": v, "new_tag": "m2"})
+    assert r.converged and r.center_px == pytest.approx(c, abs=0.5)
+    meta, a = load_h5(r.curve)
+    assert meta["tilt_deg"] == 0.0
+    for axis, want in (("dy", dy), ("dx", dx)):
+        assert np.sqrt(np.mean((a[f"{axis}_px"] - (want - want.mean())) ** 2)) < 0.5
+    with h5py.File(r.artifacts[1]) as f:
+        prov = f["lamino_pal/provenance"].attrs
+        assert (prov["tag"], prov["kind"], "tilt_deg" in prov) == ("m2", "tomo", False)
+
+
+@pytest.mark.gpu
+def test_curve_loop_in_a_tomo_project_leaves_what_half_turn_partners_hand_back(project, run_job):
+    # The dy they share and the dx they differ by.
+    _, c, _, _, _, _ = _curve_scan(project, tilt=0.0)
+    run(project, "project.workflow", kind="tomo", xanes=False)
+    v = run_job(project, "recon.run", {"tag": "m", "center_px": c}).artifacts[0]
+    r = run_job(project, "align.curve_loop", {"tag": "m", "volume": v, "new_tag": "m3"})
+    a = load_h5(r.curve)[1]
+    assert r.converged and max(a["dy_px"].std(), a["dx_px"].std()) < 0.3
 
 
 @pytest.mark.gpu

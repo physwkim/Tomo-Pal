@@ -321,6 +321,16 @@ def test_each_energys_final_volume_registers_to_the_references_moved_turned_and_
     assert (hi.scale, hi.turn_deg, hi.bend_vox, hi.particles) == (1.0, 0.0, 0.0, 0)
     got, stale = registration(p, "s")
     assert (got.scans, stale) == (r.scans, set())
+    assert hi.stretch == pytest.approx(np.eye(3), abs=2e-3)
+    # Magnified, one object still has no particle: the shifts of its blocks
+    # fit the magnification across it, and none through its 16 slices.
+    _final(p, "hi", _sample((1.33, -2.71, 4.18), scale=1.03, seed=2))
+    r = run_job(p, "energy.register", {"series": "s", "overwrite": True})
+    hi = r.scans[1]
+    assert (hi.scale, hi.particles) == (1.0, 0)
+    assert np.array(hi.stretch) == pytest.approx(np.diag([1.03, 1.03, 1.0]), abs=5e-3)
+    assert np.array(hi.matrix).reshape(3, 3) == pytest.approx(np.array(hi.stretch))
+    assert hi.residual_vox < 0.2
     # Particles give a magnification and a turn about z with the shift.
     _final(p, "lo", _grains(seed=1))
     _final(p, "hi", _grains((1.33, -2.71, 4.18), scale=1.03, turn_deg=1.0, seed=2))

@@ -26,7 +26,7 @@ from skimage.segmentation import watershed
 from lamino_pal import Refused, _core, scans, units
 from lamino_pal.artifacts import save_h5, written
 from lamino_pal.dispatch import Context
-from lamino_pal.ops.chem import FitParams, fit_holds, fits, spectrum_path
+from lamino_pal.ops.chem import Box, FitParams, fit_holds, fits, spectrum_path
 from lamino_pal.ops.curve import _refuse_part, _within
 from lamino_pal.ops.energy import _final, _stamp, stacked
 from lamino_pal.ops.registry import OptOutPath, OutputParams, Result, op
@@ -48,6 +48,7 @@ VOXELS = (60, 120)  # a layer's voxels at least, equator and mid-latitude, for a
 BANDS = ((64, 128), (128, 256))  # full-resolution pixels: the structure sizes the coefficients are read in
 SECTORS = 12  # directions of structure, over half a turn
 NEAR = 60  # full-resolution pixels two energies' frames lie apart at most
+PAD = 3  # voxels a grain's box is wider than the grain, each side
 SLAB = 16  # slices a band's voxels are worked at a time
 
 
@@ -205,7 +206,46 @@ def particles(ctx: Context, p: ParticlesParams) -> ParticlesResult:
         f.create_dataset("labels", data=lab, compression="lzf", chunks=(1, *lab.shape[1:]))
         f["center"] = center
         f["radius"] = radius
+        # Each particle's box of the volume's voxels and its voxels: what `grains` reads without the labels.
+        found = ndimage.find_objects(lab)
+        f["box"] = np.array([[(s.start + o, s.stop + o) for s, o in zip(b, (z[0], 0, 0))] for b in found], np.int32)
+        f["voxels"] = np.bincount(lab.ravel(), minlength=len(radius) + 1)[1:]
     return res
+
+
+def _found(project: Project, series: str) -> tuple[Path, Scan, Path] | None:
+    """Series `series`' particles file, its reference scan and that one's
+    final volume; None while there are no particles of that volume as it stands."""
+    path = _left(project, series, "particles")
+    ref, vol = _reference(project, series)
+    if not path.is_file():
+        return None
+    with h5py.File(path, "r") as f:
+        meta = ParticlesResult.model_validate_json(f.attrs["meta"])
+    return (path, ref, vol) if meta.volume == _stamp(vol) and meta.reference == ref.tag else None
+
+
+def grains(project: Project, series: str, count: int = 12) -> list[tuple[Box, int, float]] | None:
+    """Series `series`' largest particles whole within its stack, `count` at
+    most and the largest first: each one's box of the stack's voxels, PAD
+    wider each side, its voxels and its radius. None while chem.particles has
+    not found the particles of the reference's volume as it stands."""
+    s, _ = stacked(project, series)
+    at = _found(project, series)
+    if at is None:
+        return None
+    with h5py.File(at[0], "r") as f:
+        if "box" not in f:
+            return None
+        box, voxels, radius = f["box"][()], f["voxels"][()], f["radius"][()]
+    out = []
+    for i in np.argsort(-voxels, kind="stable"):
+        if len(out) == count:
+            break
+        ends = [(int(a) - o, int(b) - o, n - o) for (a, b), (o, n) in zip(box[i], s.box)]
+        if all(a >= 0 and b <= n for a, b, n in ends):
+            out.append((tuple((max(0, a - PAD), min(n, b + PAD)) for a, b, n in ends), int(voxels[i]), float(radius[i])))
+    return out
 
 
 @dataclass(frozen=True)
@@ -232,11 +272,12 @@ def _parts(project: Project, series: str) -> _Parts:
     path = _left(project, series, "particles")
     if not path.is_file():
         raise Refused(f"series {series} has no particles: find them with chem.particles")
-    ref, vol = _reference(project, series)
+    at = _found(project, series)
+    if at is None:
+        raise Refused(f"series {series}'s particles are of another reference volume: find them again")
+    _, ref, vol = at
     with h5py.File(path, "r") as f:
         meta = ParticlesResult.model_validate_json(f.attrs["meta"])
-        if meta.volume != _stamp(vol) or meta.reference != ref.tag:
-            raise Refused(f"series {series}'s particles are of another reference volume: find them again")
         lab, center, radius = f["labels"][()], f["center"][()], f["radius"][()]
     prov = provenance(vol)
     with h5py.File(vol, "r") as h:
@@ -486,9 +527,9 @@ def spectrum(ctx: Context, p: SpectrumParams) -> SpectrumResult:
 
 
 def _base_fit(project: Project, series: str) -> Path:
-    """Series `series`' newest fit with its dichroism left in, while it is of
-    the stack as that stands."""
-    found = fits(project, series, dichroism=False)
+    """Series `series`' newest fit of its whole stack with its dichroism left
+    in, while it is of the stack as that stands."""
+    found = fits(project, series, dichroism=False, box=None)
     if not found:
         raise Refused(f"series {series} has no fit: fit it with chem.fit")
     if not fit_holds(project, found[0]):

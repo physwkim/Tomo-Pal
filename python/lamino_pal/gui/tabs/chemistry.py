@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import math
 import os
+import re
 import shutil
 from pathlib import Path
 
@@ -14,10 +15,12 @@ from napari.layers import Points
 from silx.gui import qt
 
 from lamino_pal import Refused
+from lamino_pal.gui.charge3d import Charge3D
 from lamino_pal.gui.tabs.base import GOOD, WARN, Tab, badge, button, dspin, floats, spin
 from lamino_pal.jobs import JobState
-from lamino_pal.ops.chem import FitParams, FitResult, fit_holds, fits, took_dichroism
+from lamino_pal.ops.chem import FitParams, FitResult, fit_holds, fit_params, fits
 from lamino_pal.ops.energy import _stamp, stacked
+from lamino_pal.ops.texture import grains
 from lamino_pal.render import window
 
 # The viewer's layers, bottom to top: the stack at one energy, then each map's
@@ -30,6 +33,11 @@ SPECTRUM = {"None": "none", "Savitzky–Golay": "savgol", "Median": "median"}
 METRIC = {"White line, quadratic": "quadratic", "White line, Gaussian kernel": "kernel"}
 MARKS = ("start", "split", "stop")
 CUBE = 1  # the spectrum at a click: the mean of the cube of this radius about it
+NECK = 3  # the neck a picked grain is cut at, where none is set
+
+
+def _said(box) -> str:
+    return ", ".join(f"{k} {a}-{b}" for k, (a, b) in zip("zyx", box))
 
 
 class ChemistryTab(Tab):
@@ -107,6 +115,27 @@ class ChemistryTab(Tab):
         self.largest = qt.QCheckBox("Largest connected component")
         self.largest.setChecked(True)
         mask.addRow(self.largest)
+        region = self.section("Region", "chem.fit")
+        self.box = qt.QLineEdit(placeholderText="z from-to, y from-to, x from-to; empty: all")
+        self.box.setToolTip("the stack's voxels fitted, from and up to on z, y and x: one grain of many")
+        region.addRow("box", self.box)
+        self.neck = spin(0, 99, 0)
+        self.neck.setToolTip(
+            "with Largest connected component: voxels the mask is cut deep to part the grain from those it touches; "
+            "0: not cut"
+        )
+        region.addRow("neck (voxels)", self.neck)
+        tip = (
+            "the series' largest particles whole within its stack, each one's box; "
+            "found first by chem.particles (job) where the reference's volume has none"
+        )
+        region.addRow(button("Find grains", self.find, tip))
+        self.grains = qt.QComboBox()
+        self.grains.setToolTip("a grain Find grains found: its box, and a neck where none is set")
+        self.grains.activated.connect(self._grain)
+        region.addRow("grain", self.grains)
+        self._region_form = region
+        region.setRowVisible(self.grains, False)
         sm = self.section("Smoothing", "chem.fit")
         self.space = qt.QComboBox()
         self.space.addItems(list(SPACE))
@@ -151,6 +180,8 @@ class ChemistryTab(Tab):
         res = self.section("Results", "chem.fit")
         tip = "a copy of the fit shown: peak_energies, concentration, e50, edge_jump, mask, energies, histogram"
         res.addRow(button("Save results h5", self.save, tip))
+        tip = "the fit shown in 3D, in a window of its own: its box, coloured as the white-line map is"
+        res.addRow(button("3D view", self.view3d, tip))
         tex = self.section("Texture", "chem.texture")
         tip = (
             "takes the linear dichroism of radially textured particles out of each voxel's spectrum (job): "
@@ -169,6 +200,7 @@ class ChemistryTab(Tab):
         self.e50: tuple[float, float] | None = None  # the e50 map's color range, eV
         self.at: tuple[int, int] | None = None  # the (y, x) clicked
         self._seen: tuple | None = None  # _newest_of the series when it was last shown
+        self.volume: Charge3D | None = None  # the 3D view's window
         self._chain: tuple[str, dict] | None = None  # the stack's job id, and chem.fit's params waiting on it
 
     def _rows(self) -> None:
@@ -238,7 +270,7 @@ class ChemistryTab(Tab):
         self.energy.blockSignals(False)
         self.z.blockSignals(True)
         self.z.setRange(0, self.shape[0] - 1)
-        self.z.setValue(self.shape[0] // 2)
+        self.z.setValue(sum(m.box[0]) // 2 if p.box else self.shape[0] // 2)
         self.z.blockSignals(False)
         self.marks = list(m.white_line_ev) if m.white_line_ev else [lo, (lo + hi) / 2, hi]
         self.e50 = (m.e50_ev[0], m.e50_ev[2]) if m.e50_ev else None
@@ -252,6 +284,8 @@ class ChemistryTab(Tab):
         self.wl_range.setText(f"{p.wl_range_ev[0]:g}, {p.wl_range_ev[1]:g}")
         self.fraction.setValue(p.mask_fraction)
         self.largest.setChecked(p.largest)
+        self.box.setText("" if p.box is None else _said(p.box))
+        self.neck.setValue(p.neck_vox)
         self.space.setCurrentText(next(k for k, v in SPACE.items() if v == p.space))
         self.sigma.setValue(p.sigma_vox)
         self.size.setValue(p.size)
@@ -329,6 +363,8 @@ class ChemistryTab(Tab):
         if name == "White-line energy":
             self.marks[0], self.marks[2] = lo, hi
             self._draw_hist()
+            if self.volume is not None:
+                self.volume.set_range(lo, hi)
         else:
             self.e50 = (lo, hi)
         self.view.model.layers[name].contrast_limits = (lo, hi)
@@ -443,6 +479,8 @@ class ChemistryTab(Tab):
         if self.path is not None and event["label"] != "split":
             self.view.model.layers["White-line energy"].contrast_limits = (self.marks[0], self.marks[2])
             self._say_range()
+            if self.volume is not None:
+                self.volume.set_range(self.marks[0], self.marks[2])
 
     def _said_split(self) -> None:
         cum = np.concatenate([[0], np.cumsum(self.counts)])
@@ -472,6 +510,10 @@ class ChemistryTab(Tab):
         except ValueError as e:
             self.say(f"Chemistry: {e}")
             return None
+        ends = [int(v) for v in re.findall(r"\d+", self.box.text())]
+        if len(ends) not in (0, 6):
+            self.say("Chemistry: a box is six voxels: z from-to, y from-to, x from-to")
+            return None
         return {
             "series": series,
             "pre_below_ev": pre,
@@ -479,6 +521,8 @@ class ChemistryTab(Tab):
             "wl_range_ev": wl,
             "mask_fraction": self.fraction.value(),
             "largest": self.largest.isChecked(),
+            "box": list(zip(ends[::2], ends[1::2])) or None,
+            "neck_vox": self.neck.value(),
             "space": SPACE[self.space.currentText()],
             "sigma_vox": self.sigma.value(),
             "size": self.size.value(),
@@ -505,6 +549,33 @@ class ChemistryTab(Tab):
         self._chain = None
         self.submit("chem.fit", p)
 
+    def find(self) -> None:
+        series = self.series.currentText()
+        if not series:
+            self.say("Chemistry: put scans in an energy series first")
+            return
+        try:
+            found = grains(self.project, series)
+        except Refused as e:
+            self.say(f"Chemistry: {e}")
+            return
+        if found is None:
+            self.submit("chem.particles", {"series": series, "overwrite": True})
+            return
+        self.grains.clear()
+        for box, voxels, radius in found:
+            self.grains.addItem(f"{_said(box)}: {voxels} voxels, {radius:.0f} deep", box)
+        self.grains.setCurrentIndex(-1)
+        self._region_form.setRowVisible(self.grains, bool(found))
+        n = len(found)
+        then = "pick one, then Run fit" if found else "no particle lies whole within the stack"
+        self.say(f"Chemistry: series {series}'s {n} largest grain{'s' if n != 1 else ''}: {then}", 10)
+
+    def _grain(self, i: int) -> None:
+        self.box.setText(_said(self.grains.itemData(i)))
+        if not self.neck.value():
+            self.neck.setValue(NECK)
+
     def texture(self) -> None:
         series = self.series.currentText()
         if not series:
@@ -517,11 +588,28 @@ class ChemistryTab(Tab):
         if self.path is None:
             self.say(f"Chemistry: series {series} has no fit: Run fit first")
             return
-        found = fits(self.project, series, dichroism=not took_dichroism(self.path))
+        asked = fit_params(self.path)
+        found = fits(self.project, series, dichroism=not asked.dichroism, box=asked.box)
         if not found:
             self.say(f"Chemistry: series {series} has no texture correction: Run texture correction first")
             return
         self._show(found[0])
+
+    def view3d(self) -> None:
+        if self.path is None:
+            self.say("Chemistry: no fit to view: Run fit first")
+            return
+        # The one window: a fit's box of a wide stack holds the GPU's memory twice over otherwise.
+        if self.volume is not None:
+            self.volume.close_canvas()
+        self.volume = Charge3D(self.path, self.marks[0], self.marks[2], self)
+        self.volume.show()
+
+    def close_viewers(self) -> None:
+        super().close_viewers()
+        if self.volume is not None:
+            self.volume.close_canvas()
+            self.volume = None
 
     def save(self) -> None:
         if self.path is None:
@@ -559,6 +647,9 @@ class ChemistryTab(Tab):
                 ", ".join("-" if x is None else f"{x:+.2f}" for x in st.result[k]) for k in ("before_ev", "after_ev")
             )
             self.say(f"Chemistry: job {st.id} equator less mid-latitude per layer, eV: {before} before, {after} after", 20)
+            return
+        if st.status == "done" and st.op == "chem.particles" and st.params["series"] == self.series.currentText():
+            self.find()
             return
         if st.status != "done" or st.op not in ("energy.stack", "chem.fit"):
             return

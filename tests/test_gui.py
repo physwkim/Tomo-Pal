@@ -328,7 +328,7 @@ def test_each_tab_shows_ops_whose_action_is_on_it(win):
 def test_a_tomo_project_hides_what_only_a_tilted_axis_has_and_empties_its_tilts(app, win):
     align, raw, preview, batch = (win.tabs[n] for n in ("Align", "Raw", "Preview", "Batch"))
     sweep, geo = align.tilt.parentWidget().layout(), preview.tilt.parentWidget().layout()
-    boxes = [w.parentWidget() for w in (align.tilts, align.method, raw.flow_out)]
+    boxes = [align.tilts.parentWidget(), raw.flow_out.parentWidget(), align.with_roll, align.rolls]
     tilt_col = COLUMNS.index("tilt °")
 
     def shown() -> list[bool]:
@@ -348,11 +348,21 @@ def test_a_tomo_project_hides_what_only_a_tilted_axis_has_and_empties_its_tilts(
     dispatch.run("project.workflow", workflow, project=win.project, caller="gui")
     win.on_project()
     assert not any(shown()) and align.tilt.text() == preview.tilt.text() == ""
+    # The shift curve stays, with both methods and no roll.
+    methods = lambda: [align.method.itemText(i) for i in range(align.method.count())]
+    assert not align.method.parentWidget().isHidden() and methods() == ["focus climb", "reprojection rounds"]
+    assert not align.rounds.isHidden()
+    win.set_context(volume="v.h5")
+    submitted = []
+    align.submit = lambda op, p: submitted.append((op, p))
+    align.curve_loop()
+    assert submitted == [("align.curve_climb", {"tag": "s", "volume": "v.h5", "new_tag": "s_curve"})]
     ops = RunOpDialog(win, None)._names
     assert "align.center_estimate" in ops and not {"align.rings", "align.tilt_scan", "raw.tilt_flow"} & set(ops)
     dispatch.run("project.workflow", {**workflow, "kind": "lamino"}, project=win.project, caller="gui")
     win.on_project()
     assert all(shown()) and "align.center_estimate" not in RunOpDialog(win, None)._names
+    assert methods() == ["focus climb", "reprojection rounds"]
     energy = {"energy.series", "energy.reference"}
     assert not energy & set(RunOpDialog(win, None)._names)
     dispatch.run("project.workflow", {"kind": "lamino", "xanes": True}, project=win.project, caller="gui")
@@ -627,6 +637,98 @@ def test_chemistry_fits_a_series_and_shows_its_maps_a_clicked_spectrum_and_the_w
     assert ch.path == fit and "dichroism" not in ch.info.text()
     by_hand(ch.swap)
     assert ch.path == out
+
+
+def test_chemistry_finds_grains_and_fits_the_box_of_the_one_picked(app, chem_win):
+    from lamino_pal.ops.texture import grains
+
+    win = chem_win
+    p, ch, says = win.project, win.tabs["Chemistry"], win.statusBar().currentMessage
+    win.on_project()
+    ended = []
+    win.jobs.ended.connect(ended.append)
+    # No particles of the reference's volume yet: chem.particles finds them, then the grains list.
+    assert grains(p, "s") is None and ACTIONS["chem.particles"] == "Chemistry"
+    by_hand(ch.find)
+    assert pump(app, 60, lambda: ended) and (ended[0].op, ended[0].status) == ("chem.particles", "done"), ended[0].error
+    found = grains(p, "s")
+    n = len(found)
+    assert n and pump(app, 5, lambda: says() == f"Chemistry: series s's {n} largest grain{'s' * (n > 1)}: pick one, then Run fit")
+    box, voxels, radius = found[0]
+    said = ", ".join(f"{k} {a}-{b}" for k, (a, b) in zip("zyx", box))
+    assert ch._region_form.isRowVisible(ch.grains) and ch.grains.count() == n
+    assert ch.grains.itemText(0) == f"{said}: {voxels} voxels, {radius:.0f} deep"
+    # Found already, they list without a job.
+    ended.clear()
+    by_hand(ch.find)
+    pump(app, 0.5)
+    assert not ended and ch.grains.count() == n
+    ch.grains.setCurrentIndex(0)
+    ch.grains.activated.emit(0)
+    assert (ch.box.text(), ch.neck.value()) == (said, 3)
+    ch.neck.setValue(1)
+    ch.pre.setText("8334")
+    ch.post.setText("8370")
+    ch.wl_range.setText("8344, 8356")
+    ch.box.setText("8-20, 17-30")
+    by_hand(ch.fit)
+    assert says() == "Chemistry: a box is six voxels: z from-to, y from-to, x from-to"
+    ch.box.setText(said)
+    by_hand(ch.fit)
+    assert pump(app, 60, lambda: ended) and ended[0].status == "done", ended and ended[0].error
+    assert (ended[0].params["box"], ended[0].params["neck_vox"]) == ([list(b) for b in box], 1)
+    name = "s_chem_fit_wl_quad5" + "".join(f"_{k}{a}-{b}" for k, (a, b) in zip("zyx", box)) + ".h5"
+    assert pump(app, 5, lambda: ch.path is not None and ch.path.name == name)
+    # The fit's own slice shows first, and its box and neck fill the form again.
+    assert (ch.z.value(), ch.box.text(), ch.neck.value()) == (sum(box[0]) // 2, said, 1)
+    assert np.isfinite(ch.view.model.layers["White-line energy"].data).any()
+
+
+def test_chemistry_shows_a_fits_box_in_3d_coloured_as_its_map(app, chem_win):
+    win = chem_win
+    ch, says = win.tabs["Chemistry"], win.statusBar().currentMessage
+    win.on_project()
+    by_hand(ch.view3d)
+    assert says() == "Chemistry: no fit to view: Run fit first" and ch.volume is None
+    ch.pre.setText("8334")
+    ch.post.setText("8370")
+    ch.wl_range.setText("8344, 8356")
+    ch.box.setText("z 8-20, y 17-30, x 43-56")
+    ended = []
+    win.jobs.ended.connect(ended.append)
+    by_hand(ch.fit)
+    assert pump(app, 60, lambda: ended) and ended[0].status == "done", ended and ended[0].error
+    assert pump(app, 5, lambda: ch.path is not None)
+    by_hand(ch.view3d)
+    pump(app, 0.5)
+    v = ch.volume
+    assert v.isVisible() and v.box == ((8, 20), (17, 30), (43, 56)) and v.bin == 1
+    # The box alone, clear outside the mask and 0.1..1 across the tab's marks inside.
+
+    def drawn_as_the_marks():
+        drawn = np.asarray(v.volume._last_data)
+        with h5py.File(ch.path, "r") as h:
+            wl = h["peak_energies"][8:20, 17:30, 43:56]
+        inside = np.isfinite(wl)
+        assert drawn.shape == wl.shape and inside.any() and not drawn[~inside].any()
+        want = 0.1 + 0.9 * np.clip((wl[inside] - ch.marks[0]) / (ch.marks[2] - ch.marks[0]), 0, 1)
+        assert drawn[inside] == pytest.approx(want, abs=1e-5)
+        assert v.said.text().startswith(f"White-line energy, blue {ch.marks[0]:.1f} eV to red {ch.marks[2]:.1f} eV")
+
+    drawn_as_the_marks()
+    # The white line's range, dragged on the histogram or set on its layer, is the 3D view's.
+    lo = (ch.marks[0] + ch.marks[2]) / 2
+    ch.hist.sigPlotSignal.emit(prepareMarkerSignal("markerMoved", "left", "start", "marker", True, False, (lo, 0)))
+    assert (v.lo, v.hi) == (lo, ch.marks[2])
+    drawn_as_the_marks()
+    v.cut.setCurrentText("above a z slice")
+    assert v.at.value() == 14 and v.volume.clipping_planes.tolist() == [[[0.0, 0.0, 6.0], [0.0, 0.0, 1.0]]]
+    v.map.setCurrentText("e50")
+    assert v.said.text().startswith("e50, ")
+    # A second view takes the first one's place.
+    by_hand(ch.view3d)
+    pump(app, 0.2)
+    assert ch.volume is not v and ch.volume.isVisible() and not v.isVisible()
 
 
 def test_the_center_estimate_offers_the_kinds_methods_and_its_center_starts_the_sweep(app, win):
@@ -1337,6 +1439,15 @@ def test_a_curve_climb_shows_each_levels_focus_and_its_curve_feeds_the_roll_scan
     assert "not converged: STOP: TOTAL NO. of f AND g EVALUATIONS EXCEEDS LIMIT" in at.verdict.text()
     at.roll_scan()
     assert submitted == [("align.roll_scan", {"tag": "s", "curve": "c.h5", "rolls_deg": [-0.4, -0.2, 0.0, 0.2, 0.4]})]
+    # The climb's center is the group's to decide; a tomo project's verdict says so.
+    decided = []
+    monkeypatch.setattr(at, "decide", lambda *a: decided.append(a))
+    at.decide_center()
+    assert decided == [("center_px", 64.9, ["c.h5"], "focus")]
+    assert "Roll scan and Apply roll apply its curve" in at.verdict.text()
+    dispatch.run("project.workflow", {"kind": "tomo", "xanes": False}, project=win.project, caller="gui")
+    at.on_job(done("align.curve_climb", {"tag": "s"}, stopped))
+    assert "Decide selected center decides it" in at.verdict.text()
 
 
 def test_a_curve_loop_shows_each_rounds_focus_and_its_last_curve_feeds_the_roll_scan(app, win, monkeypatch):
