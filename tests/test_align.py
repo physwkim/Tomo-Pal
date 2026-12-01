@@ -535,7 +535,9 @@ def test_curve_loop_rounds_until_the_curve_stops_moving(project, run_job):
     assert r.center_px == r.rounds[-1].next_center_px and r.band_focus > r.rounds[0].band_focus
     # A round's next center is where its band is sharpest, the scan's, not where its mean dx puts it.
     assert r.center_px == pytest.approx(c, abs=0.01)
-    assert all(abs(q.center_px + q.mean_dx_px - c) > 0.01 for q in r.rounds)
+    # The first round shows it: later ones' mean dx is too near zero to tell the two apart.
+    q = r.rounds[0]
+    assert abs(q.next_center_px - (q.center_px + q.mean_dx_px)) > 0.1
     assert [s.tag for s in project.reload().scan] == ["m", "m2"]
     # The frames kept off the GPU round the same.
     host = run_job(project, "align.curve_loop", {"tag": "m", "volume": v, "new_tag": "m3", "frames_on_gpu": False})
