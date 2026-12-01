@@ -309,3 +309,79 @@ def test_the_fit_takes_each_voxels_dichroism_out_by_the_texture_spectrum(stacked
     clean = float(white_line_quadratic(E, _mu(E, 8350.0)[:, None], FIT["wl_range_ev"], 5)[0])  # as a fit reads the ball's
     assert split[out] == pytest.approx([clean, clean], abs=0.05)
     assert np.nanstd(got[out]["peak_energies"][mask]) < 0.25 * np.nanstd(got[plain]["peak_energies"][mask])
+
+
+def test_the_slice_median_cap_and_map_gaussian_are_asked_for_and_checked():
+    d = FitParams(**FIT)
+    assert (d.median_px, d.cap, d.voxel_um, d.map_sigma_vox) == (0, False, None, 0.0)
+    with pytest.raises(ValidationError, match="median_px is odd"):
+        FitParams(**FIT, median_px=4)
+    with pytest.raises(ValidationError, match="cap needs voxel_um"):
+        FitParams(**FIT, cap=True)
+
+
+def test_each_slice_is_median_filtered_before_the_smoothing_in_space(tmp_path):
+    """A hot voxel in one energy is gone with the 3 x 3 slice median and kept
+    without it; the gaussian then works on the median's output."""
+    from scipy import ndimage
+
+    rng = np.random.default_rng(0)
+    v = rng.normal(1.0, 0.01, (2, 6, 16, 16)).astype("f4")
+    v[1, 3, 8, 8] = 50.0
+    with h5py.File(tmp_path / "s.h5", "w") as f:
+        V = [f.create_dataset(f"e{i}", data=v[i]) for i in range(2)]
+        off = _smoothed(V, (2, 5), FitParams(**FIT, sigma_vox=0.0))
+        on = _smoothed(V, (2, 5), FitParams(**FIT, sigma_vox=0.0, median_px=3))
+        assert off[1, 1, 8, 8] == 50.0 and on[1, 1, 8, 8] < 1.1
+        np.testing.assert_array_equal(on[0], ndimage.median_filter(v[0], (1, 3, 3), mode="nearest")[2:5])
+        both = _smoothed(V, (2, 5), FitParams(**FIT, sigma_vox=1.0, median_px=3))
+        want = ndimage.gaussian_filter(ndimage.median_filter(v[1], (1, 3, 3), mode="nearest"), 1.0)[2:5]
+        np.testing.assert_allclose(both[1], want, rtol=1e-6)
+        mask = np.ones(v.shape[1:], bool)
+        got = _within(V, (2, 5), mask, FitParams(**FIT, sigma_vox=0.0, median_px=3))
+        np.testing.assert_array_equal(got, on.reshape(2, -1))
+
+
+def test_the_map_gaussian_comes_last_and_reads_the_masks_voxels_alone(stacked, run_job):
+    """The slice median, no smoothing in space, the fit, then a gaussian of
+    1 voxel on the fitted maps that reads only the mask's voxels; the
+    concentration and the histogram follow the smoothed white line."""
+    from scipy import ndimage
+
+    p, _ = stacked
+    plain = {**FIT, "sigma_vox": 0.0, "median_px": 3}
+    raw = _maps(run_job(p, "chem.fit", plain).artifacts[0])[0]
+    got, attrs = _maps(run_job(p, "chem.fit", {**plain, "map_sigma_vox": 1.0, "overwrite": True}).artifacts[0])
+    assert (attrs["sigma"], attrs["median"], attrs["map_sigma"]) == (0.0, 3, 1.0)
+    for k in ("e50", "peak_energies"):
+        ok = np.isfinite(raw[k])
+        num = ndimage.gaussian_filter(np.where(ok, raw[k], 0).astype("f4"), 1.0)
+        den = ndimage.gaussian_filter(ok.astype("f4"), 1.0)
+        np.testing.assert_allclose(got[k][ok], (num / den)[ok], rtol=1e-5)
+        assert np.isnan(got[k][~ok]).all()
+        assert np.nanstd(got[k]) < np.nanstd(raw[k])
+    lo, hi = FIT["wl_range_ev"]
+    np.testing.assert_array_equal(got["concentration"], np.clip((got["peak_energies"] - lo) / (hi - lo), 0, 1))
+    wl = got["peak_energies"][np.isfinite(got["peak_energies"])]
+    np.testing.assert_array_equal(got["histogram"], np.histogram(wl, 400, (lo, hi))[0])
+
+
+def test_the_cap_correction_runs_before_the_map_gaussian_and_keeps_the_maps(stacked, run_job):
+    """The cap's direction term is taken out of the fitted maps; the
+    particles and the term are written, the mean barely moves."""
+    p, _ = stacked
+    plain = {**FIT, "sigma_vox": 0.0, "median_px": 3}
+    raw = _maps(run_job(p, "chem.fit", plain).artifacts[0])[0]
+    r = run_job(p, "chem.fit", {**plain, "cap": True, "voxel_um": 0.5, "overwrite": True})
+    got, attrs = _maps(r.artifacts[0])
+    assert attrs["cap"] and r.cap_particles >= 1 and r.cap_white_line_ev is not None
+    assert got["particles"].max() >= 1 and ((got["particles"] > 0) <= (got["mask"] > 0)).all()
+    assert got["cap_peak_energies"].shape == got["cap_e50"].shape == (7, 10, 9)
+    for k in ("e50", "peak_energies"):
+        ok = np.isfinite(raw[k])
+        np.testing.assert_array_equal(np.isfinite(got[k]), ok)
+        assert abs(np.nanmean(got[k]) - np.nanmean(raw[k])) < 0.05
+    lo, hi = FIT["wl_range_ev"]
+    np.testing.assert_array_equal(got["concentration"], np.clip((got["peak_energies"] - lo) / (hi - lo), 0, 1))
+    wl = got["peak_energies"][np.isfinite(got["peak_energies"])]
+    np.testing.assert_array_equal(got["histogram"], np.histogram(wl, 400, (lo, hi))[0])

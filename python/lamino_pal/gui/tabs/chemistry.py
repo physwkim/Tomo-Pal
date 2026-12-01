@@ -137,6 +137,10 @@ class ChemistryTab(Tab):
         self._region_form = region
         region.setRowVisible(self.grains, False)
         sm = self.section("Smoothing", "chem.fit")
+        self.median = spin(0, 15, 0)
+        self.median.setSingleStep(2)
+        self.median.setToolTip("each energy's slices, first of all: the square of a median that takes out hot and dead voxels; odd, 0: none")
+        sm.addRow("slice median (px)", self.median)
         self.space = qt.QComboBox()
         self.space.addItems(list(SPACE))
         self.space.setToolTip("how each energy's volume is smoothed, among the mask's voxels alone")
@@ -158,6 +162,20 @@ class ChemistryTab(Tab):
         self.span.setSingleStep(2)
         self.span.setToolTip("energies in each spectrum's window, odd")
         sm.addRow("width (energies)", self.span)
+        self.cap = qt.QCheckBox("Half-moon cap correction")
+        self.cap.setToolTip(
+            "after the fit, before the map gaussian: per particle size, depth below the surface and direction to z, "
+            "the mean deviation from the particle's mean, less its mean over the directions, is taken out (laminography's caps)"
+        )
+        self.cap.toggled.connect(lambda on: self.voxel.setEnabled(on))
+        sm.addRow(self.cap)
+        self.voxel = dspin(0.001, 100.0, 0.27, 3, 0.01)
+        self.voxel.setToolTip("the stack's voxel in um: the cap's depths and particle sizes are in um")
+        self.voxel.setEnabled(False)
+        sm.addRow("voxel (um)", self.voxel)
+        self.map_sigma = dspin(0.0, 10.0, 0.0, 1, 0.5)
+        self.map_sigma.setToolTip("last of all: the gaussian of the fitted maps, reading the mask's voxels alone; 0: none")
+        sm.addRow("map gaussian (voxels)", self.map_sigma)
         self._smooth_form = sm
         fit = self.section("Fit", "chem.fit")
         self.wl_method = qt.QComboBox()
@@ -291,6 +309,11 @@ class ChemistryTab(Tab):
         self.size.setValue(p.size)
         self.smooth.setCurrentText(next(k for k, v in SPECTRUM.items() if v == p.spectrum))
         self.span.setValue(p.width)
+        self.median.setValue(p.median_px)
+        self.map_sigma.setValue(p.map_sigma_vox)
+        self.cap.setChecked(p.cap)
+        if p.voxel_um is not None:
+            self.voxel.setValue(p.voxel_um)
         self.wl_method.setCurrentText(next(k for k, v in METRIC.items() if v == p.wl))
         self.points.setValue(p.points)
         self.kernel.setValue(p.kernel_sigma_ev)
@@ -528,6 +551,10 @@ class ChemistryTab(Tab):
             "size": self.size.value(),
             "spectrum": SPECTRUM[self.smooth.currentText()],
             "width": self.span.value(),
+            "median_px": self.median.value(),
+            "map_sigma_vox": self.map_sigma.value(),
+            "cap": self.cap.isChecked(),
+            "voxel_um": self.voxel.value() if self.cap.isChecked() else None,
             "wl": METRIC[self.wl_method.currentText()],
             "points": self.points.value(),
             "kernel_sigma_ev": self.kernel.value(),
