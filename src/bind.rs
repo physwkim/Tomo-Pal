@@ -1036,7 +1036,8 @@ impl Stack {
 
 /// The laminography reconstruction of `data` by an iterative method, one tile
 /// to `on_tile`, prepped as `tomoxide recon` preps it. The streaming
-/// reconstruction takes the analytic methods only.
+/// reconstruction takes the analytic methods only. The solve is one call into
+/// tomoxide: it holds the sinogram and the whole volume, and nothing stops it.
 fn lamino_whole(
     data: &Tomo<f32>,
     backend: &dyn Backend,
@@ -1044,11 +1045,14 @@ fn lamino_whole(
     (algorithm, params, prep): (tomoxide::Algorithm, &tomoxide::ReconParams, &PrepOptions),
     on_tile: &mut LaminoTileFn,
 ) -> Result<(usize, usize, usize), Error> {
-    let mut data = Cow::Borrowed(data);
-    if prep.phase != PhaseMethod::None {
-        tomoxide::prep::retrieve_phase(data.to_mut(), prep.phase, backend)?;
-    }
-    let mut sino = data.to_layout(Layout::Sinogram);
+    // The phase copy lives no longer than the sinogram's making.
+    let mut sino = {
+        let mut data = Cow::Borrowed(data);
+        if prep.phase != PhaseMethod::None {
+            tomoxide::prep::retrieve_phase(data.to_mut(), prep.phase, backend)?;
+        }
+        data.to_layout(Layout::Sinogram)
+    };
     tomoxide::prep::remove_stripe(&mut sino, prep.stripe)?;
     let vol = tomoxide::recon::recon(&sino, geom, algorithm, params, backend)?;
     on_tile(0, &vol)?;
