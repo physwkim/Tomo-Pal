@@ -137,9 +137,11 @@ class ChemistryTab(Tab):
         self._region_form = region
         region.setRowVisible(self.grains, False)
         sm = self.section("Smoothing", "chem.fit")
-        self.median = spin(0, 15, 0)
+        # From 1 by 2: every step is an odd size, and 1 is no median.
+        self.median = spin(1, 15, 1)
         self.median.setSingleStep(2)
-        self.median.setToolTip("each energy's slices, first of all: the square of a median that takes out hot and dead voxels; odd, 0: none")
+        self.median.setSpecialValueText("none")
+        self.median.setToolTip("each energy's slices, first of all: the square of a median that takes out hot and dead voxels; odd")
         sm.addRow("slice median (px)", self.median)
         self.space = qt.QComboBox()
         self.space.addItems(list(SPACE))
@@ -551,7 +553,7 @@ class ChemistryTab(Tab):
             "size": self.size.value(),
             "spectrum": SPECTRUM[self.smooth.currentText()],
             "width": self.span.value(),
-            "median_px": self.median.value(),
+            "median_px": self.median.value() if self.median.value() > 1 else 0,
             "map_sigma_vox": self.map_sigma.value(),
             "cap": self.cap.isChecked(),
             "voxel_um": self.voxel.value() if self.cap.isChecked() else None,
