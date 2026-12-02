@@ -47,6 +47,7 @@ ESTIMATES = {
     "Vo": ("align.center_estimate", "vo"),
     "Entropy": ("align.center_estimate", "entropy"),
     "Phase correlation": ("align.center_estimate", "pc"),
+    "Half turns": ("align.center_halves", "halves"),
     "Rings": ("align.rings", "rings"),
 }
 
@@ -62,6 +63,7 @@ class AlignTab(Tab):
         super().__init__(win)
         self.on_result("align.rings", lambda p, r: self._show_rings(p["tag"], r))
         self.on_result("align.center_estimate", lambda p, r: self._show_estimate(r))
+        self.on_result("align.center_halves", lambda p, r: self._show_estimate(r))
         self.on_result("align.center_sweep", lambda p, r: self._show_sweep(r), channel="align-sweep")
         self.view = self.viewer("align")
         self.plot = self.graph(
@@ -100,11 +102,12 @@ class AlignTab(Tab):
         self._tag: str | None = None
         self._turn: str | None = None  # the scan in view's, `raw.range_check`
 
-        self.estimates = self.section("1. Center estimate", "align.rings", "align.center_estimate")
+        self.estimates = self.section("1. Center estimate", "align.rings", "align.center_estimate", "align.center_halves")
         self.estimator = qt.QComboBox()
         self.estimator.setToolTip(
             "Vo: the sinogram's Fourier symmetry; entropy: the slice's least entropy; phase correlation: the first"
-            " projection against the mirror of the one 180° from it; rings: the mean projection's over a full turn"
+            " projection against the mirror of the one 180° from it; half turns (a full turn): where the two half"
+            " turns, each reconstructed alone, agree; rings: the mean projection's over a full turn"
         )
         self.estimates.addRow("method", self.estimator)
         self.ring_step = spin(1, 1000, 10)
@@ -395,6 +398,8 @@ class AlignTab(Tab):
         op, method = ESTIMATES[self.estimator.currentText()]
         if op == "align.rings":
             params = {"tag": tag, "step": self.ring_step.value(), "bands": self.ring_bands.value()}
+        elif op == "align.center_halves":
+            params = {"tag": tag}
         else:
             params = {"tag": tag, "method": method}
         self.run(op, params, failed=self.estimate_out.setText)
@@ -405,6 +410,10 @@ class AlignTab(Tab):
             on = f"slices {r.slices[0]}–{r.slices[1]}"
         else:
             on = "projections {:g}° and {:g}°".format(*r.pair_deg)
+        if getattr(r, "trustworthy", True) is False:
+            msg = f"{name}: best agreement {max(r.agreement):.2f} at {r.center_px:.2f} px on {on}: the halves differ (the sample moved?)"
+            badge(self.estimate_out, msg, BAD)
+            return
         badge(self.estimate_out, f"{name}: center {r.center_px:.2f} px on {on}, the sweep's center", GOOD)
         self.center.setText(f"{r.center_px:.2f}")
 

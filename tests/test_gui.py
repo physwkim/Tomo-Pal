@@ -764,7 +764,7 @@ def test_the_center_estimate_offers_the_kinds_methods_and_its_center_starts_the_
     workflow = {"kind": "tomo", "xanes": False}
     dispatch.run("project.workflow", workflow, project=win.project, caller="gui")
     win.on_project()
-    assert methods() == ["Vo", "Entropy", "Phase correlation"] and align.center.placeholderText() == "group's, else Vo"
+    assert methods() == ["Vo", "Entropy", "Phase correlation", "Half turns"] and align.center.placeholderText() == "group's, else Vo"
     assert align.estimates.isRowVisible(align.estimator)
     assert not align.estimates.isRowVisible(align.ring_step) and align.decide_rings_button.isHidden()
     assert align.estimate_button.isEnabled() and align.estimate_out.text() == ""

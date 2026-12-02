@@ -166,7 +166,7 @@ def test_an_op_of_one_kind_is_refused_in_a_project_of_the_other(project, monkeyp
         "align.roll_apply",
         "align.roll_scan",
     }
-    assert {n for n, o in REGISTRY.items() if o.kinds == TOMO} == {"align.center_estimate"}
+    assert {n for n, o in REGISTRY.items() if o.kinds == TOMO} == {"align.center_estimate", "align.center_halves"}
 
 
 def test_registration_requires_default_out_for_an_optional_output():
