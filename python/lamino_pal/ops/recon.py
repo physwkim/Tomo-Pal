@@ -375,9 +375,10 @@ class RunParams(Setup, OutputParams):
     # Which projections: all, or the even / odd ones only (two halves that
     # share no photons: what both show is the sample, what one shows is noise).
     frames: Literal["all", "even", "odd"] = "all"
-    # Angle windows (deg, mod 360) whose projections are left out, e.g. ones
-    # the registration failed on; the rest keep their angles.
-    exclude_deg: list[tuple[float, float]] = []
+    # Angle windows (from, to: deg within 0..360, a window whose `to` is below
+    # its `from` goes through 0) whose projections are left out, e.g. ones the
+    # registration failed on; the rest keep their angles.
+    exclude_deg: list[tuple[Annotated[float, Field(ge=0, le=360)], Annotated[float, Field(ge=0, le=360)]]] = []
     out: OptOutPath = None  # default final_<tag>_bin<b>_c<center>[_t<tilt>][_d<depth>][_even|_odd][_x]_<algorithm>_<filter>.h5
 
 
@@ -423,7 +424,8 @@ def _final_out(p: RunParams, project: Project) -> dict[str, str]:
 
 def frame_subset(src: Path, dst: Path, frames: str, exclude_deg: list[tuple[float, float]]) -> tuple[int, int]:
     """Copy of DXchange file `src` at `dst` with the projections `frames`
-    keeps (all / even / odd) outside the `exclude_deg` windows, every other
+    keeps (all / even / odd) outside the `exclude_deg` windows (from, to:
+    upward from the one to the other, through 0 when `to` is the lower), every other
     dataset and attribute as it is. Returns (kept, of)."""
     with h5py.File(src, "r") as a:
         th = a["exchange/theta"][()]
@@ -432,9 +434,10 @@ def frame_subset(src: Path, dst: Path, frames: str, exclude_deg: list[tuple[floa
             keep[1::2] = False
         elif frames == "odd":
             keep[0::2] = False
-        deg = np.mod(th, 360.0)
+        deg = np.mod(th.astype(np.float64), 360.0)
         for lo, hi in exclude_deg:
-            keep &= ~((deg >= lo) & (deg <= hi))
+            # From `lo` upward to `hi`: one rule for a window through 0 too.
+            keep &= np.mod(deg - lo, 360.0) > (hi - lo if hi >= lo else hi - lo + 360.0)
         if keep.sum() < 2:
             raise Refused(f"{frames} frames outside {exclude_deg} leave {int(keep.sum())} projections")
         with h5py.File(dst, "w") as b:
@@ -540,7 +543,8 @@ def run(ctx: Context, p: RunParams) -> RunResult:
     volume: a smaller file in nearly the same time, and not a volume to
     measure a curve on (align.curve_measure refuses it). With `frames`
     even or odd, from that half of the projections only; `exclude_deg`
-    leaves out the projections in those angle windows (deg, mod 360). Both
+    leaves out the projections in those angle windows (from, to within
+    0..360; through 0 when `to` is the lower). Both
     read a temporary copy of the scan that keeps only those projections."""
     scan, path = scans.find(ctx.project, p.tag)
     subset = None

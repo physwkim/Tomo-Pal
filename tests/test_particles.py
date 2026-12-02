@@ -112,6 +112,11 @@ def test_even_odd_and_excluded_frames(tmp_path):
     with h5py.File(tmp_path / "x.h5", "r") as f:
         t = f["exchange/theta"][()]
     assert kept == 720 - 29 - 27 and not ((t >= 54) & (t <= 68)).any()
+    # A window through 0 leaves out both its ends' projections.
+    kept, _ = frame_subset(src, tmp_path / "w.h5", "all", [(350.0, 10.0)])
+    with h5py.File(tmp_path / "w.h5", "r") as f:
+        t = f["exchange/theta"][()]
+    assert kept == 720 - 41 and t.min() == 10.5 and t.max() == 349.5
 
 
 def test_the_ops_follow_the_particles_of_a_series_into_itself(stacked, run_job):
