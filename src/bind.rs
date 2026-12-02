@@ -707,7 +707,9 @@ impl Stack {
     /// planes through voxel `(z, y, x)`: `(slice z [n, n], xz at row y [rh,
     /// n], yz at column x [rh, n])`, as `tomoxide recon` writes them for the
     /// same recipe. `on_rows(done, total)` runs after each block of rows; an
-    /// exception from it stops the reconstruction and is raised here.
+    /// exception from it stops the reconstruction and is raised here. An
+    /// iterative laminography recipe is one block: `on_rows(0, total)` before
+    /// it, the one call that can stop it, then `on_rows(total, total)`.
     #[pyo3(signature = (recipe, center, tilt_deg, at, on_rows=None))]
     fn planes<'py>(
         &self,
@@ -986,6 +988,15 @@ impl Stack {
             Some(_) => 0..rh,
             None => need,
         };
+        // An iterative laminography solve reports nothing until it is done:
+        // this is `on_rows`' one chance to stop it.
+        if let (Some(_), false, Some(cb)) = (
+            tilt_deg,
+            tomoxide::cuda::lamino_streams(algorithm),
+            &on_rows,
+        ) {
+            cb.call1(py, (0, made.len()))?;
+        }
         let mut raised = None;
         let r = py.detach(|| {
             let backend = CudaBackend::new()?;

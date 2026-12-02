@@ -176,9 +176,20 @@ def test_an_iterative_preview_is_the_run_of_its_recipe(project, run_job):
     _scan(project, "s")
     _decide(project, "s", center_px=64.5)
     recipe = {"algorithm": "sirt", "num_iter": 5}
-    r = run(project, "recon.preview", tag="s", tilt_deg=20.0, recipe=recipe)
+    seen = []
+    params = {"tag": "s", "tilt_deg": 20.0, "recipe": recipe}
+    r = dispatch.run("recon.preview", params, project=project, caller="cli", progress=lambda f, m: seen.append(m))
     with h5py.File(run_job(project, "recon.run", {"tag": "s", "tilt_deg": 20.0, "recipe": recipe}).artifacts[0]) as f:
         np.testing.assert_allclose(r.arrays["slice"], f["exchange/data"][r.at[0]], rtol=1e-4, atol=1e-6)
+    # Solved whole: said before the solve, the one point a caller can stop it at.
+    assert seen[-2:] == [f"all {r.depth} rows at once", f"row {r.depth}/{r.depth}"]
+
+    def stop(_, msg):
+        if msg.endswith("at once"):
+            raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        dispatch.run("recon.preview", params, project=project, caller="cli", progress=stop)
 
 
 @pytest.mark.gpu

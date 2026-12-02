@@ -115,7 +115,8 @@ def _planes(
     lo, hi = span
 
     def on_rows(done: int, rh: int) -> None:
-        msg = f"row {done}/{rh}"
+        # Before any row: a laminography recipe of an iterative method, solved whole.
+        msg = f"row {done}/{rh}" if done else f"all {rh} rows at once"
         ctx.progress(lo + (hi - lo) * done / rh, msg if part is None else f"{part}: {msg}")
 
     c = units.center_for_scan(scan, p.center_px)
@@ -139,7 +140,9 @@ class PreviewResult(Result):
 def preview(ctx: Context, p: PreviewParams) -> PreviewResult:
     """Reconstruct scan `tag` with the recipe, as `recon.run` will, and keep
     the slice at z and the xz and yz planes through (z, y, x): the volume a
-    final run writes, three planes of it, in seconds on a loaded stack.
+    final run writes, three planes of it, in seconds on a loaded stack; a
+    laminography recipe of an iterative method solves the whole volume
+    first, as long as its run takes, and cannot be stopped once it started.
     Arrays: `slice` [y, x], `xz` [z, x], `yz` [z, y]."""
     scan, group, stack = _stack(ctx, p.tag)
     at = _at(stack, scan, group, p, p.z, p.y, p.x)
