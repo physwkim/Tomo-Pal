@@ -4,6 +4,7 @@
 //! do). Every call that reads a file or computes releases the GIL. CUDA work
 //! runs on the devices `TOMOXIDE_CUDA_DEVICES` names, read by tomoxide per call.
 
+use std::borrow::Cow;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -706,7 +707,9 @@ impl Stack {
     /// planes through voxel `(z, y, x)`: `(slice z [n, n], xz at row y [rh,
     /// n], yz at column x [rh, n])`, as `tomoxide recon` writes them for the
     /// same recipe. `on_rows(done, total)` runs after each block of rows; an
-    /// exception from it stops the reconstruction and is raised here.
+    /// exception from it stops the reconstruction and is raised here. An
+    /// iterative laminography recipe is one block: `on_rows(0, total)` before
+    /// it, the one call that can stop it, then `on_rows(total, total)`.
     #[pyo3(signature = (recipe, center, tilt_deg, at, on_rows=None))]
     fn planes<'py>(
         &self,
@@ -792,7 +795,8 @@ impl Stack {
     /// Output rows `z.0..=z.1` of the reconstruction `planes` makes, scored as
     /// `focus_by_z` scores them, and their middle slice, `default_slice` of
     /// them: `(focus per row, that slice's z, the slice [n, n])`. Holds one
-    /// block of rows at a time, not the rows.
+    /// block of rows at a time, not the rows; an iterative laminography
+    /// recipe's block is the whole volume.
     #[pyo3(signature = (recipe, center, tilt_deg, z, on_rows=None))]
     fn focus_rows<'py>(
         &self,
@@ -959,7 +963,8 @@ impl Stack {
     /// The reconstruction `planes` and `band` keep from: each block of output
     /// rows to `keep(z0, rows)` in ascending order, then `on_rows(done,
     /// total)` as `planes` says. A laminography reconstruction makes every row,
-    /// its rh-tiles spanning the depth; a parallel-beam one only the rows
+    /// its rh-tiles spanning the depth, an iterative one in one tile; a
+    /// parallel-beam one only the rows
     /// `need`, each slice reading only its own sinogram. `axis` is `(center,
     /// tilt_deg)`.
     fn reconstruct(
@@ -983,6 +988,15 @@ impl Stack {
             Some(_) => 0..rh,
             None => need,
         };
+        // An iterative laminography solve reports nothing until it is done:
+        // this is `on_rows`' one chance to stop it.
+        if let (Some(_), false, Some(cb)) = (
+            tilt_deg,
+            tomoxide::cuda::lamino_streams(algorithm),
+            &on_rows,
+        ) {
+            cb.call1(py, (0, made.len()))?;
+        }
         let mut raised = None;
         let r = py.detach(|| {
             let backend = CudaBackend::new()?;
@@ -997,10 +1011,17 @@ impl Stack {
                 })
             };
             match tilt_deg {
-                Some(_) => {
+                Some(_) if tomoxide::cuda::lamino_streams(algorithm) => {
                     self.0
                         .reconstruct(&backend, &geom, algorithm, &params, &prep, &mut on_tile)
                 }
+                Some(_) => lamino_whole(
+                    self.0.data(),
+                    &backend,
+                    &geom,
+                    (algorithm, &params, &prep),
+                    &mut on_tile,
+                ),
                 None => parallel_rows(
                     self.0.data(),
                     &backend,
@@ -1023,6 +1044,31 @@ impl Stack {
         }
         Ok(())
     }
+}
+
+/// The laminography reconstruction of `data` by an iterative method, one tile
+/// to `on_tile`, prepped as `tomoxide recon` preps it. The streaming
+/// reconstruction takes the analytic methods only. The solve is one call into
+/// tomoxide: it holds the sinogram and the whole volume, and nothing stops it.
+fn lamino_whole(
+    data: &Tomo<f32>,
+    backend: &dyn Backend,
+    geom: &Geometry,
+    (algorithm, params, prep): (tomoxide::Algorithm, &tomoxide::ReconParams, &PrepOptions),
+    on_tile: &mut LaminoTileFn,
+) -> Result<(usize, usize, usize), Error> {
+    // The phase copy lives no longer than the sinogram's making.
+    let mut sino = {
+        let mut data = Cow::Borrowed(data);
+        if prep.phase != PhaseMethod::None {
+            tomoxide::prep::retrieve_phase(data.to_mut(), prep.phase, backend)?;
+        }
+        data.to_layout(Layout::Sinogram)
+    };
+    tomoxide::prep::remove_stripe(&mut sino, prep.stripe)?;
+    let vol = tomoxide::recon::recon(&sino, geom, algorithm, params, backend)?;
+    on_tile(0, &vol)?;
+    Ok(vol.dims())
 }
 
 /// Rows `need` of the parallel-beam reconstruction of `data`, `chunk` rows at
