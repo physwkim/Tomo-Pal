@@ -1,9 +1,13 @@
+import json
+import shutil
+
 import h5py
 import numpy as np
 import pytest
 from scipy import ndimage
 from test_chem import FIT, _model, _speck, stacked  # noqa: F401  (the stacked fixture)
 
+from lamino_pal import Refused
 from lamino_pal.ops import particles as P
 from lamino_pal.ops.recon import frame_subset
 
@@ -135,8 +139,29 @@ def test_the_ops_follow_the_particles_of_a_series_into_itself(stacked, run_job):
     assert tab.particles == 2 and tab.overlap > 0.8
     with h5py.File(tab.artifacts[0], "r") as f:
         assert f["labels"].shape == f["ncm"].shape and set(np.unique(f["labels"][()])) == {0, 1, 2}
-    pr = run_job(p, "particles.pair", {"table": tab.artifacts[0], "series_b": "s", "voxel_um": VX, "bg_um": 3.0, "turn_max_deg": 0.5})
+    pr = run_job(p, "particles.pair", {"table": tab.artifacts[0], "series_b": "s", "turn_max_deg": 0.5})
     assert pr.same_region and pr.particles == tab.ncm
     assert abs(pr.d_index_median) < 1e-3
     if pr.motion_median_um is not None:
         assert pr.motion_median_um < 0.02
+
+
+def test_a_pair_is_refused_on_other_energies_or_a_table_of_an_earlier_stack(stacked, run_job):
+    p, _ = stacked
+    *_, density, _ = _model()
+    src = p.work_dir / "structure.h5"
+    with h5py.File(src, "w") as f:
+        f["exchange/data"] = (density - 1 / (1 + np.exp(2 * (_speck() - 3)))).astype("f4")
+    seg = run_job(p, "particles.segment", {"volume": str(src), "voxel_um": VX, "z": (0, density.shape[0]), "field_frac": 1.0, "pore_min_d_um": 3.0})
+    tab = run_job(p, "particles.table", {"series": "s", "segmentation": seg.artifacts[0], "voxel_um": VX, "bg_um": 3.0}).artifacts[0]
+    other = p.work_dir / "other.h5"
+    shutil.copy(tab, other)
+    with h5py.File(other, "a") as f:
+        meta = json.loads(f.attrs["meta"])
+        meta["energies"][0] += 1.0
+        f.attrs["meta"] = json.dumps(meta)
+    with pytest.raises(Refused, match="series s's energies are not series s's"):
+        run_job(p, "particles.pair", {"table": str(other), "series_b": "s"})
+    run_job(p, "energy.stack", {"series": "s", "overwrite": True})
+    with pytest.raises(Refused, match="is of an earlier stack of series s: table it again with particles.table"):
+        run_job(p, "particles.pair", {"table": tab, "series_b": "s"})

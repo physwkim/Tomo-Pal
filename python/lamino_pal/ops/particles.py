@@ -570,11 +570,8 @@ def table(ctx: Context, p: TableParams) -> TableResult:
 
 
 class PairParams(OutputParams):
-    table: InPath  # particles.table of state A (its particles are followed)
+    table: InPath  # particles.table of state A (its particles are followed); B is read at its voxel_um, median_px and bg_um
     series_b: Tag  # state B's series
-    voxel_um: float = Field(gt=0)
-    median_px: int = Field(3, ge=0)
-    bg_um: float = Field(6.5, gt=0)
     turn_max_deg: float = Field(3.0, ge=0)
     same_region_r: float = Field(0.5, gt=0, lt=1)  # median tile correlation of the two particle masks for 'the same region'
     motion: bool = True
@@ -600,14 +597,21 @@ def _pair_out(p: PairParams, _: Project) -> dict[str, str]:
 
 
 def _pair_reads(p: PairParams, project: Project) -> list[str]:
-    s = StackParams(series=p.series_b)
-    return [*_stack_reads(s, project), str(project.work_dir / _stack_out(s, project)["out"])]
+    """Both states' stacks: B's, and A's the table was read from."""
+    series = [p.series_b]
+    if Path(p.table).is_file():
+        series.append(load_h5(p.table)[0]["series"])
+    reads: list[str] = []
+    for s in (StackParams(series=t) for t in series):
+        reads += [*_stack_reads(s, project), str(project.work_dir / _stack_out(s, project)["out"])]
+    return reads
 
 
 @op("particles.pair", cost="job", params=PairParams, result=PairResult, default_out=_pair_out, xanes=True, reads=_pair_reads)
 def pair(ctx: Context, p: PairParams) -> PairResult:
     """State B (series `series_b`) read on the particles of state A's
-    `table`: B's stack is corrected as A's was and registered onto A's grid
+    `table`: B's stack is corrected as A's was (the table's voxel_um,
+    median_px and bg_um) and registered onto A's grid
     by the two particle masks (turn within `turn_max_deg`, shift, planes).
     The median correlation of the masks in tiles decides whether the two
     scans show the same region (`same_region_r`); a remounted or moved
@@ -623,9 +627,21 @@ def pair(ctx: Context, p: PairParams) -> PairResult:
     (recon.run frames even / odd)."""
     meta_a, A = load_h5(p.table)
     ctx.project.reload()
+    _, path_a = stacked(ctx.project, meta_a["series"])
+    if list(_stamp(path_a)) != list(meta_a["stack"]):
+        raise Refused(f"{Path(p.table).name} is of an earlier stack of series {meta_a['series']}: table it again with particles.table")
+    ok = A["ok"].astype(bool)
+    if not ok.any():
+        raise Refused(f"{Path(p.table).name} has no NCM particle to follow")
     _, path_b = stacked(ctx.project, p.series_b)
+    with h5py.File(path_b, "r") as h:
+        e_b = h["energies"][()]
+    if e_b.shape != np.shape(meta_a["energies"]) or np.abs(e_b - meta_a["energies"]).max() >= 0.005:
+        raise Refused(f"series {p.series_b}'s energies are not series {meta_a['series']}'s: the index compares the same energies")
+    # One correction for both states: the table's.
+    voxel_um, corr = meta_a["voxel_um"], (meta_a["params"]["median_px"], meta_a["params"]["bg_um"], meta_a["voxel_um"])
     ctx.progress(0.05, "stack B")
-    Eb, Cb, ncm_b, valid_b = corrected_stack(path_b, p.median_px, p.bg_um, p.voxel_um)
+    Eb, Cb, ncm_b, valid_b = corrected_stack(path_b, *corr)
     ctx.progress(0.3, "registering B onto A")
     reg = register_masks(A["ncm"].astype(np.float32), ncm_b.astype(np.float32), p.turn_max_deg, ctx)
     tiles = reg["tile_r"]
@@ -641,7 +657,6 @@ def pair(ctx: Context, p: PairParams) -> PairResult:
     vb = ndimage.map_coordinates(valid_b.astype(np.float32), cc, order=1, cval=0) > 0.99
     on = {e: ndimage.map_coordinates(c, cc, order=1, cval=0).astype(np.float32) for e, c in Cb.items()}
     lab, sol = A["labels"], A["solid"].astype(bool)
-    ok = A["ok"].astype(bool)
     labs = A["label"][ok]
     core = _cores(lab, sol, A["valid"].astype(bool) & vb, labs)
     sp = spectra(Eb, on, core, labs)
@@ -652,7 +667,7 @@ def pair(ctx: Context, p: PairParams) -> PairResult:
     if p.motion:
         ctx.progress(0.6, "motion")
         # A's own post-edge, corrected as the table was, and B's on A's grid
-        ea, Ca, _, _ = corrected_stack(stacked(ctx.project, meta_a["series"])[1], p.median_px, p.bg_um, p.voxel_um)
+        ea, Ca, _, _ = corrected_stack(path_a, *corr)
         pa, pb = Ca[float(ea[-1])], on[float(Eb[-1])]
         obj = ndimage.find_objects(lab)
         disp = np.full((labs.size, 3), np.nan)
@@ -665,14 +680,14 @@ def pair(ctx: Context, p: PairParams) -> PairResult:
             m = ndimage.binary_dilation(lab[s] == b)
             if m.sum() >= 8:
                 d, c = particle_shift(pa[s], pb[s], m)
-                disp[i], cc_[i] = d * p.voxel_um, c
+                disp[i], cc_[i] = d * voxel_um, c
         good = np.isfinite(disp).all(1) & (cc_ > 0.5) & (np.abs(disp) < 2.0).all(1)
-        pos = np.c_[cols["y"], cols["x"]] * p.voxel_um
+        pos = np.c_[cols["y"], cols["x"]] * voxel_um
         com = collective(pos, disp, good, p.collective_sigma_um, 3 * p.collective_sigma_um)
         own = disp - com
         mag = np.where(good, np.linalg.norm(own, axis=1), np.nan)
         ny, nx = lab.shape[1:]
-        rf = np.hypot(cols["y"] - (ny - 1) / 2, cols["x"] - (nx - 1) / 2) * p.voxel_um
+        rf = np.hypot(cols["y"] - (ny - 1) / 2, cols["x"] - (nx - 1) / 2) * voxel_um
         cols.update(dz=disp[:, 0], dy=disp[:, 1], dx=disp[:, 2], match=cc_, common_dz=com[:, 0], common_dy=com[:, 1], common_dx=com[:, 2], own_um=mag, r_um=rf)
         mm = float(np.nanmedian(mag)) if np.isfinite(mag).any() else None
         edges = np.linspace(0, np.nanmax(rf) + 1e-6, 6)
