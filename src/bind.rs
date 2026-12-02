@@ -793,7 +793,8 @@ impl Stack {
     /// Output rows `z.0..=z.1` of the reconstruction `planes` makes, scored as
     /// `focus_by_z` scores them, and their middle slice, `default_slice` of
     /// them: `(focus per row, that slice's z, the slice [n, n])`. Holds one
-    /// block of rows at a time, not the rows.
+    /// block of rows at a time, not the rows; an iterative laminography
+    /// recipe's block is the whole volume.
     #[pyo3(signature = (recipe, center, tilt_deg, z, on_rows=None))]
     fn focus_rows<'py>(
         &self,
