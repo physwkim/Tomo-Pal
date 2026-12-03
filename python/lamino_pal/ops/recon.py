@@ -15,7 +15,7 @@ import subprocess
 import sys
 from collections import deque
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 import h5py
 import numpy as np
@@ -375,7 +375,14 @@ class RunParams(Setup, OutputParams):
     # Only this many slices about the middle of the whole volume (tomoxide's
     # --lamino_rh): an even number, so they are the whole volume's own.
     depth: int | None = Field(None, gt=0)
-    out: OptOutPath = None  # default final_<tag>_bin<b>_c<center>[_t<tilt>][_d<depth>]_<algorithm>_<filter>.h5
+    # Which projections: all, or the even / odd ones only (two halves that
+    # share no photons: what both show is the sample, what one shows is noise).
+    frames: Literal["all", "even", "odd"] = "all"
+    # Angle windows (from, to: deg within 0..360, a window whose `to` is below
+    # its `from` goes through 0) whose projections are left out, e.g. ones the
+    # registration failed on; the rest keep their angles.
+    exclude_deg: list[tuple[Annotated[float, Field(ge=0, le=360)], Annotated[float, Field(ge=0, le=360)]]] = []
+    out: OptOutPath = None  # default final_<tag>_bin<b>_c<center>[_t<tilt>][_d<depth>][_even|_odd][_x]_<algorithm>_<filter>.h5
 
 
 class RunResult(Result):
@@ -411,7 +418,46 @@ def _final_out(p: RunParams, project: Project) -> dict[str, str]:
     name = f"final_{p.tag}_bin{scan.bin}_c{_stem(p.center_px)}{_t(p.tilt_deg)}"
     if p.depth is not None:
         name += f"_d{p.depth}"
+    if p.frames != "all":
+        name += f"_{p.frames}"
+    if p.exclude_deg:
+        name += "_x"
     return {"out": f"{name}_{c['algorithm']}_{c['filter_name']}.h5"}
+
+
+def frame_subset(src: Path, dst: Path, frames: str, exclude_deg: list[tuple[float, float]]) -> tuple[int, int]:
+    """Copy of DXchange file `src` at `dst` with the projections `frames`
+    keeps (all / even / odd) outside the `exclude_deg` windows (from, to:
+    upward from the one to the other, through 0 when `to` is the lower), every other
+    dataset and attribute as it is. Returns (kept, of)."""
+    with h5py.File(src, "r") as a:
+        th = a["exchange/theta"][()]
+        keep = np.ones(th.size, bool)
+        if frames == "even":
+            keep[1::2] = False
+        elif frames == "odd":
+            keep[0::2] = False
+        deg = np.mod(th.astype(np.float64), 360.0)
+        for lo, hi in exclude_deg:
+            # From `lo` upward to `hi`: one rule for a window through 0 too.
+            keep &= np.mod(deg - lo, 360.0) > (hi - lo if hi >= lo else hi - lo + 360.0)
+        if keep.sum() < 2:
+            raise Refused(f"{frames} frames outside {exclude_deg} leave {int(keep.sum())} projections")
+        with h5py.File(dst, "w") as b:
+            b.attrs.update(dict(a.attrs))
+
+            def cp(name: str, obj: Any) -> None:
+                if isinstance(obj, h5py.Group):
+                    b.require_group(name).attrs.update(dict(obj.attrs))
+                    return
+                if name in ("exchange/data", "exchange/theta") and obj.shape[:1] == th.shape:
+                    d = b.create_dataset(name, data=obj[np.flatnonzero(keep)], chunks=obj.chunks, compression=obj.compression)
+                else:
+                    d = b.create_dataset(name, data=obj[()])
+                d.attrs.update(dict(obj.attrs))
+
+            a.visititems(cp)
+    return int(keep.sum()), int(th.size)
 
 
 # python/lamino_pal/__init__.py -> the source tree with the tomoxide submodule.
@@ -498,8 +544,15 @@ def run(ctx: Context, p: RunParams) -> RunResult:
     parallel beam. With `depth`, only that many slices about the middle,
     which `z0` and `whole_depth` in the provenance place in the whole
     volume: a smaller file in nearly the same time, and not a volume to
-    measure a curve on (align.curve_measure refuses it)."""
+    measure a curve on (align.curve_measure refuses it). With `frames`
+    even or odd, from that half of the projections only; `exclude_deg`
+    leaves out the projections in those angle windows (from, to within
+    0..360; through 0 when `to` is the lower). Both
+    read a temporary copy of the scan that keeps only those projections."""
     scan, path = scans.find(ctx.project, p.tag)
+    subset = None
+    if p.frames != "all" or p.exclude_deg:
+        subset = Path(p.out).with_name(f".{Path(p.out).stem}_frames.h5")
     exe = tomoxide_cli()
     # The job's out.log names the build that ran.
     sys.stdout.write(subprocess.run([str(exe), "--version"], capture_output=True, encoding="utf-8", check=True).stdout)
@@ -507,8 +560,12 @@ def run(ctx: Context, p: RunParams) -> RunResult:
     tail: deque[str] = deque(maxlen=40)
     done = (0, 1, 0.0)
     # The part ends in .h5, which the CLI keeps instead of appending one.
-    with written(out) as part, scratch(out.with_name(f".{out.stem}.toml")) as config:
-        argv = [str(exe), "--backend", "cuda", "recon", str(path), "--config", str(config)]
+    with written(out) as part, scratch(out.with_name(f".{out.stem}.toml")) as config, scratch(subset or out.with_name(f".{out.stem}.none")) as sub:
+        kept = None
+        if subset is not None:
+            ctx.progress(0.01, f"{p.frames} frames")
+            kept = frame_subset(path, sub, p.frames, p.exclude_deg)
+        argv = [str(exe), "--backend", "cuda", "recon", str(sub if subset is not None else path), "--config", str(config)]
         argv += ["--center", repr(units.center_for_scan(scan, p.center_px))]
         if p.tilt_deg is not None:
             argv += ["--lamino_angle", repr(p.tilt_deg)]
@@ -555,6 +612,8 @@ def run(ctx: Context, p: RunParams) -> RunResult:
             if p.depth is not None:
                 whole = whole_depth(ctx.project, p.tag, p.center_px, p.tilt_deg)
                 prov.attrs.update(z0=(whole - p.depth) // 2, whole_depth=whole)
+            if kept is not None:
+                prov.attrs.update(frames=p.frames, exclude_deg=json.dumps(p.exclude_deg), projections=json.dumps(kept))
     return RunResult(
         center_px=p.center_px,
         tilt_deg=p.tilt_deg,

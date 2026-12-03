@@ -1,0 +1,167 @@
+import json
+import shutil
+
+import h5py
+import numpy as np
+import pytest
+from scipy import ndimage
+from test_chem import FIT, _model, _speck, stacked  # noqa: F401  (the stacked fixture)
+
+from lamino_pal import Refused
+from lamino_pal.ops import particles as P
+from lamino_pal.ops.recon import frame_subset
+
+VX = 0.27
+
+
+def _balls(shape, centres, radii, hollow=()):
+    """Bright balls on a dark background, with dark cores of the given radii."""
+    z, y, x = np.indices(shape)
+    v = np.zeros(shape, np.float32)
+    for (cz, cy, cx), r in zip(centres, radii):
+        v[(z - cz) ** 2 + (y - cy) ** 2 + (x - cx) ** 2 <= r * r] = 1.0
+    for (cz, cy, cx), r in hollow:
+        v[(z - cz) ** 2 + (y - cy) ** 2 + (x - cx) ** 2 <= r * r] = 0.0
+    return v
+
+
+def test_small_and_big_particles_are_found_touching_ones_split_and_a_hollow_core_left_out_of_the_solid():
+    shape = (48, 120, 120)
+    centres = [(24, 30, 30), (24, 30, 52), (24, 80, 80), (24, 30, 90), (24, 90, 25)]
+    radii = [9, 9, 16, 5, 4]                                  # two touching, one big hollow one, two small
+    v = _balls(shape, centres, radii, hollow=[((24, 80, 80), 5)])
+    v = ndimage.gaussian_filter(v, 1.0) + np.random.default_rng(0).normal(0, 0.03, shape)
+    field = np.ones(shape[1:], bool)
+    r = P.segment_volume(v.astype(np.float32), VX, field, pore_min_d_um=6.0)
+    lab = r["labels"]
+    assert lab.max() == 5
+    ids = {lab[c] for c in centres[:2]}
+    assert len(ids) == 2 and 0 not in ids                     # the touching pair split in two
+    big = lab[24, 80, 70]
+    assert lab[24, 80, 80] == big                              # the hollow core is in the particle ...
+    assert not r["solid"][24, 80, 80] and r["solid"][24, 80, 68]   # ... but not in its solid
+    assert r["pore_vox"][big - 1] > 0 and r["pore_vox"][lab[24, 30, 90] - 1] == 0
+    d = np.sort(r["d_eq"])
+    assert d[0] == pytest.approx(2 * 4 * VX, rel=0.25) and d[-1] == pytest.approx(2 * 16 * VX, rel=0.15)
+
+
+def test_the_space_between_particles_is_not_filled_as_a_hole():
+    shape = (24, 80, 80)
+    z, y, x = np.indices(shape)
+    ring = [(12, 40 + int(20 * np.sin(a)), 40 + int(20 * np.cos(a))) for a in np.linspace(0, 2 * np.pi, 9)[:-1]]
+    v = _balls(shape, ring, [7] * 8)                           # eight balls walling a gap of about 26 voxels
+    v = ndimage.gaussian_filter(v, 1.0)
+    r = P.segment_volume(v, VX, np.ones(shape[1:], bool))
+    assert r["labels"][12, 40, 40] == 0
+
+
+def test_a_known_turn_and_shift_are_found_and_other_particles_are_not_the_same_region():
+    rng = np.random.default_rng(1)
+    shape = (40, 160, 160)
+    cs = [(rng.integers(12, 28), rng.integers(20, 140), rng.integers(20, 140)) for _ in range(60)]
+    a = (ndimage.gaussian_filter(_balls(shape, cs, rng.integers(3, 8, 60)), 0.8) > 0.5).astype(np.float32)
+    b = ndimage.shift(ndimage.rotate(a, 0.6, axes=(1, 2), reshape=False, order=1), (2.0, -3.5, 4.25), order=1)
+    reg = P.register_masks(a, (b > 0.5).astype(np.float32), 1.5)
+    on = ndimage.map_coordinates((b > 0.5).astype(np.float32), reg["coords"], order=1)
+    assert np.corrcoef(on.ravel(), a.ravel())[0, 1] > 0.9
+    assert np.median(reg["tile_r"]) > 0.8
+    cs2 = [(rng.integers(12, 28), rng.integers(20, 140), rng.integers(20, 140)) for _ in range(60)]
+    c = (ndimage.gaussian_filter(_balls(shape, cs2, rng.integers(3, 8, 60)), 0.8) > 0.5).astype(np.float32)
+    assert np.median(P.register_masks(a, c, 1.5)["tile_r"]) < 0.5
+
+
+def test_a_particle_shift_is_found_to_a_twentieth_of_a_voxel():
+    rng = np.random.default_rng(2)
+    A = ndimage.gaussian_filter(rng.normal(size=(30, 30, 30)), 1.5).astype(np.float32)
+    true = np.array([0.4, -1.3, 0.75])
+    B = ndimage.shift(A, true, order=3, mode="nearest")
+    m = np.zeros(A.shape, bool)
+    m[8:22, 8:22, 8:22] = True
+    d, c = P.particle_shift(A, B, m)
+    assert np.abs(d - true).max() < 0.05 and c > 0.5
+
+
+def test_the_common_deformation_is_taken_out_and_a_lone_mover_stays():
+    rng = np.random.default_rng(3)
+    pos = rng.uniform(0, 200, (400, 2))
+    disp = np.c_[0.01 * pos[:, 0], -0.005 * pos[:, 1], np.full(400, 0.2)]     # a smooth field
+    disp[7] += [0.0, 0.5, 0.0]
+    com = P.collective(pos, disp, np.ones(400, bool), 15.0, 45.0)
+    own = np.linalg.norm(disp - com, axis=1)
+    ok = np.isfinite(own)
+    assert np.median(own[ok]) < 0.05 and own[7] > 0.4
+
+
+def test_the_jump_is_judged_against_particles_of_the_same_size():
+    d = np.r_[np.full(20, 5.0), np.full(20, 10.0)]
+    jump = np.r_[np.full(19, 1.0), 0.2, np.full(20, 8.0)]
+    jr = P.jump_rel(jump, d)
+    assert jr[19] == pytest.approx(0.2) and np.allclose(jr[20:], 1.0)
+
+
+def test_even_odd_and_excluded_frames(tmp_path):
+    src = tmp_path / "s.h5"
+    th = np.arange(0, 360, 0.5)
+    with h5py.File(src, "w") as f:
+        f["exchange/data"] = np.arange(th.size)[:, None, None] * np.ones((1, 2, 3), "u2")
+        f["exchange/theta"] = th
+        f["exchange/data_white"] = np.ones((1, 2, 3), "u2")
+        f.create_group("lamino_pal").attrs["binning"] = 4
+    kept, of = frame_subset(src, tmp_path / "e.h5", "even", [])
+    assert (kept, of) == (360, 720)
+    with h5py.File(tmp_path / "e.h5", "r") as f:
+        assert f["exchange/theta"][1] == 1.0 and f["exchange/data"][1, 0, 0] == 2 and f["exchange/data_white"].shape == (1, 2, 3)
+        assert f["lamino_pal"].attrs["binning"] == 4
+    kept, _ = frame_subset(src, tmp_path / "x.h5", "all", [(54.0, 68.0), (150.0, 163.0)])
+    with h5py.File(tmp_path / "x.h5", "r") as f:
+        t = f["exchange/theta"][()]
+    assert kept == 720 - 29 - 27 and not ((t >= 54) & (t <= 68)).any()
+    # A window through 0 leaves out both its ends' projections.
+    kept, _ = frame_subset(src, tmp_path / "w.h5", "all", [(350.0, 10.0)])
+    with h5py.File(tmp_path / "w.h5", "r") as f:
+        t = f["exchange/theta"][()]
+    assert kept == 720 - 41 and t.min() == 10.5 and t.max() == 349.5
+
+
+def test_the_ops_follow_the_particles_of_a_series_into_itself(stacked, run_job):
+    """The test stack's ball and bead: segmented, tabled, and paired with the
+    same series: the same region, no change, no motion. The speck not every
+    projection saw is left out of the structure."""
+    p, _ = stacked
+    *_, density, _ = _model()
+    density = density - 1 / (1 + np.exp(2 * (_speck() - 3)))
+    src = p.work_dir / "structure.h5"
+    with h5py.File(src, "w") as f:
+        f["exchange/data"] = density.astype("f4")
+    seg = run_job(p, "particles.segment", {"volume": str(src), "voxel_um": VX, "z": (0, density.shape[0]), "field_frac": 1.0, "pore_min_d_um": 3.0})
+    assert seg.particles == 2 and seg.hollow == 1
+    tab = run_job(p, "particles.table", {"series": "s", "segmentation": seg.artifacts[0], "voxel_um": VX, "bg_um": 3.0})
+    assert tab.particles == 2 and tab.overlap > 0.8
+    with h5py.File(tab.artifacts[0], "r") as f:
+        assert f["labels"].shape == f["ncm"].shape and set(np.unique(f["labels"][()])) == {0, 1, 2}
+    pr = run_job(p, "particles.pair", {"table": tab.artifacts[0], "series_b": "s", "turn_max_deg": 0.5})
+    assert pr.same_region and pr.particles == tab.ncm
+    assert abs(pr.d_index_median) < 1e-3
+    if pr.motion_median_um is not None:
+        assert pr.motion_median_um < 0.02
+
+
+def test_a_pair_is_refused_on_other_energies_or_a_table_of_an_earlier_stack(stacked, run_job):
+    p, _ = stacked
+    *_, density, _ = _model()
+    src = p.work_dir / "structure.h5"
+    with h5py.File(src, "w") as f:
+        f["exchange/data"] = (density - 1 / (1 + np.exp(2 * (_speck() - 3)))).astype("f4")
+    seg = run_job(p, "particles.segment", {"volume": str(src), "voxel_um": VX, "z": (0, density.shape[0]), "field_frac": 1.0, "pore_min_d_um": 3.0})
+    tab = run_job(p, "particles.table", {"series": "s", "segmentation": seg.artifacts[0], "voxel_um": VX, "bg_um": 3.0}).artifacts[0]
+    other = p.work_dir / "other.h5"
+    shutil.copy(tab, other)
+    with h5py.File(other, "a") as f:
+        meta = json.loads(f.attrs["meta"])
+        meta["energies"][0] += 1.0
+        f.attrs["meta"] = json.dumps(meta)
+    with pytest.raises(Refused, match="series s's energies are not series s's"):
+        run_job(p, "particles.pair", {"table": str(other), "series_b": "s"})
+    run_job(p, "energy.stack", {"series": "s", "overwrite": True})
+    with pytest.raises(Refused, match="is of an earlier stack of series s: table it again with particles.table"):
+        run_job(p, "particles.pair", {"table": tab, "series_b": "s"})

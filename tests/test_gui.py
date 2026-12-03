@@ -639,6 +639,23 @@ def test_chemistry_fits_a_series_and_shows_its_maps_a_clicked_spectrum_and_the_w
     assert ch.path == out
 
 
+def test_chemistry_steps_the_slice_median_through_sizes_the_fit_takes(app, chem_win):
+    from lamino_pal.ops.chem import FitParams
+
+    win = chem_win
+    ch = win.tabs["Chemistry"]
+    win.on_project()
+    ch.pre.setText("8334")
+    ch.post.setText("8370")
+    ch.wl_range.setText("8344, 8356")
+    assert (ch.median.text(), ch._params()["median_px"]) == ("none", 0)
+    for size in (3, 5, 7):
+        ch.median.stepUp()
+        assert FitParams(**ch._params()).median_px == size
+    ch.median.setValue(0)
+    assert ch._params()["median_px"] == 0
+
+
 def test_chemistry_finds_grains_and_fits_the_box_of_the_one_picked(app, chem_win):
     from lamino_pal.ops.texture import grains
 

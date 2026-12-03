@@ -18,6 +18,7 @@ from scipy.interpolate import CubicSpline
 from lamino_pal import Refused, _core
 from lamino_pal.artifacts import load_h5, written
 from lamino_pal.dispatch import Context
+from lamino_pal.ops import cap
 from lamino_pal.ops.energy import StackParams, _final, _stack_out, _stack_reads, _stamp, stacked
 from lamino_pal.ops.registry import OptOutPath, OutputParams, Result, op
 from lamino_pal.ops.volume import seen
@@ -40,6 +41,7 @@ class FitParams(OutputParams):
     mask_fraction: float = Field(0.25, gt=0, lt=1)  # of the edge jump's 99.5th percentile
     largest: bool = True  # only the mask's largest connected object
     neck_vox: int = Field(0, ge=0)  # largest: of what is left where the mask is cut this deep, grown back: a grain
+    median_px: int = Field(0, ge=0)  # each energy's slices, first of all: a square median of this many px, odd; 0 or 1: none
     space: Literal["gaussian", "median"] = "gaussian"  # each energy in 3D, among the mask's voxels alone
     sigma_vox: float = Field(1.0, ge=0)  # gaussian; 0: none
     size: int = Field(3, ge=3, le=9)  # median: voxels across its cube, odd
@@ -49,6 +51,9 @@ class FitParams(OutputParams):
     points: int = Field(5, ge=3)  # quadratic: energies fitted about the maximum, odd
     kernel_sigma_ev: float = Field(1.5, gt=0)  # kernel
     dichroism: bool = False  # each voxel's is taken out of its spectrum, by chem.texture_spectrum's coefficients
+    cap: bool = False  # the fitted maps lose the half-moon cap's direction term (ops.cap), before map_sigma_vox
+    voxel_um: float | None = Field(None, gt=0)  # the stack's voxel; the cap needs it (its depths and sizes are in um)
+    map_sigma_vox: float = Field(0.0, ge=0)  # last of all: a gaussian of the fitted maps reading the mask's voxels alone; 0: none
     # Default artifacts/<series>_chem_fit_wl_quad<points>.h5 or _chem_fit_wl_kernel.h5; of a box,
     # _z<a>-<b>_y<a>-<b>_x<a>-<b>.h5; with dichroism, _tex.h5.
     out: OptOutPath = None
@@ -71,6 +76,10 @@ class FitParams(OutputParams):
             raise ValueError("wl_range_ev is empty")
         if self.size % 2 == 0 or self.width % 2 == 0 or self.points % 2 == 0:
             raise ValueError("size, width and points are odd")
+        if self.median_px > 1 and self.median_px % 2 == 0:
+            raise ValueError("median_px is odd")
+        if self.cap and self.voxel_um is None:
+            raise ValueError("cap needs voxel_um")
         if self.box is not None and any(not 0 <= a < b for a, b in self.box):
             raise ValueError("box is empty on an axis")
         return self
@@ -85,6 +94,9 @@ class FitResult(Result):
     objects: int  # connected objects over the mask's threshold, holes filled
     white_line_ev: tuple[float, float, float] | None  # 1st percentile, median, 99th of the mask's; None: none found
     e50_ev: tuple[float, float, float] | None
+    cap_particles: int | None = None  # particles of 2 um and more the cap was fitted on; None: no cap correction
+    cap_white_line_ev: tuple[float, float] | None = None  # top, bottom less equator at 0-0.4 um, 6 um and more: before
+    cap_white_line_after_ev: tuple[float, float] | None = None  # and after (fitted on the same particles)
 
 
 def _fit_out(p: FitParams, _: Project) -> dict[str, str]:
@@ -193,7 +205,25 @@ def white_line_kernel(E: np.ndarray, mu: np.ndarray, wl: tuple[float, float], si
 
 def _reach(p: FitParams) -> int:
     """Rows past its own a row's smoothing in space reads."""
-    return int(4 * p.sigma_vox + 0.5) if p.space == "gaussian" else p.size // 2
+    return max(int(4 * p.sigma_vox + 0.5) if p.space == "gaussian" else p.size // 2, p.median_px // 2)
+
+
+def _planar(v: np.ndarray, p: FitParams) -> np.ndarray:
+    """`v`'s slices under `median_px`'s square median, among every voxel:
+    single hot and dead voxels go before any smoothing spreads them."""
+    return ndimage.median_filter(v, (1, p.median_px, p.median_px), mode="nearest") if p.median_px > 1 else v
+
+
+def _map_smoothed(m: np.ndarray, sigma: float) -> np.ndarray:
+    """Map `m` (NaN off what was fitted) under a gaussian of `sigma` voxels
+    that reads the fitted voxels alone, sum(g m) / sum(g): nothing from off
+    the mask comes in. NaN where `m` is."""
+    ok = np.isfinite(m)
+    num = ndimage.gaussian_filter(np.where(ok, m, 0).astype(np.float32), sigma)
+    den = ndimage.gaussian_filter(ok.astype(np.float32), sigma)
+    out = np.full(m.shape, np.nan, np.float32)
+    out[ok] = num[ok] / den[ok]
+    return out
 
 
 def _spectra(v: np.ndarray, p: FitParams) -> np.ndarray:
@@ -217,7 +247,7 @@ def _smoothed(V: list[h5py.Dataset], rows: tuple[int, int], p: FitParams) -> np.
     a, b = max(0, rows[0] - _reach(p)), min(V[0].shape[0], rows[1] + _reach(p))
     out = np.empty((len(V), rows[1] - rows[0], *V[0].shape[1:]), np.float32)
     for i, d in enumerate(V):
-        v = np.asarray(d[a:b], np.float32)
+        v = _planar(np.asarray(d[a:b], np.float32), p)
         if p.space == "median":
             v = _core.median3d(v, None, p.size) if _gpu() else ndimage.median_filter(v, p.size)
         elif p.sigma_vox > 0:
@@ -247,7 +277,7 @@ def _within(V: list[h5py.Dataset], rows: tuple[int, int], mask: np.ndarray, p: F
         cube = ((dz * ny + dy) * nx + dx).ravel()
         per = max(1, (64 << 20) // (4 * cube.size))
     for i, d in enumerate(V):
-        v = np.asarray(d[a:b], np.float32)
+        v = _planar(np.asarray(d[a:b], np.float32), p)
         if gauss:
             out[i] = ndimage.gaussian_filter(v * m, p.sigma_vox)[own].ravel()[idx] / weight
         elif p.space == "median" and _gpu():
@@ -424,6 +454,39 @@ def fit(ctx: Context, p: FitParams) -> FitResult:
                         if k in found:
                             found[k].append(x)
                 ctx.progress(0.5 + b / shape[0] / 2, "e50 and white line")
+            capped = {}
+            if p.cap or p.map_sigma_vox > 0:
+                at = (slice(box[0][0], box[0][1]), *cut[1:])
+                got = {k: maps[k][at] for k in found}
+                if p.cap:
+                    ctx.progress(1.0, "cap: particles")
+                    lab = cap.particles(mask, p.voxel_um)
+                    out.create_dataset("particles", full, np.int32, compression="lzf", chunks=chunk)[at] = lab
+                    g = cap.geometry(lab, p.voxel_um)
+                    del lab
+                    ctx.progress(1.0, "cap: direction term")
+                    for k, m in got.items():
+                        v = m.ravel()[g["flat"]]
+                        f = cap.fit(v, g)
+                        vc = cap.correct(v, g, f)
+                        m.ravel()[g["flat"]] = vc
+                        out.create_dataset(f"cap_{k}", data=f.astype(np.float32))
+                        if k == "peak_energies":
+                            use = ~g["touch"]
+                            capped = dict(
+                                cap_particles=int(g["labels"].size),
+                                cap_white_line_ev=cap.pole_equator(v, g, use),
+                                cap_white_line_after_ev=cap.pole_equator(vc, g, use),
+                            )
+                    del g
+                if p.map_sigma_vox > 0:
+                    # The gaussian comes last: after the median, the fit and anything done to the maps.
+                    got = {k: _map_smoothed(m, p.map_sigma_vox) for k, m in got.items()}
+                for k, m in got.items():
+                    maps[k][at] = m
+                    found[k] = [m[np.isfinite(m)]]
+                hist = np.histogram(found["peak_energies"][0], HIST_BINS, p.wl_range_ev)[0]
+                maps["concentration"][at] = np.clip((got["peak_energies"] - lo) / (hi - lo), 0, 1)
             res = FitResult(
                 series=p.series,
                 energies_ev=E.tolist(),
@@ -433,6 +496,7 @@ def fit(ctx: Context, p: FitParams) -> FitResult:
                 objects=n,
                 white_line_ev=_spread(np.concatenate(found["peak_energies"])),
                 e50_ev=_spread(np.concatenate(found["e50"])),
+                **capped,
                 artifacts=[p.out],
             )
             out["histogram"] = hist
@@ -450,6 +514,18 @@ def fit(ctx: Context, p: FitParams) -> FitResult:
                 meta=json.dumps(res.model_dump(mode="json", exclude={"artifacts"})),
                 params=p.model_dump_json(exclude={"out", "overwrite"}),
             )
+            if p.median_px > 1:
+                out.attrs["median"] = p.median_px
+            if p.map_sigma_vox > 0:
+                out.attrs["map_sigma"] = p.map_sigma_vox
+            if p.cap:
+                out.attrs.update(
+                    cap=True,
+                    cap_voxel_um=p.voxel_um,
+                    cap_depth_um=cap.DEPTH_UM,
+                    cap_size_um=cap.SIZE_UM[:-1],
+                    cap_cos_bins=cap.COS_BINS,
+                )
     return res
 
 

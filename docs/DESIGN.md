@@ -51,6 +51,9 @@ tomoxide `docs/LAMINOGRAPHY_ALIGNMENT.md`.
 | 기준 E 볼륨을 입자로 나누기 | `chem.particles` | job | Python (scikit-image watershed) |
 | E별 선형 이색성 계수(frame에서) | `chem.texture_spectrum` | job | tomoxide `LaminoReprojector` |
 | 위 둘과 이색성을 뺀 fit(`chem.fit`의 `dichroism`)을 잇기 | `chem.texture` | job | Python |
+| 입자 분할(흡수단 아래 CT, 작은 입자, 속 빈 핵 제외 고체 마스크) | `particles.segment` | job | Python |
+| 입자별 스펙트럼(index, E05, E08, Ni 점프, NCM 판정) | `particles.table` | job | Python |
+| 다른 상태의 같은 입자: 같은 자리 판정, 화학 변화, 입자 자신의 이동 | `particles.pair` | job | Python |
 | 원본 projection 확인 | `raw.frame` | instant | tomoxide `read_h5_frame` |
 | 360° 평균 projection | `raw.mean_projection` | interactive | tomoxide `mean_projection` |
 | ALIGNMENT §5 각도 범위 확인 | `raw.range_check` | instant | Python |
