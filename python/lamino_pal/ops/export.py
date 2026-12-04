@@ -16,7 +16,7 @@ import numpy as np
 import tifffile
 from pydantic import AfterValidator, Field
 
-from lamino_pal import Refused, scans, units
+from lamino_pal import Refused, dxchange, scans, units
 from lamino_pal.artifacts import save_h5, written
 from lamino_pal.dispatch import Context
 from lamino_pal.ops.registry import InPath, OptOutPath, OutputParams, Params, Result, op
@@ -210,11 +210,13 @@ def bin_(ctx: Context, p: BinParams) -> BinResult:
     prov = provenance(p.volume)
     if "bin" in prov:
         prov["bin"] *= 2
-    with written(p.out) as part, h5py.File(part, "w") as f:
-        out = f.create_dataset("exchange/data", half, np.float32)
-        for a, b, v in _binned(ctx, half, lambda a, b: d[a:b]):
-            out[a:b] = v
-        f.create_group("lamino_pal/provenance").attrs.update({**prov, "binned_from": str(p.volume)})
+    with written(p.out) as part:
+        with h5py.File(part, "w") as f:
+            out = f.create_dataset("exchange/data", half, np.float32)
+            for a, b, v in _binned(ctx, half, lambda a, b: d[a:b]):
+                out[a:b] = v
+            f.create_group("lamino_pal/provenance").attrs.update({**prov, "binned_from": str(p.volume)})
+        dxchange.conform_volume(part)
     return BinResult(shape=half, artifacts=[p.out])
 
 

@@ -21,6 +21,7 @@ ACTIONS = {
     "scan.discover": "Data",
     "scan.import": "Data",
     "scan.adopt": "Data",
+    "scan.conform": "Data",
     "scan.assign_group": "Data",
     "energy.series": "Data",
     "energy.reference": "Energy",

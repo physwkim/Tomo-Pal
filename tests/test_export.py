@@ -96,6 +96,9 @@ def test_bin_means_each_2x2x2_cube_and_drops_an_odd_edge(project, run_job, small
         )
         prov = dict(f["lamino_pal/provenance"].attrs)
     assert (prov["bin"], prov["tilt_deg"], prov["binned_from"]) == (4, 20.0, path)
+    with h5py.File(r.artifacts[0], "r") as f:
+        assert f["implements"][()].decode() == "exchange:process"
+        assert "reconstruction_slice_start" not in f.get("process/tomo_rec/setup", {})
 
 
 def test_bin_of_a_16bit_tiff_is_export_bin_py_streamed(project, run_job, small_bands):

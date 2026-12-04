@@ -341,6 +341,13 @@ def test_run_writes_the_volume_with_its_provenance_and_leaves_nothing_else(
     assert (prov["bin"], prov["kind"], prov["center_px"], prov["tilt_deg"]) == (2, "lamino", 64.5, 20.0)
     assert json.loads(prov["recipe"]) == {"algorithm": "fourierrec"}
     assert prov["tomoxide"] == _core.tomoxide_rev()
+    with h5py.File(out) as f:
+        text = lambda name: f[f"process/tomo_rec/{name}"][()].decode()  # noqa: E731
+        assert f["implements"][()].decode() == "exchange:process"
+        assert (text("name"), text("version"), text("output_data")) == ("tomoxide", prov["tomoxide"], "/exchange/data")
+        assert text("input_data") == prov["source"]
+        setup = {k: v[()] for k, v in f["process/tomo_rec/setup"].items()}
+    assert setup == {"rotation_center": 32.0, "reconstruction_slice_start": 0, "reconstruction_slice_end": 7}
     assert [p.name for p in out.parent.iterdir() if p.name.startswith(f".{out.stem}")] == []
     assert capsys.readouterr().out.startswith("tomoxide 0.0.0 (fake)\n")
 
@@ -370,6 +377,10 @@ def test_a_run_of_fewer_slices_asks_tomoxide_for_them_and_says_where_they_sit(pr
         prov = dict(f["lamino_pal/provenance"].attrs)
     argv = json.loads(prov["argv"])
     assert argv[argv.index("--lamino_rh") + 1] == "6" and (prov["z0"], prov["whole_depth"]) == (2, 10)
+    with h5py.File(r.artifacts[0]) as f:
+        setup = f["process/tomo_rec/setup"]
+        nz = f["exchange/data"].shape[0]
+        assert (setup["reconstruction_slice_start"][()], setup["reconstruction_slice_end"][()]) == (2, 2 + nz - 1)
     r = run_job(project, "recon.run", {"tag": "s"})
     with h5py.File(r.artifacts[0]) as f:
         prov = dict(f["lamino_pal/provenance"].attrs)

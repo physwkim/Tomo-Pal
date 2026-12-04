@@ -4,8 +4,9 @@
 //! beside `<scan>.dat`, whose first rows are the frames' angles. A scan may
 //! take several frames at each angle, numbered in a row; the import averages
 //! them into one projection. A fly scan is a folder with `metadata.txt`,
-//! `TOMO_*.tif` projections and `FF_*.tif` flats. Folder names are kept as on
-//! disk (NFD Korean).
+//! `TOMO_*.tif` projections and `FF_*.tif` flats. Flats taken before and
+//! after the scan are `*_bff_*` and `*_aff_*`, `BFF_*.tif` and `AFF_*.tif`.
+//! Folder names are kept as on disk (NFD Korean).
 
 mod bin;
 mod dat;
@@ -98,6 +99,8 @@ pub(crate) struct Layout {
     /// Projection frames in angle order, `scan.frames_per_angle` per angle.
     pub proj: Vec<PathBuf>,
     pub flat: Vec<PathBuf>,
+    /// The angle each flat is filed at, degrees: `scan.n_flat`.
+    pub theta_white: Vec<f32>,
     /// Projection angles, degrees: `scan.n`.
     pub theta: Vec<f32>,
 }
@@ -205,16 +208,17 @@ fn open_step(dir: PathBuf, dat_path: PathBuf, raw: &str) -> Result<Layout, Error
         .map_err(|why| Error::Format(dat_path.clone(), why))?;
     let names = names(&dir)?;
     let tif = |n: &&String| n.ends_with(".tif");
+    let has = |n: &str, marks: &[&str]| marks.iter().any(|m| n.contains(m));
     let proj: Vec<_> = names
         .iter()
         .filter(tif)
-        .filter(|n| !n.contains("_ff_"))
+        .filter(|n| !has(n, &["_ff_", "_bff_", "_aff_"]))
         .collect();
-    let flat: Vec<_> = names
-        .iter()
-        .filter(tif)
-        .filter(|n| n.contains("_ff_"))
-        .collect();
+    let flat = |marks: &[&str]| -> Vec<PathBuf> {
+        let named = names.iter().filter(tif).filter(|n| has(n, marks));
+        named.map(|n| dir.join(n)).collect()
+    };
+    let (before, after) = (flat(&["_ff_", "_bff_"]), flat(&["_aff_"]));
     let frames = proj.len();
     let format = |why: String| Error::Format(dat_path.clone(), why);
     if frames == 0 {
@@ -263,18 +267,34 @@ fn open_step(dir: PathBuf, dat_path: PathBuf, raw: &str) -> Result<Layout, Error
         tag: format!("step{}", ((stop - start) / step).round()),
         n: theta.len(),
         frames_per_angle: per,
-        n_flat: flat.len(),
+        n_flat: before.len() + after.len(),
         range_deg: stop - start,
         speed_dps: None,
         exptime_s: None,
         energy_ev: dat.number("Energy Origin(E0)"),
     };
+    let proj = proj.into_iter().map(|n| dir.join(n)).collect();
+    let (flat, theta_white) = flats(before, after, &theta);
     Ok(Layout {
         scan,
-        proj: proj.into_iter().map(|n| dir.join(n)).collect(),
-        flat: flat.into_iter().map(|n| dir.join(n)).collect(),
+        proj,
+        flat,
+        theta_white,
         theta,
     })
+}
+
+/// The flats taken `before` and `after` the scan, in that order, and the
+/// angle each is filed at: the first projection's, and the one the scan
+/// would reach a step past its last, so that a projection's place between
+/// the two is its place in the scan.
+fn flats(mut before: Vec<PathBuf>, after: Vec<PathBuf>, theta: &[f32]) -> (Vec<PathBuf>, Vec<f32>) {
+    let (first, last) = (theta[0], theta[theta.len() - 1]);
+    let end = last + (last - first) / (theta.len() - 1).max(1) as f32;
+    let mut at = vec![first; before.len()];
+    at.resize(before.len() + after.len(), end);
+    before.extend(after);
+    (before, at)
 }
 
 fn open_fly(dir: PathBuf, raw: &str) -> Result<Layout, Error> {
@@ -290,7 +310,9 @@ fn open_fly(dir: PathBuf, raw: &str) -> Result<Layout, Error> {
             .map(|n| dir.join(n))
             .collect()
     };
-    let (proj, flat) = (frames("TOMO_"), frames("FF_"));
+    let proj = frames("TOMO_");
+    let (mut before, after) = (frames("FF_"), frames("AFF_"));
+    before.extend(frames("BFF_"));
     let n = proj.len();
     if n != m.numprj {
         return Err(Error::Format(
@@ -312,17 +334,20 @@ fn open_fly(dir: PathBuf, raw: &str) -> Result<Layout, Error> {
         ),
         n,
         frames_per_angle: 1,
-        n_flat: flat.len(),
+        n_flat: before.len() + after.len(),
         range_deg: f64::from(r),
         speed_dps: Some(m.scan_speed),
         exptime_s: Some(m.exptime),
         energy_ev: m.current_energy,
     };
+    let theta = fly::theta(n, r);
+    let (flat, theta_white) = flats(before, after, &theta);
     Ok(Layout {
         scan,
         proj,
         flat,
-        theta: fly::theta(n, r),
+        theta_white,
+        theta,
     })
 }
 
@@ -433,6 +458,8 @@ mod tests {
         assert_eq!(l.theta, [-0.001, 120.0, 240.0, 360.0]);
         assert_eq!(l.proj.last().unwrap().file_name().unwrap(), "S_N3_0004.tif");
         assert_eq!(l.flat.len(), 1);
+        // A flat not named for either end is one taken before the scan.
+        assert_eq!(l.theta_white, [-0.001]);
         let f = open(&tmp, "fly/F_00001").unwrap();
         assert_eq!(f.theta, [0.0, 90.0, 180.0, 270.0]);
         for raw in [
@@ -485,6 +512,57 @@ mod tests {
         );
         assert_eq!(l.theta, [-0.001, 120.001, 240.0]);
         assert_eq!(l.scan.tag, "step3");
+    }
+
+    /// Flats named for before and after the scan are filed at its first
+    /// angle and at the angle a step past its last, the before ones first.
+    #[test]
+    fn flats_before_and_after_the_scan_are_filed_at_its_two_ends() {
+        let tmp = tempdir();
+        touch(
+            &tmp.join("A.dat"),
+            "# StartAngle : 0\tStopAngle : 360\tStepAngle : 120\n0.0\t1\n120.0\t1\n240.0\t1\n",
+        );
+        for f in [
+            "A_0001.tif",
+            "A_0002.tif",
+            "A_0003.tif",
+            "A_aff_0001.tif",
+            "A_aff_0002.tif",
+            "A_bff_0001.tif",
+        ] {
+            touch(&tmp.join("A_proj").join(f), "");
+        }
+        touch(&tmp.join("F_00001/metadata.txt"), &meta(4, 180.0));
+        for f in [
+            "AFF_00000.tif",
+            "BFF_00000.tif",
+            "BFF_00001.tif",
+            "TOMO_00000.tif",
+            "TOMO_00001.tif",
+            "TOMO_00002.tif",
+            "TOMO_00003.tif",
+        ] {
+            touch(&tmp.join("F_00001").join(f), "");
+        }
+        let names = |l: &Layout| -> Vec<String> {
+            let name = |p: &PathBuf| p.file_name().unwrap().to_string_lossy().into_owned();
+            l.flat.iter().map(name).collect()
+        };
+        let l = open(&tmp, "A_proj").unwrap();
+        assert_eq!((l.scan.n, l.proj.len(), l.scan.n_flat), (3, 3, 3));
+        assert_eq!(
+            names(&l),
+            ["A_bff_0001.tif", "A_aff_0001.tif", "A_aff_0002.tif"]
+        );
+        assert_eq!(l.theta_white, [0.0, 360.0, 360.0]);
+        let f = open(&tmp, "F_00001").unwrap();
+        assert_eq!((f.scan.n, f.scan.n_flat), (4, 3));
+        assert_eq!(
+            names(&f),
+            ["BFF_00000.tif", "BFF_00001.tif", "AFF_00000.tif"]
+        );
+        assert_eq!(f.theta_white, [0.0, 0.0, 360.0]);
     }
 
     #[test]

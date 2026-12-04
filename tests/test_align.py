@@ -449,6 +449,27 @@ def test_curve_apply_writes_a_float_scan_unrounded(project, run_job):
         np.testing.assert_allclose(f["exchange/data"][()], data, rtol=1e-6)
 
 
+def test_curve_apply_moves_the_transmission_under_each_frames_own_flat(project, run_job):
+    """A scan that is its own drifting flat is transmission 1 everywhere, so
+    moving it leaves the counts as they were."""
+    theta = np.array([0.0, 90, 180, 270])
+    x = np.arange(16, dtype="f4")
+    before, after = 1000 + 10 * x, 2000 + 40 * x
+    data = np.stack([before + (after - before) * i / 4 for i in range(4)])
+    with h5py.File(project.work_dir / "d.h5", "w") as f:
+        f["exchange/data"] = np.repeat(data[:, None, :], 8, axis=1)
+        f["exchange/data_white"] = np.stack([np.tile(a, (8, 1)) for a in (before, after)])
+        f["exchange/theta_white"] = np.array([0, 360], "f4")
+        f["exchange/data_dark"] = np.zeros((1, 8, 16), "f4")
+        f["exchange/theta"] = theta.astype("f4")
+    run(project, "scan.adopt", tag="d", h5="d.h5", bin=2, kind="step")
+    save_h5(project.work_dir / "c.h5", {"tag": "d"}, theta_deg=theta, dy_px=np.zeros(4), dx_px=np.full(4, 4.0))
+    run_job(project, "align.curve_apply", {"tag": "d", "curve": "c.h5", "new_tag": "d2"})
+    with h5py.File(project.work_dir / project.reload().find_scan("d2").h5) as f:
+        np.testing.assert_allclose(f["exchange/data"][:, :, 4:-4], data[:, None, 4:-4].repeat(8, 1), rtol=1e-5)
+        assert f["exchange/theta_white"][()].tolist() == [0, 360]
+
+
 def test_curve_apply_turns_the_frames_by_the_roll_the_curve_was_measured_at(project, run_job):
     theta = np.array([0.0, 90, 180, 270])
     _scan(project, "a", theta)
@@ -686,6 +707,7 @@ def test_curve_holdout_scores_each_halfs_curve_on_the_half_it_never_saw(project,
         np.testing.assert_array_equal(f["exchange/theta"][()], g["exchange/theta"][1::2])
         np.testing.assert_array_equal(f["exchange/data"][()], g["exchange/data"][1::2])
         assert f["exchange/data_white"].shape == g["exchange/data_white"].shape
+        assert f["process/acquisition/setup/number_of_projections"][()] == f["exchange/data"].shape[0]
     # The scan's curve is the stage's alone: it sharpens the frames it was
     # not made on as it does its own, and by more than its center does.
     for h in r.halves:

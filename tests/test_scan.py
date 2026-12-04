@@ -74,6 +74,101 @@ def test_import_writes_the_h5_and_commits_the_scan(project, raw, run_job):
     ]
 
 
+def test_an_import_states_what_it_knows_in_the_dxchange_places(project, raw, run_job):
+    r = run_job(project, "scan.import", {"raw": FLY_RAW, "tag": "f"})
+    with h5py.File(project.work_dir / r.h5) as f:
+        text = lambda name: f[name][()].decode()  # noqa: E731
+        assert text("implements") == "exchange:measurement:process"
+        assert [f[f"exchange/{n}"].attrs["units"] for n in ("theta", "theta_white")] == ["deg", "deg"]
+        assert f["exchange/theta_white"][()].tolist() == [0.0]
+        energy = f["measurement/instrument/monochromator/energy"]
+        assert (energy[()], energy.attrs["units"]) == (8332.9, "eV")
+        detector = f["measurement/instrument/detector"]
+        assert (detector["binning_x"][()], detector["binning_y"][()]) == (2, 2)
+        assert (detector["exposure_time"][()], detector["exposure_time"].attrs["units"]) == (0.5, "s")
+        assert text("measurement/sample/file_path") == FLY_RAW
+        setup = f["process/acquisition/setup"]
+        assert {k: v[()] for k, v in setup.items()} == {
+            "rotation_start_angle": 0.0,
+            "rotation_end_angle": 270.0,
+            "angular_step": 90.0,
+            "rotation_speed": 180.0,
+            "number_of_projections": 4,
+            "number_of_whites": 1,
+            "number_of_darks": 1,
+        }
+        assert setup["rotation_speed"].attrs["units"] == "deg/s"
+    # A step scan has no exposure or speed to state.
+    r = run_job(project, "scan.import", {"raw": STEP_RAW, "tag": "s"})
+    with h5py.File(project.work_dir / r.h5) as f:
+        assert "exposure_time" not in f["measurement/instrument/detector"]
+        assert "rotation_speed" not in f["process/acquisition/setup"]
+        assert f["measurement/instrument/monochromator/energy"][()] == 8333.0
+
+
+def test_flats_before_and_after_a_scan_follow_the_beam_through_it(project, run_job):
+    """The beam doubles over the scan and the sample passes half of it: with
+    the flat of each frame's own place the transmission is a half throughout."""
+    root = project.raw_root
+    (root / "D_N4.dat").write_text(
+        "# StartAngle : 0.0\tStopAngle : 360.0\tStepAngle : 90.0\n"
+        + "".join(f"{a}\t1\n" for a in [0.0, 90.0, 180.0, 270.0, 360.0])
+    )
+    d = root / "D_N4_proj"
+    d.mkdir()
+    frames = {f"D_N4_{i + 1:04}.tif": 500 + 125 * i for i in range(4)}
+    frames |= {"D_N4_bff_0001.tif": 1000, "D_N4_aff_0001.tif": 2000, "D_N4_aff_0002.tif": 2000}
+    for name, counts in frames.items():
+        tifffile.imwrite(d / name, np.full((4, 6), counts, "u2"))
+    (s,) = _discover(project).scans
+    assert (s.n, s.n_flat) == (4, 3)
+    r = run_job(project, "scan.import", {"raw": "D_N4_proj", "tag": "d"})
+    path = project.work_dir / r.h5
+    with h5py.File(path) as f:
+        assert f["exchange/data_white"][:, 0, 0].tolist() == [1000, 2000, 2000]
+        assert f["exchange/theta_white"][()].tolist() == [0.0, 360.0, 360.0]
+    np.testing.assert_allclose(_core.prep_frames(path, [0, 1, 2, 3]), np.log(2), rtol=1e-6)
+    np.testing.assert_allclose(_core.Stack(path).frames([3]), np.log(2), rtol=1e-6)
+
+
+def test_conform_brings_an_older_file_to_what_an_import_writes(project, raw, run_job):
+    r = run_job(project, "scan.import", {"raw": FLY_RAW, "tag": "f"})
+    path = project.work_dir / r.h5
+
+    def tree(f):
+        seen = {}
+        f.visititems(lambda n, o: seen.update({n: (np.asarray(o[()]).tolist(), dict(o.attrs))}) if isinstance(o, h5py.Dataset) else None)
+        return seen
+
+    with h5py.File(path, "r+") as f:
+        want = tree(f)
+        # As a file imported before this was: no metadata, flats without an angle.
+        for name in ("implements", "measurement", "process", "exchange/theta_white"):
+            del f[name]
+        del f["exchange/theta"].attrs["units"]
+        for name in ("exptime_s", "speed_dps"):
+            del f["lamino_pal"].attrs[name]
+    old = project.work_dir / "old.h5"
+    with h5py.File(old, "w") as f:
+        f["exchange/data"] = np.zeros((2, 2, 3), "u2")
+        f["exchange/theta"] = np.array([0, 180], "f4")
+    dispatch.run("scan.adopt", {"tag": "o", "h5": str(old), "bin": 4, "kind": "step"}, project=project, caller="cli")
+    r = dispatch.run("scan.conform", {}, project=project, caller="cli")
+    assert r.files == [str(path), str(old)]
+    with h5py.File(path) as f:
+        assert tree(f) == want
+    with h5py.File(old) as f:
+        assert f["measurement/instrument/detector/binning_x"][()] == 4
+        assert f["process/acquisition/setup/number_of_whites"][()] == 0
+        assert "theta_white" not in f["exchange"]
+    # Twice is once.
+    dispatch.run("scan.conform", {"tags": ["f"]}, project=project, caller="cli")
+    with h5py.File(path) as f:
+        assert tree(f) == want
+    with pytest.raises(Refused, match="no scan"):
+        dispatch.run("scan.conform", {"tags": ["none"]}, project=project, caller="cli")
+
+
 def test_import_averages_a_step_scans_frames_at_each_angle(project, run_job):
     root = project.raw_root
     (root / "S_N2.dat").write_text(

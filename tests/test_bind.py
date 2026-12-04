@@ -36,6 +36,22 @@ def test_prep_frames_are_minus_log_of_the_flat_dark_ratio(dxchange):
         _core.prep_frames(dxchange.with_name("none.h5"), [0])
 
 
+def test_flats_at_both_ends_of_the_scan_correct_each_frame_by_its_place(dxchange):
+    with h5py.File(dxchange, "a") as f:
+        f["exchange/theta_white"] = np.array([360, 0], "f4")
+        d, w, k = (f[f"exchange/{n}"][()].astype("f8") for n in ["data", "data_white", "data_dark"])
+    k = k.mean(0)
+    at = np.arange(4)[:, None, None] / 4
+    want = -np.log((d - k) / (w[1] * (1 - at) + w[0] * at - k))
+    np.testing.assert_allclose(_core.prep_frames(dxchange, [3, 1]), want[[3, 1]], rtol=1e-5)
+    np.testing.assert_allclose(_core.Stack(dxchange).frames([3, 1]), want[[3, 1]], rtol=1e-5)
+    dark, flat, drift, weight = _core.flat_field(dxchange)
+    np.testing.assert_allclose(dark, k)
+    np.testing.assert_allclose(flat, w[1])
+    np.testing.assert_allclose(drift, w[0] - w[1])
+    np.testing.assert_allclose(weight, [0, 0.25, 0.5, 0.75])
+
+
 def test_stack_loads_the_whole_file(dxchange):
     s = _core.Stack(dxchange)
     assert s.shape == (4, 6, 8)

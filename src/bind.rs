@@ -12,6 +12,7 @@ use std::sync::Mutex;
 use ndarray::{s, Array2, Array3, ArrayBase, ArrayView3, Axis, Data, Dimension, Slice};
 use numpy::{PyArray1, PyArrayMethods, PyReadonlyArray2, PyReadonlyArray3};
 use pyo3::prelude::*;
+use pyo3::types::PyTuple;
 use serde_json::{json, Value};
 use tomoxide::align::PreppedStack;
 use tomoxide::backend::Backend;
@@ -64,6 +65,25 @@ fn prep_frames<'py>(
         .detach(|| prep::frames(&path, &indices))
         .map_err(tomoxide_err)?;
     numpy(py, &a)
+}
+
+/// `(dark, flat, drift, weight)` of DXchange `path`: projection `p`'s flat
+/// field is `flat + weight[p]·drift`, a zero drift when its flats are one set.
+#[pyfunction]
+fn flat_field<'py>(py: Python<'py>, path: PathBuf) -> PyResult<Bound<'py, PyTuple>> {
+    let f = py
+        .detach(|| prep::flat_field(&path))
+        .map_err(tomoxide_err)?;
+    let weight = ndarray::Array1::from(f.weight);
+    PyTuple::new(
+        py,
+        [
+            numpy(py, &f.dark)?,
+            numpy(py, &f.flat)?,
+            numpy(py, &f.drift)?,
+            numpy(py, &weight)?,
+        ],
+    )
 }
 
 /// The mean of every `step`th prepped projection of `path`, `[nz, nx]`.
@@ -1131,6 +1151,7 @@ pub(crate) fn add(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<BandFocus>()?;
     m.add_function(wrap_pyfunction!(prep_frames, m)?)?;
     m.add_function(wrap_pyfunction!(mean_projection, m)?)?;
+    m.add_function(wrap_pyfunction!(flat_field, m)?)?;
     m.add_function(wrap_pyfunction!(rings_from_mean, m)?)?;
     m.add_function(wrap_pyfunction!(register_shift, m)?)?;
     m.add_function(wrap_pyfunction!(register_volume, m)?)?;
