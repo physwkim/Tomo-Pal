@@ -114,6 +114,11 @@ fn write(
         .create("data_white")
         .and_then(|d| d.write_raw(&white))
         .map_err(h5)?;
+    ex.new_dataset::<f32>()
+        .shape([lay.theta_white.len()])
+        .create("theta_white")
+        .and_then(|d| d.write_raw(&lay.theta_white))
+        .map_err(h5)?;
     ex.new_dataset::<u16>()
         .shape([1, bh, bw])
         .create("data_dark")
@@ -274,6 +279,7 @@ mod tests {
             read::<u16>(&f, "exchange/data_white"),
             (vec![1, 2, 2], vec![7; 4])
         );
+        assert_eq!(read::<f32>(&f, "exchange/theta_white").1, [0.0]);
         assert_eq!(
             read::<u16>(&f, "exchange/data_dark"),
             (vec![1, 2, 2], vec![0; 4])
@@ -351,6 +357,7 @@ mod tests {
             (vec![2, 2, 2], [vec![7; 4], vec![9; 4]].concat())
         );
         assert_eq!(read::<f32>(&f, "exchange/theta").1, [0.001, 120.0, 240.002]);
+        assert_eq!(read::<f32>(&f, "exchange/theta_white").1, [0.001; 2]);
         let lp = f.root_group().group("lamino_pal").unwrap();
         assert_eq!(attr::<u32>(&lp, "frames_per_angle"), 2);
     }
