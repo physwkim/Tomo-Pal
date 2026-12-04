@@ -18,6 +18,11 @@ use super::{h5, open, Error, Frame, Layout, Scan};
 /// Frames decoded in parallel per h5 write, cut to whole angles (at least one).
 const BATCH: usize = 32;
 
+/// Consecutive frames of one camera h5 read in one go: a batch is read in
+/// pieces on several threads, as its TIFFs are decoded (one long read of a
+/// batch ran 2.5× slower than its TIFFs from the file cache).
+const H5_PIECE: usize = 4;
+
 #[derive(Debug, Serialize)]
 pub struct Imported {
     pub scan: Scan,
@@ -181,8 +186,8 @@ fn binned(
 }
 
 /// The frames' pixels, refused unless each is `h`×`w`: TIFFs decoded in
-/// parallel, and each run of consecutive frames of one h5 read at once (its
-/// frames lie in order in the file).
+/// parallel, and runs of up to [`H5_PIECE`] consecutive frames of one h5 read
+/// in parallel, each at once (its frames lie in order in the file).
 fn read_frames(frames: &[Frame], (h, w): (usize, usize)) -> Result<Vec<Vec<u16>>, Error> {
     // `b` is the frame after `a` in one h5.
     let next = |a: &Frame, b: &Frame| match (a, b) {
@@ -192,7 +197,7 @@ fn read_frames(frames: &[Frame], (h, w): (usize, usize)) -> Result<Vec<Vec<u16>>
     let mut runs = Vec::new();
     let mut start = 0;
     for i in 1..=frames.len() {
-        if i == frames.len() || !next(&frames[i - 1], &frames[i]) {
+        if i == frames.len() || !next(&frames[i - 1], &frames[i]) || i - start == H5_PIECE {
             runs.push(&frames[start..i]);
             start = i;
         }
@@ -572,6 +577,20 @@ mod tests {
             ]
         );
         assert_eq!(l.flat, [Frame::H5(c.join("FF_bff__b_000000.h5"), 0)]);
+
+        // A run longer than a piece is read in pieces, in order.
+        let long = tmp.join("long.h5");
+        cam(&long, 2 * H5_PIECE + 2, |i, j| proj(i % 4, j) ^ i as u16);
+        let mut frames: Vec<_> = (1..2 * H5_PIECE + 2)
+            .map(|i| Frame::H5(long.clone(), i))
+            .collect();
+        frames.push(Frame::H5(c.join("TOMO__t_000001.h5"), 0));
+        let want: Vec<Vec<u16>> = (1..2 * H5_PIECE + 2)
+            .map(|i| (0..20).map(|k| proj(i % 4, k) ^ i as u16).collect())
+            .chain([(0..20).map(|k| proj(3, k)).collect()])
+            .collect();
+        assert_eq!(read_frames(&frames, (5, 4)).unwrap(), want);
+
         let out = work.join("f.h5");
         import(&root, "F_00001", &out, 1, &mut |_, _| true).unwrap();
         let want: Vec<u16> = (0..80).map(|k| proj(k / 20, k % 20)).collect();
