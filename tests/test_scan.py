@@ -106,6 +106,31 @@ def test_an_import_states_what_it_knows_in_the_dxchange_places(project, raw, run
         assert f["measurement/instrument/monochromator/energy"][()] == 8333.0
 
 
+def test_flats_before_and_after_a_scan_follow_the_beam_through_it(project, run_job):
+    """The beam doubles over the scan and the sample passes half of it: with
+    the flat of each frame's own place the transmission is a half throughout."""
+    root = project.raw_root
+    (root / "D_N4.dat").write_text(
+        "# StartAngle : 0.0\tStopAngle : 360.0\tStepAngle : 90.0\n"
+        + "".join(f"{a}\t1\n" for a in [0.0, 90.0, 180.0, 270.0, 360.0])
+    )
+    d = root / "D_N4_proj"
+    d.mkdir()
+    frames = {f"D_N4_{i + 1:04}.tif": 500 + 125 * i for i in range(4)}
+    frames |= {"D_N4_bff_0001.tif": 1000, "D_N4_aff_0001.tif": 2000, "D_N4_aff_0002.tif": 2000}
+    for name, counts in frames.items():
+        tifffile.imwrite(d / name, np.full((4, 6), counts, "u2"))
+    (s,) = _discover(project).scans
+    assert (s.n, s.n_flat) == (4, 3)
+    r = run_job(project, "scan.import", {"raw": "D_N4_proj", "tag": "d"})
+    path = project.work_dir / r.h5
+    with h5py.File(path) as f:
+        assert f["exchange/data_white"][:, 0, 0].tolist() == [1000, 2000, 2000]
+        assert f["exchange/theta_white"][()].tolist() == [0.0, 360.0, 360.0]
+    np.testing.assert_allclose(_core.prep_frames(path, [0, 1, 2, 3]), np.log(2), rtol=1e-6)
+    np.testing.assert_allclose(_core.Stack(path).frames([3]), np.log(2), rtol=1e-6)
+
+
 def test_conform_brings_an_older_file_to_what_an_import_writes(project, raw, run_job):
     r = run_job(project, "scan.import", {"raw": FLY_RAW, "tag": "f"})
     path = project.work_dir / r.h5
