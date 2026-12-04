@@ -136,8 +136,14 @@ fn write(
     lp.set_attr_string("source", &lay.scan.raw).map_err(h5)?;
     lp.set_attr_string("kind", lay.scan.kind.as_str())
         .map_err(h5)?;
-    if let Some(e) = lay.scan.energy_ev {
-        lp.set_attr_numeric("energy_ev", &e).map_err(h5)?;
+    for (name, value) in [
+        ("energy_ev", lay.scan.energy_ev),
+        ("exptime_s", lay.scan.exptime_s),
+        ("speed_dps", lay.scan.speed_dps),
+    ] {
+        if let Some(v) = value {
+            lp.set_attr_numeric(name, &v).map_err(h5)?;
+        }
     }
     file.close().map_err(h5)?;
     if !progress(total, total) {
@@ -295,8 +301,18 @@ mod tests {
         names.sort();
         assert_eq!(
             names,
-            ["binning", "energy_ev", "frames_per_angle", "kind", "source"]
+            [
+                "binning",
+                "energy_ev",
+                "exptime_s",
+                "frames_per_angle",
+                "kind",
+                "source",
+                "speed_dps"
+            ]
         );
+        assert_eq!(attr::<f64>(&lp, "exptime_s"), 0.5);
+        assert_eq!(attr::<f64>(&lp, "speed_dps"), 180.0);
         assert_eq!(attr::<u32>(&lp, "binning"), 2);
         assert_eq!(attr::<f64>(&lp, "energy_ev"), 8332.9);
         assert_eq!(attr::<u32>(&lp, "frames_per_angle"), 1);

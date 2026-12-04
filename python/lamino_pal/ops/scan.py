@@ -10,7 +10,7 @@ from typing import Iterator, Literal
 import h5py
 from pydantic import BaseModel, Field
 
-from lamino_pal import Refused, _core, locks
+from lamino_pal import Refused, _core, dxchange, locks
 from lamino_pal.artifacts import written
 from lamino_pal.dispatch import Context, refuse_scan_file
 from lamino_pal.ops.registry import InPath, OptOutPath, OutputParams, Params, Result, op
@@ -136,6 +136,7 @@ def import_(ctx: Context, p: ImportParams) -> ImportResult:
                     lambda done, total: ctx.progress(done / total, f"{done}/{total} frames"),
                 )
             )
+            dxchange.conform(part)
         scan = RawScan(**r["scan"])
         h5 = _relative(ctx, p.out)
         entry = Scan(tag=p.tag, kind=scan.kind, raw=scan.raw, h5=h5, bin=p.bin)

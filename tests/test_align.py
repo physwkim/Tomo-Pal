@@ -707,6 +707,7 @@ def test_curve_holdout_scores_each_halfs_curve_on_the_half_it_never_saw(project,
         np.testing.assert_array_equal(f["exchange/theta"][()], g["exchange/theta"][1::2])
         np.testing.assert_array_equal(f["exchange/data"][()], g["exchange/data"][1::2])
         assert f["exchange/data_white"].shape == g["exchange/data_white"].shape
+        assert f["process/acquisition/setup/number_of_projections"][()] == f["exchange/data"].shape[0]
     # The scan's curve is the stage's alone: it sharpens the frames it was
     # not made on as it does its own, and by more than its center does.
     for h in r.halves:

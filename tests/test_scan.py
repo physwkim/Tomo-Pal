@@ -74,6 +74,38 @@ def test_import_writes_the_h5_and_commits_the_scan(project, raw, run_job):
     ]
 
 
+def test_an_import_states_what_it_knows_in_the_dxchange_places(project, raw, run_job):
+    r = run_job(project, "scan.import", {"raw": FLY_RAW, "tag": "f"})
+    with h5py.File(project.work_dir / r.h5) as f:
+        text = lambda name: f[name][()].decode()  # noqa: E731
+        assert text("implements") == "exchange:measurement:process"
+        assert [f[f"exchange/{n}"].attrs["units"] for n in ("theta", "theta_white")] == ["deg", "deg"]
+        assert f["exchange/theta_white"][()].tolist() == [0.0]
+        energy = f["measurement/instrument/monochromator/energy"]
+        assert (energy[()], energy.attrs["units"]) == (8332.9, "eV")
+        detector = f["measurement/instrument/detector"]
+        assert (detector["binning_x"][()], detector["binning_y"][()]) == (2, 2)
+        assert (detector["exposure_time"][()], detector["exposure_time"].attrs["units"]) == (0.5, "s")
+        assert text("measurement/sample/file_path") == FLY_RAW
+        setup = f["process/acquisition/setup"]
+        assert {k: v[()] for k, v in setup.items()} == {
+            "rotation_start_angle": 0.0,
+            "rotation_end_angle": 270.0,
+            "angular_step": 90.0,
+            "rotation_speed": 180.0,
+            "number_of_projections": 4,
+            "number_of_whites": 1,
+            "number_of_darks": 1,
+        }
+        assert setup["rotation_speed"].attrs["units"] == "deg/s"
+    # A step scan has no exposure or speed to state.
+    r = run_job(project, "scan.import", {"raw": STEP_RAW, "tag": "s"})
+    with h5py.File(project.work_dir / r.h5) as f:
+        assert "exposure_time" not in f["measurement/instrument/detector"]
+        assert "rotation_speed" not in f["process/acquisition/setup"]
+        assert f["measurement/instrument/monochromator/energy"][()] == 8333.0
+
+
 def test_import_averages_a_step_scans_frames_at_each_angle(project, run_job):
     root = project.raw_root
     (root / "S_N2.dat").write_text(

@@ -27,7 +27,7 @@ from pydantic import BaseModel, Field
 from scipy import ndimage
 from scipy.optimize import minimize, minimize_scalar
 
-from lamino_pal import Refused, _core, scans, units
+from lamino_pal import Refused, _core, dxchange, scans, units
 from lamino_pal.artifacts import load_h5, save_h5, written
 from lamino_pal.dispatch import Context, refuse_scan_file, validate
 from lamino_pal.ops.align import TiltFocus, TiltScanResult, _band_as_read, _digest, _padded, _stem
@@ -1231,6 +1231,7 @@ def _write_half(path: Path, dst: Path, first: int) -> None:
         for s in range(0, d.shape[0], 64):
             e = min(s + 64, d.shape[0])
             d[s:e] = src[first + 2 * s : first + 2 * e : 2]
+    dxchange.conform(dst)
 
 
 @op(
