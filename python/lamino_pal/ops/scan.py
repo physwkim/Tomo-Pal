@@ -48,7 +48,9 @@ class DiscoverResult(Result):
 @op("scan.discover", cost="instant", params=DiscoverParams, result=DiscoverResult)
 def discover(ctx: Context, p: DiscoverParams) -> DiscoverResult:
     """List every BL7C step and fly scan under the raw root, with the project
-    tags already made from each, and the scan folders that cannot be imported."""
+    tags already made from each, and the scan folders that cannot be imported.
+    A fly scan folder holds TIFFs and metadata.txt, or the camera's h5
+    (TOMO__*.h5, FF_bff__*.h5, FF_aff__*.h5) and metadata_from_db.txt."""
     d = json.loads(_core.bl7c_discover(str(ctx.project.raw_root)))
     scans = ctx.project.reload().scan
     return DiscoverResult(
@@ -115,8 +117,9 @@ class ImportResult(Result):
 def import_(ctx: Context, p: ImportParams) -> ImportResult:
     """Import raw scan folder `raw` as DXchange h5 `out`, bin×bin mean binned,
     with the frames a step scan took at one angle averaged into its
-    projection, and add it to the project as `tag`. An existing tag is replaced only with
-    `overwrite`, and keeps its group."""
+    projection, and add it to the project as `tag`. A fly scan folder that
+    kept the camera's h5 instead of TIFFs imports as its TIFF copy would.
+    An existing tag is replaced only with `overwrite`, and keeps its group."""
     out = Path(p.out)
     with _import_lock(ctx, p.raw):
         # Rechecked under the lock; the dispatcher checked both before it.
