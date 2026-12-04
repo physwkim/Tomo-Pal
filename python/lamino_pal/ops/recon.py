@@ -23,7 +23,7 @@ import tomli_w
 from pydantic import AfterValidator, BaseModel, Field, model_validator
 
 import lamino_pal
-from lamino_pal import LaminoPalError, Refused, _core, locks, scans, units
+from lamino_pal import LaminoPalError, Refused, _core, dxchange, locks, scans, units
 from lamino_pal.artifacts import save_h5, scratch, written
 from lamino_pal.dispatch import Context
 from lamino_pal.ops.align import _decided_center, _digest, _slice, _stem, _tilt
@@ -614,6 +614,7 @@ def run(ctx: Context, p: RunParams) -> RunResult:
                 prov.attrs.update(z0=(whole - p.depth) // 2, whole_depth=whole)
             if kept is not None:
                 prov.attrs.update(frames=p.frames, exclude_deg=json.dumps(p.exclude_deg), projections=json.dumps(kept))
+        dxchange.conform_volume(part)
     return RunResult(
         center_px=p.center_px,
         tilt_deg=p.tilt_deg,

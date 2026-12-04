@@ -62,3 +62,27 @@ def conform(path: str | Path, known: dict[str, Any] | None = None) -> None:
         _put(f, f"{setup}/number_of_projections", len(theta))
         _put(f, f"{setup}/number_of_whites", flats)
         _put(f, f"{setup}/number_of_darks", ex["data_dark"].shape[0] if "data_dark" in ex else 0)
+
+
+def conform_volume(path: str | Path) -> None:
+    """Write, in reconstructed volume `path`, `implements` and the
+    /process/tomo_rec entries its /lamino_pal/provenance states. The center
+    is the column of the volume's own binning; the slices are stated for a
+    volume as reconstructed, not for one binned from it."""
+    with h5py.File(path, "r+") as f:
+        prov = dict(f["lamino_pal/provenance"].attrs) if "lamino_pal/provenance" in f else {}
+        _put(f, "implements", "exchange:process")
+        rec = "process/tomo_rec"
+        _put(f, f"{rec}/name", "tomoxide")
+        _put(f, f"{rec}/output_data", "/exchange/data")
+        if "tomoxide" in prov:
+            _put(f, f"{rec}/version", str(prov["tomoxide"]))
+        if "source" in prov:
+            _put(f, f"{rec}/input_data", str(prov["source"]))
+        if "center_px" in prov and "bin" in prov:
+            b = int(prov["bin"])
+            _put(f, f"{rec}/setup/rotation_center", (float(prov["center_px"]) - (b - 1) / 2) / b)
+        if "binned_from" not in prov:
+            z0 = int(prov.get("z0", 0))
+            _put(f, f"{rec}/setup/reconstruction_slice_start", z0)
+            _put(f, f"{rec}/setup/reconstruction_slice_end", z0 + f["exchange/data"].shape[0] - 1)
