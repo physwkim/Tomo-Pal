@@ -200,6 +200,45 @@ def adopt(ctx: Context, p: AdoptParams) -> AdoptResult:
     return AdoptResult(tag=p.tag, h5=h5, shape=shape)
 
 
+class ConformParams(Params):
+    tags: list[str] | None = None  # default: every scan
+
+
+class ConformResult(Result):
+    files: list[str]
+
+
+@op("scan.conform", cost="instant", params=ConformParams, result=ConformResult)
+def conform(ctx: Context, p: ConformParams) -> ConformResult:
+    """Write the DXchange metadata (`implements`, the angles' units and the
+    flats' angles, /measurement and /process) into the files of scans `tags`
+    as an import now does, in place and without reading the raw frames. What
+    a file's /lamino_pal does not record is taken from the project's entry
+    and, when the raw root is there, from the scan folder's own header."""
+    f = ctx.project.reload()
+    scans = f.scan if p.tags is None else [f.find_scan(t) for t in p.tags]
+    if None in scans:
+        raise Refused(f"no scan {[t for t, s in zip(p.tags, scans) if s is None]}")
+    found: dict[str, dict] = {}
+    if Path(ctx.project.raw_root).is_dir():
+        d = json.loads(_core.bl7c_discover(str(ctx.project.raw_root)))
+        found = {s["raw"]: s for s in d["scans"]}
+    files = []
+    for s in scans:
+        raw = found.get(s.raw, {})
+        known = {
+            "binning": s.bin,
+            "source": s.raw,
+            "energy_ev": s.energy_ev if s.energy_ev is not None else raw.get("energy_ev"),
+            "exptime_s": raw.get("exptime_s"),
+            "speed_dps": raw.get("speed_dps"),
+        }
+        path = ctx.project.work_dir / s.h5
+        dxchange.conform(path, {k: v for k, v in known.items() if v is not None})
+        files.append(str(path))
+    return ConformResult(files=files)
+
+
 class AssignParams(Params):
     tags: list[str] = Field(min_length=1)
     group: Tag | None  # None takes the scans out of their group

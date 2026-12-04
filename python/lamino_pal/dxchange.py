@@ -8,6 +8,7 @@ those two, so a file says the same thing in both.
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import h5py
 import numpy as np
@@ -23,10 +24,11 @@ def _put(f: h5py.File, name: str, value, units: str | None = None) -> None:
         d.attrs["units"] = units
 
 
-def conform(path: str | Path) -> None:
+def conform(path: str | Path, known: dict[str, Any] | None = None) -> None:
     """Write, in scan file `path`, `implements` and the measurement and
     process entries its /exchange and /lamino_pal state, with the angles'
-    units, and file flats that have no angle at the first projection's."""
+    units, and file flats that have no angle at the first projection's.
+    `known` stands in for the /lamino_pal attributes the file lacks."""
     with h5py.File(path, "r+") as f:
         ex = f["exchange"]
         theta = ex["theta"][()].astype("f8")
@@ -38,7 +40,7 @@ def conform(path: str | Path) -> None:
                 ex[name].attrs["units"] = "deg"
         _put(f, "implements", IMPLEMENTS)
 
-        own = dict(f["lamino_pal"].attrs) if "lamino_pal" in f else {}
+        own = (known or {}) | (dict(f["lamino_pal"].attrs) if "lamino_pal" in f else {})
         detector = "measurement/instrument/detector"
         if "energy_ev" in own:
             _put(f, "measurement/instrument/monochromator/energy", float(own["energy_ev"]), "eV")

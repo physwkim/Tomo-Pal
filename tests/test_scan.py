@@ -106,6 +106,44 @@ def test_an_import_states_what_it_knows_in_the_dxchange_places(project, raw, run
         assert f["measurement/instrument/monochromator/energy"][()] == 8333.0
 
 
+def test_conform_brings_an_older_file_to_what_an_import_writes(project, raw, run_job):
+    r = run_job(project, "scan.import", {"raw": FLY_RAW, "tag": "f"})
+    path = project.work_dir / r.h5
+
+    def tree(f):
+        seen = {}
+        f.visititems(lambda n, o: seen.update({n: (np.asarray(o[()]).tolist(), dict(o.attrs))}) if isinstance(o, h5py.Dataset) else None)
+        return seen
+
+    with h5py.File(path, "r+") as f:
+        want = tree(f)
+        # As a file imported before this was: no metadata, flats without an angle.
+        for name in ("implements", "measurement", "process", "exchange/theta_white"):
+            del f[name]
+        del f["exchange/theta"].attrs["units"]
+        for name in ("exptime_s", "speed_dps"):
+            del f["lamino_pal"].attrs[name]
+    old = project.work_dir / "old.h5"
+    with h5py.File(old, "w") as f:
+        f["exchange/data"] = np.zeros((2, 2, 3), "u2")
+        f["exchange/theta"] = np.array([0, 180], "f4")
+    dispatch.run("scan.adopt", {"tag": "o", "h5": str(old), "bin": 4, "kind": "step"}, project=project, caller="cli")
+    r = dispatch.run("scan.conform", {}, project=project, caller="cli")
+    assert r.files == [str(path), str(old)]
+    with h5py.File(path) as f:
+        assert tree(f) == want
+    with h5py.File(old) as f:
+        assert f["measurement/instrument/detector/binning_x"][()] == 4
+        assert f["process/acquisition/setup/number_of_whites"][()] == 0
+        assert "theta_white" not in f["exchange"]
+    # Twice is once.
+    dispatch.run("scan.conform", {"tags": ["f"]}, project=project, caller="cli")
+    with h5py.File(path) as f:
+        assert tree(f) == want
+    with pytest.raises(Refused, match="no scan"):
+        dispatch.run("scan.conform", {"tags": ["none"]}, project=project, caller="cli")
+
+
 def test_import_averages_a_step_scans_frames_at_each_angle(project, run_job):
     root = project.raw_root
     (root / "S_N2.dat").write_text(

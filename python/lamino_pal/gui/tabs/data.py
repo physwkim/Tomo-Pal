@@ -51,6 +51,7 @@ class DataTab(Tab):
         imp.addRow(button("Discover", self.discover, "list the scan folders under the raw root"))
         imp.addRow(button("Import selected", self.import_, "one job per folder; the tag column is editable"))
         imp.addRow(button("Adopt an h5…", lambda: RunOpDialog(self.win, "scan.adopt").show()))
+        imp.addRow(button("DXchange metadata…", lambda: RunOpDialog(self.win, "scan.conform").show()))
         grp = self.section("Mount group")
         self.group = qt.QLineEdit(placeholderText="group name")
         grp.addRow("group", self.group)
