@@ -17,6 +17,8 @@ cuda = ["tomoxide/cuda"]
 
 [dependencies]
 tomoxide = { path = "lib/tomoxide/crates/tomoxide", features = ["config", "xanes"] }
+# Where other beamlines keep a scan's frames (scan.import_from).
+tomoxide-dxchange = { path = "lib/tomoxide/crates/tomoxide-dxchange" }
 pyo3 = { version = "0.27", features = ["abi3-py312"], optional = true }
 numpy = { version = "0.27", optional = true }
 rayon = "1.10"

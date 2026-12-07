@@ -248,3 +248,11 @@ def test_flats_along_a_nexus_scan_correct_each_frame_by_its_place(project, run_j
     r = run_job(project, "scan.import_from", {"format": "nexus", "path": "n.nxs", "tag": "n"})
     path = str(project.work_dir / r.h5)
     np.testing.assert_allclose(_core.prep_frames(path, [0, 1, 2, 3]), np.log(2), rtol=1e-6)
+
+
+def test_the_formats_offered_are_the_ones_the_core_lays_out():
+    from typing import get_args
+
+    from lamino_pal.ops.scan import Format
+
+    assert list(get_args(Format)) == _core.beamline_formats()

@@ -241,7 +241,7 @@ def import_from(ctx: Context, p: ImportFromParams) -> ImportFromResult:
         refuse_scan_file(ctx.project, "out", out, p.tag)
         if not src.exists() and not src.parent.is_dir():
             raise Refused(f"no {src}")
-        lay = beamlines.FORMATS[p.format](src, given)
+        lay = beamlines.layout(p.format, src, given)
         theta = beamlines.angles(lay, lay.proj.about()[0], p.first_deg, p.last_deg, f"{p.format} {src}")
         attrs = {"binning": np.uint32(p.bin), "kind": p.kind, "source": p.path, "format": p.format}
         with written(out) as part:
