@@ -20,6 +20,7 @@ from lamino_pal.gui.runner import by_hand
 ACTIONS = {
     "scan.discover": "Data",
     "scan.import": "Data",
+    "scan.import_from": "Data",
     "scan.adopt": "Data",
     "scan.conform": "Data",
     "scan.assign_group": "Data",

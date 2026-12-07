@@ -50,6 +50,7 @@ class DataTab(Tab):
         imp.addRow("bin", self.bin)
         imp.addRow(button("Discover", self.discover, "list the scan folders under the raw root"))
         imp.addRow(button("Import selected", self.import_, "one job per folder; the tag column is editable"))
+        imp.addRow(button("Import another beamline's…", lambda: RunOpDialog(self.win, "scan.import_from").show()))
         imp.addRow(button("Adopt an h5…", lambda: RunOpDialog(self.win, "scan.adopt").show()))
         imp.addRow(button("DXchange metadata…", lambda: RunOpDialog(self.win, "scan.conform").show()))
         grp = self.section("Mount group")
