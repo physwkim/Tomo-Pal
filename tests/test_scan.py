@@ -236,10 +236,10 @@ def test_a_camera_h5_folder_imports_as_its_tiff_copy(project, run_job):
                 assert np.array_equal(fh["exchange"][k][()], ft["exchange"][k][()]), (b, k)
     with h5py.File(project.work_dir / "h5/h1_bin1.h5") as f:
         assert np.array_equal(f["exchange/data"][()], proj)
-        # The flats in the copy's name order: after, then before.
-        assert np.array_equal(f["exchange/data_white"][()], np.concatenate([aff, bff]))
-        # All named FF_, so all filed before the scan, as the copy's are.
-        assert f["exchange/theta_white"][()].tolist() == [0.0] * 5
+        # The flats before the scan, then those after it.
+        assert np.array_equal(f["exchange/data_white"][()], np.concatenate([bff, aff]))
+        # FF_bff at the first angle, FF_aff a step past the last.
+        assert f["exchange/theta_white"][()].tolist() == [0.0] * 3 + [360.0] * 2
         # From the scan setup: the frames have no angle, and start_angle is not read.
         assert f["exchange/theta"][()].tolist() == [0.0, 90.0, 180.0, 270.0]
         assert f["lamino_pal"].attrs["source"] == f"x15/{name}"

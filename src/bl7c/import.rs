@@ -539,15 +539,18 @@ mod tests {
         let f = H5File::open(work.join("cam_1.h5")).unwrap();
         // Frame 3 pixel 0 is the saturated one.
         assert_eq!(read::<u16>(&f, "exchange/data").1[60..62], [u16::MAX, 31]);
-        // The flats as the TIFF copy names them: after (200s), then before.
+        // The flats before the scan (100s), then those after it.
         let (shape, white) = read::<u16>(&f, "exchange/data_white");
         assert_eq!(shape, [4, 5, 4]);
         assert_eq!(
             [white[0], white[20], white[40], white[60]],
-            [200, 220, 100, 120]
+            [100, 120, 200, 220]
         );
-        // All named FF_, so all filed before the scan, as the copy's are.
-        assert_eq!(read::<f32>(&f, "exchange/theta_white").1, [0.0; 4]);
+        // FF_bff at the first angle, FF_aff a step past the last.
+        assert_eq!(
+            read::<f32>(&f, "exchange/theta_white").1,
+            [0.0, 0.0, 360.0, 360.0]
+        );
         // From the scan setup, not start_angle.
         assert_eq!(
             read::<f32>(&f, "exchange/theta").1,

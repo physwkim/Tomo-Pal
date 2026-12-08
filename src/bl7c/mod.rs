@@ -14,8 +14,8 @@
 //! `entry/data/data`. Read in name order, frame by frame, they are the frames
 //! a TIFF copy of the folder numbers `TOMO_00000.tif`… and
 //! `FF_aff_00000.tif`…, `FF_bff_00000.tif`…; the angles come from the
-//! metadata either way, and the flats are filed as the copy's names file
-//! them: all `FF_`, so all before the scan.
+//! metadata either way. A fly scan's flats after the scan are `AFF_*` and
+//! `FF_aff_*`; its other `FF_*` and `BFF_*` ones are before it.
 
 mod bin;
 mod dat;
@@ -330,19 +330,41 @@ fn fly_meta(path: &Path) -> Result<fly::Meta, Error> {
     serde_json::from_slice(&text).map_err(|e| Error::Format(path.to_owned(), e.to_string()))
 }
 
+/// What a fly scan's file of this name holds.
+#[derive(Clone, Copy, PartialEq)]
+enum Role {
+    Proj,
+    Before,
+    After,
+}
+
+/// The role of fly scan file `name`, None for a file that is not the scan's.
+/// The beamline names its flats `FF_bff_*` and `FF_aff_*`: before and after.
+fn fly_role(name: &str) -> Option<Role> {
+    let starts = |pre: &[&str]| pre.iter().any(|p| name.starts_with(p));
+    if starts(&["TOMO_"]) {
+        Some(Role::Proj)
+    } else if starts(&["AFF_", "FF_aff_"]) {
+        Some(Role::After)
+    } else if starts(&["FF_", "BFF_"]) {
+        Some(Role::Before)
+    } else {
+        None
+    }
+}
+
 fn open_fly(dir: PathBuf, raw: &str) -> Result<Layout, Error> {
     let m = fly_meta(&dir.join("metadata.txt"))?;
     let names = names(&dir)?;
-    let frames = |pre: &str| -> Vec<Frame> {
+    let frames = |role: Role| -> Vec<Frame> {
         names
             .iter()
-            .filter(|n| n.starts_with(pre) && n.ends_with(".tif"))
+            .filter(|n| fly_role(n) == Some(role) && n.ends_with(".tif"))
             .map(|n| Frame::Tiff(dir.join(n)))
             .collect()
     };
-    let proj = frames("TOMO_");
-    let (mut before, after) = (frames("FF_"), frames("AFF_"));
-    before.extend(frames("BFF_"));
+    let proj = frames(Role::Proj);
+    let (before, after) = (frames(Role::Before), frames(Role::After));
     let n = proj.len();
     if n != m.numprj {
         return Err(Error::Format(
@@ -354,16 +376,16 @@ fn open_fly(dir: PathBuf, raw: &str) -> Result<Layout, Error> {
 }
 
 /// A fly scan whose frames stay in the camera's h5 files: every frame of
-/// each `TOMO_*.h5`, files in name order, and the flats of the `FF_*`,
-/// `BFF_*` and `AFF_*` ones, filed as [`open_fly`] files TIFFs so named.
+/// each `TOMO_*.h5`, files in name order, and the flats of the others,
+/// filed by [`fly_role`] as [`open_fly`] files TIFFs so named.
 fn open_fly_h5(dir: PathBuf, raw: &str) -> Result<Layout, Error> {
     let m = fly_meta(&dir.join(DB_META))?;
     let names = names(&dir)?;
-    let frames = |pre: &str| -> Result<Vec<Frame>, Error> {
+    let frames = |role: Role| -> Result<Vec<Frame>, Error> {
         let mut v = Vec::new();
         for n in names
             .iter()
-            .filter(|n| n.starts_with(pre) && n.ends_with(".h5"))
+            .filter(|n| fly_role(n) == Some(role) && n.ends_with(".h5"))
         {
             let path = dir.join(n);
             let (k, _, _) = h5::frames(&path)?;
@@ -371,9 +393,8 @@ fn open_fly_h5(dir: PathBuf, raw: &str) -> Result<Layout, Error> {
         }
         Ok(v)
     };
-    let proj = frames("TOMO_")?;
-    let (mut before, after) = (frames("FF_")?, frames("AFF_")?);
-    before.extend(frames("BFF_")?);
+    let proj = frames(Role::Proj)?;
+    let (before, after) = (frames(Role::Before)?, frames(Role::After)?);
     let n = proj.len();
     if n != m.numprj {
         return Err(Error::Format(
