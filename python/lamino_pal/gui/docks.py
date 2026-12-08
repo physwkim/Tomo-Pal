@@ -118,10 +118,10 @@ def _line(e: dict) -> str:
 class LogWidget(qt.QPlainTextEdit):
     """log.jsonl's entries, one line each, followed from where it was read."""
 
-    def __init__(self, project: Project, keep: int = 2000, parent: qt.QWidget | None = None):
+    def __init__(self, project: Project, parent: qt.QWidget | None = None):
         super().__init__(parent)
         self.setReadOnly(True)
-        self.setMaximumBlockCount(keep)
+        self.setMaximumBlockCount(2000)
         self.setLineWrapMode(qt.QPlainTextEdit.NoWrap)
         self.path = dispatch.log_path(project)
         self._offset = 0

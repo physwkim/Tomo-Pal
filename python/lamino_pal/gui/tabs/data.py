@@ -16,8 +16,8 @@ COLUMNS = (
 )
 
 
-def _num(x: float | None, fmt: str = "g") -> str:
-    return "" if x is None else format(x, fmt)
+def _num(x: float | None) -> str:
+    return "" if x is None else f"{x:g}"
 
 
 class DataTab(Tab):

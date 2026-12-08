@@ -102,10 +102,11 @@ def job_figure(project: Project, st: JobState):
     return save_figure(project, st.op, st.result, arrays, figure_name(st.op, st))
 
 
-def pixmap(png: bytes, width: int | None = None) -> qt.QPixmap:
+def pixmap(png: bytes) -> qt.QPixmap:
+    """`png`, at most 1600 px wide."""
     pm = qt.QPixmap()
     pm.loadFromData(png, "PNG")
-    return pm if width is None or pm.width() <= width else pm.scaledToWidth(width, qt.Qt.SmoothTransformation)
+    return pm if pm.width() <= 1600 else pm.scaledToWidth(1600, qt.Qt.SmoothTransformation)
 
 
 class RunOpDialog(qt.QDialog):
@@ -202,5 +203,5 @@ class RunOpDialog(qt.QDialog):
         if fig is None:
             return
         rel, png, caption = fig
-        self.image.setPixmap(pixmap(png, 1600))
+        self.image.setPixmap(pixmap(png))
         self.caption.setText(f"{caption}\nSaved as {rel}.")

@@ -27,13 +27,13 @@ GAP = 8  # px between the planes
 ROI_HELP = "ROI layer: draw the signal rectangle first, the background second"
 
 
-def planes(view, sl: np.ndarray, xz: np.ndarray, yz: np.ndarray, w, prefix: str = "") -> None:
+def planes(view, sl: np.ndarray, xz: np.ndarray, yz: np.ndarray, w) -> None:
     """The slice top left, xz below it, yz turned to stand right of it, all on
     window `w`."""
     ny, nx = sl.shape
-    view.replace(f"{prefix}slice", sl, contrast_limits=w, colormap="gray", translate=(0, 0))
-    view.replace(f"{prefix}xz", xz, contrast_limits=w, colormap="gray", translate=(ny + GAP, 0))
-    view.replace(f"{prefix}yz", yz.T, contrast_limits=w, colormap="gray", translate=(0, nx + GAP))
+    view.replace("slice", sl, contrast_limits=w, colormap="gray", translate=(0, 0))
+    view.replace("xz", xz, contrast_limits=w, colormap="gray", translate=(ny + GAP, 0))
+    view.replace("yz", yz.T, contrast_limits=w, colormap="gray", translate=(0, nx + GAP))
 
 
 def _rect(data: np.ndarray) -> tuple[int, int, int, int]:

@@ -251,10 +251,10 @@ class Tab(qt.QWidget):
             self.say(f"{op}: job {st.id} queued" + ("" if st.gpu is None else f" for GPU {st.gpu}"), 10)
         return st
 
-    def figure(self, op: str, r: Result, name: str | None = None) -> str | None:
+    def figure(self, op: str, r: Result) -> str | None:
         """Op `op`'s figure of result `r`, saved to cite: its path under the
         work directory, None for an op without one."""
-        fig = save_figure(self.project, op, r.model_dump(mode="json"), r.arrays, name or figure_name(op))
+        fig = save_figure(self.project, op, r.model_dump(mode="json"), r.arrays, figure_name(op))
         return None if fig is None else fig[0]
 
     def job_figure(self, st: JobState) -> str | None:
