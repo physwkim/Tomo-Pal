@@ -102,9 +102,6 @@ class _Page(qt.QScrollArea):
 
 
 class MainWindow(qt.QMainWindow):
-    # The group, scan or volume in view changed.
-    context_changed = qt.Signal()
-
     def __init__(self, project: Project, parent: qt.QWidget | None = None):
         super().__init__(parent)
         # Else it outlives app.exec(), left to PySide's exit, which deletes in no order.
@@ -196,7 +193,6 @@ class MainWindow(qt.QMainWindow):
                 changed = True
         if changed:
             self._status()
-            self.context_changed.emit()
             for tab in self.tabs.values():
                 tab.on_context()
 
