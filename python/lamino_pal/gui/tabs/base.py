@@ -4,6 +4,7 @@ runner."""
 
 from __future__ import annotations
 
+import itertools
 import math
 from functools import partial
 from typing import Any, Callable
@@ -214,6 +215,12 @@ class Tab(qt.QWidget):
 
     def say(self, text: str, secs: int = 20) -> None:
         self.win.statusBar().showMessage(text, secs * 1000)
+
+    def free_tag(self, stem: str, free: Callable[[str], bool] | None = None) -> str:
+        """The first of `stem`, `stem`2, `stem`3, … that `free` passes: by
+        default, that no scan has for its tag."""
+        free = free or (lambda t: self.project.data.find_scan(t) is None)
+        return next(t for n in itertools.count(1) if free(t := f"{stem}{n if n > 1 else ''}"))
 
     def need(self, what: str) -> Any:
         """The window's current `what` (tag, group or volume), or None with

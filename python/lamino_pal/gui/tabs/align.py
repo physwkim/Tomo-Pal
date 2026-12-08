@@ -5,7 +5,6 @@ figure it was read from."""
 
 from __future__ import annotations
 
-import itertools
 import json
 from pathlib import Path
 
@@ -632,8 +631,7 @@ class AlignTab(Tab):
             return
         with_roll = self.with_roll.isChecked()
         stem = f"{tag}_{'geometry' if with_roll else 'curve'}"
-        names = (f"{stem}{n if n > 1 else ''}" for n in itertools.count(1))
-        new = self.new_tag.text().strip() or next(t for t in names if self.project.data.find_scan(t) is None)
+        new = self.new_tag.text().strip() or self.free_tag(stem)
         params = {"tag": tag, "volume": volume, "new_tag": new}
         name = CURVE_METHODS[self.method.currentText()]
         rounds = name == "align.curve_loop"
@@ -753,8 +751,7 @@ class AlignTab(Tab):
             halves = (f"{t}_{half}{moved}" for half in ("even", "odd") for moved in ("", "_moved"))
             return all(self.project.data.find_scan(h) is None for h in halves)
 
-        names = (f"{tag}_holdout{n if n > 1 else ''}" for n in itertools.count(1))
-        new = self.new_tag.text().strip() or next(t for t in names if free(t))
+        new = self.new_tag.text().strip() or self.free_tag(f"{tag}_holdout", free)
         method = CURVE_METHODS[self.method.currentText()].removeprefix("align.curve_")
         params = {"tag": tag, "volume": volume, "new_tag": new, "method": method}
         if not self.on_gpu.isChecked():
@@ -922,8 +919,7 @@ class AlignTab(Tab):
         if self.project.data.geometry.roll_deg is None:
             self.say("Align: decide a roll first: Roll scan, then Decide roll")
             return
-        names = (f"{st.params['new_tag']}_roll{n if n > 1 else ''}" for n in itertools.count(1))
-        new = next(t for t in names if self.project.data.find_scan(t) is None)
+        new = self.free_tag(f"{st.params['new_tag']}_roll")
         params = {"tag": st.params["tag"], "curve": st.result["curve"], "new_tag": new}
         prov = provenance(st.params["volume_out"])
         if "recipe" in prov:

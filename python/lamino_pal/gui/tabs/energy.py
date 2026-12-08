@@ -3,7 +3,6 @@ absorption edge, and the reference energy the others are registered to."""
 
 from __future__ import annotations
 
-import itertools
 from pathlib import Path
 
 from silx.gui import qt
@@ -167,8 +166,7 @@ class EnergyTab(Tab):
         tag = self._selected()
         if not tag:
             return
-        names = (f"{tag}_m{n if n > 1 else ''}" for n in itertools.count(1))
-        new = self.new_tag.text().strip() or next(t for t in names if self.project.data.find_scan(t) is None)
+        new = self.new_tag.text().strip() or self.free_tag(f"{tag}_m")
         params = {"tag": tag, "new_tag": new}
         if curve := self.curve.text().strip():
             params["curve"] = curve
