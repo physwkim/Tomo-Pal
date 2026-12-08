@@ -235,8 +235,8 @@ class MainWindow(qt.QMainWindow):
     def show_call(self, op: str, params: dict[str, Any], r: Result) -> bool:
         """Another process's result `r` of op `op` on `params` shown in its tab,
         on the volume or scan it was made from; False when no tab shows `op`."""
-        tab = self.tabs[ACTIONS[op]]
-        if not (tab.shows(op) and self.shown(tab.NAME)):
+        tab = self.tabs.get(ACTIONS[op])  # log.tail's place is the dialog only
+        if tab is None or not (tab.shows(op) and self.shown(tab.NAME)):
             return False
         if params.get("volume") is not None:
             path, wd = Path(params["volume"]), self.project.work_dir

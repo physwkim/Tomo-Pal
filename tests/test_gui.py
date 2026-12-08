@@ -292,7 +292,7 @@ def test_another_processs_short_call_shows_in_its_tab_as_the_guis_own_does(app, 
     np.testing.assert_array_equal(vt._focus.arrays["focus"], r.arrays["focus"])
     # An op no tab shows leaves the window as it is.
     _mcp(app, win, "log.tail")
-    assert win.current_tab() is vt
+    assert win.current_tab() is vt and win.show_call("log.tail", {}, r) is False
 
 
 def test_another_processs_result_drops_the_tabs_own_call_on_its_channel(app, win, monkeypatch):
