@@ -233,8 +233,9 @@ def center_halves(ctx: Context, p: HalvesParams) -> HalvesResult:
     agreement's peak, about as wide as the sample's features (a phantom of
     3-4 px blobs: ± 3 scan px; off it the correlation has side lobes a walk
     can climb), which pc's estimate does. Refused for a scan short of a full
-    turn. Below an agreement of TRUST_HALVES the result is not trustworthy:
-    the sample moved between the halves, and its drift comes out first."""
+    turn, and for slices with nothing in them. Below an agreement of
+    TRUST_HALVES the result is not trustworthy: the sample moved between the
+    halves, and its drift comes out first."""
     from lamino_pal.ops.recon import _checked
 
     scan, path = scans.find(ctx.project, p.tag)
@@ -262,6 +263,9 @@ def center_halves(ctx: Context, p: HalvesParams) -> HalvesResult:
         ctx.progress(min(0.95, 0.1 + 0.03 * len(score)), f"center {units.center_full(scan, c):.2f} px")
         x = np.asarray(a.band(recipe, c, None, z))[:, q, q].ravel()
         y = np.asarray(b.band(recipe, c, None, z))[:, q, q].ravel()
+        if x.std() == 0 or y.std() == 0:
+            # Their correlation is NaN, which no center is better or worse than.
+            raise Refused(f"scan {p.tag}: a half turn's slices {z[0]}-{z[1]} are flat; nothing for the halves to agree on")
         score[c] = float(np.corrcoef(x, y)[0, 1])
 
     s0 = units.center_for_scan(scan, c0)

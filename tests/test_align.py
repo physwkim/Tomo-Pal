@@ -186,6 +186,17 @@ def test_center_halves_does_not_trust_halves_that_hold_different_objects(project
     assert not r.trustworthy and max(r.agreement) < 0.3
 
 
+@pytest.mark.gpu
+def test_center_halves_refuses_slices_with_nothing_in_them(project):
+    path = phantom(project.work_dir / "e.h5", np.arange(360) * 1.0, 60.5)
+    with h5py.File(path, "r+") as f:
+        f["exchange/data"][...] = 10000
+    run(project, "scan.adopt", tag="e", h5=str(path), bin=2, kind="step")
+    run(project, "project.workflow", kind="tomo", xanes=False)
+    with pytest.raises(Refused, match="scan e: a half turn's slices 0-7 are flat"):
+        run(project, "align.center_halves", tag="e", center_px=121.5)
+
+
 def test_center_halves_refuses_a_half_turn(project):
     _phantom_scan(project, "h", np.arange(180) * 1.0, 60.5)
     run(project, "project.workflow", kind="tomo", xanes=False)
