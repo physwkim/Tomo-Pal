@@ -127,10 +127,16 @@ class DataTab(Tab):
         for raw, tag, _ in rows:
             self.submit("scan.import", {"raw": raw, "tag": tag, "bin": self.bin.value()})
 
-    def assign(self, group: str | None) -> None:
+    def _imported(self) -> list[str]:
+        """The selected rows' imported tags; none with the user told to select some."""
         tags = [t for _, t, imported in self._rows() if imported]
         if not tags:
             self.say("Data: select imported scans")
+        return tags
+
+    def assign(self, group: str | None) -> None:
+        tags = self._imported()
+        if not tags:
             return
         self.run("scan.assign_group", {"tags": tags, "group": group}, lambda r: self._assigned(group))
 
@@ -142,9 +148,8 @@ class DataTab(Tab):
         self.in_series(name)
 
     def in_series(self, series: str | None) -> None:
-        tags = [t for _, t, imported in self._rows() if imported]
+        tags = self._imported()
         if not tags:
-            self.say("Data: select imported scans")
             return
         params = {"tags": tags, "series": series}
         if series is not None and self.energies.text().strip():
