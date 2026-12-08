@@ -127,7 +127,7 @@ class RunOpDialog(qt.QDialog):
             # Only the ops this project has: the rest would be refused.
             for name in [n for n, t in ACTIONS.items() if t == tab and REGISTRY[n].refusal(data) is None]:
                 o = REGISTRY[name]
-                self.combo.addItem(f"{tab} · {name}  [{o.cost}{', GPU' if o.gpu else ''}]", name)
+                self.combo.addItem(f"{tab} · {name}  [{o.cost}{', GPU' if o.gpu else ''}]")
                 self._names.append(name)
                 form = ParamsForm(o)
                 scroll = qt.QScrollArea()
