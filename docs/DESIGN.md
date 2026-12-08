@@ -61,7 +61,7 @@ tomoxide `docs/LAMINOGRAPHY_ALIGNMENT.md`.
 | 인접 projection flow tilt (τ = 19.4 ± 1.5°) | `raw.tilt_flow` | interactive | tomoxide `estimate_tilt_flow` |
 | `ring_center.py`, `align --rings_only` | `align.rings` | interactive | tomoxide `find_center_rings_from_mean` |
 | tomopy `find_center_vo`/`find_center`/`find_center_pc` (tomo) | `align.center_estimate` | interactive | tomoxide 같은 이름 |
-| 360° tomo: 두 반바퀴를 따로 재구성해 일치하는 center (`ct_auto` halves, 261129 YH) | `align.center_halves` | interactive (GPU) | `Stack.select` + `Stack.band` |
+| 360° tomo: 두 반바퀴를 따로 재구성해 일치하는 center (`ct_auto` halves, 261129 YH) | `align.center_halves` | job | `Stack.select` + `Stack.band` |
 | `align` center sweep | `align.center_sweep` | interactive | tomoxide align (T1) |
 | `align --tilt_width`, `compare_tilts.py` | `align.tilt_scan` | job | tomoxide `lamino_tilt_scan` |
 | `compare_centers.py` | `align.center_compare` | job | tomoxide recon + Python montage |

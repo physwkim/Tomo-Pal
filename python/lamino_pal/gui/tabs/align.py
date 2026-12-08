@@ -63,7 +63,6 @@ class AlignTab(Tab):
         super().__init__(win)
         self.on_result("align.rings", lambda p, r: self._show_rings(p["tag"], r))
         self.on_result("align.center_estimate", lambda p, r: self._show_estimate(r))
-        self.on_result("align.center_halves", lambda p, r: self._show_estimate(r))
         self.on_result("align.center_sweep", lambda p, r: self._show_sweep(r), channel="align-sweep")
         self.view = self.viewer("align")
         self.plot = self.graph(
@@ -399,7 +398,8 @@ class AlignTab(Tab):
         if op == "align.rings":
             params = {"tag": tag, "step": self.ring_step.value(), "bands": self.ring_bands.value()}
         elif op == "align.center_halves":
-            params = {"tag": tag}
+            self.submit(op, {"tag": tag})
+            return
         else:
             params = {"tag": tag, "method": method}
         self.run(op, params, failed=self.estimate_out.setText)
@@ -410,12 +410,20 @@ class AlignTab(Tab):
             on = f"slices {r.slices[0]}–{r.slices[1]}"
         else:
             on = "projections {:g}° and {:g}°".format(*r.pair_deg)
-        if getattr(r, "trustworthy", True) is False:
-            msg = f"{name}: best agreement {max(r.agreement):.2f} at {r.center_px:.2f} px on {on}: the halves differ (the sample moved?)"
-            badge(self.estimate_out, msg, BAD)
-            return
         badge(self.estimate_out, f"{name}: center {r.center_px:.2f} px on {on}, the sweep's center", GOOD)
         self.center.setText(f"{r.center_px:.2f}")
+
+    def _show_halves(self, st: JobState) -> None:
+        if st.params["tag"] != self.win.tag:
+            return  # the center field is the scan in view's
+        r = st.result
+        at = f"{r['center_px']:.2f} px on slices {r['slices'][0]}–{r['slices'][1]}"
+        if not r["trustworthy"]:
+            best = max(r["agreement"])
+            badge(self.estimate_out, f"Half turns: best agreement {best:.2f} at {at}: the halves differ (the sample moved?)", BAD)
+            return
+        badge(self.estimate_out, f"Half turns: center {at}, the sweep's center", GOOD)
+        self.center.setText(f"{r['center_px']:.2f}")
 
     def _show_rings(self, tag: str, r: Result) -> None:
         self._rings = r
@@ -582,6 +590,8 @@ class AlignTab(Tab):
             return
         if st.op in ("align.tilt_scan", "align.center_compare"):
             self._show_scan(st)
+        elif st.op == "align.center_halves":
+            self._show_halves(st)
         elif st.op == "align.curve_loop":
             self._show_rounds(st)
         elif st.op == "align.curve_climb":

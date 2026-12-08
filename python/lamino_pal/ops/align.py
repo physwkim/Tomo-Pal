@@ -178,12 +178,13 @@ def center_estimate(ctx: Context, p: EstimateParams) -> EstimateResult:
     return EstimateResult(method=p.method, center_px=units.center_full(scan, c), slices=z, pair_deg=None)
 
 
-class HalvesParams(Params):
+class HalvesParams(OutputParams):
     tag: str
     center_px: float | None = None  # where the search starts; default: pc's estimate (the first projection's pair)
     search_px: float = Field(4.0, gt=0)  # the first grid, start ± search_px in steps of one scan pixel
     slices: tuple[int, int] | None = None  # inclusive; default: the group's z band, else the middle 10
     recipe: dict[str, Any] | None = None  # default: the project's [recon]
+    out: OptOutPath = None  # default artifacts/<tag>_halves_c<start>_<digest>.h5
 
 
 class HalvesResult(Result):
@@ -218,7 +219,20 @@ def _halves(theta: np.ndarray, tag: str) -> tuple[list[int], list[int]]:
     return h1.tolist(), h2.tolist()
 
 
-@op("align.center_halves", cost="interactive", params=HalvesParams, result=HalvesResult, gpu=True, kinds=TOMO)
+def _halves_out(p: HalvesParams, _: Project) -> dict[str, str]:
+    c = "pc" if p.center_px is None else _stem(p.center_px)
+    return {"out": f"artifacts/{p.tag}_halves_c{c}_{_digest(p)}.h5"}
+
+
+@op(
+    "align.center_halves",
+    cost="job",
+    params=HalvesParams,
+    result=HalvesResult,
+    gpu=True,
+    default_out=_halves_out,
+    kinds=TOMO,
+)
 def center_halves(ctx: Context, p: HalvesParams) -> HalvesResult:
     """The rotation axis of a full-turn scan `tag` where its two half turns,
     each reconstructed alone in parallel beam on `slices`, agree best: the
@@ -235,7 +249,9 @@ def center_halves(ctx: Context, p: HalvesParams) -> HalvesResult:
     can climb), which pc's estimate does. Refused for a scan short of a full
     turn, and for slices with nothing in them. Below an agreement of
     TRUST_HALVES the result is not trustworthy: the sample moved between the
-    halves, and its drift comes out first."""
+    halves, and its drift comes out first. A job: every center is two
+    reconstructions of the band (304-429 s on the 261129 scans). Arrays in
+    `out`: `candidates_px` and `agreement`."""
     from lamino_pal.ops.recon import _checked
 
     scan, path = scans.find(ctx.project, p.tag)
@@ -283,7 +299,7 @@ def center_halves(ctx: Context, p: HalvesParams) -> HalvesResult:
         at(c)
     best = max(score, key=score.__getitem__)
     cands = sorted(score)
-    return HalvesResult(
+    r = HalvesResult(
         center_px=units.center_full(scan, best),
         start_px=c0,
         start_from=src,
@@ -292,7 +308,11 @@ def center_halves(ctx: Context, p: HalvesParams) -> HalvesResult:
         agreement=[score[c] for c in cands],
         agreement_at_start=score.get(round(float(s0), 4)),
         trustworthy=score[best] >= TRUST_HALVES,
+        artifacts=[p.out],
     )
+    arrays = {"candidates_px": np.array(r.candidates_px), "agreement": np.array(r.agreement)}
+    save_h5(p.out, r.model_dump(mode="json", exclude={"artifacts", "candidates_px", "agreement"}), **arrays)
+    return r.with_arrays(**arrays)
 
 
 class SweepParams(Params):

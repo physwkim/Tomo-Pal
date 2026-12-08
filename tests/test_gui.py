@@ -776,6 +776,20 @@ def test_the_center_estimate_offers_the_kinds_methods_and_its_center_starts_the_
     r = dispatch.run("align.center_estimate", {"tag": "s", "method": "entropy"}, project=win.project, caller="cli")
     assert align.center.text() == f"{r.center_px:.2f}"
     assert f"Entropy: center {r.center_px:.2f} px on slices {r.slices[0]}–{r.slices[1]}" in align.estimate_out.text()
+    # Half turns is a job; its center lands on the scan it ran on, in view.
+    submitted = []
+    align.submit = lambda op, p: submitted.append((op, p))
+    align.estimator.setCurrentText("Half turns")
+    align.estimate()
+    assert submitted == [("align.center_halves", {"tag": "s"})]
+    halves = {"center_px": 61.25, "slices": [3, 9], "agreement": [0.5, 0.9], "trustworthy": True}
+    align.on_job(_job("align.center_halves", {"tag": "other"}, halves))
+    assert align.center.text() == f"{r.center_px:.2f}"
+    align.on_job(_job("align.center_halves", {"tag": "s"}, halves))
+    assert align.center.text() == "61.25"
+    assert "Half turns: center 61.25 px on slices 3–9" in align.estimate_out.text()
+    align.on_job(_job("align.center_halves", {"tag": "s"}, {**halves, "center_px": 70.0, "trustworthy": False}))
+    assert align.center.text() == "61.25" and "best agreement 0.90 at 70.00 px" in align.estimate_out.text()
     # The center estimated is the scan's: another scan's sweep does not start from it.
     win.set_context(tag=None)
     assert align.center.text() == "" == align.estimate_out.text()
