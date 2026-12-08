@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import itertools
 import json
-import math
 from pathlib import Path
 
 import numpy as np
@@ -19,6 +18,7 @@ from lamino_pal.artifacts import load_h5
 from lamino_pal.gui import prompts
 from lamino_pal.gui.actions import figure_name
 from lamino_pal.gui.tabs.base import BAD, GOOD, WARN, Tab, badge, button, dspin, floats, offers, spin, tilted
+from lamino_pal.gui.viewer import clicked
 from lamino_pal.jobs import JobState
 from lamino_pal.mcp import figures
 from lamino_pal.ops.curve import runout, stage_mean
@@ -369,13 +369,10 @@ class AlignTab(Tab):
         """A click on a tile, not a drag of the view, picks it."""
         if event.button != 1 or not self._tiles:
             return
-        at, pos = event.position[-2:], np.asarray(event.pos)
-        yield
-        while event.type == "mouse_move":
-            yield
-        if np.hypot(*(np.asarray(event.pos) - pos)) > 4:
+        at = yield from clicked(event)
+        if at is None:
             return
-        y, x = (math.floor(p + 0.5) for p in at)
+        y, x = at
         for (ty, tx, h, w), v in zip(self._tiles, self._values):
             if ty <= y < ty + h and tx <= x < tx + w:
                 self._choose(v)

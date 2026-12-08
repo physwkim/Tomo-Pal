@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import functools
 import gc
+import math
 import weakref
 from types import SimpleNamespace
 from typing import Any
@@ -28,6 +29,19 @@ _DRAG = 5
 _AREA = 5
 # The generic vertex attributes GL guarantees and NVIDIA has.
 _ATTRIBS = 16
+
+
+def clicked(event):
+    """For a mouse drag callback to `yield from`: the data pixel (y, x)
+    pressed, once the button is released; None when it was a drag of the
+    view, released over 4 px from the press."""
+    at, pos = event.position[-2:], np.asarray(event.pos)
+    yield
+    while event.type == "mouse_move":
+        yield
+    if np.hypot(*(np.asarray(event.pos) - pos)) > 4:
+        return None
+    return tuple(math.floor(p + 0.5) for p in at)
 
 
 @functools.cache

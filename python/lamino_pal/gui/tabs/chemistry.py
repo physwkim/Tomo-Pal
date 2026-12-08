@@ -3,7 +3,6 @@ the spectrum under a click, and the white line's histogram split in two."""
 
 from __future__ import annotations
 
-import math
 import os
 import re
 import shutil
@@ -18,6 +17,7 @@ from lamino_pal import Refused
 from lamino_pal.gui import prompts
 from lamino_pal.gui.charge3d import Charge3D
 from lamino_pal.gui.tabs.base import GOOD, WARN, Tab, badge, button, dspin, floats, spin
+from lamino_pal.gui.viewer import clicked
 from lamino_pal.jobs import JobState
 from lamino_pal.ops.chem import FitParams, FitResult, fit_holds, fit_params, fits
 from lamino_pal.ops.energy import _stamp, stacked
@@ -445,13 +445,10 @@ class ChemistryTab(Tab):
         """A click on the map, not a drag of the view, draws the spectrum there."""
         if event.button != 1 or self.path is None:
             return
-        at, pos = event.position[-2:], np.asarray(event.pos)
-        yield
-        while event.type == "mouse_move":
-            yield
-        if np.hypot(*(np.asarray(event.pos) - pos)) > 4:
+        at = yield from clicked(event)
+        if at is None:
             return
-        y, x = (math.floor(p + 0.5) for p in at)
+        y, x = at
         if 0 <= y < self.shape[1] and 0 <= x < self.shape[2]:
             self.at = (y, x)
             self._cursor()
