@@ -72,6 +72,17 @@ def badge(label: qt.QLabel, text: str, color: str | None = None) -> None:
     label.setText(text if color is None else f"<span style='color:{color}'><b>{text}</b></span>")
 
 
+def refill(combo: qt.QComboBox, names: list[str]) -> None:
+    """`combo` offering `names`, its text kept and nothing told, when it offered others."""
+    if names != [combo.itemText(i) for i in range(combo.count())]:
+        current = combo.currentText()
+        combo.blockSignals(True)
+        combo.clear()
+        combo.addItems(names)
+        combo.setCurrentText(current)
+        combo.blockSignals(False)
+
+
 def button(text: str, slot: Callable[[], None], tip: str = "") -> qt.QPushButton:
     b = qt.QPushButton(text)
     b.clicked.connect(lambda _=False: by_hand(slot))

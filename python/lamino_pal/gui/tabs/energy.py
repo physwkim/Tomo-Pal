@@ -10,7 +10,7 @@ from silx.gui import qt
 
 from lamino_pal.gui import prompts
 from lamino_pal.gui.table import fill
-from lamino_pal.gui.tabs.base import BAD, GOOD, WARN, Tab, badge, button, floats
+from lamino_pal.gui.tabs.base import BAD, GOOD, WARN, Tab, badge, button, floats, refill
 from lamino_pal.jobs import JobState
 from lamino_pal.ops.curve import _moved_from
 from lamino_pal.ops.energy import registration, scales
@@ -215,12 +215,5 @@ class EnergyTab(Tab):
         self.magnification.setText("" if e is None or e.magnification is None else f"{e.magnification:g}")
         xy = None if e is None else e.optical_axis_px
         self.axis.setText("" if xy is None else f"{xy[0]:g}, {xy[1]:g}")
-        names = sorted({s.series for s in self.project.data.scan if s.series is not None})
-        if names != [self.series.itemText(i) for i in range(self.series.count())]:
-            current = self.series.currentText()
-            self.series.blockSignals(True)
-            self.series.clear()
-            self.series.addItems(names)
-            self.series.setCurrentText(current)
-            self.series.blockSignals(False)
+        refill(self.series, sorted({s.series for s in self.project.data.scan if s.series is not None}))
         self._fill()

@@ -16,7 +16,7 @@ from silx.gui import qt
 from lamino_pal import Refused
 from lamino_pal.gui import prompts
 from lamino_pal.gui.charge3d import Charge3D
-from lamino_pal.gui.tabs.base import GOOD, WARN, Tab, badge, button, dspin, floats, spin
+from lamino_pal.gui.tabs.base import GOOD, WARN, Tab, badge, button, dspin, floats, refill, spin
 from lamino_pal.gui.viewer import clicked
 from lamino_pal.jobs import JobState
 from lamino_pal.ops.chem import FitParams, FitResult, fit_holds, fit_params, fits
@@ -695,14 +695,7 @@ class ChemistryTab(Tab):
         self.say(f"Chemistry: job {st.id} fit {r['voxels']} voxels; white line {wl}", 10)
 
     def on_project(self) -> None:
-        names = sorted({s.series for s in self.project.data.scan if s.series is not None})
-        if names != [self.series.itemText(i) for i in range(self.series.count())]:
-            current = self.series.currentText()
-            self.series.blockSignals(True)
-            self.series.clear()
-            self.series.addItems(names)
-            self.series.setCurrentText(current)
-            self.series.blockSignals(False)
+        refill(self.series, sorted({s.series for s in self.project.data.scan if s.series is not None}))
         self._refresh()
 
     def _refresh(self) -> None:
