@@ -520,9 +520,8 @@ class ChemistryTab(Tab):
     # Running ---------------------------------------------------------------
 
     def _params(self) -> dict | None:
-        series = self.series.currentText()
+        series = self._series()
         if not series:
-            self.say("Chemistry: put scans in an energy series first")
             return None
         texts = [w.text().strip() for w in (self.pre, self.post, self.wl_range)]
         if not all(texts):
@@ -576,10 +575,16 @@ class ChemistryTab(Tab):
         self._chain = None
         self.submit("chem.fit", p)
 
-    def find(self) -> None:
+    def _series(self) -> str:
+        """The series picked; "" with the user told there is none."""
         series = self.series.currentText()
         if not series:
             self.say("Chemistry: put scans in an energy series first")
+        return series
+
+    def find(self) -> None:
+        series = self._series()
+        if not series:
             return
         try:
             found = grains(self.project, series)
@@ -604,9 +609,8 @@ class ChemistryTab(Tab):
             self.neck.setValue(NECK)
 
     def texture(self) -> None:
-        series = self.series.currentText()
+        series = self._series()
         if not series:
-            self.say("Chemistry: put scans in an energy series first")
             return
         self.submit("chem.texture", {"series": series, "overwrite": True})
 
