@@ -1,7 +1,8 @@
 """What an agent may do to the window through `lamino_pal.remote`: show a
 tab, select a project tree item, set a viewer's camera, set a graph's limits,
-show another process's op result. Each command runs on the Qt thread and
-returns what it left."""
+show another process's op result, and work the controls its user does
+(`gui.controls`). Each command runs on the Qt thread and returns what it
+left."""
 
 from __future__ import annotations
 
@@ -12,6 +13,7 @@ from silx.gui.utils.concurrent import submitToQtMainThread
 
 from lamino_pal import LaminoPalError, remote
 from lamino_pal.artifacts import load_h5
+from lamino_pal.gui import controls as ctl
 from lamino_pal.gui.viewer import Viewer
 from lamino_pal.ops.registry import REGISTRY
 
@@ -111,7 +113,44 @@ def show(win, op: str, params: dict[str, Any], result: dict[str, Any], arrays: s
     return win.show_call(op, params, r)
 
 
-COMMANDS = {"state": state, "show_tab": show_tab, "select": select, "view": view, "graph": graph, "show": show}
+def controls(win, scope: str) -> dict[str, Any]:
+    return ctl.Scope(win, scope).state()
+
+
+def set_(win, scope: str, control: str, value: Any, answers: list[Any] | None = None) -> dict[str, Any]:
+    asked = ctl.set_(ctl.Scope(win, scope), control, value, answers or [])
+    # What it left: it may have shown or hidden controls.
+    return {"asked": asked, **ctl.Scope(win, scope).state()}
+
+
+def press(win, scope: str, control: str, answers: list[Any] | None = None) -> dict[str, Any]:
+    asked = ctl.press(ctl.Scope(win, scope), control, answers or [])
+    return {"asked": asked, **ctl.Scope(win, scope).state()}
+
+
+def table(
+    win,
+    scope: str,
+    table: str,
+    select: list[int] | None = None,
+    check: list[int] | None = None,
+    cell: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    return ctl.table(ctl.Scope(win, scope), table, select, check, cell)
+
+
+COMMANDS = {
+    "state": state,
+    "show_tab": show_tab,
+    "select": select,
+    "view": view,
+    "graph": graph,
+    "show": show,
+    "controls": controls,
+    "set": set_,
+    "press": press,
+    "table": table,
+}
 
 
 def serve(win) -> remote.Server:

@@ -2331,3 +2331,102 @@ def test_naparis_buttons_act_on_the_viewer_whose_layer_list_shows(app, win, monk
     qv.layerButtons.deleteButton.click()
     assert "ROI" not in pt.view.model.layers
     assert raised == [] and qv.viewerButtons.consoleButton.isHidden()
+
+
+def _control(state, name):
+    return next(c for c in state["controls"] if c["name"] == name)
+
+
+def test_an_agent_reads_sets_and_presses_a_tabs_controls_as_its_user_does(app, win):
+    _remote(app, win, "select", kind="scan", value="s")
+    st = _remote(app, win, "controls", scope="Raw")
+    assert win.current_tab() is win.tabs["Raw"] and st["scope"] == "Raw"
+    step = {"name": "every n-th", "kind": "number", "value": 10, "range": [1, 1000], "section": "Mean projection"}
+    assert _control(st, "every n-th") == step and _control(st, "Mean")["kind"] == "button"
+    # Names met twice carry their section; Qt's own buttons are no control.
+    sweep = [c["name"] for c in _remote(app, win, "controls", scope="Align")["controls"] if "± px" in c["name"]]
+    assert sweep == ["2. Center sweep: ± px (half)", "2. Center sweep: ± px (cstep)"]
+    assert not [c for c in _remote(app, win, "controls", scope="Window")["controls"] if c["name"].startswith("button")]
+    # Set and pressed, the op runs as the user's click runs it.
+    st = _remote(app, win, "set", scope="Raw", control="every n-th", value=4)
+    assert _control(st, "every n-th")["value"] == 4 and st["asked"] == []
+    assert _remote(app, win, "press", scope="Raw", control="Mean")["asked"] == []
+    assert pump(app, 20, lambda: "mean" in names(win.tabs["Raw"].view))
+    log = [json.loads(line) for line in dispatch.log_path(win.project).read_text().splitlines()]
+    assert [(e["caller"], e["params"]["step"]) for e in log if e["op"] == "raw.mean_projection"] == [("gui", 4)]
+    # Text is entered as typed, a choice is one of its list.
+    st = _remote(app, win, "set", scope="Align", control="method", value="reprojection rounds")
+    assert _control(st, "rounds").get("enabled", True) and _control(st, "method")["value"] == "reprojection rounds"
+    st = _remote(app, win, "set", scope="Align", control="tilt °", value="19.5")
+    assert win.tabs["Align"].tilt.text() == "19.5" and _control(st, "tilt °")["value"] == "19.5"
+    for args, why in (
+        ({"scope": "Raw", "control": "every n-th", "value": 0}, "Raw's every n-th takes 1 to 1000, not 0"),
+        ({"scope": "Raw", "control": "every n-th", "value": "4"}, "takes a number, not '4'"),
+        ({"scope": "Align", "control": "method", "value": "guess"}, "choices: focus climb, reprojection rounds"),
+        ({"scope": "Raw", "control": "Mean", "value": 1}, "Raw's Mean is a button, not a text or"),
+        ({"scope": "Raw", "control": "Median", "value": 1}, "Raw has no control Median; controls: every n-th, Mean,"),
+        ({"scope": "Rwa", "control": "Mean", "value": 1}, "no tab Rwa; tabs: Data, Raw,"),
+        ({"scope": "Energy", "control": "Mean", "value": 1}, "tab Energy is hidden"),
+    ):
+        with pytest.raises(LaminoPalError, match=re.escape(why)):
+            _remote(app, win, "set", **args)
+    for name in ("Quit", "Open project…"):
+        with pytest.raises(LaminoPalError, match="ends the window"):
+            _remote(app, win, "press", scope="Window", control=name)
+    assert win.isVisible()
+
+
+def test_what_a_press_asks_its_user_takes_the_agents_answers_and_opens_no_dialog(app, win, monkeypatch, shelf_dir):
+    at, wd = win.tabs["Align"], win.project.work_dir
+
+    def dialog(*_):
+        raise AssertionError("a dialog opened")
+
+    for name in ("getOpenFileName", "getOpenFileNames", "getSaveFileName"):
+        monkeypatch.setattr(qt.QFileDialog, name, dialog)
+    monkeypatch.setattr(qt.QMessageBox, "question", dialog)
+    t = np.radians(np.arange(600) * 0.6)
+    for k, tag in enumerate("ab", 1):
+        meta = {"tag": tag, "cc_median": 0.8, "tilt_deg": 20.0}
+        save_h5(wd / "artifacts" / f"{tag}.h5", meta, theta_deg=np.degrees(t), dy_px=k * np.sin(t), dx_px=k * np.cos(t))
+    a = str(wd / "artifacts" / "a.h5")
+    # Unanswered, a question is declined as its Cancel does, and the call says so.
+    with pytest.raises(LaminoPalError, match='Align\'s … asked "Stage curve" for a path; no answer was passed'):
+        _remote(app, win, "press", scope="Align", control="…")
+    with pytest.raises(LaminoPalError, match=re.escape("the answer True is not a path")):
+        _remote(app, win, "press", scope="Align", control="…", answers=[True])
+    assert at.seed.text() == ""
+    r = _remote(app, win, "press", scope="Align", control="…", answers=[a])
+    assert r["asked"] == [{"question": "Stage curve", "wants": "a path", "answer": a}]
+    assert at.seed.text() == "artifacts/a.h5" and _control(r, "stage curve")["value"] == "artifacts/a.h5"
+    # An answer nothing asked for is refused.
+    with pytest.raises(LaminoPalError, match="1 of the answers were not asked for"):
+        _remote(app, win, "press", scope="Align", control="…", answers=[a, a])
+    # A dialog the press opens is the tab's: its buttons pressed, its table's rows checked.
+    _remote(app, win, "press", scope="Align", control="Stage curve…")
+    d = at._stage
+    files = [str(wd / "artifacts" / f"{tag}.h5") for tag in "ab"]
+    asked = _remote(app, win, "press", scope="Align", control="Add files…", answers=[files])["asked"]
+    assert asked[0]["question"] == "Keep curves on the shelf" and asked[0]["answer"] == files
+    assert pump(app, 10, lambda: d.table.rowCount() == 2)
+    r = _remote(app, win, "table", scope="Align", table="table", check=[0, 1], select=[1])
+    assert r["columns"] == list(d.COLUMNS) and [row[0] for row in r["rows"]] == ["a", "b"]
+    assert r["checked"] == [0, 1] and r["selected"] == [1] and d.dx.getCurve("mean") is not None
+    with pytest.raises(LaminoPalError, match="Align's table selects one row at a time"):
+        _remote(app, win, "table", scope="Align", table="table", select=[0, 1])
+    with pytest.raises(LaminoPalError, match="has rows 0 to 1, not 2"):
+        _remote(app, win, "table", scope="Align", table="table", check=[2])
+    with pytest.raises(LaminoPalError, match="row 0's tag is not typed into"):
+        _remote(app, win, "table", scope="Align", table="table", cell={"row": 0, "column": "tag", "text": "x"})
+    _remote(app, win, "press", scope="Align", control="Make")
+    assert pump(app, 10, lambda: at.seed.text().startswith("artifacts/stage_curve_"))
+    assert "Make" not in [c["name"] for c in _remote(app, win, "controls", scope="Align")["controls"]]
+    # A yes or no: the workflow's switch to Tomo clears the tilt, asked first.
+    with pytest.raises(LaminoPalError, match="Clear the tilt 20°.* for true or false; no answer was passed"):
+        _remote(app, win, "set", scope="Window", control="Tomo", value=True)
+    assert win.project.reload().geometry.kind == "lamino" and win.workflow_bar.geometry.buttons()[1].isChecked()
+    with pytest.raises(LaminoPalError, match="one of a group"):
+        _remote(app, win, "set", scope="Window", control="Lamino", value=False)
+    r = _remote(app, win, "set", scope="Window", control="Tomo", value=True, answers=[True])
+    assert r["asked"][0]["answer"] is True
+    assert pump(app, 10, lambda: win.project.data.geometry.kind == "tomo")

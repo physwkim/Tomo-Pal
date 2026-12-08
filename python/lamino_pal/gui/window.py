@@ -17,7 +17,7 @@ from lamino_pal.launch import ENV
 from lamino_pal.ops.registry import REGISTRY, Result
 from lamino_pal.ops.volume import provenance
 from lamino_pal.project import TILTED, Group, Project, is_under
-from lamino_pal.gui import status
+from lamino_pal.gui import prompts, status
 from lamino_pal.gui.actions import ACTIONS, RunOpDialog
 from lamino_pal.gui.docks import JobsWidget, LogWidget
 from lamino_pal.gui.remote import serve
@@ -408,7 +408,7 @@ class MainWindow(qt.QMainWindow):
 
     def _cancel_running(self, op: str) -> bool:
         q = f"{op} is still running. Cancel it?"
-        return qt.QMessageBox.question(self, "Lamino-Pal", q) == qt.QMessageBox.Yes
+        return prompts.confirm(self, q)
 
     def _confirm(self) -> None:
         """The agent's standing decisions decided again by the user."""
@@ -429,7 +429,7 @@ class MainWindow(qt.QMainWindow):
                 self.runner.run(op, params, lambda r: None, channel=f"confirm-{d.field}")
 
     def _open(self) -> None:
-        path, _ = qt.QFileDialog.getOpenFileName(self, "Open project", str(self.project.work_dir), "project.toml")
+        path = prompts.open_file(self, "Open project", str(self.project.work_dir), "project.toml")
         if path:
             self.close()
             _relaunch(Path(path))

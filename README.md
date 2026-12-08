@@ -96,7 +96,8 @@ asks for one.
 `lamino-pal-mcp` serves every op as an MCP tool over stdio. `--project` is the
 project the tools act on; without it the agent opens or creates one with
 `project_open`. With a GUI open on the same project, the `gui_*` tools show
-its user a tab, a viewer's zoom or a graph's range.
+its user a tab, a viewer's zoom or a graph's range, and work the window's
+buttons, fields and tables as its user does.
 
 Claude Code, for every directory:
 

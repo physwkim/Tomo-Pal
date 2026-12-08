@@ -294,6 +294,15 @@ group·scan·volume을 클릭처럼 고르고, viewer camera와 graph 범위를 
 열고(`lamino_pal.remote`), 명령은 Qt thread에서 돈다. 이렇게 정한 camera는 canvas가
 처음 그려질 때의 refit에 덮이지 않는다.
 
+agent는 사용자가 쓰는 조작도 그대로 쓴다(`gui/controls.py`). `gui_controls`는 탭 하나의
+버튼·입력칸·표를 사용자가 읽는 이름(버튼 글자, form label)으로 나열하고, `gui_set`,
+`gui_press`, `gui_table`이 그것을 사용자의 손처럼 움직여 클릭과 입력에 걸린 slot이
+돈다. 탭이 연 dialog는 그 탭의 것이고, 탭 밖의 것(메뉴, workflow 전환, job 표)은
+scope `Window`다. napari와 silx의 자체 도구는 대상이 아니다. 창이 사용자에게 dialog로
+묻는 것(열거나 저장할 파일, 예/아니오)은 모두 `gui/prompts.py`에서 묻고, agent의 호출은
+`answers`로 답한다: dialog는 열리지 않으며, 답이 없는 물음은 Cancel처럼 거절되고 호출이
+그 물음을 대며 실패한다. 창을 끝내는 Quit과 Open project는 agent가 누르지 못한다.
+
 **Viewer.** 이미지와 볼륨은 napari, 1D curve는 silx `Plot1D`가 맡는다.
 
 - napari를 쓰는 이유:
@@ -617,7 +626,8 @@ GPU로 뜨고, `project_open`이 project를 만든다.
 schema는 pydantic 모델이다. 인자는 dispatcher가 검증하므로 잘못된 호출도
 log에 `invalid`로 남는다. 고정 tool로 `project_open`, `project_info`,
 `job_list`, `job_status`, `job_wait`, `job_cancel`, `job_result`와, 그 project에
-열린 GUI를 움직이는 `gui_state`, `gui_show_tab`, `gui_select`, `gui_view`, `gui_graph`(§6)를
+열린 GUI를 움직이는 `gui_state`, `gui_show_tab`, `gui_select`, `gui_view`, `gui_graph`,
+`gui_controls`, `gui_set`, `gui_press`, `gui_table`(§6)을
 더한다. 열린 GUI가 없으면 `gui_*`는 오류를 낸다.
 
 **반환.**

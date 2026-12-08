@@ -8,6 +8,7 @@ from pathlib import Path
 
 from silx.gui import qt
 
+from lamino_pal.gui import prompts
 from lamino_pal.gui.table import fill
 from lamino_pal.gui.tabs.base import BAD, GOOD, WARN, Tab, badge, button, floats
 from lamino_pal.jobs import JobState
@@ -189,7 +190,7 @@ class EnergyTab(Tab):
 
     def _pick_curve(self) -> None:
         start = str(self.project.work_dir / "artifacts")
-        path, _ = qt.QFileDialog.getOpenFileName(self, "Shift curve", start, "curves (*.h5)")
+        path = prompts.open_file(self, "Shift curve", start, "curves (*.h5)")
         if path:
             p, wd = Path(path).resolve(), self.project.work_dir.resolve()
             self.curve.setText(p.relative_to(wd).as_posix() if p.is_relative_to(wd) else str(p))

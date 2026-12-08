@@ -46,7 +46,9 @@ Laminography reconstruction of PLS-II BL7C scans on tomoxide. Every analysis
 op is a tool; a job op returns a job_id to follow with job_wait and
 job_result. Read lamino://guide/alignment before aligning a mount group.
 With a GUI open on the project, the gui_ tools show its user what you mean:
-a tab, a group, scan or volume, a viewer's zoom, a graph's range."""
+a tab, a group, scan or volume, a viewer's zoom, a graph's range; and work
+the window as its user does: gui_controls lists a tab's buttons, fields and
+tables, gui_set, gui_press and gui_table work them."""
 
 
 class Session:
@@ -344,6 +346,54 @@ def build(project: Project | None) -> MCPServer:
         ranges; refused while the graph shows nothing."""
         args = {"tab": tab, "graph": graph, "x": x, "y": y, "reset": reset}
         return await anyio.to_thread.run_sync(gui, "graph", args)
+
+    @server.tool()
+    async def gui_controls(scope: str) -> dict[str, Any]:
+        """What GUI tab `scope` offers its user now, the tab shown first: each
+        control's name, kind (button, check, choice, number, slider, text,
+        lines, table, action), value and the section it is in, what the
+        tab's labels say, the status bar's line and the ops running. Scope
+        `Window` is what is no tab's: the menus, the workflow switches, the
+        jobs table and the dialogs open. A name is what the user reads on
+        the control; names met twice carry their section."""
+        return await anyio.to_thread.run_sync(gui, "controls", {"scope": scope})
+
+    @server.tool()
+    async def gui_set(scope: str, control: str, value: Any, answers: list[Any] | None = None) -> dict[str, Any]:
+        """Set control `control` of GUI scope `scope` as its user does: text
+        typed and entered, a number or slider within its range, a choice
+        from its list, a check true or false. `answers` as in gui_press.
+        Returns gui_controls and what it asked."""
+        args = {"scope": scope, "control": control, "value": value, "answers": answers}
+        return await anyio.to_thread.run_sync(gui, "set", args)
+
+    @server.tool()
+    async def gui_press(scope: str, control: str, answers: list[Any] | None = None) -> dict[str, Any]:
+        """Press button or menu action `control` of GUI scope `scope`. The
+        questions it would ask its user in a dialog take `answers` in turn
+        and no dialog opens: a path for a file to open or save, a list of
+        paths for files, true or false for a yes or no. A question with no
+        answer is declined as its Cancel does and the call fails naming it.
+        An op the press starts runs on after the call: see `running` and
+        `status`, and the jobs with job_list. Returns gui_controls and what
+        it asked."""
+        return await anyio.to_thread.run_sync(gui, "press", {"scope": scope, "control": control, "answers": answers})
+
+    @server.tool()
+    async def gui_table(
+        scope: str,
+        table: str,
+        select: list[int] | None = None,
+        check: list[int] | None = None,
+        cell: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Table `table` of GUI scope `scope`: select rows `select` in place
+        of those selected, check rows `check` and clear the rest, type
+        `cell` {row, column, text} (column by its header), each where the
+        table lets its user. Returns its columns, rows, and the rows
+        selected and checked; rows count from 0 in the order shown."""
+        args = {"scope": scope, "table": table, "select": select, "check": check, "cell": cell}
+        return await anyio.to_thread.run_sync(gui, "table", args)
 
     @server.resource("lamino://project", name="project", description="project.toml", mime_type="application/toml")
     def project_toml() -> str:

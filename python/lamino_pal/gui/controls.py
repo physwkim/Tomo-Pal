@@ -1,0 +1,339 @@
+"""The window's controls as an agent names and works them: what a tab's
+panel, its page and its dialogs offer the user now, each set or pressed as
+the user's hand does it, so the slots a click or an edit runs run.
+
+A control's name is what the user reads on it: a button's text, a field's
+form label, else the name the tab keeps it under. Names met twice in a scope
+carry their section, `section: name`. Qt thread only."""
+
+from __future__ import annotations
+
+import re
+from typing import Any, Callable, Iterator
+
+from silx.gui import qt
+from silx.gui.plot import PlotWidget
+
+from lamino_pal import LaminoPalError
+from lamino_pal.gui import prompts
+from lamino_pal.gui.viewer import Viewer
+
+WINDOW = "Window"  # the scope of what is no tab's: the menus, the workflow, the jobs
+_TAG = re.compile(r"<[^>]+>")
+
+
+def _plain(text: str) -> str:
+    return _TAG.sub("", text).strip()
+
+
+def _kind(w: qt.QObject) -> str | None:
+    if isinstance(w, qt.QAction):
+        return "action"
+    if isinstance(w, qt.QTableWidget):
+        return "table"
+    if isinstance(w, qt.QAbstractButton):
+        return "check" if w.isCheckable() else "button"
+    if isinstance(w, qt.QComboBox):
+        return "choice"
+    if isinstance(w, (qt.QSpinBox, qt.QDoubleSpinBox)):
+        return "number"
+    if isinstance(w, qt.QSlider):
+        return "slider"
+    if isinstance(w, qt.QLineEdit):
+        return "text"
+    if isinstance(w, qt.QPlainTextEdit) and not w.isReadOnly():
+        return "lines"
+    return None
+
+
+def _ours(w: qt.QWidget, root: qt.QWidget, others: set[qt.QWidget]) -> bool:
+    """Whether `w` under `root` is a control of the scope, shown to its user:
+    not a part of another widget (a spin box's edit, a table's cell editor),
+    of a viewer or a graph, which have their own tools, or of another scope,
+    and not hidden, itself or by what holds it."""
+    p = w
+    while p is not root:
+        held = p is not w
+        if p is None or p in others or p.isHidden() or p.objectName().startswith("qt_"):
+            return False  # qt_: Qt's own, a dock's float and close buttons
+        if isinstance(p, (Viewer, PlotWidget)) or type(p).__module__.startswith("napari"):
+            return False
+        if held and isinstance(p, (qt.QAbstractSpinBox, qt.QComboBox, qt.QAbstractItemView)):
+            return False
+        p = p.parentWidget()
+    return True
+
+
+def _section(w: qt.QWidget, root: qt.QWidget) -> str:
+    """The titled box or dialog `w` is in."""
+    p = w.parentWidget()
+    while p is not None and p is not root:
+        if isinstance(p, qt.QGroupBox) and p.title():
+            return p.title()
+        if p.isWindow():
+            return p.windowTitle()
+        p = p.parentWidget()
+    return ""
+
+
+def _within(item: qt.QLayoutItem) -> Iterator[qt.QWidget]:
+    if item.widget() is not None:
+        yield item.widget()
+        yield from item.widget().findChildren(qt.QWidget)
+    elif item.layout() is not None:
+        for i in range(item.layout().count()):
+            yield from _within(item.layout().itemAt(i))
+
+
+class Scope:
+    """Tab `name`'s controls, or the window's own (`WINDOW`)."""
+
+    def __init__(self, win, name: str):
+        self.win, self.name = win, name
+        # They end the window, and with it what an agent's calls reach.
+        self.ending = {win.actionQuit, win.actionOpen}
+        roots = {n: [t, t.controls] for n, t in win.tabs.items()}
+        if name == WINDOW:
+            self.roots = [win]
+            others = {r for rs in roots.values() for r in rs}
+        elif name in roots:
+            if not win.show_tab(name):
+                raise LaminoPalError(f"tab {name} is hidden: the project offers none of its ops")
+            self.roots, others = roots[name], set()
+        else:
+            raise LaminoPalError(f"no tab {name}; tabs: {', '.join(win.tabs)}, and {WINDOW} for what is no tab's")
+        found: list[tuple[qt.QObject, qt.QWidget]] = []  # a control, its root
+        labels: dict[qt.QWidget, str] = {}  # a form row's fields, to its label
+        kept: dict[qt.QObject, str] = {}  # a widget, to the name its owner keeps it under
+        self.says: dict[str, str] = {}
+        for root in self.roots:
+            mine = [w for w in root.findChildren(qt.QWidget) if _ours(w, root, others)]
+            for owner in [root, *(w for w in mine if w.isWindow())]:
+                kept.update({v: k.strip("_") for k, v in vars(owner).items() if isinstance(v, qt.QObject)})
+            for form in root.findChildren(qt.QFormLayout):
+                for row in range(form.rowCount()):
+                    roles = (qt.QFormLayout.LabelRole, qt.QFormLayout.FieldRole)
+                    label, field = (form.itemAt(row, role) for role in roles)
+                    if label is not None and field is not None and isinstance(label.widget(), qt.QLabel):
+                        labels.update(dict.fromkeys(_within(field), _plain(label.widget().text())))
+            found += [(w, root) for w in mine if _kind(w) is not None]
+            for w in mine:
+                if isinstance(w, qt.QLabel) and w in kept and _plain(w.text()):
+                    self.says[kept[w]] = _plain(w.text())
+        if name == WINDOW:
+            for menu in win.menuBar().findChildren(qt.QMenu):
+                found += [(a, win) for a in menu.actions() if a.text() and a.menu() is None]
+        named = []
+        for w, root in found:
+            if isinstance(w, qt.QAction):
+                own, section = w.text().replace("&", ""), "menu"
+            else:
+                on_it = _plain(w.text()) if isinstance(w, qt.QAbstractButton) else ""
+                own = on_it or labels.get(w) or kept.get(w) or w.toolTip() or _kind(w)
+                section = _section(w, root)
+            named.append([own, section, kept.get(w), w])
+        # A name met twice carries its section, then what the tab keeps it under.
+        for more in (lambda n: f"{n[1]}: {n[0]}" if n[1] else n[0], lambda n: f"{n[0]} ({n[2]})" if n[2] else n[0]):
+            names = [n[0] for n in named]
+            for n in named:
+                if names.count(n[0]) > 1:
+                    n[0] = more(n)
+        self.controls: dict[str, qt.QObject] = {}
+        self.sections: dict[str, str] = {}
+        for own, section, _, w in named:
+            name_, i = own, 2
+            while name_ in self.controls:
+                name_, i = f"{own} #{i}", i + 1
+            self.controls[name_], self.sections[name_] = w, section
+
+    def get(self, control: str, *kinds: str) -> qt.QObject:
+        w = self.controls.get(control)
+        if w is None:
+            raise LaminoPalError(f"{self.name} has no control {control}; controls: {', '.join(self.controls)}")
+        if _kind(w) not in kinds:
+            raise LaminoPalError(f"{self.name}'s {control} is a {_kind(w)}, not a {' or '.join(kinds)}")
+        if not w.isEnabled():
+            raise LaminoPalError(f"{self.name}'s {control} is disabled")
+        return w
+
+    def state(self) -> dict[str, Any]:
+        """Every control with its kind, value and section, what the scope's
+        labels say, the status bar's line, and the ops running."""
+        out = []
+        for name, w in self.controls.items():
+            c: dict[str, Any] = {"name": name, "kind": _kind(w), **_value(w)}
+            if self.sections[name]:
+                c["section"] = self.sections[name]
+            if not w.isEnabled():
+                c["enabled"] = False
+            if w.toolTip():
+                c["tip"] = _plain(w.toolTip())
+            out.append(c)
+        return {
+            "scope": self.name,
+            "controls": out,
+            "says": self.says,
+            "status": self.win.statusBar().currentMessage(),
+            "running": self.win.runner.running(),
+        }
+
+
+def _value(w: qt.QObject) -> dict[str, Any]:
+    kind = _kind(w)
+    if kind == "check":
+        return {"value": w.isChecked()}
+    if kind == "choice":
+        return {"value": w.currentText(), "choices": [w.itemText(i) for i in range(w.count())]}
+    if kind in ("number", "slider"):
+        return {"value": w.value(), "range": [w.minimum(), w.maximum()]}
+    if kind == "text":
+        empty = {"empty": w.placeholderText()} if w.placeholderText() else {}
+        return {"value": w.text(), **empty}
+    if kind == "lines":
+        return {"value": w.toPlainText()}
+    if kind == "table":
+        return {"rows": w.rowCount(), "columns": _columns(w)}
+    return {}
+
+
+def _answered(what: str, answers: list[Any], work: Callable[[], None]) -> list[dict[str, Any]]:
+    """`work` done, the questions it asks its user taking `answers` in turn:
+    what it asked. Refused after it once a question went unanswered."""
+    with prompts.answering(answers) as asked:
+        work()
+    for a in asked:
+        if "declined" in a:
+            raise LaminoPalError(
+                f"{what} asked \"{a['question']}\" for {a['wants']}; {a['declined']}, so it was declined as its "
+                "Cancel or No does: call again with `answers`"
+            )
+    return asked
+
+
+def set_(scope: Scope, control: str, value: Any, answers: list[Any]) -> list[dict[str, Any]]:
+    """Control `control` set to `value` as its user sets it: text typed and
+    entered, a number or a slider set within its range, a choice picked from
+    its list, a box checked or cleared. What it asked."""
+    w = scope.get(control, "text", "lines", "number", "slider", "choice", "check")
+    return _answered(f"{scope.name}'s {control}", answers, lambda: _set(w, f"{scope.name}'s {control}", value))
+
+
+def _set(w: qt.QWidget, what: str, value: Any) -> None:
+    kind = _kind(w)
+    if kind == "check":
+        if not isinstance(value, bool):
+            raise LaminoPalError(f"{what} takes true or false, not {value!r}")
+        if value != w.isChecked():
+            if not value and (w.autoExclusive() or (w.group() is not None and w.group().exclusive())):
+                raise LaminoPalError(f"{what} is one of a group: set another of it")
+            w.click()
+    elif kind in ("number", "slider"):
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise LaminoPalError(f"{what} takes a number, not {value!r}")
+        if not w.minimum() <= value <= w.maximum():
+            raise LaminoPalError(f"{what} takes {w.minimum()} to {w.maximum()}, not {value}")
+        w.setValue(value if isinstance(w, qt.QDoubleSpinBox) else int(value))
+    elif kind == "choice":
+        i = w.findText(str(value))
+        if i < 0 and not w.isEditable():
+            choices = ", ".join(w.itemText(i) for i in range(w.count()))
+            raise LaminoPalError(f"{what} has no choice {value}; choices: {choices}")
+        if i < 0:
+            w.setEditText(str(value))
+        else:
+            w.setCurrentIndex(i)
+            w.activated.emit(i)
+    elif kind == "lines":
+        w.setPlainText(str(value))
+    else:
+        w.setText(str(value))
+        w.returnPressed.emit()
+        w.editingFinished.emit()
+
+
+def press(scope: Scope, control: str, answers: list[Any]) -> list[dict[str, Any]]:
+    """Button or menu action `control` pressed, the questions it asks taking
+    `answers` in turn: what it asked."""
+    w = scope.get(control, "button", "action")
+    if w in scope.ending:
+        raise LaminoPalError(f"{control} ends the window your calls reach: it is its user's to press")
+    return _answered(f"{scope.name}'s {control}", answers, w.trigger if isinstance(w, qt.QAction) else w.click)
+
+
+def _columns(t: qt.QTableWidget) -> list[str]:
+    """The shown columns' headers."""
+    heads = (t.horizontalHeaderItem(c) for c in range(t.columnCount()) if not t.isColumnHidden(c))
+    return [h.text() if h is not None else "" for h in heads]
+
+
+def _column(t: qt.QTableWidget, what: str, column: str) -> int:
+    for c in range(t.columnCount()):
+        h = t.horizontalHeaderItem(c)
+        if h is not None and h.text() == column and not t.isColumnHidden(c):
+            return c
+    raise LaminoPalError(f"{what} has no column {column}; columns: {', '.join(_columns(t))}")
+
+
+def _row(t: qt.QTableWidget, what: str, row: Any) -> int:
+    if isinstance(row, bool) or not isinstance(row, int) or not 0 <= row < t.rowCount():
+        raise LaminoPalError(f"{what} has rows 0 to {t.rowCount() - 1}, not {row!r}")
+    return row
+
+
+def table(
+    scope: Scope,
+    control: str,
+    select: list[int] | None = None,
+    check: list[int] | None = None,
+    cell: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    _answered(f"{scope.name}'s {control}", [], lambda: out.update(_table(scope, control, select, check, cell)))
+    return out
+
+
+def _table(
+    scope: Scope, control: str, select: list[int] | None, check: list[int] | None, cell: dict[str, Any] | None
+) -> dict[str, Any]:
+    """Table `control`: the rows `select` selected in place of those that
+    were, the rows `check` checked and the rest cleared, `cell` {row, column,
+    text} typed into, each where the table lets its user; then its columns,
+    rows, and the rows selected and checked."""
+    t = scope.get(control, "table")
+    what = f"{scope.name}'s {control}"
+    if cell is not None:
+        if set(cell) != {"row", "column", "text"}:
+            raise LaminoPalError("cell takes {row, column, text}")
+        item = t.item(_row(t, what, cell["row"]), _column(t, what, cell["column"]))
+        typed = t.editTriggers() != qt.QAbstractItemView.NoEditTriggers
+        if item is None or not typed or not item.flags() & qt.Qt.ItemIsEditable:
+            raise LaminoPalError(f"{what}: row {cell['row']}'s {cell['column']} is not typed into")
+        item.setText(str(cell["text"]))
+    firsts = ((r, t.item(r, 0)) for r in range(t.rowCount()))
+    boxes = [r for r, item in firsts if item is not None and item.flags() & qt.Qt.ItemIsUserCheckable]
+    if check is not None:
+        rows = {_row(t, what, r) for r in check}
+        if not rows <= set(boxes):
+            raise LaminoPalError(f"{what}: rows {sorted(rows - set(boxes))} have no check box")
+        for r in boxes:
+            t.item(r, 0).setCheckState(qt.Qt.Checked if r in rows else qt.Qt.Unchecked)
+    if select is not None:
+        rows = [_row(t, what, r) for r in select]
+        if t.selectionMode() == qt.QAbstractItemView.NoSelection and rows:
+            raise LaminoPalError(f"{what} selects no rows")
+        if t.selectionMode() == qt.QAbstractItemView.SingleSelection and len(rows) > 1:
+            raise LaminoPalError(f"{what} selects one row at a time")
+        model, sel = t.selectionModel(), qt.QItemSelection()
+        for r in rows:
+            sel.select(t.model().index(r, 0), t.model().index(r, t.columnCount() - 1))
+        model.select(sel, qt.QItemSelectionModel.ClearAndSelect)
+    cols = [c for c in range(t.columnCount()) if not t.isColumnHidden(c)]
+    texts = [["" if t.item(r, c) is None else t.item(r, c).text() for c in cols] for r in range(t.rowCount())]
+    out: dict[str, Any] = {
+        "columns": _columns(t),
+        "rows": texts,
+        "selected": sorted({i.row() for i in t.selectedIndexes()}),
+    }
+    if boxes:
+        out["checked"] = [r for r in boxes if t.item(r, 0).checkState() == qt.Qt.Checked]
+    return out

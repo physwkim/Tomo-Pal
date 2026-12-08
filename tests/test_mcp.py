@@ -44,6 +44,10 @@ FIXED = {
     "gui_select",
     "gui_view",
     "gui_graph",
+    "gui_controls",
+    "gui_set",
+    "gui_press",
+    "gui_table",
 }
 
 
