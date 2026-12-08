@@ -97,7 +97,8 @@ asks for one.
 project the tools act on; without it the agent opens or creates one with
 `project_open`. With a GUI open on the same project, the `gui_*` tools show
 its user a tab, a viewer's zoom or a graph's range, and work the window's
-buttons, fields and tables as its user does.
+buttons, fields, tables, viewers and graphs as its user does, and
+`gui_screenshot` shows the agent the window.
 
 Claude Code, for every directory:
 

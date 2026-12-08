@@ -48,7 +48,9 @@ job_result. Read lamino://guide/alignment before aligning a mount group.
 With a GUI open on the project, the gui_ tools show its user what you mean:
 a tab, a group, scan or volume, a viewer's zoom, a graph's range; and work
 the window as its user does: gui_controls lists a tab's buttons, fields and
-tables, gui_set, gui_press and gui_table work them."""
+tables, gui_set, gui_press and gui_table work them, gui_click and gui_layers
+a viewer, gui_graph_click and gui_graph_marker a graph, and gui_screenshot
+shows you the window."""
 
 
 class Session:
@@ -350,7 +352,7 @@ def build(project: Project | None) -> MCPServer:
     @server.tool()
     async def gui_controls(scope: str) -> dict[str, Any]:
         """What GUI tab `scope` offers its user now, the tab shown first: each
-        control's name, kind (button, check, choice, number, slider, text,
+        control's name, kind (button, check, choice, pages, number, slider, text,
         lines, table, action), value and the section it is in, what the
         tab's labels say, the status bar's line and the ops running. Scope
         `Window` is what is no tab's: the menus, the workflow switches, the
@@ -362,7 +364,7 @@ def build(project: Project | None) -> MCPServer:
     async def gui_set(scope: str, control: str, value: Any, answers: list[Any] | None = None) -> dict[str, Any]:
         """Set control `control` of GUI scope `scope` as its user does: text
         typed and entered, a number or slider within its range, a choice
-        from its list, a check true or false. `answers` as in gui_press.
+        from its list, a page of its pages, a check true or false. `answers` as in gui_press.
         Returns gui_controls and what it asked."""
         args = {"scope": scope, "control": control, "value": value, "answers": answers}
         return await anyio.to_thread.run_sync(gui, "set", args)
@@ -394,6 +396,89 @@ def build(project: Project | None) -> MCPServer:
         selected and checked; rows count from 0 in the order shown."""
         args = {"scope": scope, "table": table, "select": select, "check": check, "cell": cell}
         return await anyio.to_thread.run_sync(gui, "table", args)
+
+    @server.tool()
+    async def gui_layers(
+        tab: str,
+        viewer: str,
+        step: list[int] | None = None,
+        layer: str | None = None,
+        visible: bool | None = None,
+        contrast_limits: tuple[float, float] | None = None,
+        rectangles: list[tuple[float, float, float, float]] | None = None,
+        opacity: float | None = None,
+        gamma: float | None = None,
+        colormap: str | None = None,
+    ) -> dict[str, Any]:
+        """Viewer `viewer` of GUI tab `tab`: its sliders set to `step` (one
+        step, from 0, for each axis not drawn: a slice, an angle, a
+        candidate), then layer `layer` shown or hidden, an image's contrast
+        limits, opacity (0 to 1), gamma and colormap set as its layer
+        controls do, or a shapes layer's rectangles replaced by `rectangles`, each
+        [y0, x0, y1, x1] in data pixels (Preview's ROI: the signal first,
+        the background second). Returns the sliders' steps and counts and
+        each layer's name, visibility, shape, contrast limits or
+        rectangles."""
+        args = {"tab": tab, "viewer": viewer, "step": step, "layer": layer, "visible": visible,
+                "contrast_limits": contrast_limits, "rectangles": rectangles, "opacity": opacity,
+                "gamma": gamma, "colormap": colormap}  # fmt: skip
+        return await anyio.to_thread.run_sync(gui, "layers", args)
+
+    @server.tool()
+    async def gui_click(
+        tab: str,
+        viewer: str,
+        at: tuple[float, float],
+        to: tuple[float, float] | None = None,
+        double: bool = False,
+        button: Literal["left", "right", "middle"] = "left",
+    ) -> dict[str, Any]:
+        """Click viewer `viewer` of GUI tab `tab` at data pixel `at` [y, x] as
+        its user's mouse does, or drag from `at` to `to`: a click picks a
+        sweep's tile (Align) or draws the spectrum there (Chemistry), a
+        double click sets a volume's planes, a left drag zooms to its box.
+        Refused in 3D and where `at` is outside what the viewer shows.
+        Returns gui_layers."""
+        args = {"tab": tab, "viewer": viewer, "at": at, "to": to, "double": double, "button": button}
+        return await anyio.to_thread.run_sync(gui, "click", args)
+
+    @server.tool()
+    async def gui_graph_click(tab: str, graph: str, x: float, y: float | None = None) -> dict[str, Any]:
+        """Click graph `graph` of GUI tab `tab` at data (x, y) as its user
+        does, at mid height without `y`: on Align's graph it picks the
+        candidate nearest x. Refused outside what the graph shows. Returns
+        the graph's markers."""
+        return await anyio.to_thread.run_sync(gui, "graph_click", {"tab": tab, "graph": graph, "x": x, "y": y})
+
+    @server.tool()
+    async def gui_graph_marker(
+        tab: str, graph: str, marker: str | None = None, x: float | None = None
+    ) -> dict[str, Any]:
+        """The markers of graph `graph` of GUI tab `tab`, each with its name,
+        x and whether it is dragged; with `marker` and `x`, that draggable
+        marker dragged to x first, as its user does (Volume's z0 and z1,
+        Chemistry's range and split)."""
+        args = {"tab": tab, "graph": graph, "marker": marker, "x": x}
+        return await anyio.to_thread.run_sync(gui, "graph_marker", args)
+
+    @server.tool()
+    async def gui_screenshot(window: str | None = None, name: str | None = None) -> CallToolResult:
+        """The GUI's main window as its user sees it now, as an image; or its
+        open dialog titled `window` (the reply's `windows` lists them). With
+        `name` (a .png file name) it is also kept under artifacts/figures,
+        an existing file left as it is, and `figure` is its path."""
+        with _errors():
+            if name is not None and (Path(name).name != name or not name.endswith(".png")):
+                raise ToolError(f"name is a .png file name, not {name}")
+            shot = await anyio.to_thread.run_sync(gui, "screenshot", {"window": window})
+            data = shot.pop("png")
+            if name is None:
+                image = ImageContent(type="image", data=data, mime_type="image/png")
+                text = TextContent(type="text", text=json.dumps(shot))
+                return CallToolResult(content=[text, image], structured_content=shot)
+            png = base64.b64decode(data)
+            path = figures.save(session.need().work_dir, name, png)
+            return _reply(shot, ({"path": path, "caption": window or "the GUI window"}, png))
 
     @server.resource("lamino://project", name="project", description="project.toml", mime_type="application/toml")
     def project_toml() -> str:

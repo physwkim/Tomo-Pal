@@ -302,6 +302,10 @@ scope `Window`다. napari와 silx의 자체 도구는 대상이 아니다. 창�
 묻는 것(열거나 저장할 파일, 예/아니오)은 모두 `gui/prompts.py`에서 묻고, agent의 호출은
 `answers`로 답한다: dialog는 열리지 않으며, 답이 없는 물음은 Cancel처럼 거절되고 호출이
 그 물음을 대며 실패한다. 창을 끝내는 Quit과 Open project는 agent가 누르지 못한다.
+viewer에서는 `gui_click`이 data pixel에 클릭·더블클릭·drag를 canvas를 거쳐 내고(2D만),
+`gui_layers`가 slider, layer의 표시와 contrast·opacity·gamma·colormap, ROI 사각형을 정한다. graph에서는
+`gui_graph_click`이 클릭을, `gui_graph_marker`가 끌 수 있는 marker의 이동을 낸다.
+`gui_screenshot`은 창이나 열린 dialog를 그림으로 돌려준다.
 
 **Viewer.** 이미지와 볼륨은 napari, 1D curve는 silx `Plot1D`가 맡는다.
 
@@ -627,7 +631,8 @@ schema는 pydantic 모델이다. 인자는 dispatcher가 검증하므로 잘못�
 log에 `invalid`로 남는다. 고정 tool로 `project_open`, `project_info`,
 `job_list`, `job_status`, `job_wait`, `job_cancel`, `job_result`와, 그 project에
 열린 GUI를 움직이는 `gui_state`, `gui_show_tab`, `gui_select`, `gui_view`, `gui_graph`,
-`gui_controls`, `gui_set`, `gui_press`, `gui_table`(§6)을
+`gui_controls`, `gui_set`, `gui_press`, `gui_table`, `gui_layers`, `gui_click`, `gui_graph_click`,
+`gui_graph_marker`, `gui_screenshot`(§6)을
 더한다. 열린 GUI가 없으면 `gui_*`는 오류를 낸다.
 
 **반환.**

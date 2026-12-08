@@ -35,6 +35,8 @@ def _kind(w: qt.QObject) -> str | None:
         return "check" if w.isCheckable() else "button"
     if isinstance(w, qt.QComboBox):
         return "choice"
+    if isinstance(w, qt.QTabWidget):
+        return "pages"
     if isinstance(w, (qt.QSpinBox, qt.QDoubleSpinBox)):
         return "number"
     if isinstance(w, qt.QSlider):
@@ -116,7 +118,8 @@ class Scope:
                     label, field = (form.itemAt(row, role) for role in roles)
                     if label is not None and field is not None and isinstance(label.widget(), qt.QLabel):
                         labels.update(dict.fromkeys(_within(field), _plain(label.widget().text())))
-            found += [(w, root) for w in mine if _kind(w) is not None]
+            # The window's own pages are its tabs: gui_show_tab's.
+            found += [(w, root) for w in mine if _kind(w) is not None and w is not win.tabWidget]
             for w in mine:
                 if isinstance(w, qt.QLabel) and w in kept and _plain(w.text()):
                     self.says[kept[w]] = _plain(w.text())
@@ -184,6 +187,8 @@ def _value(w: qt.QObject) -> dict[str, Any]:
         return {"value": w.isChecked()}
     if kind == "choice":
         return {"value": w.currentText(), "choices": [w.itemText(i) for i in range(w.count())]}
+    if kind == "pages":
+        return {"value": w.tabText(w.currentIndex()), "choices": [w.tabText(i) for i in range(w.count())]}
     if kind in ("number", "slider"):
         return {"value": w.value(), "range": [w.minimum(), w.maximum()]}
     if kind == "text":
@@ -214,7 +219,7 @@ def set_(scope: Scope, control: str, value: Any, answers: list[Any]) -> list[dic
     """Control `control` set to `value` as its user sets it: text typed and
     entered, a number or a slider set within its range, a choice picked from
     its list, a box checked or cleared. What it asked."""
-    w = scope.get(control, "text", "lines", "number", "slider", "choice", "check")
+    w = scope.get(control, "text", "lines", "number", "slider", "choice", "pages", "check")
     return _answered(f"{scope.name}'s {control}", answers, lambda: _set(w, f"{scope.name}'s {control}", value))
 
 
@@ -243,6 +248,11 @@ def _set(w: qt.QWidget, what: str, value: Any) -> None:
         else:
             w.setCurrentIndex(i)
             w.activated.emit(i)
+    elif kind == "pages":
+        titles = [w.tabText(i) for i in range(w.count())]
+        if value not in titles:
+            raise LaminoPalError(f"{what} has no page {value}; pages: {', '.join(titles)}")
+        w.setCurrentIndex(titles.index(value))
     elif kind == "lines":
         w.setPlainText(str(value))
     else:
