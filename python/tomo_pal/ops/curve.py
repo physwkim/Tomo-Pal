@@ -1697,7 +1697,7 @@ class ClimbLevel(BaseModel):
     z: tuple[int, int]  # [z0, z1) of their reconstruction scored
     focus: list[float]  # each evaluation's band focus, the first the level's start
     center_px: float  # of the level's best evaluation
-    converged: bool  # L-BFGS-B's climb
+    converged: bool  # L-BFGS-B's climb ended where it can climb no further (`_settled`), not at its evaluations' end
     message: str  # L-BFGS-B's
     railed: list[str]  # the parameters it climbed that the best evaluation left at a bound
 
@@ -1815,6 +1815,16 @@ def _climb(
     opts = {"maxfun": maxfun, "maxiter": maxfun, "ftol": 1e-6, "gtol": 1e-8, "maxls": 10}
     r = minimize(fg, q0, jac=True, method="L-BFGS-B", bounds=list(zip(-bound, bound)), options=opts)
     return tried, r
+
+
+def _settled(r: Any) -> bool:
+    """Whether L-BFGS-B's climb `r` ended where it can climb no further: at
+    its own tolerance, or with a line search that found nothing higher than
+    where it stood. At a focus's top the gradient is the size of the
+    focus's rounding, and the search along it ends that way as often as
+    not: a level that began at its top is not one that ran out of
+    evaluations."""
+    return bool(r.success) or r.status == 2
 
 
 @op(
@@ -1983,7 +1993,7 @@ def curve_climb(ctx: Context, p: ClimbParams) -> ClimbResult:
                 z=(band[0], band[1] + 1),
                 focus=[t[0] for t in tried],
                 center_px=center + q[0],
-                converged=bool(r.success),
+                converged=_settled(r),
                 message=str(r.message),
                 railed=[names[i] for i, v in zip(free, best) if abs(v) >= bound[i] - 1e-6],
             )
