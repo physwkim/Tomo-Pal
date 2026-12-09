@@ -91,8 +91,36 @@ def view(
     center: list[float] | None = None,
     angles: list[float] | None = None,
     fit: bool = False,
+    mode: str | None = None,
+    display: int | None = None,
+    grid: bool | None = None,
+    order: list[int] | None = None,
 ) -> dict[str, Any]:
-    return _viewer(win, tab, viewer).look(zoom, center, angles, fit)
+    """The camera, after what the viewer's own buttons set: what a left
+    drag does, 2D or 3D, its layers side by side, its axes' order."""
+    v = _viewer(win, tab, viewer)
+    dims, modes = v.model.dims, {"zoom": v.zoom_mode, "pan": v.pan_mode}
+    if mode is not None:
+        if mode not in modes:
+            raise LaminoPalError(f"no mode {mode}; modes: {', '.join(modes)}")
+        modes[mode].click()
+    if display is not None:
+        if display not in (2, 3):
+            raise LaminoPalError(f"display takes 2 or 3, not {display}")
+        dims.ndisplay = display
+    if grid is not None:
+        v.model.grid.enabled = grid
+    if order is not None:
+        if sorted(order) != list(range(dims.ndim)):
+            raise LaminoPalError(f"order takes the axes 0 to {dims.ndim - 1}, each once, not {order}")
+        dims.order = tuple(order)
+    return {
+        **v.look(zoom, center, angles, fit),
+        "mode": "pan" if v.pan_mode.isChecked() else "zoom",
+        "display": dims.ndisplay,
+        "grid": v.model.grid.enabled,
+        "order": list(dims.order),
+    }
 
 
 def graph(
@@ -102,15 +130,28 @@ def graph(
     x: list[float] | None = None,
     y: list[float] | None = None,
     reset: bool = False,
+    x_log: bool | None = None,
+    y_log: bool | None = None,
+    grid: bool | None = None,
 ) -> dict[str, Any]:
     p = _graph(win, tab, graph)
+    axes = {"x": p.getXAxis(), "y": p.getYAxis()}
+    for k, log in (("x", x_log), ("y", y_log)):
+        if log is not None:
+            axes[k].setScale("log" if log else "linear")
+    if grid is not None:
+        p.setGraphGrid(grid)
     if reset:
         p.resetZoom()
     if x is not None:
         p.getXAxis().setLimits(*x)
     if y is not None:
         p.getYAxis().setLimits(*y)
-    return {"x": list(p.getXAxis().getLimits()), "y": list(p.getYAxis().getLimits())}
+    return {
+        **{k: list(a.getLimits()) for k, a in axes.items()},
+        **{f"{k}_log": a.getScale() == "log" for k, a in axes.items()},
+        "grid": p.getGraphGrid() is not None,
+    }
 
 
 def _shown(win, tab: str) -> None:

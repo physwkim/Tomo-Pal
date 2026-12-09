@@ -298,7 +298,8 @@ agent는 사용자가 쓰는 조작도 그대로 쓴다(`gui/controls.py`). `gui
 버튼·입력칸·표를 사용자가 읽는 이름(버튼 글자, form label)으로 나열하고, `gui_set`,
 `gui_press`, `gui_table`이 그것을 사용자의 손처럼 움직여 클릭과 입력에 걸린 slot이
 돈다. 탭이 연 dialog는 그 탭의 것이고, 탭 밖의 것(메뉴, workflow 전환, job 표)은
-scope `Window`다. napari와 silx의 자체 도구는 대상이 아니다. 창이 사용자에게 dialog로
+scope `Window`다. napari와 silx의 자체 도구는 control이 아니다: viewer의 것(drag mode, 2D/3D, grid, 축 순서)은
+`gui_view`가, graph의 것(log 축, grid)은 `gui_graph`가 정한다. 창이 사용자에게 dialog로
 묻는 것(열거나 저장할 파일, 예/아니오)은 모두 `gui/prompts.py`에서 묻고, agent의 호출은
 `answers`로 답한다: dialog는 열리지 않으며, 답이 없는 물음은 Cancel처럼 거절되고 호출이
 그 물음을 대며 실패한다. 창을 끝내는 Quit과 Open project는 agent가 누르지 못한다.

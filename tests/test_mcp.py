@@ -165,7 +165,8 @@ async def test_the_gui_tools_reach_the_gui_open_on_the_project(project):
         finally:
             gui.close()
     assert not r.is_error and r.structured_content == {"x": [1.0, 2.0]}
-    assert seen == [("graph", {"tab": "Align", "graph": "focus", "x": [1.0, 2.0], "y": None, "reset": False})]
+    off = {"x_log": None, "y_log": None, "grid": None}
+    assert seen == [("graph", {"tab": "Align", "graph": "focus", "x": [1.0, 2.0], "y": None, "reset": False} | off)]
 
 
 async def test_gui_screenshot_returns_the_window_as_an_image_and_keeps_it_when_named(project):

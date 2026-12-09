@@ -806,12 +806,33 @@ def test_an_agent_shows_a_tab_and_zooms_a_viewer_and_a_graph(app, win):
     assert cam["zoom"] == v.model.camera.zoom == 3.0 and cam["center"][1:] == [10.0, 20.0]
     cam = _remote(app, win, "view", tab="Align", viewer="align", fit=True)
     assert cam["center"][1:] == [19.5, 29.5]
+    # The viewer's own buttons: the drag mode, 2D or 3D, the grid, the axes' order.
+    assert (cam["mode"], cam["display"], cam["grid"], cam["order"]) == ("zoom", 2, False, [0, 1])
+    cam = _remote(app, win, "view", tab="Align", viewer="align", mode="pan", display=3, grid=True, order=[1, 0])
+    assert (cam["mode"], cam["display"], cam["grid"], cam["order"]) == ("pan", 3, True, [1, 0])
+    assert v.pan_mode.isChecked() and v.model.dims.ndisplay == 3 and v.model.grid.enabled
+    cam = _remote(app, win, "view", tab="Align", viewer="align", mode="zoom", display=2, grid=False, order=[0, 1])
+    assert (cam["mode"], cam["display"], cam["grid"], cam["order"]) == ("zoom", 2, False, [0, 1])
+    for bad, said in (
+        ({"mode": "turn"}, "^no mode turn; modes: zoom, pan$"),
+        ({"display": 4}, "^display takes 2 or 3, not 4$"),
+        ({"order": [0, 0]}, r"^order takes the axes 0 to 1, each once, not \[0, 0\]$"),
+    ):
+        with pytest.raises(LaminoPalError, match=said):
+            _remote(app, win, "view", tab="Align", viewer="align", **bad)
     plot = win.tabs["Align"].plot
     plot.addCurve([0, 10], [0, 5], legend="c")
     lim = _remote(app, win, "graph", tab="Align", graph="focus", x=[1.0, 2.0], y=[-1.0, 1.0])
-    assert lim == {"x": [1.0, 2.0], "y": [-1.0, 1.0]} and plot.getXAxis().getLimits() == (1.0, 2.0)
+    assert (lim["x"], lim["y"]) == ([1.0, 2.0], [-1.0, 1.0]) and plot.getXAxis().getLimits() == (1.0, 2.0)
+    assert (lim["x_log"], lim["y_log"], lim["grid"]) == (False, False, False)
     lim = _remote(app, win, "graph", tab="Align", graph="focus", reset=True)
     assert lim["x"][0] <= 0 and lim["x"][1] >= 10
+    # Its toolbar's: the log axes and the grid.
+    lim = _remote(app, win, "graph", tab="Align", graph="focus", y_log=True, grid=True)
+    assert (lim["x_log"], lim["y_log"], lim["grid"]) == (False, True, True)
+    assert plot.getYAxis().getScale() == "log" and plot.getGraphGrid() is not None
+    lim = _remote(app, win, "graph", tab="Align", graph="focus", y_log=False, grid=False)
+    assert (lim["y_log"], lim["grid"]) == (False, False) and plot.getYAxis().getScale() == "linear"
     with pytest.raises(LaminoPalError, match="^no tab Foo; tabs: Data, Raw"):
         _remote(app, win, "show_tab", tab="Foo")
     with pytest.raises(LaminoPalError, match="^Align has no graph FRC; graphs: focus$"):

@@ -326,13 +326,21 @@ def build(project: Project | None) -> MCPServer:
         center: list[float] | None = None,
         angles: tuple[float, float, float] | None = None,
         fit: bool = False,
+        mode: str | None = None,
+        display: int | None = None,
+        grid: bool | None = None,
+        order: list[int] | None = None,
     ) -> dict[str, Any]:
         """Set the camera of viewer `viewer` of GUI tab `tab`: fit the data to
         it first when `fit`, then set zoom (screen pixels per data pixel),
         center ([y, x], or [z, y, x] in 3D, in data pixels) and the 3D view's
-        angles (degrees). Returns the camera; refused while the viewer shows
-        nothing."""
+        angles (degrees). Before that, what the viewer's own buttons set:
+        `mode`, what a left drag does (zoom: a box zoom, in 3D a turn; pan),
+        `display` 2 or 3, `grid` for its layers side by side, and `order`,
+        its axes' (the last two are the image's rows and columns). Returns
+        the camera and these; refused while the viewer shows nothing."""
         args = {"tab": tab, "viewer": viewer, "zoom": zoom, "center": center, "angles": angles, "fit": fit}
+        args |= {"mode": mode, "display": display, "grid": grid, "order": order}
         return await anyio.to_thread.run_sync(gui, "view", args)
 
     @server.tool()
@@ -342,11 +350,16 @@ def build(project: Project | None) -> MCPServer:
         x: tuple[float, float] | None = None,
         y: tuple[float, float] | None = None,
         reset: bool = False,
+        x_log: bool | None = None,
+        y_log: bool | None = None,
+        grid: bool | None = None,
     ) -> dict[str, Any]:
         """Zoom graph `graph` of GUI tab `tab`: autoscale it first when
-        `reset`, then set the x and y axis ranges [lo, hi]. Returns the
-        ranges; refused while the graph shows nothing."""
+        `reset`, then set the x and y axis ranges [lo, hi]. Before that, what
+        its toolbar sets: a logarithmic x or y axis and the grid. Returns the
+        ranges and these; refused while the graph shows nothing."""
         args = {"tab": tab, "graph": graph, "x": x, "y": y, "reset": reset}
+        args |= {"x_log": x_log, "y_log": y_log, "grid": grid}
         return await anyio.to_thread.run_sync(gui, "graph", args)
 
     @server.tool()
