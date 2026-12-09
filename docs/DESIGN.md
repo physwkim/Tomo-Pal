@@ -736,7 +736,7 @@ Tomo-Pal/
 ```
 
 ```sh
-micromamba create -f env.yaml        # python 3.12, numpy 1.26.4, h5py, silx 2.1.0,
+micromamba create -f env.yaml        # python 3.12, numpy 1.26.4, h5py, silx main,
                                      # napari 0.6.6, dask, pyside6, pyopengl, matplotlib,
                                      # tifffile, pillow, maturin, mcp, pydantic
 git submodule update --init
