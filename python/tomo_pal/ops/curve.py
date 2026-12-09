@@ -2054,17 +2054,24 @@ class HoldoutResult(Result):
     halves: list[HoldoutHalf]  # the even frames' curve, then the odd frames'
 
 
-def _write_half(path: Path, dst: Path, first: int) -> None:
-    """Scan file `path` copied to `dst` with every other frame and angle, from
-    frame `first`."""
+def _half_frames(theta: np.ndarray, h: int) -> list[np.ndarray]:
+    """The frames of the even and of the odd half of a scan at angles
+    `theta`: every other frame, a frame `h` on (`_half_turn`) with the frame
+    it is the half-turn partner of, so that a half of paired frames is one
+    of paired frames."""
+    j = np.arange(theta.size)
+    return [j[(j % h if h else j) % 2 == first] for first in (0, 1)]
+
+
+def _write_half(path: Path, dst: Path, frames: np.ndarray) -> None:
+    """Scan file `path` copied to `dst` with its `frames` and their angles."""
     with h5py.File(path, "r") as f, h5py.File(dst, "w") as g:
         src = f["exchange/data"]
         ex = _copied(f, g, {"data", "theta"})
-        ex["theta"] = f["exchange/theta"][first::2]
-        d = ex.create_dataset("data", (len(range(first, src.shape[0], 2)), *src.shape[1:]), dtype=src.dtype)
-        for s in range(0, d.shape[0], 64):
-            e = min(s + 64, d.shape[0])
-            d[s:e] = src[first + 2 * s : first + 2 * e : 2]
+        ex["theta"] = f["exchange/theta"][()][frames]
+        d = ex.create_dataset("data", (frames.size, *src.shape[1:]), dtype=src.dtype)
+        for s in range(0, frames.size, 64):
+            d[s : s + 64] = src[frames[s : s + 64]]
     dxchange.conform(dst)
 
 
@@ -2075,7 +2082,6 @@ def _write_half(path: Path, dst: Path, first: int) -> None:
     result=HoldoutResult,
     gpu=True,
     prepare=_build_cli,
-    kinds=LAMINO,
 )
 def curve_holdout(ctx: Context, p: HoldoutParams) -> HoldoutResult:
     """Whether an alignment of scan `tag` finds the stage's motion or fits
@@ -2093,7 +2099,9 @@ def curve_holdout(ctx: Context, p: HoldoutParams) -> HoldoutResult:
     near `own_gain` and well over `center_gain`; one fitted to its frames'
     noise has it under `own_gain`, down to `center_gain` or below. A half
     has twice the scan's angle step, so its curve is somewhat worse than the
-    whole scan's: the test bounds the whole scan's from below.
+    whole scan's: the test bounds the whole scan's from below. Of a full
+    turn in parallel beam a half keeps each frame with its half-turn
+    partner, so that it is aligned as the whole scan is (`_basis`).
     On the 261031 Quartz scan the climb's curves gave +56.8% own, +56.1%
     held and -5.2% by the center alone; the per-frame loop's +58.5-58.8%,
     +56.0% and -5.2%.
@@ -2106,10 +2114,13 @@ def curve_holdout(ctx: Context, p: HoldoutParams) -> HoldoutResult:
     scan, path = scans.find(ctx.project, p.tag)
     _refuse_corrected(path, p.tag)
     prov = provenance(p.volume)
-    if "center_px" not in prov or "tilt_deg" not in prov:
+    tilt = _tilt(ctx.project, prov)
+    if "center_px" not in prov or tilt is None:
         raise Refused(f"{p.volume} has no provenance: the halves start at its center and tilt")
-    center, tilt = float(prov["center_px"]), float(prov["tilt_deg"])
+    center, tilt = float(prov["center_px"]), float(tilt)
     recipe = json.loads(prov["recipe"]) if "recipe" in prov else _checked(dict(ctx.project.data.recon))
+    theta = scans.theta_deg(path)
+    frames = _half_frames(theta, _half_turn(theta) if ctx.project.data.geometry.kind == "tomo" else 0)
     tags = [f"{p.new_tag}_even", f"{p.new_tag}_odd"]
     if not p.overwrite:
         for t in (t + more for t in tags for more in ("", "_moved")):
@@ -2122,7 +2133,7 @@ def curve_holdout(ctx: Context, p: HoldoutParams) -> HoldoutResult:
         with _import_lock(ctx, t):
             refuse_scan_file(ctx.project, "new_tag", out, t)
             with written(out) as part:
-                _write_half(path, part, first)
+                _write_half(path, part, frames[first])
             entry = Scan(tag=t, kind=scan.kind, raw=scan.raw, h5=_relative(ctx, str(out)), bin=scan.bin)
             ctx.project.commit(lambda f, entry=entry: _put(f, entry, p.overwrite))
         files.append(out)
