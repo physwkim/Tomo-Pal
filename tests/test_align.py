@@ -171,6 +171,10 @@ def test_center_halves_finds_the_axis_where_one_pair_misses_it(project, run_job)
     far = run_job(project, "align.center_halves", {"tag": "s", "center_px": 127.5, "search_px": 2})
     assert far.start_from == "params" and far.center_px == pytest.approx(r.center_px, abs=0.01)
     assert min(far.candidates_px) < 125.5
+    # A scan binned 16 is searched two of its pixels a side, not search_px / 16.
+    run(project, "scan.adopt", tag="b", h5=str(path), bin=16, kind="step")
+    b = run_job(project, "align.center_halves", {"tag": "b", "center_px": 63.5 * 16 + 7.5})
+    assert b.center_px == pytest.approx(60.5 * 16 + 7.5, abs=4)
 
 
 @pytest.mark.gpu

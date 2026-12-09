@@ -181,7 +181,7 @@ def center_estimate(ctx: Context, p: EstimateParams) -> EstimateResult:
 class HalvesParams(OutputParams):
     tag: str
     center_px: float | None = None  # where the search starts; default: pc's estimate (the first projection's pair)
-    search_px: float = Field(4.0, gt=0)  # the first grid, start ± search_px in steps of one scan pixel
+    search_px: float = Field(4.0, gt=0)  # the first grid, start ± search_px (two scan pixels or more) in steps of one
     slices: tuple[int, int] | None = None  # inclusive; default: the group's z band, else the middle 10
     recipe: dict[str, Any] | None = None  # default: the project's [recon]
     out: OptOutPath = None  # default artifacts/<tag>_halves_c<start>_<digest>.h5
@@ -242,7 +242,7 @@ def center_halves(ctx: Context, p: HalvesParams) -> HalvesResult:
     at it sit apart (261129 YH_B 360°: pc 795.33 px, halves 792.33 px, the
     halves 6-8 px apart at 795.33, correlation 0.43 there and 0.77 at the
     best). The search starts at `center_px` (default: pc's), steps one scan
-    pixel over ± search_px, moves on while the best is at an edge (up to
+    pixel over ± search_px (two scan pixels or more), moves on while the best is at an edge (up to
     four times), then a quarter pixel over ± 0.75. The start must lie on the
     agreement's peak, about as wide as the sample's features (a phantom of
     3-4 px blobs: ± 3 scan px; off it the correlation has side lobes a walk
@@ -285,7 +285,9 @@ def center_halves(ctx: Context, p: HalvesParams) -> HalvesResult:
         score[c] = float(np.corrcoef(x, y)[0, 1])
 
     s0 = units.center_for_scan(scan, c0)
-    w = p.search_px / scan.bin
+    # In steps of one a grid narrower than two a side has no inside: a scan
+    # binned 8 or more would start on one or two centers, all of them edges.
+    w = max(p.search_px / scan.bin, 2.0)
     for c in np.arange(s0 - w, s0 + w + 1e-6, 1.0):
         at(c)
     for _ in range(4):
