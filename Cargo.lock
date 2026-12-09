@@ -628,6 +628,7 @@ dependencies = [
  "sitk",
  "tiff",
  "tomoxide",
+ "tomoxide-dxchange",
 ]
 
 [[package]]
@@ -1546,6 +1547,14 @@ dependencies = [
  "thiserror",
  "tiff",
  "toml",
+ "tomoxide-dxchange",
+]
+
+[[package]]
+name = "tomoxide-dxchange"
+version = "0.15.0"
+dependencies = [
+ "rust-hdf5 0.7.10",
 ]
 
 [[package]]

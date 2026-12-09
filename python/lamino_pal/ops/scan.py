@@ -8,9 +8,10 @@ from pathlib import Path
 from typing import Iterator, Literal
 
 import h5py
+import numpy as np
 from pydantic import BaseModel, Field
 
-from lamino_pal import Refused, _core, dxchange, locks
+from lamino_pal import Refused, _core, beamlines, dxchange, locks
 from lamino_pal.artifacts import written
 from lamino_pal.dispatch import Context, refuse_scan_file
 from lamino_pal.ops.registry import InPath, OptOutPath, OutputParams, Params, Result, op
@@ -160,6 +161,106 @@ def import_(ctx: Context, p: ImportParams) -> ImportResult:
         saturated=r["saturated"],
         saturated_frac=r["saturated_frac"],
         artifacts=[p.out],
+    )
+
+
+# Named as dxchange's readers are (`dxchange.read_<format>`).
+Format = Literal[
+    "als_832",
+    "als_832h5",
+    "anka_topotomo",
+    "aps_1id",
+    "aps_2bm",
+    "aps_5bm",
+    "aps_7bm",
+    "aps_13bm",
+    "aps_32id",
+    "aps_tomoscan_hdf5",
+    "aus_microct",
+    "diamond_l12",
+    "elettra_syrmep",
+    "lnls_imx",
+    "nexus",
+    "nsls2_fxi18_h5",
+    "petraIII_p05",
+    "sesame_beats",
+    "sls_tomcat",
+]
+
+
+class ImportFromParams(OutputParams):
+    format: Format
+    # The file, the folder, or (als_832, aps_1id, sls_tomcat) the scan's file
+    # name without index and extension; under the raw root unless absolute.
+    path: str
+    tag: Tag
+    bin: int = Field(1, ge=1)  # the binning the frames already have; they are copied as they are
+    kind: Literal["step", "fly"] = "step"
+    first_deg: float | None = None  # the first and last projection's angles,
+    last_deg: float | None = None  # for a format that states none
+    ind_tomo: list[int] | None = None  # file numbers to read; default: the format's own, or every file there
+    ind_flat: list[int] | None = None
+    ind_dark: list[int] | None = None
+    exchange_rank: int = Field(0, ge=0)  # APS tomoscan: read /exchange<rank>
+    layer: int = Field(0, ge=0)  # aps_1id
+    data_path: str = "/entry1/tomo_entry/data"  # nexus
+    image_key_path: str = "/entry1/instrument/image_key/image_key"  # nexus
+    out: OptOutPath = None  # default h5/<tag>_bin<bin>.h5
+
+
+class ImportFromResult(Result):
+    tag: str
+    h5: str
+    shape: tuple[int, int, int]
+    n_flat: int
+    n_dark: int
+
+
+@op(
+    "scan.import_from",
+    cost="job",
+    params=ImportFromParams,
+    result=ImportFromResult,
+    default_out=lambda p, _: {"out": f"h5/{p.tag}_bin{p.bin}.h5"},
+    writes_scan="tag",
+)
+def import_from(ctx: Context, p: ImportFromParams) -> ImportFromResult:
+    """Import another beamline's scan at `path`, laid out as dxchange's
+    `read_<format>` reads it, as DXchange h5 `out`, and add it to the project
+    as `tag`. The frames are copied as stored. A format whose files state no
+    angles (the TIFF ones, als_832h5, lnls_imx) needs `first_deg` and
+    `last_deg`; flats taken along the scan (als_832, als_832h5, nexus) are
+    filed at their place in it. aps_7bm has no flats: its frames are taken as
+    already normalised. An existing tag is replaced only with `overwrite`."""
+    src = Path(ctx.project.raw_root) / p.path
+    out = Path(p.out)
+    given = beamlines.Given(p.ind_tomo, p.ind_flat, p.ind_dark, p.exchange_rank, p.layer, p.data_path, p.image_key_path)
+    with _import_lock(ctx, p.path):
+        if ctx.project.reload().find_scan(p.tag) and not p.overwrite:
+            raise Refused(f"scan {p.tag} exists; pass overwrite to replace it")
+        existed = out.exists()
+        if existed and not p.overwrite:
+            raise Refused(f"out: {out} exists; pass overwrite to replace it")
+        refuse_scan_file(ctx.project, "out", out, p.tag)
+        if not src.exists() and not src.parent.is_dir():
+            raise Refused(f"no {src}")
+        lay = beamlines.layout(p.format, src, given)
+        theta = beamlines.angles(lay, lay.proj.about()[0], p.first_deg, p.last_deg, f"{p.format} {src}")
+        attrs = {"binning": np.uint32(p.bin), "kind": p.kind, "source": p.path, "format": p.format}
+        with written(out) as part:
+            shape = beamlines.write(
+                lay, part, theta, attrs, lambda done, total: ctx.progress(done / total, f"{done}/{total} frames")
+            )
+        h5 = _relative(ctx, p.out)
+        entry = Scan(tag=p.tag, kind=p.kind, raw=p.path, h5=h5, bin=p.bin)
+        try:
+            ctx.project.commit(lambda f: _put(f, entry, p.overwrite))
+        except BaseException:
+            if not existed:
+                out.unlink(missing_ok=True)
+            raise
+    return ImportFromResult(
+        tag=p.tag, h5=h5, shape=shape, n_flat=lay.flat.about()[0], n_dark=lay.dark.about()[0], artifacts=[p.out]
     )
 
 
