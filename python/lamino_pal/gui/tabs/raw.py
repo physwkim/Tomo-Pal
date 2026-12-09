@@ -27,7 +27,7 @@ class RawTab(Tab):
     def __init__(self, win):
         super().__init__(win)
         self.on_result("raw.frame", lambda p, r: self._stack(p["tag"], r), channel="raw-stack")
-        self.on_result("raw.range_check", lambda p, r: self._range(r), channel="raw-range")
+        self.on_result("raw.range_check", lambda p, r: self.win.turned(r), channel="raw-range")
         self.on_result(
             "raw.mean_projection",
             lambda p, r: self.view.replace("mean", r.arrays["mean"], contrast_limits=r.window, colormap="gray"),
@@ -71,7 +71,6 @@ class RawTab(Tab):
         if self._tag is None:
             return
         self.run("raw.frame", {"tag": self._tag})
-        self.run("raw.range_check", {"tag": self._tag})
 
     def _stack(self, tag: str, r: Result) -> None:
         if tag != self._tag:
@@ -89,7 +88,7 @@ class RawTab(Tab):
         if i < self.theta.size:
             self.angle.setText(f"projection {i}  θ = {self.theta[i]:z.3f}°")
 
-    def _range(self, r: Result) -> None:
+    def on_turn(self, r: Result) -> None:
         text = (
             f"{r.kind} turn: {r.nproj} projections, {r.first_deg:z.2f}° to {r.last_deg:z.2f}°, "
             f"step {r.step_deg:.4f}° (±{r.step_spread_deg:.4f})"

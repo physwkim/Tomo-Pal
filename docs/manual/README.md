@@ -88,7 +88,9 @@ metadata에 없어서 geometry는 직접 고른다. 띄운 뒤에는 File ▸ Op
    찾는다(**Discover**와 같다). 표에는 폴더, tag, 종류(step/fly), 투영 수 N(각도마다
    k장씩 찍은 step 스캔은 `N ×k`; 가져올 때 k장을 평균해 투영 한 장으로 만든다),
    flat 수, 회전 범위, 속도, 노출, 에너지, 이미 가져온 tag(`imported`), 그 scan의
-   group이 나온다(오른쪽 칸은 가로 스크롤).
+   group이 나온다(오른쪽 칸은 가로 스크롤). TIFF 대신 카메라 h5
+   (`TOMO__*.h5`, `FF_bff__*.h5`, `FF_aff__*.h5`)와 `metadata_from_db.txt`만 남은
+   fly 폴더도 fly 스캔으로 나오고, 그 TIFF 사본과 같은 h5로 가져온다.
 
    ![Discover](02-discover.png)
 
@@ -422,11 +424,9 @@ digest라서, ROI·z·후보를 바꿔 다시 돌리면 앞 결과를 덮지 않
 4. **16-bit TIFF**는 그 범위를 window로 16-bit BigTIFF
    `<stem>_z<z0>-<z1>_16bit.tif`(프로젝트 폴더)에 쓴다(작업). 끝나면 volume을 적은
    머리글 아래 줄에 작업, 파일, slice 수, window가 나온다(`…_z376-1073_16bit.tif,
-   697 slices, window [-0.002827, 0.002943]`). MIP와 Bin도 같은 줄에 나온다.
+   697 slices, window [-0.002827, 0.002943]`). MIP도 같은 줄에 나온다.
 
    ![TIFF](31-tiff.png)
-
-5. **Bin 2×2×2**는 volume 전체를 축소해 `<stem>_binned.h5`로 쓴다(3D 보기용).
 
 ## 8. XANES: energy series, Energy, Chemistry
 

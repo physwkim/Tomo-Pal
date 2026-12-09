@@ -16,8 +16,8 @@ COLUMNS = (
 )
 
 
-def _num(x: float | None, fmt: str = "g") -> str:
-    return "" if x is None else format(x, fmt)
+def _num(x: float | None) -> str:
+    return "" if x is None else f"{x:g}"
 
 
 class DataTab(Tab):
@@ -50,6 +50,7 @@ class DataTab(Tab):
         imp.addRow("bin", self.bin)
         imp.addRow(button("Discover", self.discover, "list the scan folders under the raw root"))
         imp.addRow(button("Import selected", self.import_, "one job per folder; the tag column is editable"))
+        imp.addRow(button("Import another beamline's…", lambda: RunOpDialog(self.win, "scan.import_from").show()))
         imp.addRow(button("Adopt an h5…", lambda: RunOpDialog(self.win, "scan.adopt").show()))
         imp.addRow(button("DXchange metadata…", lambda: RunOpDialog(self.win, "scan.conform").show()))
         grp = self.section("Mount group")
@@ -127,10 +128,16 @@ class DataTab(Tab):
         for raw, tag, _ in rows:
             self.submit("scan.import", {"raw": raw, "tag": tag, "bin": self.bin.value()})
 
-    def assign(self, group: str | None) -> None:
+    def _imported(self) -> list[str]:
+        """The selected rows' imported tags; none with the user told to select some."""
         tags = [t for _, t, imported in self._rows() if imported]
         if not tags:
             self.say("Data: select imported scans")
+        return tags
+
+    def assign(self, group: str | None) -> None:
+        tags = self._imported()
+        if not tags:
             return
         self.run("scan.assign_group", {"tags": tags, "group": group}, lambda r: self._assigned(group))
 
@@ -142,9 +149,8 @@ class DataTab(Tab):
         self.in_series(name)
 
     def in_series(self, series: str | None) -> None:
-        tags = [t for _, t, imported in self._rows() if imported]
+        tags = self._imported()
         if not tags:
-            self.say("Data: select imported scans")
             return
         params = {"tags": tags, "series": series}
         if series is not None and self.energies.text().strip():

@@ -16,8 +16,8 @@ from lamino_pal.jobs import JobState
 from lamino_pal.launch import ENV
 from lamino_pal.ops.registry import REGISTRY, Result
 from lamino_pal.ops.volume import provenance
-from lamino_pal.project import TILTED, Group, Project, is_under
-from lamino_pal.gui import status
+from lamino_pal.project import TILTED, Group, Project, under
+from lamino_pal.gui import prompts, status
 from lamino_pal.gui.actions import ACTIONS, RunOpDialog
 from lamino_pal.gui.docks import JobsWidget, LogWidget
 from lamino_pal.gui.remote import serve
@@ -102,9 +102,6 @@ class _Page(qt.QScrollArea):
 
 
 class MainWindow(qt.QMainWindow):
-    # The group, scan or volume in view changed.
-    context_changed = qt.Signal()
-
     def __init__(self, project: Project, parent: qt.QWidget | None = None):
         super().__init__(parent)
         # Else it outlives app.exec(), left to PySide's exit, which deletes in no order.
@@ -189,16 +186,24 @@ class MainWindow(qt.QMainWindow):
         if "tag" in kw and "group" not in kw and kw["tag"] is not None:
             s = self.project.data.find_scan(kw["tag"])
             kw["group"] = s.group if s else None
-        changed = False
+        tag, changed = self.tag, False
         for k, v in kw.items():
             if getattr(self, k) != v:
                 setattr(self, k, v)
                 changed = True
         if changed:
             self._status()
-            self.context_changed.emit()
             for tab in self.tabs.values():
                 tab.on_context()
+        if self.tag is None:
+            self.runner.supersede("raw-range")
+        elif self.tag != tag:
+            self.runner.run("raw.range_check", {"tag": self.tag}, self.turned, channel="raw-range")
+
+    def turned(self, r: Result) -> None:
+        """`raw.range_check` of the scan in view, run once for every tab."""
+        for tab in self.tabs.values():
+            tab.on_turn(r)
 
     def context_params(self, op: str) -> dict[str, Any]:
         """The params of op `op` the context fills."""
@@ -235,12 +240,11 @@ class MainWindow(qt.QMainWindow):
     def show_call(self, op: str, params: dict[str, Any], r: Result) -> bool:
         """Another process's result `r` of op `op` on `params` shown in its tab,
         on the volume or scan it was made from; False when no tab shows `op`."""
-        tab = self.tabs[ACTIONS[op]]
-        if not (tab.shows(op) and self.shown(tab.NAME)):
+        tab = self.tabs.get(ACTIONS[op])  # log.tail's place is the dialog only
+        if tab is None or not (tab.shows(op) and self.shown(tab.NAME)):
             return False
         if params.get("volume") is not None:
-            path, wd = Path(params["volume"]), self.project.work_dir
-            self._volume(path.relative_to(wd).as_posix() if is_under(path, wd) else str(path))
+            self._volume(under(params["volume"], self.project.work_dir))
         elif params.get("tag") is not None:
             self.set_context(tag=params["tag"])
         self.show_tab(tab.NAME)
@@ -408,7 +412,7 @@ class MainWindow(qt.QMainWindow):
 
     def _cancel_running(self, op: str) -> bool:
         q = f"{op} is still running. Cancel it?"
-        return qt.QMessageBox.question(self, "Lamino-Pal", q) == qt.QMessageBox.Yes
+        return prompts.confirm(self, q)
 
     def _confirm(self) -> None:
         """The agent's standing decisions decided again by the user."""
@@ -429,7 +433,7 @@ class MainWindow(qt.QMainWindow):
                 self.runner.run(op, params, lambda r: None, channel=f"confirm-{d.field}")
 
     def _open(self) -> None:
-        path, _ = qt.QFileDialog.getOpenFileName(self, "Open project", str(self.project.work_dir), "project.toml")
+        path = prompts.open_file(self, "Open project", str(self.project.work_dir), "project.toml")
         if path:
             self.close()
             _relaunch(Path(path))

@@ -11,6 +11,7 @@ from typing import Any
 from silx.gui import qt
 
 from lamino_pal import LaminoPalError, _core
+from lamino_pal.gui import prompts
 from lamino_pal.gui.runner import by_hand, message
 from lamino_pal.project import TILTED, Kind, Project
 
@@ -107,7 +108,7 @@ class WorkflowBar(qt.QFrame):
             return
         if kind not in TILTED and geo.tilt_deg is not None:
             q = f"{NAMES[kind, xanes]} has no tilt. Clear the tilt {geo.tilt_deg:g}°? Its decisions stay as the record."
-            if qt.QMessageBox.question(self, "Lamino-Pal", q) != qt.QMessageBox.Yes:
+            if not prompts.confirm(self, q):
                 self.sync()
                 return
         # A refusal, leaving XANES while scans are in a series, is in the status bar.

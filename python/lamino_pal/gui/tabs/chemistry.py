@@ -3,7 +3,6 @@ the spectrum under a click, and the white line's histogram split in two."""
 
 from __future__ import annotations
 
-import math
 import os
 import re
 import shutil
@@ -15,8 +14,10 @@ from napari.layers import Points
 from silx.gui import qt
 
 from lamino_pal import Refused
+from lamino_pal.gui import prompts
 from lamino_pal.gui.charge3d import Charge3D
-from lamino_pal.gui.tabs.base import GOOD, WARN, Tab, badge, button, dspin, floats, spin
+from lamino_pal.gui.tabs.base import GOOD, WARN, Tab, badge, button, dspin, floats, refill, spin
+from lamino_pal.gui.viewer import clicked
 from lamino_pal.jobs import JobState
 from lamino_pal.ops.chem import FitParams, FitResult, fit_holds, fit_params, fits
 from lamino_pal.ops.energy import _stamp, stacked
@@ -444,13 +445,10 @@ class ChemistryTab(Tab):
         """A click on the map, not a drag of the view, draws the spectrum there."""
         if event.button != 1 or self.path is None:
             return
-        at, pos = event.position[-2:], np.asarray(event.pos)
-        yield
-        while event.type == "mouse_move":
-            yield
-        if np.hypot(*(np.asarray(event.pos) - pos)) > 4:
+        at = yield from clicked(event)
+        if at is None:
             return
-        y, x = (math.floor(p + 0.5) for p in at)
+        y, x = at
         if 0 <= y < self.shape[1] and 0 <= x < self.shape[2]:
             self.at = (y, x)
             self._cursor()
@@ -522,9 +520,8 @@ class ChemistryTab(Tab):
     # Running ---------------------------------------------------------------
 
     def _params(self) -> dict | None:
-        series = self.series.currentText()
+        series = self._series()
         if not series:
-            self.say("Chemistry: put scans in an energy series first")
             return None
         texts = [w.text().strip() for w in (self.pre, self.post, self.wl_range)]
         if not all(texts):
@@ -578,10 +575,16 @@ class ChemistryTab(Tab):
         self._chain = None
         self.submit("chem.fit", p)
 
-    def find(self) -> None:
+    def _series(self) -> str:
+        """The series picked; "" with the user told there is none."""
         series = self.series.currentText()
         if not series:
             self.say("Chemistry: put scans in an energy series first")
+        return series
+
+    def find(self) -> None:
+        series = self._series()
+        if not series:
             return
         try:
             found = grains(self.project, series)
@@ -606,9 +609,8 @@ class ChemistryTab(Tab):
             self.neck.setValue(NECK)
 
     def texture(self) -> None:
-        series = self.series.currentText()
+        series = self._series()
         if not series:
-            self.say("Chemistry: put scans in an energy series first")
             return
         self.submit("chem.texture", {"series": series, "overwrite": True})
 
@@ -645,7 +647,7 @@ class ChemistryTab(Tab):
             self.say("Chemistry: no fit to save: Run fit first")
             return
         start = str(self.project.work_dir / self.path.name)
-        dest, _ = qt.QFileDialog.getSaveFileName(self, "Save results h5", start, "HDF5 (*.h5)")
+        dest = prompts.save_file(self, "Save results h5", start, "HDF5 (*.h5)")
         if not dest:
             return
         try:
@@ -697,14 +699,7 @@ class ChemistryTab(Tab):
         self.say(f"Chemistry: job {st.id} fit {r['voxels']} voxels; white line {wl}", 10)
 
     def on_project(self) -> None:
-        names = sorted({s.series for s in self.project.data.scan if s.series is not None})
-        if names != [self.series.itemText(i) for i in range(self.series.count())]:
-            current = self.series.currentText()
-            self.series.blockSignals(True)
-            self.series.clear()
-            self.series.addItems(names)
-            self.series.setCurrentText(current)
-            self.series.blockSignals(False)
+        refill(self.series, sorted({s.series for s in self.project.data.scan if s.series is not None}))
         self._refresh()
 
     def _refresh(self) -> None:

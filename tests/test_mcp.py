@@ -44,6 +44,15 @@ FIXED = {
     "gui_select",
     "gui_view",
     "gui_graph",
+    "gui_controls",
+    "gui_set",
+    "gui_press",
+    "gui_table",
+    "gui_layers",
+    "gui_click",
+    "gui_graph_click",
+    "gui_graph_marker",
+    "gui_screenshot",
 }
 
 
@@ -156,7 +165,25 @@ async def test_the_gui_tools_reach_the_gui_open_on_the_project(project):
         finally:
             gui.close()
     assert not r.is_error and r.structured_content == {"x": [1.0, 2.0]}
-    assert seen == [("graph", {"tab": "Align", "graph": "focus", "x": [1.0, 2.0], "y": None, "reset": False})]
+    off = {"x_log": None, "y_log": None, "grid": None}
+    assert seen == [("graph", {"tab": "Align", "graph": "focus", "x": [1.0, 2.0], "y": None, "reset": False} | off)]
+
+
+async def test_gui_screenshot_returns_the_window_as_an_image_and_keeps_it_when_named(project):
+    png = base64.b64encode(b"\x89PNG shot").decode()
+    gui = remote.Server(project.path, lambda cmd, args: {"png": png, "width": 3, "height": 2, "windows": []})
+    try:
+        async with Client(build(project)) as c:
+            r = await c.call_tool("gui_screenshot", {})
+            assert r.structured_content == {"width": 3, "height": 2, "windows": []}
+            assert (r.content[1].mime_type, r.content[1].data) == ("image/png", png)
+            r = await c.call_tool("gui_screenshot", {"name": "seen.png"})
+            assert r.structured_content["figure"] == {"path": "artifacts/figures/seen.png", "caption": "the GUI window"}
+            assert (project.work_dir / "artifacts/figures/seen.png").read_bytes() == b"\x89PNG shot"
+            r = await c.call_tool("gui_screenshot", {"name": "../seen.png"})
+            assert r.is_error and "name is a .png file name" in r.content[0].text
+    finally:
+        gui.close()
 
 
 async def test_a_refusal_and_invalid_params_reach_the_agent_and_the_log(project):

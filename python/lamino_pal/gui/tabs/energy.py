@@ -3,13 +3,11 @@ absorption edge, and the reference energy the others are registered to."""
 
 from __future__ import annotations
 
-import itertools
-from pathlib import Path
 
 from silx.gui import qt
 
 from lamino_pal.gui.table import fill
-from lamino_pal.gui.tabs.base import BAD, GOOD, WARN, Tab, badge, button, floats
+from lamino_pal.gui.tabs.base import BAD, GOOD, WARN, Tab, badge, button, floats, refill
 from lamino_pal.jobs import JobState
 from lamino_pal.ops.curve import _moved_from
 from lamino_pal.ops.energy import registration, scales
@@ -166,8 +164,7 @@ class EnergyTab(Tab):
         tag = self._selected()
         if not tag:
             return
-        names = (f"{tag}_m{n if n > 1 else ''}" for n in itertools.count(1))
-        new = self.new_tag.text().strip() or next(t for t in names if self.project.data.find_scan(t) is None)
+        new = self.new_tag.text().strip() or self.free_tag(f"{tag}_m")
         params = {"tag": tag, "new_tag": new}
         if curve := self.curve.text().strip():
             params["curve"] = curve
@@ -188,11 +185,9 @@ class EnergyTab(Tab):
         self.submit("energy.register", params)
 
     def _pick_curve(self) -> None:
-        start = str(self.project.work_dir / "artifacts")
-        path, _ = qt.QFileDialog.getOpenFileName(self, "Shift curve", start, "curves (*.h5)")
+        path = self.pick_curve("Shift curve")
         if path:
-            p, wd = Path(path).resolve(), self.project.work_dir.resolve()
-            self.curve.setText(p.relative_to(wd).as_posix() if p.is_relative_to(wd) else str(p))
+            self.curve.setText(path)
 
     def on_job(self, st: JobState) -> None:
         if st.status == "done" and st.op == "energy.apply":
@@ -214,12 +209,5 @@ class EnergyTab(Tab):
         self.magnification.setText("" if e is None or e.magnification is None else f"{e.magnification:g}")
         xy = None if e is None else e.optical_axis_px
         self.axis.setText("" if xy is None else f"{xy[0]:g}, {xy[1]:g}")
-        names = sorted({s.series for s in self.project.data.scan if s.series is not None})
-        if names != [self.series.itemText(i) for i in range(self.series.count())]:
-            current = self.series.currentText()
-            self.series.blockSignals(True)
-            self.series.clear()
-            self.series.addItems(names)
-            self.series.setCurrentText(current)
-            self.series.blockSignals(False)
+        refill(self.series, sorted({s.series for s in self.project.data.scan if s.series is not None}))
         self._fill()

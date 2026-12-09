@@ -61,6 +61,7 @@ tomoxide `docs/LAMINOGRAPHY_ALIGNMENT.md`.
 | 인접 projection flow tilt (τ = 19.4 ± 1.5°) | `raw.tilt_flow` | interactive | tomoxide `estimate_tilt_flow` |
 | `ring_center.py`, `align --rings_only` | `align.rings` | interactive | tomoxide `find_center_rings_from_mean` |
 | tomopy `find_center_vo`/`find_center`/`find_center_pc` (tomo) | `align.center_estimate` | interactive | tomoxide 같은 이름 |
+| 360° tomo: 두 반바퀴를 따로 재구성해 일치하는 center (`ct_auto` halves, 261129 YH) | `align.center_halves` | job | `Stack.select` + `Stack.band` |
 | `align` center sweep | `align.center_sweep` | interactive | tomoxide align (T1) |
 | `align --tilt_width`, `compare_tilts.py` | `align.tilt_scan` | job | tomoxide `lamino_tilt_scan` |
 | `compare_centers.py` | `align.center_compare` | job | tomoxide recon + Python montage |
@@ -123,7 +124,12 @@ maturin cdylib, `abi3-py312`, feature `cuda`를 tomoxide로 전달. 의존: tomo
 - `bl7c`: scan 탐색(NFD 폴더명 그대로 처리), `metadata.txt` JSON과 `.dat`
   header/column 해석, import. step: theta = `.dat` 앞 N행, flat = 뒤쪽 행. fly:
   `theta = linspace(0, R, N, endpoint=False)`, `R = round(N·speed·exptime)`,
-  R ∉ {180, 360}이면 거부. dark = 0, b×b mean binning, saturation 수 보고, h5의
+  R ∉ {180, 360}이면 거부. TIFF exporter가 없을 때의 fly 폴더(`metadata_from_db.txt`
+  + 카메라 h5 `TOMO__*.h5`, `FF_bff__*.h5`, `FF_aff__*.h5`, frame은
+  `entry/data/data`)도 같은 fly scan으로 읽는다: 파일 이름 순서의 frame 순서가 TIFF
+  사본의 `TOMO_00000.tif`… 순서와 같고, flat은 TIFF든 h5든 `FF_bff_*`·`BFF_*`·그 밖의
+  `FF_*`가 scan 앞, `FF_aff_*`·`AFF_*`가 scan 뒤다. 각도는 metadata에서
+  (h5의 SampleRotation은 0). dark = 0, b×b mean binning, saturation 수 보고, h5의
   `/lamino_pal` group에 attribute `binning, source, energy_ev, kind` 기록. 출력
   경로가 raw root 아래면 거부. 출력은 `artifacts.written`의 `.<stem>.part<suffix>`에
   쓰고 rename하므로 실패나 취소 뒤에 반쪽 파일이 남지 않는다. `scan.import`는 project당 하나씩
@@ -294,6 +300,20 @@ group·scan·volume을 클릭처럼 고르고, viewer camera와 graph 범위를 
 열고(`lamino_pal.remote`), 명령은 Qt thread에서 돈다. 이렇게 정한 camera는 canvas가
 처음 그려질 때의 refit에 덮이지 않는다.
 
+agent는 사용자가 쓰는 조작도 그대로 쓴다(`gui/controls.py`). `gui_controls`는 탭 하나의
+버튼·입력칸·표를 사용자가 읽는 이름(버튼 글자, form label)으로 나열하고, `gui_set`,
+`gui_press`, `gui_table`이 그것을 사용자의 손처럼 움직여 클릭과 입력에 걸린 slot이
+돈다. 탭이 연 dialog는 그 탭의 것이고, 탭 밖의 것(메뉴, workflow 전환, job 표)은
+scope `Window`다. napari와 silx의 자체 도구는 control이 아니다: viewer의 것(drag mode, 2D/3D, grid, 축 순서)은
+`gui_view`가, graph의 것(log 축, grid)은 `gui_graph`가 정한다. 창이 사용자에게 dialog로
+묻는 것(열거나 저장할 파일, 예/아니오)은 모두 `gui/prompts.py`에서 묻고, agent의 호출은
+`answers`로 답한다: dialog는 열리지 않으며, 답이 없는 물음은 Cancel처럼 거절되고 호출이
+그 물음을 대며 실패한다. 창을 끝내는 Quit과 Open project는 agent가 누르지 못한다.
+viewer에서는 `gui_click`이 data pixel에 클릭·더블클릭·drag를 canvas를 거쳐 내고(2D만),
+`gui_layers`가 slider, layer의 표시와 contrast·opacity·gamma·colormap, ROI 사각형을 정한다. graph에서는
+`gui_graph_click`이 클릭을, `gui_graph_marker`가 끌 수 있는 marker의 이동을 낸다.
+`gui_screenshot`은 창이나 열린 dialog를 그림으로 돌려준다.
+
 **Viewer.** 이미지와 볼륨은 napari, 1D curve는 silx `Plot1D`가 맡는다.
 
 - napari를 쓰는 이유:
@@ -396,7 +416,11 @@ Chemistry의 피팅이 온다.
    - **Shift curve.** "Auto curve"는 tree에서 고른 volume으로 method 칸의
      방식대로 job을 낸다. focus climb(기본)은 `align.curve_climb`, reprojection
      rounds는 `align.curve_loop`이고, "at most N rounds" 칸은 rounds일 때만
-     켜져 `max_rounds`로 간다. new tag를 비우면 `<scan>_curve`부터 project에
+     켜져 `max_rounds`로 간다. rounds는 기본으로 `max_change_px`에서 멈춘다
+     (`stop_rule: "change"`). 3D-XANES map을 만드는 에너지의 loop는 MCP나
+     CLI에서 `stop_rule: "curve"`로 돌리고, map을 fit하기 전에
+     `align.loop_report`로 그 volume들의 loop가 curve rule 안에서 멈췄는지
+     확인한다. 이 둘은 GUI에 칸이 없다. new tag를 비우면 `<scan>_curve`부터 project에
      없는 첫 이름을 쓴다. stage curve 칸에 `align.stage_curve` artifact를 넣으면
      그것을 `seed`로 넘긴다: rounds는 round 0 전에 스테이지 runout을 빼고
      verdict에 round 0의 focus 변화를, climb은 오르는 곡선을 runout에 더하고
@@ -617,7 +641,9 @@ GPU로 뜨고, `project_open`이 project를 만든다.
 schema는 pydantic 모델이다. 인자는 dispatcher가 검증하므로 잘못된 호출도
 log에 `invalid`로 남는다. 고정 tool로 `project_open`, `project_info`,
 `job_list`, `job_status`, `job_wait`, `job_cancel`, `job_result`와, 그 project에
-열린 GUI를 움직이는 `gui_state`, `gui_show_tab`, `gui_select`, `gui_view`, `gui_graph`(§6)를
+열린 GUI를 움직이는 `gui_state`, `gui_show_tab`, `gui_select`, `gui_view`, `gui_graph`,
+`gui_controls`, `gui_set`, `gui_press`, `gui_table`, `gui_layers`, `gui_click`, `gui_graph_click`,
+`gui_graph_marker`, `gui_screenshot`(§6)을
 더한다. 열린 GUI가 없으면 `gui_*`는 오류를 낸다.
 
 **반환.**

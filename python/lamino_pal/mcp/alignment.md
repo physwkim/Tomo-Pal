@@ -119,7 +119,8 @@ this motion, as neighbouring frames share it; a half-turn split
    own shift: frames sit `off_curve_*_px` off the curve (0.15-0.5 px on the
    261105 SOC20 scans), which the curve leaves in them, but on the 261003
    and 261031 scans halves aligned apart agreed within 0.02 of mid-band FRC
-   either way. `n_far` frames failed to register and are moved by the curve.
+   either way. `n_far` frames failed to register and are moved by the curve;
+   with `fail_cc`, so are runs of frames whose correlation is under it.
    With `roll_deg` each frame is turned by it about its middle before it is
    registered, as `align_curve_apply`'s `roll_deg` turns it: for a volume of
    frames so turned.
@@ -130,7 +131,8 @@ this motion, as neighbouring frames share it; a half-turn split
 4. `recon_run(new_tag, center_px=next_center_px)`, then measure with the same
    original `tag` against that volume. Stop when a round's smooth curve
    is within 0.1 px, RMS over frames, of the round before's: the band's
-   focus stops rising rounds before the curve stops moving.
+   focus stops rising rounds before the curve stops moving. The volume of
+   an energy a 3D-XANES map is fitted from needs the curve rule below.
 
 `align_curve_loop(tag, volume, new_tag)` runs steps 2-4 to that rule in one
 job, from the step 1 volume's center, tilt and recipe; read its `rounds` as
@@ -148,7 +150,8 @@ Quartz scan the mean dx came to zero at 1047.00 with the band sharpest at
 1046.77). A
 round's `change_px` is how far it still moved the smooth curve, and the loop
 has `converged` once a round moved it under `max_change_px` (0.1 px); after
-`max_rounds` it has not. On a half of the 261031 Quartz scan the focus rose
+`max_rounds` it has not. That is `stop_rule: "change"`, the default;
+`"curve"` is the curve rule below. On a half of the 261031 Quartz scan the focus rose
 under 0.5% at round 9 with the curve still moving 0.19 px a round, and
 per-frame rounds never moved it under 0.05 px. On the 261003 toothpick
 volumes the focus stopped rising on bands of cc 0.16-0.22 with the curve
@@ -170,6 +173,83 @@ turned frames and every round measures them, and `new_tag` is the original
 frames turned and moved by the last round's curve in one interpolation. The
 turn resamples every frame, and the scan is held in memory twice while it is
 made.
+
+### The curve rule, for 3D-XANES map energies
+
+A map reads what a curve still has to move as chemistry. On the 261109 LIB
+5C scans (nine repeats, bin 4) a bin-4 px of curve change moved the
+white-line map by 0.10 eV at 8340 eV, 0.32-0.45 at 8346-8351 and 1.04 at
+8365, and loops stopped at round 3-4 still had 0.04-0.14 px to move. So the
+loop of each energy a map is fitted from runs with
+`align_curve_loop(tag, volume, new_tag, stop_rule: "curve")`, after the
+geometry (center, tilt, roll) is settled once for the mount. It is not the
+default: it took 7-13 rounds where the loops had stopped at 3, and structure
+gains nothing from them.
+
+The rule reads each round less the object's in-plane move, which the volume
+takes up and no round sees: `pending_nonrigid_px` (the round's curve against
+what its frames were moved by), `applied_nonrigid_px` (how far its frames
+were moved from the round before's), `q` and `cos_prev` (the pending update
+over, and its cosine with, the round before's). `stop_reason`:
+- `converged`: pending and applied both under `max_update_px` (0.005 px of
+  the scan: 0.02 full px at bin 4), gain under `min_gain` (0.1%), center
+  step under `max_center_px` (0.3).
+- `stalled`: twice under `stall_px` (0.015 px of the scan) at q 0.8 or
+  more, gain and center step in bounds, and the last `cos_prev` not under
+  -0.8. Small and no longer shrinking; within the rule.
+- `focus fell`: past `knee_round` the band's focus is 0.1% under the
+  knee's. The loop ends where it is; the focus never picks a round.
+  Within the rule only with under `stall_px` pending and the gain and
+  center step in bounds: read `converged`.
+- `cycle`: `cos_prev` under -0.8 twice. Frames flip between two
+  registrations; more rounds do not fix it, and a flip is never a stall,
+  however small. Outside the rule: look for failed frames (`fail_cc`).
+- `budget`: `max_rounds` used up. Outside the rule.
+The numbers are in full px; those quoted from 261109 were measured with an
+earlier implementation whose update also left out one free turn of each
+axis, so this rule is the same or stricter.
+
+- `pin_translation` (on with the rule): rounds after the first keep the
+  first curve's move of the object. Unpinned, the 261109 pouch loops walked
+  the object by 0.50 voxel (median) without settling, and a walk alone
+  changes a map (0.079 eV for 0.20 bin-4 px of curve). The frames are then
+  moved by `artifacts/<new_tag>_applied.h5`, the loop's `curve`.
+- `mpe_after` (3 with the rule): one extrapolated round after round 3,
+  kept only if it leaves less pending; `mpe` says what it did.
+- `z`: give the loop of every energy of a map the same band. The curve
+  a loop ends at is its band's: left to the loops, two of the five 261109
+  SOC100 energies took slices 100-300 and three 200-400, and one scan
+  looped on each ended 0.25 bin-4 px apart, both inside the rule (0.12
+  for 100-300 and 161-361 of the SOC0 scan, 0.027 for 200-400 and
+  162-362 of a LIB scan).
+- `fail_cc` (no default): runs of three or more measured frames with a
+  correlation under it, and the frames at a run's ends that sit over
+  `far_px` off the line across it, are bridged by the curve and left out
+  of the rule's numbers and of the pinned move; `failed_frames` lists
+  them. Try 0.5 for scans like the 261109 pouch ones, where a good band's
+  `cc_median` is well over it; not where a good band's is itself low
+  (0.16-0.22 on the 261003 toothpick). On the first measurements of the
+  five SOC100 scans 0.5 found 30-52 frames, inside the two windows
+  (54-68°, 150-163°, 56 frames) that had been bridged by hand for the
+  loops that converged. Run with `fail_cc` 0.5 itself, the five loops
+  ended inside the rule too (four converged, one stalled, 6-8 rounds,
+  30-52 frames failed). A frame that fails in one round stays failed for
+  the rest of the loop. Read `failed_frames` and the curve across them
+  all the same.
+  The frames are still reconstructed: drop them in the analysis if they
+  matter.
+
+Every loop leaves a record in its `volume_out`. Before fitting a map, call
+`align_loop_report(volumes, gate: true)` with the volume of every energy of
+the map together: it is refused, saying why, when any loop is outside the
+rule or its volume carries no record (reconstructed again since its loop).
+Edge and post-edge energies must be inside together; a pre-edge volume can
+be judged by looser limits in its own call. To go on with a loop that ran
+out of rounds, pass its `volume_out` as `volume` and its `curve` as `seed`.
+The report does not check the map: the dipoles' local R² and the residual
+shift between energies after registration are the analysis's to check.
+Nor does it refuse loops of different bands: it lists each loop's `z` and
+the `bands` among them, which for one map should be one.
 
 `align_curve_climb(tag, volume, new_tag)` gets the curve without rounds: from
 the step 1 volume it climbs the curve's harmonics of the stage angle and the

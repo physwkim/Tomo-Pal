@@ -7,7 +7,7 @@ import pytest
 from pydantic import ValidationError
 from test_jobs import until
 
-from lamino_pal import LaminoPalError, Refused, _core, calls, dispatch, remote
+from lamino_pal import LaminoPalError, Refused, _core, calls, dispatch, locks, remote
 from lamino_pal.ops.registry import (
     LAMINO,
     REGISTRY,
@@ -166,7 +166,7 @@ def test_an_op_of_one_kind_is_refused_in_a_project_of_the_other(project, monkeyp
         "align.roll_apply",
         "align.roll_scan",
     }
-    assert {n for n, o in REGISTRY.items() if o.kinds == TOMO} == {"align.center_estimate"}
+    assert {n for n, o in REGISTRY.items() if o.kinds == TOMO} == {"align.center_estimate", "align.center_halves"}
 
 
 def test_registration_requires_default_out_for_an_optional_output():
@@ -203,6 +203,23 @@ def test_gpu_lock_is_exclusive():
         t.join()
     with dispatch.gpu_lock(3, 0.1) as n:
         assert n == 3
+
+
+def test_gpu_slots_let_that_many_hold_a_gpu():
+    slots = locks.runtime_dir() / "gpu3.slots"
+    slots.write_text("2\n", encoding="utf-8")
+    with dispatch.gpu_lock(3, 0.1), dispatch.gpu_lock(3, 0.1):
+        assert dispatch.gpu_busy(3)
+        with pytest.raises(Refused, match="GPU 3 is busy"):
+            with dispatch.gpu_lock(3, 0.1):
+                pass
+    assert not dispatch.gpu_busy(3)
+    slots.unlink()
+    with dispatch.gpu_lock(3, 0.1):
+        assert dispatch.gpu_busy(3)
+        with pytest.raises(Refused, match="GPU 3 is busy"):
+            with dispatch.gpu_lock(3, 0.1):
+                pass
 
 
 def _gpu(ctx, p):

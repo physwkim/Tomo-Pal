@@ -60,7 +60,6 @@ class ExportTab(Tab):
         out = self.section("Export (jobs)")
         out.addRow(button("16-bit TIFF", lambda: self.export("export.tiff16")))
         out.addRow(button("Maximum intensity projections", lambda: self.export("export.mip")))
-        out.addRow(button("Bin 2×2×2", self.bin, "the whole volume, for the 3D view"))
         self.panel.addStretch(1)
 
     def on_context(self) -> None:
@@ -131,13 +130,8 @@ class ExportTab(Tab):
         if p is not None:
             self.submit(op, p)
 
-    def bin(self) -> None:
-        vol = self.need("volume")
-        if vol:
-            self.submit("export.bin", {"volume": vol})
-
     def on_job(self, st: JobState) -> None:
-        if st.status != "done" or st.op not in ("export.mip", "export.tiff16", "export.bin"):
+        if st.status != "done" or st.op not in ("export.mip", "export.tiff16"):
             return
         r = st.result
         out = r["artifacts"][0]
@@ -152,5 +146,3 @@ class ExportTab(Tab):
         elif st.op == "export.tiff16":
             w = r["window"]
             self.exported.setText(f"job {st.id}: {out}, {r['shape'][0]} slices, window [{w[0]:.4g}, {w[1]:.4g}]")
-        elif st.op == "export.bin":
-            self.exported.setText(f"job {st.id}: {out}, {'×'.join(map(str, r['shape']))}")

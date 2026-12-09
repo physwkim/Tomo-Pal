@@ -7,10 +7,20 @@
 //! `TOMO_*.tif` projections and `FF_*.tif` flats. Flats taken before and
 //! after the scan are `*_bff_*` and `*_aff_*`, `BFF_*.tif` and `AFF_*.tif`.
 //! Folder names are kept as on disk (NFD Korean).
+//!
+//! A fly scan may instead keep the camera's own files: `metadata_from_db.txt`
+//! (the same JSON) beside `TOMO_*.h5` and `FF_*.h5` (`TOMO__<uuid>.h5`,
+//! `FF_bff__<uuid>.h5`, `FF_aff__<uuid>.h5`), each holding its frames in
+//! `entry/data/data`. Read in name order, frame by frame, they are the frames
+//! a TIFF copy of the folder numbers `TOMO_00000.tif`… and
+//! `FF_aff_00000.tif`…, `FF_bff_00000.tif`…; the angles come from the
+//! metadata either way. A fly scan's flats after the scan are `AFF_*` and
+//! `FF_aff_*`; its other `FF_*` and `BFF_*` ones are before it.
 
 mod bin;
 mod dat;
 mod fly;
+mod h5;
 mod import;
 
 use std::fmt;
@@ -93,12 +103,21 @@ pub struct Discovery {
     pub skipped: Vec<(String, String)>,
 }
 
-/// A scan and the files its import reads.
+/// One detector frame.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Frame {
+    /// A 16-bit greyscale TIFF.
+    Tiff(PathBuf),
+    /// Frame `i` of a camera h5's `entry/data/data`.
+    H5(PathBuf, usize),
+}
+
+/// A scan and the frames its import reads.
 pub(crate) struct Layout {
     pub scan: Scan,
     /// Projection frames in angle order, `scan.frames_per_angle` per angle.
-    pub proj: Vec<PathBuf>,
-    pub flat: Vec<PathBuf>,
+    pub proj: Vec<Frame>,
+    pub flat: Vec<Frame>,
     /// The angle each flat is filed at, degrees: `scan.n_flat`.
     pub theta_white: Vec<f32>,
     /// Projection angles, degrees: `scan.n`.
@@ -136,8 +155,13 @@ fn walk(root: &Path, dir: &Path, d: &mut Discovery) -> Result<(), Error> {
 }
 
 fn is_scan_dir(path: &Path) -> bool {
-    path.join("metadata.txt").is_file() || step_dat(path).is_some_and(|p| p.is_file())
+    path.join("metadata.txt").is_file()
+        || path.join(DB_META).is_file()
+        || step_dat(path).is_some_and(|p| p.is_file())
 }
+
+/// A fly scan folder holding the camera h5 instead of TIFFs: its metadata.
+const DB_META: &str = "metadata_from_db.txt";
 
 /// `<dir>/../<scan>.dat` for a `<scan>_proj` folder.
 fn step_dat(dir: &Path) -> Option<PathBuf> {
@@ -192,11 +216,15 @@ pub(crate) fn open(root: &Path, raw: &str) -> Result<Layout, Error> {
     if dir.join("metadata.txt").is_file() {
         return open_fly(dir, raw);
     }
+    if dir.join(DB_META).is_file() {
+        return open_fly_h5(dir, raw);
+    }
     match step_dat(&dir) {
         Some(dat) if dat.is_file() => open_step(dir, dat, raw),
         _ => Err(Error::Format(
             dir,
-            "neither a fly scan (metadata.txt) nor a step scan (<scan>_proj beside <scan>.dat)"
+            "neither a fly scan (metadata.txt or metadata_from_db.txt) nor a step scan \
+             (<scan>_proj beside <scan>.dat)"
                 .into(),
         )),
     }
@@ -214,9 +242,9 @@ fn open_step(dir: PathBuf, dat_path: PathBuf, raw: &str) -> Result<Layout, Error
         .filter(tif)
         .filter(|n| !has(n, &["_ff_", "_bff_", "_aff_"]))
         .collect();
-    let flat = |marks: &[&str]| -> Vec<PathBuf> {
+    let flat = |marks: &[&str]| -> Vec<Frame> {
         let named = names.iter().filter(tif).filter(|n| has(n, marks));
-        named.map(|n| dir.join(n)).collect()
+        named.map(|n| Frame::Tiff(dir.join(n))).collect()
     };
     let (before, after) = (flat(&["_ff_", "_bff_"]), flat(&["_aff_"]));
     let frames = proj.len();
@@ -273,7 +301,7 @@ fn open_step(dir: PathBuf, dat_path: PathBuf, raw: &str) -> Result<Layout, Error
         exptime_s: None,
         energy_ev: dat.number("Energy Origin(E0)"),
     };
-    let proj = proj.into_iter().map(|n| dir.join(n)).collect();
+    let proj = proj.into_iter().map(|n| Frame::Tiff(dir.join(n))).collect();
     let (flat, theta_white) = flats(before, after, &theta);
     Ok(Layout {
         scan,
@@ -288,7 +316,7 @@ fn open_step(dir: PathBuf, dat_path: PathBuf, raw: &str) -> Result<Layout, Error
 /// angle each is filed at: the first projection's, and the one the scan
 /// would reach a step past its last, so that a projection's place between
 /// the two is its place in the scan.
-fn flats(mut before: Vec<PathBuf>, after: Vec<PathBuf>, theta: &[f32]) -> (Vec<PathBuf>, Vec<f32>) {
+fn flats(mut before: Vec<Frame>, after: Vec<Frame>, theta: &[f32]) -> (Vec<Frame>, Vec<f32>) {
     let (first, last) = (theta[0], theta[theta.len() - 1]);
     let end = last + (last - first) / (theta.len() - 1).max(1) as f32;
     let mut at = vec![first; before.len()];
@@ -297,22 +325,46 @@ fn flats(mut before: Vec<PathBuf>, after: Vec<PathBuf>, theta: &[f32]) -> (Vec<P
     (before, at)
 }
 
+fn fly_meta(path: &Path) -> Result<fly::Meta, Error> {
+    let text = fs::read(path).map_err(|e| Error::Io(path.to_owned(), e))?;
+    serde_json::from_slice(&text).map_err(|e| Error::Format(path.to_owned(), e.to_string()))
+}
+
+/// What a fly scan's file of this name holds.
+#[derive(Clone, Copy, PartialEq)]
+enum Role {
+    Proj,
+    Before,
+    After,
+}
+
+/// The role of fly scan file `name`, None for a file that is not the scan's.
+/// The beamline names its flats `FF_bff_*` and `FF_aff_*`: before and after.
+fn fly_role(name: &str) -> Option<Role> {
+    let starts = |pre: &[&str]| pre.iter().any(|p| name.starts_with(p));
+    if starts(&["TOMO_"]) {
+        Some(Role::Proj)
+    } else if starts(&["AFF_", "FF_aff_"]) {
+        Some(Role::After)
+    } else if starts(&["FF_", "BFF_"]) {
+        Some(Role::Before)
+    } else {
+        None
+    }
+}
+
 fn open_fly(dir: PathBuf, raw: &str) -> Result<Layout, Error> {
-    let mpath = dir.join("metadata.txt");
-    let text = fs::read(&mpath).map_err(|e| Error::Io(mpath.clone(), e))?;
-    let m: fly::Meta =
-        serde_json::from_slice(&text).map_err(|e| Error::Format(mpath.clone(), e.to_string()))?;
+    let m = fly_meta(&dir.join("metadata.txt"))?;
     let names = names(&dir)?;
-    let frames = |pre: &str| -> Vec<PathBuf> {
+    let frames = |role: Role| -> Vec<Frame> {
         names
             .iter()
-            .filter(|n| n.starts_with(pre) && n.ends_with(".tif"))
-            .map(|n| dir.join(n))
+            .filter(|n| fly_role(n) == Some(role) && n.ends_with(".tif"))
+            .map(|n| Frame::Tiff(dir.join(n)))
             .collect()
     };
-    let proj = frames("TOMO_");
-    let (mut before, after) = (frames("FF_"), frames("AFF_"));
-    before.extend(frames("BFF_"));
+    let proj = frames(Role::Proj);
+    let (before, after) = (frames(Role::Before), frames(Role::After));
     let n = proj.len();
     if n != m.numprj {
         return Err(Error::Format(
@@ -320,6 +372,47 @@ fn open_fly(dir: PathBuf, raw: &str) -> Result<Layout, Error> {
             format!("{n} TOMO_*.tif, metadata numprj {}", m.numprj),
         ));
     }
+    fly_layout(&m, raw, proj, before, after)
+}
+
+/// A fly scan whose frames stay in the camera's h5 files: every frame of
+/// each `TOMO_*.h5`, files in name order, and the flats of the others,
+/// filed by [`fly_role`] as [`open_fly`] files TIFFs so named.
+fn open_fly_h5(dir: PathBuf, raw: &str) -> Result<Layout, Error> {
+    let m = fly_meta(&dir.join(DB_META))?;
+    let names = names(&dir)?;
+    let frames = |role: Role| -> Result<Vec<Frame>, Error> {
+        let mut v = Vec::new();
+        for n in names
+            .iter()
+            .filter(|n| fly_role(n) == Some(role) && n.ends_with(".h5"))
+        {
+            let path = dir.join(n);
+            let (k, _, _) = h5::frames(&path)?;
+            v.extend((0..k).map(|i| Frame::H5(path.clone(), i)));
+        }
+        Ok(v)
+    };
+    let proj = frames(Role::Proj)?;
+    let (before, after) = (frames(Role::Before)?, frames(Role::After)?);
+    let n = proj.len();
+    if n != m.numprj {
+        return Err(Error::Format(
+            dir,
+            format!("{n} frames in TOMO_*.h5, metadata numprj {}", m.numprj),
+        ));
+    }
+    fly_layout(&m, raw, proj, before, after)
+}
+
+fn fly_layout(
+    m: &fly::Meta,
+    raw: &str,
+    proj: Vec<Frame>,
+    before: Vec<Frame>,
+    after: Vec<Frame>,
+) -> Result<Layout, Error> {
+    let n = proj.len();
     let r = fly::range_deg(n, m.scan_speed, m.exptime).map_err(Error::Refused)?;
     let scan = Scan {
         kind: Kind::Fly,
@@ -456,7 +549,10 @@ mod tests {
         tree(&tmp);
         let l = open(&tmp, "360도 step/S_N3_proj").unwrap();
         assert_eq!(l.theta, [-0.001, 120.0, 240.0, 360.0]);
-        assert_eq!(l.proj.last().unwrap().file_name().unwrap(), "S_N3_0004.tif");
+        assert_eq!(
+            l.proj.last(),
+            Some(&Frame::Tiff(tmp.join("360도 step/S_N3_proj/S_N3_0004.tif")))
+        );
         assert_eq!(l.flat.len(), 1);
         // A flat not named for either end is one taken before the scan.
         assert_eq!(l.theta_white, [-0.001]);
@@ -546,7 +642,10 @@ mod tests {
             touch(&tmp.join("F_00001").join(f), "");
         }
         let names = |l: &Layout| -> Vec<String> {
-            let name = |p: &PathBuf| p.file_name().unwrap().to_string_lossy().into_owned();
+            let name = |f: &Frame| match f {
+                Frame::Tiff(p) => p.file_name().unwrap().to_string_lossy().into_owned(),
+                Frame::H5(..) => unreachable!("a TIFF folder"),
+            };
             l.flat.iter().map(name).collect()
         };
         let l = open(&tmp, "A_proj").unwrap();
