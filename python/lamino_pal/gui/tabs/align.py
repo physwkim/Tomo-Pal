@@ -47,6 +47,7 @@ ESTIMATES = {
     "Vo": ("align.center_estimate", "vo"),
     "Entropy": ("align.center_estimate", "entropy"),
     "Phase correlation": ("align.center_estimate", "pc"),
+    "Half turns": ("align.center_halves", "halves"),
     "Rings": ("align.rings", "rings"),
 }
 
@@ -100,11 +101,12 @@ class AlignTab(Tab):
         self._tag: str | None = None
         self._turn: str | None = None  # the scan in view's, `raw.range_check`
 
-        self.estimates = self.section("1. Center estimate", "align.rings", "align.center_estimate")
+        self.estimates = self.section("1. Center estimate", "align.rings", "align.center_estimate", "align.center_halves")
         self.estimator = qt.QComboBox()
         self.estimator.setToolTip(
             "Vo: the sinogram's Fourier symmetry; entropy: the slice's least entropy; phase correlation: the first"
-            " projection against the mirror of the one 180° from it; rings: the mean projection's over a full turn"
+            " projection against the mirror of the one 180° from it; half turns (a full turn): where the two half"
+            " turns, each reconstructed alone, agree; rings: the mean projection's over a full turn"
         )
         self.estimates.addRow("method", self.estimator)
         self.ring_step = spin(1, 1000, 10)
@@ -395,6 +397,12 @@ class AlignTab(Tab):
         op, method = ESTIMATES[self.estimator.currentText()]
         if op == "align.rings":
             params = {"tag": tag, "step": self.ring_step.value(), "bands": self.ring_bands.value()}
+        elif op == "align.center_halves":
+            try:
+                self.submit(op, {"tag": tag, "center_px": _opt(self.center)})
+            except ValueError as e:
+                self.say(f"Align: {e}")
+            return
         else:
             params = {"tag": tag, "method": method}
         self.run(op, params, failed=self.estimate_out.setText)
@@ -407,6 +415,18 @@ class AlignTab(Tab):
             on = "projections {:g}° and {:g}°".format(*r.pair_deg)
         badge(self.estimate_out, f"{name}: center {r.center_px:.2f} px on {on}, the sweep's center", GOOD)
         self.center.setText(f"{r.center_px:.2f}")
+
+    def _show_halves(self, st: JobState) -> None:
+        if st.params["tag"] != self.win.tag:
+            return  # the center field is the scan in view's
+        r = st.result
+        at = f"{r['center_px']:.2f} px on slices {r['slices'][0]}–{r['slices'][1]}"
+        if not r["trustworthy"]:
+            best = max(r["agreement"])
+            badge(self.estimate_out, f"Half turns: best agreement {best:.2f} at {at}: the halves differ (the sample moved?)", BAD)
+            return
+        badge(self.estimate_out, f"Half turns: center {at}, the sweep's center", GOOD)
+        self.center.setText(f"{r['center_px']:.2f}")
 
     def _show_rings(self, tag: str, r: Result) -> None:
         self._rings = r
@@ -573,6 +593,8 @@ class AlignTab(Tab):
             return
         if st.op in ("align.tilt_scan", "align.center_compare"):
             self._show_scan(st)
+        elif st.op == "align.center_halves":
+            self._show_halves(st)
         elif st.op == "align.curve_loop":
             self._show_rounds(st)
         elif st.op == "align.curve_climb":

@@ -147,6 +147,70 @@ def test_a_center_estimate_is_for_tomo_and_pc_needs_a_projection_opposite_the_fi
 
 
 @pytest.mark.gpu
+def test_center_halves_finds_the_axis_where_one_pair_misses_it(project, run_job):
+    # A full turn about column 60.5 (full resolution 121.5), its first
+    # projection taken with the sample 3 px off: the pair through it reads
+    # the axis 1.5 px off, the two half turns agree at the axis.
+    theta = np.arange(360) * 1.0
+    path = phantom(project.work_dir / "s.h5", theta, 60.5)
+    off = phantom(project.work_dir / "off.h5", theta[:1], 63.5)
+    with h5py.File(path, "r+") as f, h5py.File(off, "r") as g:
+        f["exchange/data"][0] = g["exchange/data"][0]
+    run(project, "scan.adopt", tag="s", h5=str(path), bin=2, kind="step")
+    run(project, "project.workflow", kind="tomo", xanes=False)
+    pc = run(project, "align.center_estimate", tag="s", method="pc")
+    assert pc.center_px == pytest.approx(124.5, abs=0.5)
+    r = run_job(project, "align.center_halves", {"tag": "s"})
+    assert (r.method, r.start_from, r.slices) == ("halves", "pc", (0, 7))
+    assert r.start_px == pc.center_px and r.center_px == pytest.approx(121.5, abs=0.5)
+    assert r.agreement[r.candidates_px.index(r.center_px)] == max(r.agreement) > r.agreement_at_start
+    assert r.trustworthy
+    _, kept = load_h5(r.artifacts[0])
+    assert kept["candidates_px"].tolist() == r.candidates_px and kept["agreement"].tolist() == r.agreement
+    # From a stated start 6 px off it walks past the first grid's edge to the same axis.
+    far = run_job(project, "align.center_halves", {"tag": "s", "center_px": 127.5, "search_px": 2})
+    assert far.start_from == "params" and far.center_px == pytest.approx(r.center_px, abs=0.01)
+    assert min(far.candidates_px) < 125.5
+    # A scan binned 16 is searched two of its pixels a side, not search_px / 16.
+    run(project, "scan.adopt", tag="b", h5=str(path), bin=16, kind="step")
+    b = run_job(project, "align.center_halves", {"tag": "b", "center_px": 63.5 * 16 + 7.5})
+    assert b.center_px == pytest.approx(60.5 * 16 + 7.5, abs=4)
+
+
+@pytest.mark.gpu
+def test_center_halves_does_not_trust_halves_that_hold_different_objects(project, run_job):
+    # The second half turn sees the sample 24 px over and flipped in depth: no
+    # center makes the halves alike.
+    theta = np.arange(360) * 1.0
+    path = phantom(project.work_dir / "s.h5", theta, 60.5)
+    other = phantom(project.work_dir / "o.h5", theta + 180, 84.5)
+    with h5py.File(path, "r+") as f, h5py.File(other, "r") as g:
+        f["exchange/data"][180:] = g["exchange/data"][180:]
+    run(project, "scan.adopt", tag="s", h5=str(path), bin=2, kind="step")
+    run(project, "project.workflow", kind="tomo", xanes=False)
+    r = run_job(project, "align.center_halves", {"tag": "s", "center_px": 121.5})
+    assert not r.trustworthy and max(r.agreement) < 0.3
+
+
+@pytest.mark.gpu
+def test_center_halves_refuses_slices_with_nothing_in_them(project, run_job):
+    path = phantom(project.work_dir / "e.h5", np.arange(360) * 1.0, 60.5)
+    with h5py.File(path, "r+") as f:
+        f["exchange/data"][...] = 10000
+    run(project, "scan.adopt", tag="e", h5=str(path), bin=2, kind="step")
+    run(project, "project.workflow", kind="tomo", xanes=False)
+    with pytest.raises(Refused, match="scan e: a half turn's slices 0-7 are flat"):
+        run_job(project, "align.center_halves", {"tag": "e", "center_px": 121.5})
+
+
+def test_center_halves_refuses_a_half_turn(project, run_job):
+    _phantom_scan(project, "h", np.arange(180) * 1.0, 60.5)
+    run(project, "project.workflow", kind="tomo", xanes=False)
+    with pytest.raises(Refused, match="scan h covers 179°: two half turns need a full turn"):
+        run_job(project, "align.center_halves", {"tag": "h"})
+
+
+@pytest.mark.gpu
 def test_a_tomo_center_compare_scores_only_the_bands_rows_in_parallel_beam(project, run_job):
     _scan(project, "s", np.arange(16) * 22.5, shape=(8, 32))
     run(project, "project.workflow", kind="tomo", xanes=False)

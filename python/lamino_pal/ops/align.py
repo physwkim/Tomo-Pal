@@ -178,6 +178,145 @@ def center_estimate(ctx: Context, p: EstimateParams) -> EstimateResult:
     return EstimateResult(method=p.method, center_px=units.center_full(scan, c), slices=z, pair_deg=None)
 
 
+class HalvesParams(OutputParams):
+    tag: str
+    center_px: float | None = None  # where the search starts; default: pc's estimate (the first projection's pair)
+    search_px: float = Field(4.0, gt=0)  # the first grid, start ± search_px (two scan pixels or more) in steps of one
+    slices: tuple[int, int] | None = None  # inclusive; default: the group's z band, else the middle 10
+    recipe: dict[str, Any] | None = None  # default: the project's [recon]
+    out: OptOutPath = None  # default artifacts/<tag>_halves_c<start>_<digest>.h5
+
+
+class HalvesResult(Result):
+    method: Literal["halves"] = "halves"
+    center_px: float
+    start_px: float
+    start_from: Literal["params", "pc"]
+    slices: tuple[int, int]
+    pair_deg: None = None  # as center_estimate's result, for the GUI
+    candidates_px: list[float]  # every center scored, ascending
+    agreement: list[float]  # the halves' correlation at each
+    agreement_at_start: float | None  # at start_px, when it was on the grid
+    trustworthy: bool  # the best agreement is TRUST_HALVES or more
+
+
+# Below it the halves hold different objects, not one object off its axis:
+# 261129 YH_A / YH_B 360° agree at 0.89 / 0.77, YH_C (moved 43 px across and
+# 18 px up between 0° and 360°) at 0.09 (0.36 once its drift was taken out).
+TRUST_HALVES = 0.3
+
+
+def _halves(theta: np.ndarray, tag: str) -> tuple[list[int], list[int]]:
+    """The projections of the first half turn and of the second."""
+    t = theta - theta[0]
+    step = float(np.median(np.diff(theta)))
+    if t[-1] + step < 360 - step / 2:
+        raise Refused(
+            f"scan {tag} covers {t[-1]:g}°: two half turns need a full turn; use pc or vo for a half turn"
+        )
+    h1 = np.flatnonzero(t < 180 - step / 2)
+    h2 = np.flatnonzero((t >= 180 - step / 2) & (t < 360 - step / 2))
+    return h1.tolist(), h2.tolist()
+
+
+def _halves_out(p: HalvesParams, _: Project) -> dict[str, str]:
+    c = "pc" if p.center_px is None else _stem(p.center_px)
+    return {"out": f"artifacts/{p.tag}_halves_c{c}_{_digest(p)}.h5"}
+
+
+@op(
+    "align.center_halves",
+    cost="job",
+    params=HalvesParams,
+    result=HalvesResult,
+    gpu=True,
+    default_out=_halves_out,
+    kinds=TOMO,
+)
+def center_halves(ctx: Context, p: HalvesParams) -> HalvesResult:
+    """The rotation axis of a full-turn scan `tag` where its two half turns,
+    each reconstructed alone in parallel beam on `slices`, agree best: the
+    correlation of the middle 56 % of their slices. One projection pair (pc)
+    reads the axis at one moment; a sample that moves during the scan puts
+    that pair off the axis the volume needs, and the halves of a volume made
+    at it sit apart (261129 YH_B 360°: pc 795.33 px, halves 792.33 px, the
+    halves 6-8 px apart at 795.33, correlation 0.43 there and 0.77 at the
+    best). The search starts at `center_px` (default: pc's), steps one scan
+    pixel over ± search_px (two scan pixels or more), moves on while the best is at an edge (up to
+    four times), then a quarter pixel over ± 0.75. The start must lie on the
+    agreement's peak, about as wide as the sample's features (a phantom of
+    3-4 px blobs: ± 3 scan px; off it the correlation has side lobes a walk
+    can climb), which pc's estimate does. Refused for a scan short of a full
+    turn, and for slices with nothing in them. Below an agreement of
+    TRUST_HALVES the result is not trustworthy: the sample moved between the
+    halves, and its drift comes out first. A job: every center is two
+    reconstructions of the band (304-429 s on the 261129 scans). Arrays in
+    `out`: `candidates_px` and `agreement`."""
+    from lamino_pal.ops.recon import _checked
+
+    scan, path = scans.find(ctx.project, p.tag)
+    h1, h2 = _halves(scans.theta_deg(path), p.tag)
+    if p.center_px is None:
+        c0, src = center_estimate(ctx, EstimateParams(tag=p.tag, method="pc")).center_px, "pc"
+    else:
+        c0, src = p.center_px, "params"
+    recipe = json.dumps(_checked(dict(p.recipe if p.recipe is not None else ctx.project.data.recon)))
+    stack = scans.stack(path)
+    z = p.slices or _band(stack, scan, scans.group_of(ctx.project, scan), None)
+    if z is None:
+        mid, nz = stack.default_slice(None, None), stack.depth(None)
+        z = (max(0, mid - 5), min(nz - 1, mid + 4))
+    ctx.progress(0.05, "selecting the half turns")
+    a, b = stack.select(h1), stack.select(h2)
+    n = stack.shape[2]
+    q = slice(n // 2 - int(0.28 * n), n // 2 + int(0.28 * n))
+    score: dict[float, float] = {}
+
+    def at(c: float) -> None:
+        c = round(float(c), 4)
+        if c in score:
+            return
+        ctx.progress(min(0.95, 0.1 + 0.03 * len(score)), f"center {units.center_full(scan, c):.2f} px")
+        x = np.asarray(a.band(recipe, c, None, z))[:, q, q].ravel()
+        y = np.asarray(b.band(recipe, c, None, z))[:, q, q].ravel()
+        if x.std() == 0 or y.std() == 0:
+            # Their correlation is NaN, which no center is better or worse than.
+            raise Refused(f"scan {p.tag}: a half turn's slices {z[0]}-{z[1]} are flat; nothing for the halves to agree on")
+        score[c] = float(np.corrcoef(x, y)[0, 1])
+
+    s0 = units.center_for_scan(scan, c0)
+    # In steps of one a grid narrower than two a side has no inside: a scan
+    # binned 8 or more would start on one or two centers, all of them edges.
+    w = max(p.search_px / scan.bin, 2.0)
+    for c in np.arange(s0 - w, s0 + w + 1e-6, 1.0):
+        at(c)
+    for _ in range(4):
+        best = max(score, key=score.__getitem__)
+        if best not in (min(score), max(score)):
+            break
+        for c in np.arange(best - w, best + w + 1e-6, 1.0):
+            at(c)
+    best = max(score, key=score.__getitem__)
+    for c in np.arange(best - 0.75, best + 0.76, 0.25):
+        at(c)
+    best = max(score, key=score.__getitem__)
+    cands = sorted(score)
+    r = HalvesResult(
+        center_px=units.center_full(scan, best),
+        start_px=c0,
+        start_from=src,
+        slices=(int(z[0]), int(z[1])),
+        candidates_px=[units.center_full(scan, c) for c in cands],
+        agreement=[score[c] for c in cands],
+        agreement_at_start=score.get(round(float(s0), 4)),
+        trustworthy=score[best] >= TRUST_HALVES,
+        artifacts=[p.out],
+    )
+    arrays = {"candidates_px": np.array(r.candidates_px), "agreement": np.array(r.agreement)}
+    save_h5(p.out, r.model_dump(mode="json", exclude={"artifacts", "candidates_px", "agreement"}), **arrays)
+    return r.with_arrays(**arrays)
+
+
 class SweepParams(Params):
     tag: str
     center_px: float | None = None  # default: the group's, else the rings (lamino) or vo (tomo) estimate

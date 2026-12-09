@@ -44,6 +44,7 @@ ACTIONS = {
     "raw.tilt_flow": "Raw",
     "align.rings": "Align",
     "align.center_estimate": "Align",
+    "align.center_halves": "Align",
     "align.center_sweep": "Align",
     "align.tilt_scan": "Align",
     "align.center_compare": "Align",
