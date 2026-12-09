@@ -289,29 +289,52 @@ def process_gpu() -> int | None:
     return d[0] if len(d) == 1 else None
 
 
-def gpu_lock_path(n: int) -> Path:
-    return locks.runtime_dir() / f"gpu{n}.lock"
+def gpu_lock_path(n: int, slot: int = 0) -> Path:
+    return locks.runtime_dir() / (f"gpu{n}.lock" if slot == 0 else f"gpu{n}.{slot}.lock")
+
+
+def gpu_slots(n: int) -> int:
+    """How many ops may hold GPU `n` at once: the whole number in
+    `gpu<n>.slots` beside the locks, else 1. An op that holds the GPU also
+    reads, filters and measures on the CPU, so one at a time can leave a
+    large card mostly idle; the file changes it for running processes too."""
+    try:
+        return max(1, int((locks.runtime_dir() / f"gpu{n}.slots").read_text(encoding="utf-8").split()[0]))
+    except (OSError, ValueError, IndexError):
+        return 1
 
 
 def gpu_busy(n: int) -> bool:
-    """Whether some process holds GPU `n` now."""
-    with locks.locked(gpu_lock_path(n), wait_s=0) as f:
-        return f is None
+    """Whether every slot of GPU `n` is held now."""
+    for s in range(gpu_slots(n)):
+        with locks.locked(gpu_lock_path(n, s), wait_s=0) as f:
+            if f is not None:
+                return False
+    return True
 
 
 @contextmanager
 def gpu_lock(n: int, wait_s: float | None) -> Iterator[int]:
-    """Hold GPU `n` exclusively across processes; refuse after `wait_s`, or
-    wait for good with None."""
-    with locks.locked(gpu_lock_path(n), "a+", wait_s) as f:
-        if f is None:
+    """Hold a slot of GPU `n` across processes (one slot unless `gpu_slots`
+    says more); refuse after `wait_s`, or wait for good with None."""
+    deadline = None if wait_s is None else time.monotonic() + wait_s
+    slots, read_at = gpu_slots(n), time.monotonic()
+    while True:
+        for s in range(slots):
+            with locks.locked(gpu_lock_path(n, s), "a+", 0) as f:
+                if f is not None:
+                    f.seek(0)
+                    f.truncate()
+                    f.write(f"pid {os.getpid()}")
+                    f.flush()
+                    yield n
+                    return
+        if deadline is not None and time.monotonic() >= deadline:
             holder = gpu_lock_path(n).read_text(encoding="utf-8").strip() or "holder unknown"
             raise Refused(f"GPU {n} is busy ({holder})")
-        f.seek(0)
-        f.truncate()
-        f.write(f"pid {os.getpid()}")
-        f.flush()
-        yield n
+        time.sleep(0.05)
+        if time.monotonic() - read_at > 2.0:
+            slots, read_at = gpu_slots(n), time.monotonic()
 
 
 def _append_log(path: Path, entry: dict[str, Any]) -> None:
