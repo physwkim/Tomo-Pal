@@ -6,7 +6,7 @@ import pytest
 
 from conftest import phantom
 
-from lamino_pal import LaminoPalError, Refused, _core
+from tomo_pal import Refused, TomoPalError, _core
 
 
 @pytest.fixture
@@ -32,7 +32,7 @@ def test_prep_frames_are_minus_log_of_the_flat_dark_ratio(dxchange):
     np.testing.assert_allclose(_core.mean_projection(dxchange, 2), want[[0, 2]].mean(0), rtol=1e-5)
     with pytest.raises(Refused, match="projection 4"):
         _core.prep_frames(dxchange, [4])
-    with pytest.raises(LaminoPalError):
+    with pytest.raises(TomoPalError):
         _core.prep_frames(dxchange.with_name("none.h5"), [0])
 
 
@@ -171,7 +171,7 @@ def turn(tmp_path):
 def test_select_keeps_the_named_projections(turn):
     s = _core.Stack(turn)
     assert s.select([1, 3, 5]).shape == (3, 8, 32)
-    with pytest.raises(LaminoPalError, match="out of range"):
+    with pytest.raises(TomoPalError, match="out of range"):
         s.select([16])
 
 
@@ -183,7 +183,7 @@ def test_a_fired_cancel_stops_the_center_sweep(turn):
     assert frames.shape[0] == len(focus) == 2 and scored == (sl, sl)
     cancel = _core.CancelToken()
     cancel.cancel()
-    with pytest.raises(LaminoPalError, match="cancelled"):
+    with pytest.raises(TomoPalError, match="cancelled"):
         s.center_sweep(20.0, sl, (sl - 1, sl + 1), [15.5, 16.0], cancel)
 
 
@@ -208,7 +208,7 @@ def test_a_fired_cancel_stops_the_tilt_scan(turn):
     assert len(json.loads(s.tilt_scan(16.0, [20.0], None, _core.CancelToken()))) == 1
     cancel = _core.CancelToken()
     cancel.cancel()
-    with pytest.raises(LaminoPalError, match="cancelled"):
+    with pytest.raises(TomoPalError, match="cancelled"):
         s.tilt_scan(16.0, [20.0], None, cancel)
 
 

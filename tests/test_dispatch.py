@@ -7,8 +7,8 @@ import pytest
 from pydantic import ValidationError
 from test_jobs import until
 
-from lamino_pal import LaminoPalError, Refused, _core, calls, dispatch, locks, remote
-from lamino_pal.ops.registry import (
+from tomo_pal import Refused, TomoPalError, _core, calls, dispatch, locks, remote
+from tomo_pal.ops.registry import (
     LAMINO,
     REGISTRY,
     TOMO,
@@ -51,7 +51,7 @@ def test_every_outcome_is_logged(project, write_op):
     dispatch.run("log.tail", {}, project=project, caller="cli")
     with pytest.raises(ValidationError):
         dispatch.run("log.tail", {"n": 0}, project=project, caller="mcp")
-    with pytest.raises(LaminoPalError):
+    with pytest.raises(TomoPalError):
         dispatch.run("no.such", {}, project=project, caller="gui")
     with pytest.raises(Refused):
         dispatch.run("test.write", {"out": "/etc/x"}, project=project, caller="cli")
@@ -75,7 +75,7 @@ def test_output_paths_resolve_under_the_work_dir(project, write_op):
 
 
 def test_raw_root_inside_work_dir_is_still_read_only(tmp_path, write_op):
-    from lamino_pal.project import Project
+    from tomo_pal.project import Project
 
     work = tmp_path / "w"
     p = Project.create(work / "project.toml", str(work / "raw"))
@@ -311,8 +311,8 @@ def test_a_cancel_asked_through_its_record_stops_the_call(project, held):
 def test_the_record_of_a_call_whose_process_is_gone_is_removed(project):
     script = (
         "import sys, time\n"
-        "from lamino_pal import _core, calls\n"
-        "from lamino_pal.project import Project\n"
+        "from tomo_pal import _core, calls\n"
+        "from tomo_pal.project import Project\n"
         "with calls.recording(Project(sys.argv[1]), 'test.hold', 'mcp', None, _core.CancelToken(), None):\n"
         "    print('in', flush=True)\n"
         "    time.sleep(60)\n"

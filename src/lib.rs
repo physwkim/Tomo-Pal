@@ -1,4 +1,4 @@
-//! BL7C formats and tomoxide bindings behind `lamino_pal._core`.
+//! BL7C formats and tomoxide bindings behind `tomo_pal._core`.
 
 /// tomoxide submodule commit this core was built from.
 pub const TOMOXIDE_REV: &str = env!("TOMOXIDE_REV");
@@ -27,9 +27,9 @@ mod python {
 
     use crate::bl7c;
 
-    create_exception!(_core, LaminoPalError, PyException);
+    create_exception!(_core, TomoPalError, PyException);
     // A guard refused the request; the message says why.
-    create_exception!(_core, Refused, LaminoPalError);
+    create_exception!(_core, Refused, TomoPalError);
 
     #[pyfunction]
     fn version() -> &'static str {
@@ -61,7 +61,7 @@ mod python {
     fn bl7c_err(e: bl7c::Error) -> PyErr {
         match e {
             bl7c::Error::Refused(why) => Refused::new_err(why),
-            e => LaminoPalError::new_err(e.to_string()),
+            e => TomoPalError::new_err(e.to_string()),
         }
     }
 
@@ -155,7 +155,7 @@ mod python {
         given: &str,
     ) -> PyResult<String> {
         let g: Given =
-            serde_json::from_str(given).map_err(|e| LaminoPalError::new_err(e.to_string()))?;
+            serde_json::from_str(given).map_err(|e| TomoPalError::new_err(e.to_string()))?;
         let given = dx::Given {
             ind_tomo: g.ind_tomo,
             ind_flat: g.ind_flat,
@@ -182,7 +182,7 @@ mod python {
     #[pymodule]
     fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
         let py = m.py();
-        m.add("LaminoPalError", py.get_type::<LaminoPalError>())?;
+        m.add("TomoPalError", py.get_type::<TomoPalError>())?;
         m.add("Refused", py.get_type::<Refused>())?;
         m.add_function(wrap_pyfunction!(version, m)?)?;
         m.add_function(wrap_pyfunction!(tomoxide_rev, m)?)?;

@@ -1,8 +1,8 @@
 {
   "mcpServers": {
-    "lamino-pal": {
+    "tomo-pal": {
       "command": "micromamba",
-      "args": ["run", "-n", "lamino-pal", "lamino-pal-mcp",
+      "args": ["run", "-n", "tomo-pal", "tomo-pal-mcp",
                "--project", "/home/stevek/work/lamino_pal_261003/project.toml"]
     }
   }

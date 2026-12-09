@@ -46,29 +46,29 @@ from test_scan import _frames
 from vispy.app.canvas import MouseEvent
 from vispy.gloo.gl import _gl2
 
-from lamino_pal import LaminoPalError, _core, dispatch, jobs, remote
-from lamino_pal.artifacts import save_h5
-from lamino_pal.gui import status
-from lamino_pal.gui.actions import ACTIONS, RunOpDialog
-from lamino_pal.gui.form import ParamsForm
-from lamino_pal.gui.runner import Runner, by_hand
-from lamino_pal.gui.table import fill
-from lamino_pal.gui.tabs.base import BAD, WARN
-from lamino_pal.ops.chem import spectrum_path
-from lamino_pal.gui.tabs.batch import COLUMNS
-from lamino_pal.gui.tabs.data import COLUMNS as DATA_COLUMNS
-from lamino_pal.gui.tabs.energy import COLUMNS as ENERGY_COLUMNS
-from lamino_pal.gui.tabs.export import MIPS
-from lamino_pal.gui.tree import _key
-from lamino_pal.gui.viewer import Viewer
-from lamino_pal.gui.workflow import WORKFLOWS, NewProjectDialog, detect
-from lamino_pal.jobs import JobState
-from lamino_pal.ops import REGISTRY, volume
-from lamino_pal.ops.align import Rival, SweepResult, Verdict
-from lamino_pal.ops.raw import RangeResult, TiltFlowResult
-from lamino_pal.ops.volume import FocusResult
-from lamino_pal.project import Energy, ZBand
-from lamino_pal.render import to_u8, window
+from tomo_pal import TomoPalError, _core, dispatch, jobs, remote
+from tomo_pal.artifacts import save_h5
+from tomo_pal.gui import status
+from tomo_pal.gui.actions import ACTIONS, RunOpDialog
+from tomo_pal.gui.form import ParamsForm
+from tomo_pal.gui.runner import Runner, by_hand
+from tomo_pal.gui.table import fill
+from tomo_pal.gui.tabs.base import BAD, WARN
+from tomo_pal.ops.chem import spectrum_path
+from tomo_pal.gui.tabs.batch import COLUMNS
+from tomo_pal.gui.tabs.data import COLUMNS as DATA_COLUMNS
+from tomo_pal.gui.tabs.energy import COLUMNS as ENERGY_COLUMNS
+from tomo_pal.gui.tabs.export import MIPS
+from tomo_pal.gui.tree import _key
+from tomo_pal.gui.viewer import Viewer
+from tomo_pal.gui.workflow import WORKFLOWS, NewProjectDialog, detect
+from tomo_pal.jobs import JobState
+from tomo_pal.ops import REGISTRY, volume
+from tomo_pal.ops.align import Rival, SweepResult, Verdict
+from tomo_pal.ops.raw import RangeResult, TiltFlowResult
+from tomo_pal.ops.volume import FocusResult
+from tomo_pal.project import Energy, ZBand
+from tomo_pal.render import to_u8, window
 
 
 def _no_gl(name, restype, argtypes):
@@ -109,13 +109,13 @@ def scene(project):
     depth = _core.lamino_depth(32, 20.0)
     with h5py.File(project.work_dir / "v.h5", "w") as f:
         f["exchange/data"] = np.random.default_rng(0).random((depth, 64, 64), dtype="f4")
-        f.require_group("lamino_pal/provenance").attrs.update(tag="s", center_px=64.5, tilt_deg=20.0, bin=2)
+        f.require_group("tomo_pal/provenance").attrs.update(tag="s", center_px=64.5, tilt_deg=20.0, bin=2)
     return project
 
 
 @pytest.fixture
 def win(app, scene):
-    from lamino_pal.gui.window import MainWindow
+    from tomo_pal.gui.window import MainWindow
 
     w = MainWindow(scene)
     w.show()
@@ -143,7 +143,7 @@ def test_a_required_param_that_takes_none_is_none_when_empty(app):
 
 def test_a_bool_the_op_picks_is_not_sent_unless_set(app):
     # align.curve_loop pins the object's move under the curve rule: a check box would send false for it.
-    from lamino_pal.ops.curve import LoopParams, _bound
+    from tomo_pal.ops.curve import LoopParams, _bound
 
     form = ParamsForm(REGISTRY["align.curve_loop"])
     form.set(tag="m", volume="v.h5", new_tag="m2", stop_rule="curve")
@@ -196,7 +196,7 @@ def _blocking_run(started, gate, ran, tokens):
             while not (gate.is_set() or cancel.is_cancelled()):
                 time.sleep(0.01)
             if cancel.is_cancelled():
-                raise LaminoPalError("cancelled")
+                raise TomoPalError("cancelled")
         return params["i"]
 
     return run
@@ -395,7 +395,7 @@ def test_a_xanes_project_puts_scans_in_a_series_in_data_and_picks_the_reference_
         return [tabs.isTabVisible(page), not box.isHidden(), not data.table.isColumnHidden(col)]
 
     assert not any(shown()) and "Energy" not in _remote(app, win, "state")["tabs"]
-    with pytest.raises(LaminoPalError, match="^tab Energy is hidden: the project offers none of its ops$"):
+    with pytest.raises(TomoPalError, match="^tab Energy is hidden: the project offers none of its ops$"):
         _remote(app, win, "show_tab", tab="Energy")
     dispatch.run("project.workflow", {"kind": "lamino", "xanes": True}, project=win.project, caller="gui")
     win.on_project()
@@ -499,7 +499,7 @@ def test_energy_registers_a_series_to_the_reference_and_shows_what_each_energy_m
 
 @pytest.fixture
 def chem_win(app, stacked):
-    from lamino_pal.gui.window import MainWindow
+    from tomo_pal.gui.window import MainWindow
 
     w = MainWindow(stacked[0])
     w.show()
@@ -657,7 +657,7 @@ def test_chemistry_fits_a_series_and_shows_its_maps_a_clicked_spectrum_and_the_w
 
 
 def test_chemistry_steps_the_slice_median_through_sizes_the_fit_takes(app, chem_win):
-    from lamino_pal.ops.chem import FitParams
+    from tomo_pal.ops.chem import FitParams
 
     win = chem_win
     ch = win.tabs["Chemistry"]
@@ -674,7 +674,7 @@ def test_chemistry_steps_the_slice_median_through_sizes_the_fit_takes(app, chem_
 
 
 def test_chemistry_finds_grains_and_fits_the_box_of_the_one_picked(app, chem_win):
-    from lamino_pal.ops.texture import grains
+    from tomo_pal.ops.texture import grains
 
     win = chem_win
     p, ch, says = win.project, win.tabs["Chemistry"], win.statusBar().currentMessage
@@ -819,7 +819,7 @@ def test_the_center_estimate_offers_the_kinds_methods_and_its_center_starts_the_
 
 
 def test_a_closed_window_is_deleted_as_app_exec_returns(app, scene):
-    from lamino_pal.gui.window import MainWindow
+    from tomo_pal.gui.window import MainWindow
 
     w = MainWindow(scene)
     w.show()
@@ -854,7 +854,7 @@ def test_an_agent_shows_a_tab_and_zooms_a_viewer_and_a_graph(app, win):
         ({"display": 4}, "^display takes 2 or 3, not 4$"),
         ({"order": [0, 0]}, r"^order takes the axes 0 to 1, each once, not \[0, 0\]$"),
     ):
-        with pytest.raises(LaminoPalError, match=said):
+        with pytest.raises(TomoPalError, match=said):
             _remote(app, win, "view", tab="Align", viewer="align", **bad)
     plot = win.tabs["Align"].plot
     plot.addCurve([0, 10], [0, 5], legend="c")
@@ -869,11 +869,11 @@ def test_an_agent_shows_a_tab_and_zooms_a_viewer_and_a_graph(app, win):
     assert plot.getYAxis().getScale() == "log" and plot.getGraphGrid() is not None
     lim = _remote(app, win, "graph", tab="Align", graph="focus", y_log=False, grid=False)
     assert (lim["y_log"], lim["grid"]) == (False, False) and plot.getYAxis().getScale() == "linear"
-    with pytest.raises(LaminoPalError, match="^no tab Foo; tabs: Data, Raw"):
+    with pytest.raises(TomoPalError, match="^no tab Foo; tabs: Data, Raw"):
         _remote(app, win, "show_tab", tab="Foo")
-    with pytest.raises(LaminoPalError, match="^Align has no graph FRC; graphs: focus$"):
+    with pytest.raises(TomoPalError, match="^Align has no graph FRC; graphs: focus$"):
         _remote(app, win, "graph", tab="Align", graph="FRC")
-    with pytest.raises(LaminoPalError, match="^unknown command zoom"):
+    with pytest.raises(TomoPalError, match="^unknown command zoom"):
         _remote(app, win, "zoom")
 
 
@@ -887,14 +887,14 @@ def test_an_agent_selects_a_tree_item_as_a_click_does(app, win):
     st = _remote(app, win, "select", kind="group", value="m")
     assert st["context"] == {"group": "m", "tag": "s", "volume": "v.h5"}
     assert [_key(i) for i in win.treeProject.selectedItems()] == [("group", "m")]
-    with pytest.raises(LaminoPalError, match="^the project tree has no volume w.h5; volumes: v.h5, s.h5$"):
+    with pytest.raises(TomoPalError, match="^the project tree has no volume w.h5; volumes: v.h5, s.h5$"):
         _remote(app, win, "select", kind="volume", value="w.h5")
 
 
 def test_an_agent_is_refused_a_viewer_or_graph_that_shows_nothing(app, win):
-    with pytest.raises(LaminoPalError, match="^Align's viewer align shows nothing yet$"):
+    with pytest.raises(TomoPalError, match="^Align's viewer align shows nothing yet$"):
         _remote(app, win, "view", tab="Align", viewer="align", zoom=2.0)
-    with pytest.raises(LaminoPalError, match="^Align's graph focus shows nothing yet$"):
+    with pytest.raises(TomoPalError, match="^Align's graph focus shows nothing yet$"):
         _remote(app, win, "graph", tab="Align", graph="focus", reset=True)
 
 
@@ -1217,9 +1217,9 @@ def test_a_curve_s_peaks_and_ends_sit_inside_its_graph_s_frame(win):
 
 
 def test_a_graph_at_its_least_size_wraps_its_title_and_keeps_a_plot(app, win):
-    from lamino_pal.gui.tabs.align import PICKED, TILT_FOCUS
-    from lamino_pal.gui.tabs.base import GRAPH_SIZE, PLOT_LEAST
-    from lamino_pal.mcp import figures
+    from tomo_pal.gui.tabs.align import PICKED, TILT_FOCUS
+    from tomo_pal.gui.tabs.base import GRAPH_SIZE, PLOT_LEAST
+    from tomo_pal.mcp import figures
 
     vt = win.tabs["Volume"]
     p = vt.graph("least", "z", "focus")
@@ -1252,8 +1252,8 @@ def _every_tab_shown(win) -> None:
 
 
 def test_a_graph_at_the_windows_least_size_draws_all_its_text_and_a_plot(app, win):
-    from lamino_pal.gui.tabs.align import PICKED, TILT_FOCUS
-    from lamino_pal.ops.export import WindowResult
+    from tomo_pal.gui.tabs.align import PICKED, TILT_FOCUS
+    from tomo_pal.ops.export import WindowResult
 
     rng = np.random.default_rng(0)
     win.resize(1, 1)
@@ -1730,7 +1730,7 @@ def test_apply_roll_moves_turns_and_reconstructs_the_loops_frames_in_one_job(win
     vol, recipe = win.project.work_dir / "loop.h5", {"algorithm": "fourierrec", "filter_name": "shepp"}
     with h5py.File(vol, "w") as f:
         f["exchange/data"] = np.zeros((2, 4, 4), "f4")
-        f.require_group("lamino_pal/provenance").attrs.update(
+        f.require_group("tomo_pal/provenance").attrs.update(
             tag="s_curve", center_px=65.0, tilt_deg=20.0, bin=2, recipe=json.dumps(recipe)
         )
     rounds = [
@@ -1806,7 +1806,7 @@ def test_a_graph_saved_to_a_file_is_drawn_without_its_on_screen_hold(app, win, m
 
 @pytest.mark.parametrize("unlisted", [False, True], ids=["drawn", "listed for Korean"])
 def test_a_graph_draws_its_hangul_title_in_a_font_that_has_it(app, scene, monkeypatch, unlisted):
-    from lamino_pal.gui.window import MainWindow
+    from tomo_pal.gui.window import MainWindow
 
     if not qt.QFontDatabase.families(qt.QFontDatabase.WritingSystem.Korean):
         pytest.skip("no font here has Hangul")
@@ -1973,7 +1973,7 @@ def test_the_volume_tab_shows_the_band_carried_to_the_volumes_tilt(app, win):
     _elsewhere(app, lambda: dispatch.run("group.decide", decide, project=win.project, caller="cli"))
     with h5py.File(win.project.work_dir / "w.h5", "w") as f:
         f["exchange/data"] = np.random.default_rng(0).random((d30, 8, 8), dtype="f4")
-        f.require_group("lamino_pal/provenance").attrs.update(tag="s", center_px=64.5, tilt_deg=30.0, bin=2)
+        f.require_group("tomo_pal/provenance").attrs.update(tag="s", center_px=64.5, tilt_deg=30.0, bin=2)
     lo, hi = band_at((2, 20), d20, 20.0, 30.0, d30)
     assert (lo, hi) != (2, 20)
     win._select("volume", "w.h5")
@@ -1982,7 +1982,7 @@ def test_the_volume_tab_shows_the_band_carried_to_the_volumes_tilt(app, win):
     # Read at bin 2, the band is not carried to bin 4: every slice, not w.h5's.
     with h5py.File(win.project.work_dir / "b.h5", "w") as f:
         f["exchange/data"] = np.random.default_rng(0).random((d30 // 2, 4, 4), dtype="f4")
-        f.require_group("lamino_pal/provenance").attrs.update(tag="s", center_px=64.5, tilt_deg=30.0, bin=4)
+        f.require_group("tomo_pal/provenance").attrs.update(tag="s", center_px=64.5, tilt_deg=30.0, bin=4)
     win._select("volume", "b.h5")
     assert lo > 0 and (vt.z0.value(), vt.z1.value()) == (0, d30 // 2 - 1)
 
@@ -2005,7 +2005,7 @@ def test_a_graph_shown_empty_names_the_button_that_draws_it(app, win):
     """Made, or cleared as a volume change clears Volume's and Export's, a
     graph shown with nothing says what draws it: silx's clear keeps the last
     result's title. Preview's FRC is hidden while empty."""
-    from lamino_pal.ops.export import WindowResult
+    from tomo_pal.ops.export import WindowResult
 
     win._select("volume", "v.h5")
     r = FocusResult(shape=(150, 8, 8), step=1, peak_z=70, peak_focus=1.0, band=(70, 149), air=[(30, 69)], wrap=(0, 29))
@@ -2021,7 +2021,7 @@ def test_a_graph_shown_empty_names_the_button_that_draws_it(app, win):
 
 def test_a_graph_cleared_shows_the_range_it_was_made_with(app, win):
     """silx's clear keeps the last result's limits, and with them its ×10ⁿ."""
-    from lamino_pal.ops.export import WindowResult
+    from tomo_pal.ops.export import WindowResult
 
     def limits():
         return {(t, n): (p.getXAxis().getLimits(), p.getYAxis().getLimits()) for t, tab in win.tabs.items()
@@ -2286,7 +2286,7 @@ def test_a_new_project_takes_the_workflow_picked_its_energies_suggested(app, tmp
     assert detect(str(raw)) == ("2 scans · at 8332.9 eV", False)
     _fly(raw, "c", 8340.0)
     assert detect(str(raw)) == ("3 scans · energies 8332.9–8340.0 eV in 2 steps", True)
-    with pytest.raises(LaminoPalError, match="No such file"):
+    with pytest.raises(TomoPalError, match="No such file"):
         detect(str(tmp_path / "none"))
 
     d = NewProjectDialog()
@@ -2463,10 +2463,10 @@ def test_an_agent_reads_sets_and_presses_a_tabs_controls_as_its_user_does(app, w
         ({"scope": "Rwa", "control": "Mean", "value": 1}, "no tab Rwa; tabs: Data, Raw,"),
         ({"scope": "Energy", "control": "Mean", "value": 1}, "tab Energy is hidden"),
     ):
-        with pytest.raises(LaminoPalError, match=re.escape(why)):
+        with pytest.raises(TomoPalError, match=re.escape(why)):
             _remote(app, win, "set", **args)
     for name in ("Quit", "Open project…"):
-        with pytest.raises(LaminoPalError, match="ends the window"):
+        with pytest.raises(TomoPalError, match="ends the window"):
             _remote(app, win, "press", scope="Window", control=name)
     assert win.isVisible()
 
@@ -2486,16 +2486,16 @@ def test_what_a_press_asks_its_user_takes_the_agents_answers_and_opens_no_dialog
         save_h5(wd / "artifacts" / f"{tag}.h5", meta, theta_deg=np.degrees(t), dy_px=k * np.sin(t), dx_px=k * np.cos(t))
     a = str(wd / "artifacts" / "a.h5")
     # Unanswered, a question is declined as its Cancel does, and the call says so.
-    with pytest.raises(LaminoPalError, match='Align\'s … asked "Stage curve" for a path; no answer was passed'):
+    with pytest.raises(TomoPalError, match='Align\'s … asked "Stage curve" for a path; no answer was passed'):
         _remote(app, win, "press", scope="Align", control="…")
-    with pytest.raises(LaminoPalError, match=re.escape("the answer True is not a path")):
+    with pytest.raises(TomoPalError, match=re.escape("the answer True is not a path")):
         _remote(app, win, "press", scope="Align", control="…", answers=[True])
     assert at.seed.text() == ""
     r = _remote(app, win, "press", scope="Align", control="…", answers=[a])
     assert r["asked"] == [{"question": "Stage curve", "wants": "a path", "answer": a}]
     assert at.seed.text() == "artifacts/a.h5" and _control(r, "stage curve")["value"] == "artifacts/a.h5"
     # An answer nothing asked for is refused.
-    with pytest.raises(LaminoPalError, match="1 of the answers were not asked for"):
+    with pytest.raises(TomoPalError, match="1 of the answers were not asked for"):
         _remote(app, win, "press", scope="Align", control="…", answers=[a, a])
     # A dialog the press opens is the tab's: its buttons pressed, its table's rows checked.
     _remote(app, win, "press", scope="Align", control="Stage curve…")
@@ -2507,20 +2507,20 @@ def test_what_a_press_asks_its_user_takes_the_agents_answers_and_opens_no_dialog
     r = _remote(app, win, "table", scope="Align", table="table", check=[0, 1], select=[1])
     assert r["columns"] == list(d.COLUMNS) and [row[0] for row in r["rows"]] == ["a", "b"]
     assert r["checked"] == [0, 1] and r["selected"] == [1] and d.dx.getCurve("mean") is not None
-    with pytest.raises(LaminoPalError, match="Align's table selects one row at a time"):
+    with pytest.raises(TomoPalError, match="Align's table selects one row at a time"):
         _remote(app, win, "table", scope="Align", table="table", select=[0, 1])
-    with pytest.raises(LaminoPalError, match="has rows 0 to 1, not 2"):
+    with pytest.raises(TomoPalError, match="has rows 0 to 1, not 2"):
         _remote(app, win, "table", scope="Align", table="table", check=[2])
-    with pytest.raises(LaminoPalError, match="row 0's tag is not typed into"):
+    with pytest.raises(TomoPalError, match="row 0's tag is not typed into"):
         _remote(app, win, "table", scope="Align", table="table", cell={"row": 0, "column": "tag", "text": "x"})
     _remote(app, win, "press", scope="Align", control="Make")
     assert pump(app, 10, lambda: at.seed.text().startswith("artifacts/stage_curve_"))
     assert "Make" not in [c["name"] for c in _remote(app, win, "controls", scope="Align")["controls"]]
     # A yes or no: the workflow's switch to Tomo clears the tilt, asked first.
-    with pytest.raises(LaminoPalError, match="Clear the tilt 20°.* for true or false; no answer was passed"):
+    with pytest.raises(TomoPalError, match="Clear the tilt 20°.* for true or false; no answer was passed"):
         _remote(app, win, "set", scope="Window", control="Tomo", value=True)
     assert win.project.reload().geometry.kind == "lamino" and win.workflow_bar.geometry.buttons()[1].isChecked()
-    with pytest.raises(LaminoPalError, match="one of a group"):
+    with pytest.raises(TomoPalError, match="one of a group"):
         _remote(app, win, "set", scope="Window", control="Lamino", value=False)
     r = _remote(app, win, "set", scope="Window", control="Tomo", value=True, answers=[True])
     assert r["asked"][0]["answer"] is True
@@ -2536,7 +2536,7 @@ def test_an_agent_works_a_viewer_and_a_graph_with_its_users_mouse(app, win):
     assert [(lay["name"], lay["shape"]) for lay in r["layers"]] == [("sweep", [4, 8, 8])]
     marks = _remote(app, win, "graph_click", tab="Align", graph="focus", x=65.9)["markers"]
     assert at._picked("center_px") == 66.0 and {"name": "picked", "x": 66.0, "draggable": False} in marks
-    with pytest.raises(LaminoPalError, match=re.escape("900 is outside what Align's graph focus shows")):
+    with pytest.raises(TomoPalError, match=re.escape("900 is outside what Align's graph focus shows")):
         _remote(app, win, "graph_click", tab="Align", graph="focus", x=900)
     look = {"contrast_limits": [0.25, 0.5], "opacity": 0.5, "gamma": 1.5, "colormap": "viridis"}
     r = _remote(app, win, "layers", tab="Align", viewer=sweep, layer="sweep", **look)
@@ -2549,7 +2549,7 @@ def test_an_agent_works_a_viewer_and_a_graph_with_its_users_mouse(app, win):
         ({"layer": "sweep", "colormap": "grey"}, "no colormap grey; colormaps: "),
         ({"layer": "sweep", "opacity": 2}, "opacity is 0 to 1, not 2"),
     ):
-        with pytest.raises(LaminoPalError, match=re.escape(why)):
+        with pytest.raises(TomoPalError, match=re.escape(why)):
             _remote(app, win, "layers", tab="Align", viewer=sweep, **args)
     # A double click sets a volume's planes; a drag zooms to its box.
     _remote(app, win, "select", kind="volume", value="v.h5")
@@ -2561,16 +2561,16 @@ def test_an_agent_works_a_viewer_and_a_graph_with_its_users_mouse(app, win):
     zoom = z.camera.zoom
     _remote(app, win, "click", tab="Volume", viewer=z.title, at=[10, 10], to=[20, 20])
     assert z.camera.zoom > zoom and np.allclose(z.camera.center[-2:], [15, 15], atol=0.5)
-    with pytest.raises(LaminoPalError, match=re.escape("[0, 60] is outside what Volume's viewer")):
+    with pytest.raises(TomoPalError, match=re.escape("[0, 60] is outside what Volume's viewer")):
         _remote(app, win, "click", tab="Volume", viewer=z.title, at=[0, 60])
-    with pytest.raises(LaminoPalError, match="a double click is not dragged"):
+    with pytest.raises(TomoPalError, match="a double click is not dragged"):
         _remote(app, win, "click", tab="Volume", viewer=z.title, at=[15, 15], to=[16, 16], double=True)
     # The tab's own pages are a control of it.
     pages = _control(_remote(app, win, "controls", scope="Volume"), "pages")
     assert (pages["kind"], pages["value"], pages["choices"]) == ("pages", "Slices", ["Slices", "3D"])
     _remote(app, win, "set", scope="Volume", control="pages", value="3D")
     assert vt.pages.currentIndex() == 1
-    with pytest.raises(LaminoPalError, match=re.escape("Volume's pages has no page 2D; pages: Slices, 3D")):
+    with pytest.raises(TomoPalError, match=re.escape("Volume's pages has no page 2D; pages: Slices, 3D")):
         _remote(app, win, "set", scope="Volume", control="pages", value="2D")
     _remote(app, win, "set", scope="Volume", control="pages", value="Slices")
     # A draggable marker is dragged; another is not.
@@ -2579,9 +2579,9 @@ def test_an_agent_works_a_viewer_and_a_graph_with_its_users_mouse(app, win):
     (focus,) = [n for n, g in vt.graphs.items() if g is vt.plot]
     marks = _remote(app, win, "graph_marker", tab="Volume", graph=focus, marker="z0", x=5)["markers"]
     assert vt.z0.value() == 5 and {"name": "z0", "x": 5.0, "draggable": True} in marks
-    with pytest.raises(LaminoPalError, match="marker peak is not dragged"):
+    with pytest.raises(TomoPalError, match="marker peak is not dragged"):
         _remote(app, win, "graph_marker", tab="Volume", graph=focus, marker="peak", x=80)
-    with pytest.raises(LaminoPalError, match="has no marker z2; markers: "):
+    with pytest.raises(TomoPalError, match="has no marker z2; markers: "):
         _remote(app, win, "graph_marker", tab="Volume", graph=focus, marker="z2", x=80)
 
 
@@ -2599,5 +2599,5 @@ def test_an_agent_draws_the_roi_and_sees_the_window(app, win):
     shot = _remote(app, win, "screenshot")
     img = PILImage.open(io.BytesIO(base64.b64decode(shot["png"])))
     assert img.size == (shot["width"], shot["height"]) == (win.width(), win.height()) and shot["windows"] == []
-    with pytest.raises(LaminoPalError, match="no open dialog Stage curve; open: none"):
+    with pytest.raises(TomoPalError, match="no open dialog Stage curve; open: none"):
         _remote(app, win, "screenshot", window="Stage curve")

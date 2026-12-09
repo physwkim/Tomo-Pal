@@ -1,7 +1,7 @@
 from conftest import band_at
 
-from lamino_pal import _core, units
-from lamino_pal.project import Scan, ZBand
+from tomo_pal import _core, units
+from tomo_pal.project import Scan, ZBand
 
 
 def test_bin2_504_is_full_1008_5():

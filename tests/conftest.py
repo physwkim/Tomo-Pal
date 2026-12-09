@@ -17,10 +17,10 @@ import h5py
 import numpy as np
 import pytest
 
-from lamino_pal import dispatch
-from lamino_pal.ops import load_all
-from lamino_pal.ops.registry import REGISTRY, Params, Result, build
-from lamino_pal.project import Project
+from tomo_pal import dispatch
+from tomo_pal.ops import load_all
+from tomo_pal.ops.registry import REGISTRY, Params, Result, build
+from tomo_pal.project import Project
 
 load_all()
 
@@ -30,7 +30,7 @@ def visible_gpus() -> int:
     """CUDA devices a job process can be pinned to, counted in a child: this
     process's TOMOXIDE_CUDA_DEVICES narrows its own count to one."""
     env = {k: v for k, v in os.environ.items() if k != "TOMOXIDE_CUDA_DEVICES"}
-    code = "from lamino_pal import _core; print(len(_core.cuda_devices()))"
+    code = "from tomo_pal import _core; print(len(_core.cuda_devices()))"
     return int(subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, check=True).stdout)
 
 
@@ -113,10 +113,10 @@ def gpu_lock_dir(monkeypatch):
 def shelf_dir(monkeypatch, tmp_path):
     """The curve shelf (`curve.shelf`) of each test its own, not the user's."""
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "share"))
-    return tmp_path / "share" / "lamino-pal" / "stage"
+    return tmp_path / "share" / "tomo-pal" / "stage"
 
 
-DATA = Path(os.environ.get("LAMINO_PAL_DATA", "~/work/261003_Lamino_test")).expanduser()
+DATA = Path(os.environ.get("TOMO_PAL_DATA", "~/work/261003_Lamino_test")).expanduser()
 
 
 def band_at(z, depth_from, tilt_from, tilt_to, depth_to):
@@ -162,7 +162,7 @@ def pump(app, seconds, until=None):
 def golden_project(tmp_path_factory):
     """A project of two 261003 bin-2 scans: step1000 (a full turn closed at
     360 deg) and the fly half turn f180_N500."""
-    assert DATA.is_dir(), f"LAMINO_PAL_DATA {DATA} is missing"
+    assert DATA.is_dir(), f"TOMO_PAL_DATA {DATA} is missing"
     p = Project.create(tmp_path_factory.mktemp("golden") / "project.toml", str(DATA))
     for tag, h5, kind in [
         ("step1000", "tomoxide/step1000_bin2.h5", "step"),

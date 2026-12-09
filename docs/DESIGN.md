@@ -1,4 +1,4 @@
-# Lamino-Pal 설계
+# Tomo-Pal 설계
 
 BL7C laminography 재구성 전 과정(import → 정렬 → 재구성 → 검증 → export)을
 Qt GUI와 MCP 서버로 감싼다. 2D/3D viewer는 napari를 임베딩하고, 1D curve는
@@ -12,11 +12,11 @@ tomoxide `docs/LAMINOGRAPHY_ALIGNMENT.md`.
 
 ## 1. 원칙
 
-- **op 하나 = 분석 기능 하나, 구현은 한 곳.** 모든 분석은 `lamino_pal.ops`
+- **op 하나 = 분석 기능 하나, 구현은 한 곳.** 모든 분석은 `tomo_pal.ops`
   registry의 op로만 존재한다. GUI, MCP, CLI는 같은 dispatcher를 부르는 얇은
   adapter다. MCP tool 목록은 registry에서 생성하므로 "모든 분석 기능을 MCP로"는
   관례가 아니라 구조로 성립한다(§9 coverage test).
-- **일반 알고리즘은 tomoxide, BL7C 형식은 `lamino_pal_core`, 표시(window,
+- **일반 알고리즘은 tomoxide, BL7C 형식은 `tomo_pal_core`, 표시(window,
   montage, PNG)는 Python.** tomoxide CLI·tomoxide-gui와 공유할 수 있는 커널은
   앱에 두지 않는다.
 - **결정은 project 파일 한 곳.** center/z-band는 mount group의 속성이고, tilt와
@@ -26,7 +26,7 @@ tomoxide `docs/LAMINOGRAPHY_ALIGNMENT.md`.
 - **단위는 하나.** center는 항상 full-res(bin 1) detector column `center_px`로
   저장한다. bin b 파일용 값 `c_b = (c_full − (b−1)/2)/b`는
   `units.center_for_scan(scan, c_full)` 한 함수만 계산하고, b는 project에 기록된
-  scan의 `bin`이다. import가 자기 binning을 기록하고, adopt는 h5의 `/lamino_pal`
+  scan의 `bin`이다. import가 자기 binning을 기록하고, adopt는 h5의 `/tomo_pal`
   group에 `binning` attribute가 있으면 그 값과 대조한다(README의 "bin-2 504 = full
   1008.5" 수기 환산 제거). tilt는 tomocupy `--lamino_angle` 규약
   `phi = π/2 + tilt·π/180`. z-band는 읽은 볼륨의 rows로 그 볼륨의 bin, tilt,
@@ -86,7 +86,7 @@ op 비용 등급: **instant**(<0.2 s, 호출 스레드), **interactive**(수 초
 
 ## 3. tomoxide 선행 작업
 
-Lamino-Pal은 tomoxide 커밋에 pin된다(§8 submodule). 아래가 먼저 들어가야 한다.
+Tomo-Pal은 tomoxide 커밋에 pin된다(§8 submodule). 아래가 먼저 들어가야 한다.
 
 **T1 — align/recon 조립을 library로 (구조, 완료).** 조립 로직이 CLI 바이너리에만
 있었고 tomoxide-gui가 복제했다. PyO3가 세 번째 사본이 되면 안 된다. 지금
@@ -116,7 +116,7 @@ v0.8.0에, `Config` 메서드와 `PreppedStack` 재구성은 v0.9.0에 있다.
   낸다. center는 입력이 아니라 출력. step1000_bin2: 19.40 ± 1.46°, axis
   478.8 ± 74.8(Python 원본과 쌍마다 일치).
 
-## 4. Rust core `lamino_pal_core`
+## 4. Rust core `tomo_pal_core`
 
 maturin cdylib, `abi3-py312`, feature `cuda`를 tomoxide로 전달. 의존: tomoxide
 (path, submodule), pyo3, numpy(rust-numpy), tiff, rayon.
@@ -130,7 +130,7 @@ maturin cdylib, `abi3-py312`, feature `cuda`를 tomoxide로 전달. 의존: tomo
   사본의 `TOMO_00000.tif`… 순서와 같고, flat은 TIFF든 h5든 `FF_bff_*`·`BFF_*`·그 밖의
   `FF_*`가 scan 앞, `FF_aff_*`·`AFF_*`가 scan 뒤다. 각도는 metadata에서
   (h5의 SampleRotation은 0). dark = 0, b×b mean binning, saturation 수 보고, h5의
-  `/lamino_pal` group에 attribute `binning, source, energy_ev, kind` 기록. 출력
+  `/tomo_pal` group에 attribute `binning, source, energy_ev, kind` 기록. 출력
   경로가 raw root 아래면 거부. 출력은 `artifacts.written`의 `.<stem>.part<suffix>`에
   쓰고 rename하므로 실패나 취소 뒤에 반쪽 파일이 남지 않는다. `scan.import`는 project당 하나씩
   (`.import.lock`) 돌며, tag 확인부터 commit까지 그 lock 안에 있다.
@@ -141,13 +141,13 @@ maturin cdylib, `abi3-py312`, feature `cuda`를 tomoxide로 전달. 의존: tomo
   멈추고, tilt scan은 tilt마다 부르는 callback이 예외를 내도 멈춘다. import progress callback은 GIL을 다시 잡고 호출하며 10 Hz로
   제한한다. 배열은 numpy로 복사해 반환한다(numpy crate의 ndarray 0.17과
   tomoxide의 0.16이 달라서; 프로세스 안에서만, MCP로는 나가지 않는다).
-- 오류는 `LaminoPalError` 하위 예외로 변환하며, guard 거부는 `Refused`(이유
+- 오류는 `TomoPalError` 하위 예외로 변환하며, guard 거부는 `Refused`(이유
   문자열 포함)로 구분한다.
 
 ## 5. Python 계층
 
 ```
-lamino_pal/
+tomo_pal/
   ops/registry.py   @op(name, cost, params: pydantic, result: pydantic)
   ops/{scan,raw,align,recon,volume,export,group}.py
   dispatch.py       유일한 실행 경로: 검증 → GPU lock → 실행 → 로그 → artifact
@@ -219,7 +219,7 @@ dtype = "float32"
 시험이 고른 위 recipe(`project.RECIPE`)로 시작한다(tomoxide 자체 기본 알고리즘은
 fbp다). scan, geometry,
 출력(`file_name`, `rotation_axis`, `lamino_angle`, `output`, `save_format`,
-`backend`)은 Lamino-Pal이 정하므로 recipe에 있으면 거부한다. 나머지는
+`backend`)은 Tomo-Pal이 정하므로 recipe에 있으면 거부한다. 나머지는
 `_core.recipe_config`가 재구성과 같은 규칙으로 검사한다: `Config`에 없는 필드도
 거부한다(serde는 모르는 필드를 버리므로 오타가 기본값으로 돌게 된다).
 
@@ -247,8 +247,8 @@ job 제출 뒤에 바뀌지 않았어야 한다. job은 group의 z_band 같은 �
 - `recon.run`은 submodule에서 빌드한 `tomoxide` 바이너리를 절대 경로로 실행한다
   (`--config` = `[recon]`, `--center` = `units.center_for_scan`, `--lamino_angle`,
   `--progress_json`).
-- job 프로세스는 `python -m lamino_pal.cli job <dir>`이고 `dispatch.run_job`으로
-  op를 돌린다. `lamino-pal run --project P <op> [params.json]`은 job op를 caller
+- job 프로세스는 `python -m tomo_pal.cli job <dir>`이고 `dispatch.run_job`으로
+  op를 돌린다. `tomo-pal run --project P <op> [params.json]`은 job op를 caller
   cli인 job으로 제출하고(셸이 `TOMOXIDE_CUDA_DEVICES`에 준 batch GPU, 없으면 고른
   GPU), 끝날 때까지 진행률과 `out.log`를 stderr로 보이며 기다린다. Ctrl-C는 그
   job을 취소한다. job은 `out.log`를 다 쓴 뒤에 끝을 적는다.
@@ -259,7 +259,7 @@ job 제출 뒤에 바뀌지 않았어야 한다. job은 group의 z_band 같은 �
   그때 finally가 돌지 않으므로, 열려 있는 scratch 파일(`artifacts.scratch`: 모든
   `.part`와 recon.run의 config)은 `artifacts.discard`가 지운다.
 
-MCP 서버와 `lamino-pal run`의 interactive 호출은 도는 동안 `work_dir/calls/<id>.json`에
+MCP 서버와 `tomo-pal run`의 interactive 호출은 도는 동안 `work_dir/calls/<id>.json`에
 진행률을 남기고(`calls.recording`), 그 기록을 쓰기 전부터 지운 뒤까지 `<id>.lock`을
 쥔다. GUI의 job dock은 그 기록을 job 위에 보이고, 잠금을 잡을 수 있는 기록은 사라진
 프로세스의 것이라 지운다. 취소는 `<id>.cancel`을 만들고, 호출 쪽 스레드가 0.25초마다
@@ -269,7 +269,7 @@ MCP 서버와 `lamino-pal run`의 interactive 호출은 도는 동안 `work_dir/
 (`Tab.on_result`), 그 channel에서 대기하거나 도는 자기 호출의 결과는 버린다. job의
 끝은 job 상태로 이미 닿는다. GUI가 Qt thread에서 caller가 gui가 아닌 호출을 하면
 `remote.show`가 그 thread를 기다리므로, GUI 코드는 dispatcher를 Runner로만 부른다.
-- 완료 시 출력 h5에 `/lamino_pal/provenance`(center_px, tilt, params, source,
+- 완료 시 출력 h5에 `/tomo_pal/provenance`(center_px, tilt, params, source,
   tomoxide 버전, 명령줄)를 쓴다.
 - 출력 이름 규칙은 기존 것을 따른다:
   `final_<tag>_bin<b>_c<center>_t<tilt>_<alg>_<filter>.h5`. `<center>`는 bin과
@@ -277,7 +277,7 @@ MCP 서버와 `lamino-pal run`의 interactive 호출은 도는 동안 `work_dir/
   전체 volume의 가운데 그만큼의 slice만 재구성한다(`--lamino_rh`): 이름은
   `_t<tilt>` 뒤에 `_d<depth>`가 붙고, provenance에 `z0`와 `whole_depth`를 적는다.
 
-**GPU.** GPU마다 `$XDG_RUNTIME_DIR/lamino-pal/gpu<N>.lock`을 exclusive flock으로
+**GPU.** GPU마다 `$XDG_RUNTIME_DIR/tomo-pal/gpu<N>.lock`을 exclusive flock으로
 잡는다. 기본값은 interactive = GPU 0, batch = GPU 1–3이고, 설정으로 바꾼다.
 tomoxide는 CUDA 장치를 호출마다 `TOMOXIDE_CUDA_DEVICES`에서 읽으므로(없으면 GPU
 전부), 프로세스의 GPU는 띄우는 쪽이 이 env로 하나만 정하고 실행 중에는 바꾸지
@@ -296,8 +296,8 @@ latest-wins이고, 버튼으로 낸 호출은 그 channel에서 도는 호출을
 **agent 명령.** agent는 MCP `gui_*` tool로 이 창의 탭을 바꾸고, project tree에서
 group·scan·volume을 클릭처럼 고르고, viewer camera와 graph 범위를 맞춘다
 (`gui/remote.py`). 아무것도 보이지 않는 viewer와 graph는 거절한다. project마다
-`$XDG_RUNTIME_DIR/lamino-pal/gui-<hash>.sock` 하나를 그 project의 lock을 쥔 GUI가
-열고(`lamino_pal.remote`), 명령은 Qt thread에서 돈다. 이렇게 정한 camera는 canvas가
+`$XDG_RUNTIME_DIR/tomo-pal/gui-<hash>.sock` 하나를 그 project의 lock을 쥔 GUI가
+열고(`tomo_pal.remote`), 명령은 Qt thread에서 돈다. 이렇게 정한 camera는 canvas가
 처음 그려질 때의 refit에 덮이지 않는다.
 
 agent는 사용자가 쓰는 조작도 그대로 쓴다(`gui/controls.py`). `gui_controls`는 탭 하나의
@@ -429,7 +429,7 @@ Chemistry의 피팅이 온다.
      stage curve면 source별 r을
      verdict에 적는다(0.8 아래면 경고). "Keep curve"는 마지막으로 보인 수렴한
      loop의 마지막 curve를 `align.stage_keep`으로 보관함
-     (`$XDG_DATA_HOME/lamino-pal/stage`, 기본 `~/.local/share`)에 둔다.
+     (`$XDG_DATA_HOME/tomo-pal/stage`, 기본 `~/.local/share`)에 둔다.
      보관함은 스테이지 runout이 빔타임을 넘어 쓰이도록 project 밖에 있고, 그
      위치는 params가 아니어서 호출자가 정할 수 없다. 그 밖의 출력은 모두
      work_dir 안이다. "Stage curve…" 대화상자는 `align.stage_shelf`로
@@ -631,7 +631,7 @@ Chemistry의 피팅이 온다.
 
 ## 7. MCP 서버
 
-`lamino-pal-mcp [--project PATH]`, Python `mcp` SDK 2.3의 `MCPServer`, stdio.
+`tomo-pal-mcp [--project PATH]`, Python `mcp` SDK 2.3의 `MCPServer`, stdio.
 서버는 그 project의 interactive GPU에서 돈다. `TOMOXIDE_CUDA_DEVICES`가 비어
 있으면 그 GPU로 채워 자신을 다시 실행한다. 아직 없는 경로면 새 project의 기본
 GPU로 뜨고, `project_open`이 project를 만든다.
@@ -690,17 +690,17 @@ job state를 돌려준다. Codex 기본 `tool_timeout_sec` 60보다 짧게 잡�
 **등록.** Claude Code:
 
 ```sh
-claude mcp add lamino-pal --scope user -- \
-  micromamba run -n lamino-pal lamino-pal-mcp \
+claude mcp add tomo-pal --scope user -- \
+  micromamba run -n tomo-pal tomo-pal-mcp \
   --project /home/stevek/work/lamino_pal_261003/project.toml
 ```
 
 (또는 저장소 `.mcp.json`). Codex `~/.codex/config.toml`:
 
 ```toml
-[mcp_servers.lamino-pal]
+[mcp_servers.tomo-pal]
 command = "micromamba"
-args = ["run", "-n", "lamino-pal", "lamino-pal-mcp",
+args = ["run", "-n", "tomo-pal", "tomo-pal-mcp",
         "--project", "/home/stevek/work/lamino_pal_261003/project.toml"]
 startup_timeout_sec = 30
 tool_timeout_sec = 60
@@ -709,11 +709,11 @@ tool_timeout_sec = 60
 ## 8. 저장소와 빌드
 
 ```
-Lamino-Pal/
-  Cargo.toml  src/{lib.rs, bl7c/, bind.rs, prep.rs} # lamino_pal_core
+Tomo-Pal/
+  Cargo.toml  src/{lib.rs, bl7c/, bind.rs, prep.rs} # tomo_pal_core
   lib/tomoxide/                                     # submodule, physwkim/tomoxide pin
   pyproject.toml                                    # maturin, python-source = "python"
-  python/lamino_pal/ …                              # §5
+  python/tomo_pal/ …                              # §5
   env.yaml  tests/  docs/DESIGN.md
 ```
 
@@ -727,17 +727,17 @@ maturin develop --release           # pyproject의 features: extension-module, c
 
 CLI와 MCP 서버는 Qt 없이 돈다. GUI 의존성(pyside6, silx, napari, dask,
 pyopengl)은 extra `gui`이고(`pip install '.[gui]'`), 실행은
-`lamino-pal-gui [--project PATH]` 또는 `python -m lamino_pal.gui`이다.
+`tomo-pal-gui [--project PATH]` 또는 `python -m tomo_pal.gui`이다.
 
 core와 CLI가 같은 submodule 커밋에서 빌드되므로, preview(프로세스 안)와
 batch(CLI)의 geometry가 같은 코드다. CLI는 `recon.run`이 그 커밋에서 처음 쓸 때
-cargo로 빌드해 `$XDG_CACHE_HOME/lamino-pal/<커밋>/tomoxide`(기본 `~/.cache`)에
+cargo로 빌드해 `$XDG_CACHE_HOME/tomo-pal/<커밋>/tomoxide`(기본 `~/.cache`)에
 복사해 두고, 이후 job은 어느 CARGO_TARGET_DIR에서든 그 사본을 쓴다. job마다 커밋을
 담은 `tomoxide --version`을 out.log에 남긴다.
 
 ## 9. 시험
 
-시험 데이터는 `LAMINO_PAL_DATA=~/work/261003_Lamino_test`이다. 없으면 data 시험은
+시험 데이터는 `TOMO_PAL_DATA=~/work/261003_Lamino_test`이다. 없으면 data 시험은
 skip이 아니라 실패로 처리한다.
 
 - Rust(`cargo nextest run --no-default-features`): `.dat`/metadata 해석, fly R 판정, binning, units.
@@ -772,7 +772,7 @@ skip이 아니라 실패로 처리한다.
   pixel을 그린다(2D grid, 3D). 손으로 정한 camera는 첫 draw 뒤에도 남는다.
   DISPLAY에 GLX가 없으면 skip한다; 이 기계에서는
   `DISPLAY=:0`.
-- pytest는 `lamino_pal`에서 나는 DeprecationWarning만 오류로 만든다. GUI
+- pytest는 `tomo_pal`에서 나는 DeprecationWarning만 오류로 만든다. GUI
   stack(napari, npe2, app_model, matplotlib)이 import 때 내는 경고는 우리 것이
   아니어서 그 범위 밖이다.
 

@@ -9,10 +9,10 @@ import pytest
 from conftest import DATA, band_at, phantom
 from scipy import ndimage
 
-from lamino_pal import Refused, _core, dispatch, jobs, scans
-from lamino_pal.artifacts import load_h5, save_h5
-from lamino_pal.ops import REGISTRY, curve
-from lamino_pal.project import Project, ZBand
+from tomo_pal import Refused, _core, dispatch, jobs, scans
+from tomo_pal.artifacts import load_h5, save_h5
+from tomo_pal.ops import REGISTRY, curve
+from tomo_pal.project import Project, ZBand
 
 
 def _scan(project, tag, theta, shape=(8, 16)):
@@ -397,7 +397,7 @@ def test_curve_measure_recovers_a_known_curve_and_apply_removes_it(project, run_
     assert s.group == "g" and s.bin == 2
     path = project.work_dir / s.h5
     with h5py.File(path) as f:
-        assert json.loads(f["lamino_pal"].attrs["curve"])["source"] == "m"
+        assert json.loads(f["tomo_pal"].attrs["curve"])["source"] == "m"
     at = [0, 22, 45]
     ref = _core.LaminoReprojector(band, 0, 80, tilt, center_b, 128).project(scans.theta_deg(path)[at].tolist())
     for r, g in zip(ref, np.asarray(_core.prep_frames(path, at))):
@@ -544,7 +544,7 @@ def test_curve_apply_turns_the_frames_by_the_roll_the_curve_was_measured_at(proj
     def applied(new_tag, **params):
         run_job(project, "align.curve_apply", {"tag": "a", "new_tag": new_tag, **params})
         with h5py.File(project.work_dir / project.reload().find_scan(new_tag).h5) as f:
-            return f["exchange/data"][()], json.loads(f["lamino_pal"].attrs["curve"])["roll_deg"]
+            return f["exchange/data"][()], json.loads(f["tomo_pal"].attrs["curve"])["roll_deg"]
 
     with h5py.File(project.work_dir / "a.h5") as f:
         original = f["exchange/data"][()]
@@ -628,9 +628,9 @@ def test_curve_loop_rounds_until_the_curve_stops_moving(project, run_job):
     host = run_job(project, "align.curve_loop", {"tag": "m", "volume": v, "new_tag": "m3", "frames_on_gpu": False})
     assert [q.center_px for q in host.rounds] == pytest.approx([q.center_px for q in r.rounds], abs=1e-3)
     with h5py.File(r.artifacts[0]) as f:
-        assert json.loads(f["lamino_pal"].attrs["curve"])["curve"] == f"artifacts/m2_curve{len(r.rounds) - 1}.h5"
+        assert json.loads(f["tomo_pal"].attrs["curve"])["curve"] == f"artifacts/m2_curve{len(r.rounds) - 1}.h5"
     with h5py.File(r.artifacts[1]) as f:
-        assert (f["lamino_pal/provenance"].attrs["tag"], f["lamino_pal/provenance"].attrs["center_px"]) == (
+        assert (f["tomo_pal/provenance"].attrs["tag"], f["tomo_pal/provenance"].attrs["center_px"]) == (
             "m2",
             r.center_px,
         )
@@ -707,9 +707,9 @@ def test_curve_climb_climbs_the_curve_the_frames_were_moved_by(project, run_job)
     assert [Path(x).name for x in r.artifacts] == ["m2_bin2.h5", "final_m2_bin2.h5", "m2_curve.h5"]
     assert [s.tag for s in project.reload().scan] == ["m", "m2"]
     with h5py.File(r.artifacts[0]) as f:
-        assert json.loads(f["lamino_pal"].attrs["curve"])["curve"] == "artifacts/m2_curve.h5"
+        assert json.loads(f["tomo_pal"].attrs["curve"])["curve"] == "artifacts/m2_curve.h5"
     with h5py.File(r.artifacts[1]) as f:
-        assert (f["lamino_pal/provenance"].attrs["tag"], f["lamino_pal/provenance"].attrs["center_px"]) == ("m2", r.center_px)
+        assert (f["tomo_pal/provenance"].attrs["tag"], f["tomo_pal/provenance"].attrs["center_px"]) == ("m2", r.center_px)
     with pytest.raises(Refused, match="out: .*m2_bin2.h5 exists"):
         run_job(project, "align.curve_climb", {"tag": "m", "volume": v, "new_tag": "m2"})
 
@@ -728,7 +728,7 @@ def test_curve_climb_in_a_tomo_project_climbs_in_parallel_beam(project, run_job)
     for axis, want in (("dy", dy), ("dx", dx)):
         assert np.sqrt(np.mean((a[f"{axis}_px"] - (want - want.mean())) ** 2)) < 0.2
     with h5py.File(r.artifacts[1]) as f:
-        prov = f["lamino_pal/provenance"].attrs
+        prov = f["tomo_pal/provenance"].attrs
         assert (prov["tag"], prov["kind"], "tilt_deg" in prov) == ("m2", "tomo", False)
 
 
@@ -745,7 +745,7 @@ def test_curve_loop_in_a_tomo_project_rounds_in_parallel_beam(project, run_job):
     for axis, want in (("dy", dy), ("dx", dx)):
         assert np.sqrt(np.mean((a[f"{axis}_px"] - (want - want.mean())) ** 2)) < 0.5
     with h5py.File(r.artifacts[1]) as f:
-        prov = f["lamino_pal/provenance"].attrs
+        prov = f["tomo_pal/provenance"].attrs
         assert (prov["tag"], prov["kind"], "tilt_deg" in prov) == ("m2", "tomo", False)
 
 
@@ -786,7 +786,7 @@ def test_curve_holdout_scores_each_halfs_curve_on_the_half_it_never_saw(project,
 
 
 def test_a_frames_own_shift_keeps_what_its_even_and_odd_frames_share():
-    from lamino_pal.ops.curve import _agreed
+    from tomo_pal.ops.curve import _agreed
 
     rng = np.random.default_rng(0)
     t = np.arange(1801) * 2 * np.pi / 1800
@@ -988,7 +988,7 @@ def test_a_reconstruction_of_fewer_slices_is_the_middle_of_the_whole(project, ru
     assert "_d60_" in Path(part).name
     with h5py.File(whole) as f, h5py.File(part) as g:
         a, b = f["exchange/data"][()], g["exchange/data"][()]
-        prov = dict(g["lamino_pal/provenance"].attrs)
+        prov = dict(g["tomo_pal/provenance"].attrs)
     assert a.shape[0] == 138 and b.shape[0] == 60 and (prov["z0"], prov["whole_depth"]) == (39, 138)
     mid = a[39:99]
     assert np.sqrt(np.mean((b - mid) ** 2)) < 1e-3 * np.sqrt(np.mean(mid**2))
@@ -1061,9 +1061,9 @@ def test_roll_apply_moves_turns_and_reconstructs_by_the_projects_roll(project, r
     assert [Path(a).name for a in r.artifacts] == ["m2_bin2.h5", "final_m2_bin2.h5"]
     assert [s.tag for s in project.reload().scan] == ["m", "m2"]
     with h5py.File(r.artifacts[0]) as f:
-        assert json.loads(f["lamino_pal"].attrs["curve"])["roll_deg"] == -2.0
+        assert json.loads(f["tomo_pal"].attrs["curve"])["roll_deg"] == -2.0
     with h5py.File(r.artifacts[1]) as f:
-        prov = f["lamino_pal/provenance"].attrs
+        prov = f["tomo_pal/provenance"].attrs
         assert (prov["tag"], prov["center_px"], prov["tilt_deg"]) == ("m2", c, tilt)
     # A roll passed wins over the project's; the project's undoes the detector's.
     r0 = run_job(project, "align.roll_apply", {"tag": "m", "curve": "c.h5", "new_tag": "m3", "roll_deg": 0.0})
@@ -1130,7 +1130,7 @@ def test_curve_loop_rounds_on_the_frames_turned_by_roll_deg(project, run_job):
     # The frames are written turned and moved at once, from the original ones.
     once = run_job(project, "align.curve_apply", {"tag": "m", "curve": r.curve, "new_tag": "m4", "roll_deg": -2.0})
     with h5py.File(r.artifacts[0]) as f, h5py.File(once.artifacts[0]) as g:
-        assert json.loads(f["lamino_pal"].attrs["curve"])["roll_deg"] == -2.0
+        assert json.loads(f["tomo_pal"].attrs["curve"])["roll_deg"] == -2.0
         assert np.array_equal(f["exchange/data"][()], g["exchange/data"][()])
     # The frames kept off the GPU are turned and round the same.
     host = run_job(project, "align.curve_loop", params | {"new_tag": "m5", "frames_on_gpu": False})
@@ -1156,7 +1156,7 @@ def test_curve_climb_climbs_on_the_frames_turned_by_roll_deg(project, run_job):
     # The frames are written turned and moved at once, from the original ones.
     once = run_job(project, "align.curve_apply", {"tag": "m", "curve": r.curve, "new_tag": "m4", "roll_deg": -2.0})
     with h5py.File(r.artifacts[0]) as f, h5py.File(once.artifacts[0]) as g:
-        assert json.loads(f["lamino_pal"].attrs["curve"])["roll_deg"] == -2.0
+        assert json.loads(f["tomo_pal"].attrs["curve"])["roll_deg"] == -2.0
         assert np.array_equal(f["exchange/data"][()], g["exchange/data"][()])
 
 
@@ -1220,8 +1220,8 @@ def test_geometry_loop_finds_the_roll_and_its_curve_again_at_it(project, run_job
     assert r.converged and (r.roll_deg, r.tilt_deg, r.center_px) == (second.roll_deg, tilt, second.center_px)
     assert r.curve == second.curve and [Path(a).name for a in r.artifacts[:2]] == ["m2_bin2.h5", "final_m2_bin2.h5"]
     with h5py.File(r.artifacts[0]) as f, h5py.File(r.artifacts[1]) as g:
-        prov = g["lamino_pal/provenance"].attrs
-        assert json.loads(f["lamino_pal"].attrs["curve"])["roll_deg"] == r.roll_deg
+        prov = g["tomo_pal/provenance"].attrs
+        assert json.loads(f["tomo_pal"].attrs["curve"])["roll_deg"] == r.roll_deg
         assert (prov["center_px"], prov["tilt_deg"]) == (r.center_px, tilt)
     # Each cycle keeps its curve, its roll scan as align.roll_scan's and, of the rounds, their planes.
     for k, x in enumerate(r.cycles, 1):
@@ -1242,7 +1242,7 @@ def test_geometry_loop_finds_the_roll_and_its_curve_again_at_it(project, run_job
     artifacts = project.work_dir / "artifacts"
     inner = [str(q) for q in [*artifacts.glob("m2_rounds.h5"), *sorted(artifacts.glob("m2_curve*.h5"))]]
     with h5py.File(r.artifacts[0]) as f:
-        marked = json.loads(f["lamino_pal"].attrs["curve"])["curve"]
+        marked = json.loads(f["tomo_pal"].attrs["curve"])["curve"]
     if method == "climb":
         assert inner == [] and marked == "artifacts/m2_cycle2_curve.h5"
     else:
@@ -1302,7 +1302,7 @@ def test_a_geometry_cycle_that_moves_the_tilt_scans_the_roll_and_starts_the_next
     assert (second.tilt_deg, second.z, r.z) == (first.next_tilt_deg, (lo, hi + 1), (lo, hi + 1))
     assert load_h5(second.curve)[0]["tilt_deg"] == second.tilt_deg
     with h5py.File(r.artifacts[1]) as g:
-        assert g["lamino_pal/provenance"].attrs["tilt_deg"] == r.tilt_deg == second.tilt_deg
+        assert g["tomo_pal/provenance"].attrs["tilt_deg"] == r.tilt_deg == second.tilt_deg
 
 
 def test_a_geometry_cycle_reconstructs_each_tilt_and_roll_once():
@@ -1389,8 +1389,8 @@ def test_a_geometry_loop_out_of_cycles_out_of_range_or_cancelled_leaves_its_last
         """The roll scan `tag` is turned by, and its volume's center and tilt."""
         work = project.work_dir
         with h5py.File(work / f"h5/{tag}_bin2.h5") as f, h5py.File(work / f"final_{tag}_bin2.h5") as g:
-            prov = g["lamino_pal/provenance"].attrs
-            return json.loads(f["lamino_pal"].attrs["curve"])["roll_deg"], prov["center_px"], prov["tilt_deg"]
+            prov = g["tomo_pal/provenance"].attrs
+            return json.loads(f["tomo_pal"].attrs["curve"])["roll_deg"], prov["center_px"], prov["tilt_deg"]
 
     # Out of cycles: the scan and the volume are the last cycle's curve's, and its scans say where they pointed.
     r = run_job(project, "align.geometry_loop", params | {"max_cycles": 1})
@@ -1718,7 +1718,7 @@ def test_a_loop_record_is_read_back_from_its_volume(tmp_path):
         f["exchange/data"] = np.zeros((2, 4, 4), np.float32)
     assert curve._recorded(volume) is None
     with h5py.File(volume, "r+") as f:
-        f.require_group("lamino_pal/provenance").attrs.update(tag="m2", bin=2, center_px=100.0, tilt_deg=20.0)
+        f.require_group("tomo_pal/provenance").attrs.update(tag="m2", bin=2, center_px=100.0, tilt_deg=20.0)
     assert curve._recorded(volume) is None
     made = {"op": "align.curve_loop", "tag": "m", "new_tag": "m2", "bin": 2, "curve": "artifacts/m2_curve10.h5"}
     curve._record(volume, made | path.record(reason))
@@ -1932,7 +1932,7 @@ def test_a_pinned_curve_loop_moves_the_frames_by_its_applied_curve(project, run_
     assert np.allclose(np.column_stack([a["dy_px"], a["dx_px"]]), np.column_stack([curves[n]["dy_px"], curves[n]["dx_px"]]) + step)
     assert meta["pin_step_px"] == r.rounds[n].pin_step_px == pytest.approx(curve._rms(step)) and r.rounds[0].pin_step_px == 0.0
     with h5py.File(r.artifacts[0]) as f:
-        assert json.loads(f["lamino_pal"].attrs["curve"])["curve"] == "artifacts/m2_applied.h5"
+        assert json.loads(f["tomo_pal"].attrs["curve"])["curve"] == "artifacts/m2_applied.h5"
     rec = curve._recorded(r.artifacts[1])
     assert (rec["curve"], rec["pin_translation"], rec["stop_reason"]) == ("artifacts/m2_applied.h5", True, r.stop_reason)
     assert rec["mpe"] == (r.mpe and r.mpe.model_dump()) and rec["per_round"]["on_path"] == [q.on_path for q in r.rounds]
@@ -2230,7 +2230,7 @@ def test_a_loop_report_judges_each_volumes_record_by_the_curve_rule_and_gates_a_
     def volume(name, record=None, bin=2):
         with h5py.File(project.work_dir / name, "w") as f:
             f["exchange/data"] = np.zeros((2, 4, 4), np.float32)
-            f.require_group("lamino_pal/provenance").attrs.update(tag="m2", bin=bin, center_px=100.0, tilt_deg=20.0)
+            f.require_group("tomo_pal/provenance").attrs.update(tag="m2", bin=bin, center_px=100.0, tilt_deg=20.0)
         if record is not None:
             made = {"op": "align.curve_loop", "tag": "m", "new_tag": name[:-3], "bin": bin, "curve": "artifacts/c.h5"}
             curve._record(project.work_dir / name, made | record)
@@ -2338,7 +2338,7 @@ def test_a_loop_report_judges_every_part_of_the_rule_from_the_records_numbers(pr
     volume = project.work_dir / "flips.h5"
     with h5py.File(volume, "w") as f:
         f["exchange/data"] = np.zeros((2, 4, 4), np.float32)
-        f.require_group("lamino_pal/provenance").attrs.update(tag="m2", bin=2, center_px=100.0, tilt_deg=20.0)
+        f.require_group("tomo_pal/provenance").attrs.update(tag="m2", bin=2, center_px=100.0, tilt_deg=20.0)
     curve._record(volume, {"op": "align.curve_loop", "tag": "m", "new_tag": "m2", "bin": 2} | flips)
     (state,) = run(project, "align.loop_report", volumes=["flips.h5"]).loops
     assert not state.meets and state.why == why(flips) and state.stop_reason == "budget"

@@ -11,8 +11,8 @@ from conftest import pump
 from PySide6.QtTest import QTest
 from silx.gui import qt
 
-from lamino_pal.gui.tabs.volume import VIEWS
-from lamino_pal.gui.viewer import Viewer
+from tomo_pal.gui.tabs.volume import VIEWS
+from tomo_pal.gui.viewer import Viewer
 
 
 @pytest.fixture(scope="module")
@@ -152,14 +152,14 @@ def fill(img: np.ndarray) -> tuple[float, float]:
 
 
 def test_every_volume_view_is_fit_to_the_canvas_it_is_drawn_on(app, project):
-    from lamino_pal.gui.window import MainWindow
+    from tomo_pal.gui.window import MainWindow
 
     vol = np.ones((40, 64, 64), "f4")
     vol[:, 40:48, 8:16] = 0  # the window's low end, inside the z plane
     for name, v in (("v.h5", vol), ("v_binned.h5", vol[::2, ::2, ::2])):
         with h5py.File(project.work_dir / name, "w") as f:
             f["exchange/data"] = v
-            f.require_group("lamino_pal/provenance").attrs.update(tag="s", bin=2)
+            f.require_group("tomo_pal/provenance").attrs.update(tag="s", bin=2)
     w = MainWindow(project)
     w.resize(1600, 1000)
     w.setAttribute(qt.Qt.WA_DontShowOnScreen)
@@ -184,9 +184,9 @@ def test_every_volume_view_is_fit_to_the_canvas_it_is_drawn_on(app, project):
 
 
 def test_each_montage_label_is_drawn_inside_its_tile(app, project):
-    from lamino_pal.artifacts import save_h5
-    from lamino_pal.gui.window import MainWindow
-    from lamino_pal.jobs import JobState
+    from tomo_pal.artifacts import save_h5
+    from tomo_pal.gui.window import MainWindow
+    from tomo_pal.jobs import JobState
 
     rng = np.random.default_rng(0)
     tilts = [
@@ -226,7 +226,7 @@ def test_each_montage_label_is_drawn_inside_its_tile(app, project):
 
 
 def test_the_volume_views_cross_is_drawn_whole_zoomed_out(app, project):
-    from lamino_pal.gui.window import MainWindow
+    from tomo_pal.gui.window import MainWindow
 
     with h5py.File(project.work_dir / "v.h5", "w") as f:
         f["exchange/data"] = np.random.default_rng(0).random((40, 128, 128), dtype="f4")
@@ -262,7 +262,7 @@ def test_the_volume_views_cross_is_drawn_whole_zoomed_out(app, project):
 def test_the_drift_pair_is_drawn_alone_over_the_projections(app, project):
     from types import SimpleNamespace
 
-    from lamino_pal.gui.window import MainWindow
+    from tomo_pal.gui.window import MainWindow
 
     w = MainWindow(project)
     w.resize(1600, 1000)

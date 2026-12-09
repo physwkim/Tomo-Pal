@@ -2,7 +2,7 @@ import h5py
 import numpy as np
 import pytest
 
-from lamino_pal import Refused, _core, dispatch
+from tomo_pal import Refused, _core, dispatch
 
 Y, X = np.mgrid[:48, :64]
 

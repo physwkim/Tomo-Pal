@@ -9,10 +9,10 @@ from conftest import DATA, band_at
 from test_align import _group
 from test_recon import _scan, run
 
-from lamino_pal import Refused, artifacts
-from lamino_pal.dispatch import Cancelled
-from lamino_pal.ops import export
-from lamino_pal.project import ZBand
+from tomo_pal import Refused, artifacts
+from tomo_pal.dispatch import Cancelled
+from tomo_pal.ops import export
+from tomo_pal.project import ZBand
 
 
 def _volume(project, shape=(37, 12, 10), name="v.h5", **prov):
@@ -21,7 +21,7 @@ def _volume(project, shape=(37, 12, 10), name="v.h5", **prov):
     with h5py.File(path, "w") as f:
         f["exchange/data"] = vol
         if prov:
-            f.require_group("lamino_pal/provenance").attrs.update(prov)
+            f.require_group("tomo_pal/provenance").attrs.update(prov)
     return str(path), vol
 
 
@@ -94,7 +94,7 @@ def test_bin_means_each_2x2x2_cube_and_drops_an_odd_edge(project, run_job, small
         np.testing.assert_array_equal(
             f["exchange/data"][()], vol[:36].reshape(18, 2, 6, 2, 5, 2).mean((1, 3, 5))
         )
-        prov = dict(f["lamino_pal/provenance"].attrs)
+        prov = dict(f["tomo_pal/provenance"].attrs)
     assert (prov["bin"], prov["tilt_deg"], prov["binned_from"]) == (4, 20.0, path)
     with h5py.File(r.artifacts[0], "r") as f:
         assert f["implements"][()].decode() == "exchange:process"

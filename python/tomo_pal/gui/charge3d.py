@@ -1,0 +1,158 @@
+"""A chem.fit's white line or e50 in 3D: each voxel of the mask coloured by
+its energy, the rest clear, the fit's box alone."""
+
+from __future__ import annotations
+
+import warnings
+from pathlib import Path
+
+import h5py
+import numpy as np
+from matplotlib import colormaps
+from silx.gui import qt
+from vispy import scene
+from vispy.color import Colormap
+
+from tomo_pal.gui import prompts
+from tomo_pal.ops.chem import FitResult
+
+MAPS = {"White-line energy": "peak_energies", "e50": "e50"}
+CUTS = {"none": None, "above a z slice": 0, "in front of a y slice": 1, "left of an x slice": 2}
+SIDE = 256  # voxels the box's longest side is drawn with at most: binned to it
+FLOOR = 0.1  # the drawn volume's least value in the mask; under it a voxel is clear
+
+
+def _binned(a: np.ndarray, b: int) -> np.ndarray:
+    """Means of `a`'s cubes of `b` voxels, NaN where a cube has no value;
+    what is left past the last whole cube is dropped."""
+    nz, ny, nx = (s // b * b for s in a.shape)
+    cubes = a[:nz, :ny, :nx].reshape(nz // b, b, ny // b, b, nx // b, b)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        return np.nanmean(cubes, axis=(1, 3, 5)).astype(np.float32)
+
+
+class Charge3D(qt.QWidget):
+    """Fit `path` in a window of its own, coloured coolwarm across `lo`..`hi`
+    eV as the Chemistry tab's map is."""
+
+    def __init__(self, path: Path, lo: float, hi: float, parent: qt.QWidget | None = None):
+        super().__init__(parent, qt.Qt.Window)
+        self.setWindowTitle(f"{path.name} in 3D")
+        with h5py.File(path, "r") as h:
+            meta = FitResult.model_validate_json(h.attrs["meta"])
+            if meta.box is None:
+                # A fit from before `box`: where its mask is.
+                at = [np.flatnonzero(h["mask"][()].any(axis=tuple(j for j in range(3) if j != i))) for i in range(3)]
+                self.box = tuple((int(a[0]), int(a[-1]) + 1) if a.size else (0, n) for a, n in zip(at, h["mask"].shape))
+            else:
+                self.box = meta.box
+            cut = tuple(slice(a, b) for a, b in self.box)
+            self.bin = max(1, -(-max(b - a for a, b in self.box) // SIDE))
+            self.maps = {name: _binned(h[key][cut], self.bin) for name, key in MAPS.items()}
+        self.lo, self.hi = lo, hi
+
+        self.canvas = scene.SceneCanvas(keys="interactive", bgcolor="black", size=(720, 720))
+        view = self.canvas.central_widget.add_view()
+        view.camera = scene.TurntableCamera(fov=30, elevation=15, azimuth=-60)
+        nz, ny, nx = self.maps["e50"].shape
+        # z down the screen, as the slices are numbered.
+        root = scene.Node(parent=view.scene)
+        root.transform = scene.transforms.STTransform(scale=(1, 1, -1), translate=(0, 0, nz - 1))
+        self.volume = scene.visuals.Volume(
+            np.zeros((2, 2, 2), np.float32),
+            parent=root,
+            method="translucent",
+            interpolation="nearest",
+            clim=(0, 1),
+            clipping_planes_coord_system="visual",
+        )
+        view.camera.set_range(x=(0, nx), y=(0, ny), z=(0, nz))
+
+        self.map = qt.QComboBox()
+        self.map.addItems(list(MAPS))
+        self.map.currentTextChanged.connect(lambda _: self._draw())
+        self.opacity = qt.QSlider(qt.Qt.Horizontal)
+        self.opacity.setRange(1, 100)
+        self.opacity.setValue(15)
+        self.opacity.setToolTip("of each voxel drawn: low shows the inside through the surface")
+        self.opacity.valueChanged.connect(lambda _: self._draw())
+        self.cut = qt.QComboBox()
+        self.cut.addItems(list(CUTS))
+        self.cut.setToolTip("the part of the volume left out, to see a section")
+        self.cut.currentTextChanged.connect(lambda _: self._cut_changed())
+        self.at = qt.QSlider(qt.Qt.Horizontal)
+        self.at.valueChanged.connect(lambda _: self._clip())
+        self.at_said = qt.QLabel()
+        self.said = qt.QLabel()
+        save = qt.QPushButton("Save screenshot")
+        save.clicked.connect(lambda _=False: self._save())
+        row = qt.QHBoxLayout()
+        for label, w in (("map", self.map), ("opacity", self.opacity), ("cut away", self.cut)):
+            row.addWidget(qt.QLabel(label))
+            row.addWidget(w)
+        row.addWidget(self.at, 1)
+        row.addWidget(self.at_said)
+        row.addWidget(save)
+        layout = qt.QVBoxLayout(self)
+        layout.addWidget(self.canvas.native, 1)
+        layout.addLayout(row)
+        layout.addWidget(self.said)
+        self.resize(900, 900)
+        self._cut_changed()
+        self._draw()
+
+    def set_range(self, lo: float, hi: float) -> None:
+        """Colour across `lo`..`hi` eV."""
+        self.lo, self.hi = lo, hi
+        self._draw()
+
+    def _draw(self) -> None:
+        m = self.maps[self.map.currentText()]
+        t = np.clip((m - self.lo) / max(self.hi - self.lo, 1e-6), 0, 1)
+        self.volume.set_data(np.where(np.isfinite(t), FLOOR + (1 - FLOOR) * np.nan_to_num(t), 0).astype(np.float32))
+        alpha = self.opacity.value() / 100
+        steps = np.linspace(0, 1, 32)
+        colors = np.r_[[[0, 0, 0, 0]] * 2, [[*colormaps["coolwarm"](u)[:3], alpha] for u in steps]]
+        self.volume.cmap = Colormap(colors, controls=np.r_[0.0, FLOOR - 1e-3, FLOOR + (1 - FLOOR) * steps])
+        box = ", ".join(f"{k} {a}-{b}" for k, (a, b) in zip("zyx", self.box))
+        binned = f", drawn in cubes of {self.bin} voxels" if self.bin > 1 else ""
+        self.said.setText(
+            f"{self.map.currentText()}, blue {self.lo:.1f} eV to red {self.hi:.1f} eV; "
+            f"the stack's {box}{binned}. Drag turns, the wheel zooms."
+        )
+        self.canvas.update()
+
+    def _cut_changed(self) -> None:
+        axis = CUTS[self.cut.currentText()]
+        self.at.setVisible(axis is not None)
+        self.at_said.setVisible(axis is not None)
+        if axis is not None:
+            a, b = self.box[axis]
+            self.at.blockSignals(True)
+            self.at.setRange(a, b - 1)
+            self.at.setValue((a + b) // 2)
+            self.at.blockSignals(False)
+        self._clip()
+
+    def _clip(self) -> None:
+        axis = CUTS[self.cut.currentText()]
+        if axis is None:
+            self.volume.clipping_planes = None
+        else:
+            # The visual's axes are x, y, z, in drawn voxels.
+            position, normal = [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]
+            position[2 - axis] = (self.at.value() - self.box[axis][0]) / self.bin
+            normal[2 - axis] = 1.0
+            self.volume.clipping_planes = np.array([[position, normal]])
+            self.at_said.setText(f"{'zyx'[axis]} {self.at.value()}")
+        self.canvas.update()
+
+    def _save(self) -> None:
+        dest = prompts.save_file(self, "Save screenshot", "charge3d.png", "PNG (*.png)")
+        if dest:
+            self.grab().save(dest)
+
+    def close_canvas(self) -> None:
+        self.canvas.close()
+        self.close()

@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 import tifffile
 
-from lamino_pal import Refused, _core, dispatch
+from tomo_pal import Refused, _core, dispatch
 
 H, W = 4, 6
 PROJ, FLAT, DARK = 100, 1000, 10  # frame k of each holds its base + k throughout
@@ -165,7 +165,7 @@ def test_a_beamlines_layout_becomes_the_dxchange_file(project, run_job, fmt):
         assert ex["theta"][()].tolist() == [0.0, 45.0, 90.0, 135.0]
         assert ex["theta_white"][()].tolist() == WHITE.get(fmt, [0.0, 0.0])
         assert f["implements"][()].decode() == "exchange:measurement:process"
-        assert dict(f["lamino_pal"].attrs) == {"binning": 1, "kind": "step", "source": path, "format": fmt}
+        assert dict(f["tomo_pal"].attrs) == {"binning": 1, "kind": "step", "source": path, "format": fmt}
     (s,) = project.reload().scan
     assert (s.tag, s.kind, s.raw, s.h5, s.bin) == ("t", "step", path, r.h5, 1)
     assert _core.Stack(str(project.work_dir / r.h5)).frames([0]).shape == (1, H, W)
@@ -253,6 +253,6 @@ def test_flats_along_a_nexus_scan_correct_each_frame_by_its_place(project, run_j
 def test_the_formats_offered_are_the_ones_the_core_lays_out():
     from typing import get_args
 
-    from lamino_pal.ops.scan import Format
+    from tomo_pal.ops.scan import Format
 
     assert list(get_args(Format)) == _core.beamline_formats()

@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from lamino_pal.ops import cap
+from tomo_pal.ops import cap
 
 VX = 0.27  # um
 

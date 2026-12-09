@@ -1,4 +1,4 @@
-# Lamino-Pal GUI 사용 설명서
+# Tomo-Pal GUI 사용 설명서
 
 스캔 폴더 가져오기부터 16-bit TIFF 내보내기까지, 한 mount group을 GUI로
 처리하는 순서다. 캡처는 빈 프로젝트 `~/work/lamino_pal_guide`(raw root
@@ -6,7 +6,7 @@
 `mount_step`으로 묶어 끝까지 진행하며 찍었다.
 
 ```
-lamino-pal-gui --project ~/work/lamino_pal_guide/project.toml
+tomo-pal-gui --project ~/work/lamino_pal_guide/project.toml
 ```
 
 `--project`의 `project.toml`이 없으면 **New project** 창이 뜬다. `--project`
@@ -70,8 +70,8 @@ metadata에 없어서 geometry는 직접 고른다. 띄운 뒤에는 File ▸ Op
   3D는 6절 5번에 있다.
 - **아래 Jobs / Log**: 탭 아래에 있다. GPU 작업의 상태·진행률·남은 시간·GPU와
   진행 메시지. 끝난(`done`) 작업의 메시지 칸은 비고, 결과는 그 작업의 탭에
-  나온다. MCP나 `lamino-pal run`이 낸 작업도 그렇다. 실패하거나 취소된 작업은 멈춘 곳의 메시지를 남긴다. 작업을 고르고
-  **Cancel selected**로 취소한다. MCP나 `lamino-pal run`이 돌리는 짧은 op도
+  나온다. MCP나 `tomo-pal run`이 낸 작업도 그렇다. 실패하거나 취소된 작업은 멈춘 곳의 메시지를 남긴다. 작업을 고르고
+  **Cancel selected**로 취소한다. MCP나 `tomo-pal run`이 돌리는 짧은 op도
   도는 동안 맨 위에 `running`으로 나오고, 같은 버튼으로 취소한다. 그 op가 끝나면
   결과가 그 op의 탭에 버튼으로 돌린 것과 같이 나오고, 창이 그 탭과 그 scan이나
   volume으로 넘어간다. Log 탭은 실행한
@@ -220,7 +220,7 @@ tilt가 붙는다. 아래 그래프의 tilt별 focus는 회색의 참고값이�
      들어간다. **Add files…**로 다른 곡선 파일을 보관함에 넣는다.
    - **Keep curve**는 마지막으로 보인 Auto curve가 수렴했을 때 그 마지막
      곡선을 보관함에 넣는다. 보관함은 프로젝트 밖
-     (`~/.local/share/lamino-pal/stage`)이라 다음 빔타임에도 쓴다. 곡선을
+     (`~/.local/share/tomo-pal/stage`)이라 다음 빔타임에도 쓴다. 곡선을
      빼려면 그 폴더에서 파일을 지운다.
 2. 끝나면 아래 그래프에 round별 띠 평균 focus가 그려진다. 마지막 점은 마지막
    round의 곡선으로 옮긴 frame, 곧 저장된 scan의 것이다. viewer에는 round마다
