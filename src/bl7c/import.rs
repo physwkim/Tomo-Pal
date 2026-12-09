@@ -4,7 +4,7 @@
 
 use std::fs::File;
 use std::io::BufReader;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use rayon::prelude::*;
 use rust_hdf5::H5File;
@@ -13,10 +13,15 @@ use tiff::decoder::{Decoder, DecodingResult};
 use tiff::ColorType;
 
 use super::bin::bin_mean;
-use super::{open, Error, Layout, Scan};
+use super::{h5, open, Error, Frame, Layout, Scan};
 
 /// Frames decoded in parallel per h5 write, cut to whole angles (at least one).
 const BATCH: usize = 32;
+
+/// Consecutive frames of one camera h5 read in one go: a batch is read in
+/// pieces on several threads, as its TIFFs are decoded (one long read of a
+/// batch ran 2.5× slower than its TIFFs from the file cache).
+const H5_PIECE: usize = 4;
 
 #[derive(Debug, Serialize)]
 pub struct Imported {
@@ -60,7 +65,10 @@ pub fn import(
             out.display()
         )));
     }
-    let (h, w, _) = read_frame(&lay.proj[0])?;
+    let (h, w) = match &lay.proj[0] {
+        Frame::Tiff(p) => read_frame(p).map(|(h, w, _)| (h, w))?,
+        Frame::H5(p, _) => h5::frames(p).map(|(_, h, w)| (h, w))?,
+    };
     if h < bin || w < bin {
         return Err(Error::Refused(format!(
             "bin {bin} exceeds the {h}x{w} frame"
@@ -155,38 +163,65 @@ fn write(
 /// Each `per` frames averaged and binned into one, back to back, and the
 /// frames' pixels at 65535 before that.
 fn binned(
-    paths: &[PathBuf],
+    frames: &[Frame],
     per: usize,
     (h, w): (usize, usize),
     bin: usize,
 ) -> Result<(Vec<u16>, u64), Error> {
-    let frames = paths
+    let px = read_frames(frames, (h, w))?;
+    let binned: Vec<_> = px
         .par_chunks(per)
         .map(|group| {
-            let px = group
-                .par_iter()
-                .map(|p| {
-                    let (fh, fw, px) = read_frame(p)?;
-                    if (fh, fw) != (h, w) {
-                        return Err(Error::Format(
-                            p.clone(),
-                            format!("{fh}x{fw}, not {h}x{w} as the first projection"),
-                        ));
-                    }
-                    Ok(px)
-                })
-                .collect::<Result<Vec<_>, Error>>()?;
-            let sat = px.iter().flatten().filter(|&&v| v == u16::MAX).count() as u64;
-            Ok((bin_mean(&px, h, w, bin), sat))
+            let sat = group.iter().flatten().filter(|&&v| v == u16::MAX).count() as u64;
+            (bin_mean(group, h, w, bin), sat)
         })
-        .collect::<Result<Vec<_>, Error>>()?;
-    let mut slab = Vec::with_capacity(frames.len() * (h / bin) * (w / bin));
+        .collect();
+    let mut slab = Vec::with_capacity(binned.len() * (h / bin) * (w / bin));
     let mut sat = 0;
-    for (f, s) in frames {
+    for (f, s) in binned {
         slab.extend_from_slice(&f);
         sat += s;
     }
     Ok((slab, sat))
+}
+
+/// The frames' pixels, refused unless each is `h`×`w`: TIFFs decoded in
+/// parallel, and runs of up to [`H5_PIECE`] consecutive frames of one h5 read
+/// in parallel, each at once (its frames lie in order in the file).
+fn read_frames(frames: &[Frame], (h, w): (usize, usize)) -> Result<Vec<Vec<u16>>, Error> {
+    // `b` is the frame after `a` in one h5.
+    let next = |a: &Frame, b: &Frame| match (a, b) {
+        (Frame::H5(p, i), Frame::H5(q, j)) => p == q && *j == i + 1,
+        _ => false,
+    };
+    let mut runs = Vec::new();
+    let mut start = 0;
+    for i in 1..=frames.len() {
+        if i == frames.len() || !next(&frames[i - 1], &frames[i]) || i - start == H5_PIECE {
+            runs.push(&frames[start..i]);
+            start = i;
+        }
+    }
+    let read = runs
+        .par_iter()
+        .map(|run| match &run[0] {
+            Frame::Tiff(p) => {
+                let (fh, fw, px) = read_frame(p)?;
+                if (fh, fw) != (h, w) {
+                    return Err(Error::Format(
+                        p.clone(),
+                        format!("{fh}x{fw}, not {h}x{w} as the first projection"),
+                    ));
+                }
+                Ok(vec![px])
+            }
+            Frame::H5(p, i0) => {
+                let px = h5::read(p, *i0, run.len(), (h, w))?;
+                Ok(px.chunks_exact(h * w).map(<[u16]>::to_vec).collect())
+            }
+        })
+        .collect::<Result<Vec<_>, Error>>()?;
+    Ok(read.into_iter().flatten().collect())
 }
 
 /// A 16-bit greyscale TIFF: (rows, columns, pixels).
@@ -393,6 +428,235 @@ mod tests {
         let e = import(&root, "fly/F_00001", &out, 1, &mut |_, _| true)
             .err()
             .unwrap();
+        assert!(
+            e.to_string()
+                .ends_with("4x4, not 5x4 as the first projection"),
+            "{e}"
+        );
+    }
+
+    /// A camera h5 of `n` 5x4 frames at `entry/data/data`, one frame a chunk
+    /// and growable as the camera writes them; frame i pixel j is `px(i, j)`.
+    fn cam(path: &Path, n: usize, px: impl Fn(usize, usize) -> u16) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let f = H5File::create(path).unwrap();
+        let data: Vec<u16> = (0..n * 20).map(|k| px(k / 20, k % 20)).collect();
+        f.create_group("entry")
+            .and_then(|g| g.create_group("data"))
+            .and_then(|g| {
+                g.new_dataset::<u16>()
+                    .shape([n, 5, 4])
+                    .chunk(&[1, 5, 4])
+                    .max_shape(&[None, Some(5), Some(4)])
+                    .create("data")
+            })
+            .and_then(|d| d.write_raw(&data))
+            .unwrap();
+        f.close().unwrap();
+    }
+
+    const DB_META: &str = r#"{"exptime": 0.5, "numprj": 4, "scan_speed": 180.0,
+        "current_energy": 8332.9, "start_angle": -1.0, "from_db": ["b.h5", "t.h5", "a.h5"]}"#;
+
+    fn proj(i: usize, j: usize) -> u16 {
+        if i == 3 && j == 0 {
+            u16::MAX
+        } else {
+            (10 * i + j) as u16
+        }
+    }
+
+    fn flat(base: usize) -> impl Fn(usize, usize) -> u16 {
+        move |i, j| (base + 20 * i + j) as u16
+    }
+
+    /// One 4-frame 360 deg fly scan twice under `root`: as the camera keeps
+    /// it (`cam/F_00001`: projections, 2 flats before of 100s and 2 after of
+    /// 200s in h5, metadata_from_db.txt, a cut take the organiser left) and
+    /// as h5_to_tif.py copies it (`tif/F_00001`).
+    fn fly_both(root: &Path) {
+        let c = root.join("cam/F_00001");
+        cam(&c.join("TOMO__t_000000.h5"), 4, proj);
+        cam(&c.join("FF_bff__b_000000.h5"), 2, flat(100));
+        cam(&c.join("FF_aff__a_000000.h5"), 2, flat(200));
+        fs::write(c.join("unused__10fr__u_000000.h5"), "cut").unwrap();
+        fs::write(c.join("metadata_from_db.txt"), DB_META).unwrap();
+        let t = root.join("tif/F_00001");
+        for i in 0..4 {
+            tif(&t.join(format!("TOMO_{i:05}.tif")), 5, 4, |j| proj(i, j));
+        }
+        for (role, base) in [("FF_bff", 100), ("FF_aff", 200)] {
+            for i in 0..2 {
+                tif(&t.join(format!("{role}_{i:05}.tif")), 5, 4, |j| {
+                    flat(base)(i, j)
+                });
+            }
+        }
+        fs::write(t.join("metadata.txt"), DB_META).unwrap();
+    }
+
+    #[test]
+    fn a_camera_h5_folder_imports_as_its_tiff_copy() {
+        let tmp = tempdir();
+        let (root, work) = (tmp.join("raw"), tmp.join("work"));
+        fly_both(&root);
+        fs::create_dir_all(&work).unwrap();
+        let d = super::super::discover(&root).unwrap();
+        let listed: Vec<_> = d
+            .scans
+            .iter()
+            .map(|s| (s.raw.as_str(), s.tag.as_str(), s.n, s.n_flat, s.energy_ev))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                ("cam/F_00001", "f360_N4_180dps", 4, 4, Some(8332.9)),
+                ("tif/F_00001", "f360_N4_180dps", 4, 4, Some(8332.9)),
+            ]
+        );
+        assert!(d.skipped.is_empty(), "{:?}", d.skipped);
+        for bin in [1, 2] {
+            let mut got = Vec::new();
+            for raw in ["cam/F_00001", "tif/F_00001"] {
+                let out = work.join(format!("{}_{bin}.h5", &raw[..3]));
+                let mut seen = Vec::new();
+                let r = import(&root, raw, &out, bin, &mut |d, t| {
+                    seen.push((d, t));
+                    true
+                })
+                .unwrap();
+                let f = H5File::open(&out).unwrap();
+                got.push((
+                    (r.shape, r.saturated, seen),
+                    read::<u16>(&f, "exchange/data"),
+                    read::<u16>(&f, "exchange/data_white"),
+                    read::<f32>(&f, "exchange/theta"),
+                    read::<f32>(&f, "exchange/theta_white"),
+                ));
+            }
+            assert_eq!(got[0], got[1], "bin {bin}");
+        }
+        let f = H5File::open(work.join("cam_1.h5")).unwrap();
+        // Frame 3 pixel 0 is the saturated one.
+        assert_eq!(read::<u16>(&f, "exchange/data").1[60..62], [u16::MAX, 31]);
+        // The flats before the scan (100s), then those after it.
+        let (shape, white) = read::<u16>(&f, "exchange/data_white");
+        assert_eq!(shape, [4, 5, 4]);
+        assert_eq!(
+            [white[0], white[20], white[40], white[60]],
+            [100, 120, 200, 220]
+        );
+        // FF_bff at the first angle, FF_aff a step past the last.
+        assert_eq!(
+            read::<f32>(&f, "exchange/theta_white").1,
+            [0.0, 0.0, 360.0, 360.0]
+        );
+        // From the scan setup, not start_angle.
+        assert_eq!(
+            read::<f32>(&f, "exchange/theta").1,
+            [0.0, 90.0, 180.0, 270.0]
+        );
+    }
+
+    #[test]
+    fn frames_split_over_files_follow_in_name_order() {
+        let tmp = tempdir();
+        let (root, work) = (tmp.join("raw"), tmp.join("work"));
+        let c = root.join("F_00001");
+        cam(&c.join("TOMO__t_000000.h5"), 3, proj);
+        cam(&c.join("TOMO__t_000001.h5"), 1, |i, j| proj(i + 3, j));
+        cam(&c.join("FF_bff__b_000000.h5"), 1, flat(100));
+        fs::write(c.join("metadata_from_db.txt"), DB_META).unwrap();
+        fs::create_dir_all(&work).unwrap();
+        let l = open(&root, "F_00001").unwrap();
+        let (a, b) = (c.join("TOMO__t_000000.h5"), c.join("TOMO__t_000001.h5"));
+        assert_eq!(
+            l.proj,
+            [
+                Frame::H5(a.clone(), 0),
+                Frame::H5(a.clone(), 1),
+                Frame::H5(a, 2),
+                Frame::H5(b, 0)
+            ]
+        );
+        assert_eq!(l.flat, [Frame::H5(c.join("FF_bff__b_000000.h5"), 0)]);
+
+        // A run longer than a piece is read in pieces, in order.
+        let long = tmp.join("long.h5");
+        cam(&long, 2 * H5_PIECE + 2, |i, j| proj(i % 4, j) ^ i as u16);
+        let mut frames: Vec<_> = (1..2 * H5_PIECE + 2)
+            .map(|i| Frame::H5(long.clone(), i))
+            .collect();
+        frames.push(Frame::H5(c.join("TOMO__t_000001.h5"), 0));
+        let want: Vec<Vec<u16>> = (1..2 * H5_PIECE + 2)
+            .map(|i| (0..20).map(|k| proj(i % 4, k) ^ i as u16).collect())
+            .chain([(0..20).map(|k| proj(3, k)).collect()])
+            .collect();
+        assert_eq!(read_frames(&frames, (5, 4)).unwrap(), want);
+
+        let out = work.join("f.h5");
+        import(&root, "F_00001", &out, 1, &mut |_, _| true).unwrap();
+        let want: Vec<u16> = (0..80).map(|k| proj(k / 20, k % 20)).collect();
+        assert_eq!(
+            read::<u16>(&H5File::open(&out).unwrap(), "exchange/data").1,
+            want
+        );
+    }
+
+    #[test]
+    fn a_camera_folder_short_of_frames_or_not_u16_is_skipped_or_refused() {
+        let tmp = tempdir();
+        let (root, work) = (tmp.join("raw"), tmp.join("work"));
+        fly_both(&root);
+        fs::remove_dir_all(root.join("tif")).unwrap();
+        fs::create_dir_all(&work).unwrap();
+        // The camera dropped a projection.
+        let g = root.join("cam/G_00001");
+        cam(&g.join("TOMO__t_000000.h5"), 3, proj);
+        fs::write(g.join("metadata_from_db.txt"), DB_META).unwrap();
+        // Float frames.
+        let x = root.join("cam/X_00001");
+        fs::create_dir_all(&x).unwrap();
+        let f = H5File::create(x.join("TOMO__t_000000.h5")).unwrap();
+        f.create_group("entry")
+            .and_then(|g| g.create_group("data"))
+            .and_then(|g| g.new_dataset::<f32>().shape([4, 5, 4]).create("data"))
+            .and_then(|d| d.write_raw(&[0f32; 80]))
+            .unwrap();
+        f.close().unwrap();
+        fs::write(x.join("metadata_from_db.txt"), DB_META).unwrap();
+        let d = super::super::discover(&root).unwrap();
+        assert_eq!(d.scans.len(), 1);
+        let why: Vec<_> = d
+            .skipped
+            .iter()
+            .map(|(r, w)| (r.as_str(), w.as_str()))
+            .collect();
+        assert_eq!(why.len(), 2, "{why:?}");
+        assert_eq!(why[0].0, "cam/G_00001");
+        assert!(
+            why[0]
+                .1
+                .ends_with("3 frames in TOMO_*.h5, metadata numprj 4"),
+            "{}",
+            why[0].1
+        );
+        assert_eq!(why[1].0, "cam/X_00001");
+        assert!(why[1].1.contains("not 16-bit unsigned"), "{}", why[1].1);
+        // Flats of another size than the projections.
+        let c = root.join("cam/F_00001");
+        let f = H5File::create(c.join("FF_aff__a_000000.h5")).unwrap();
+        f.create_group("entry")
+            .and_then(|g| g.create_group("data"))
+            .and_then(|g| g.new_dataset::<u16>().shape([2, 4, 4]).create("data"))
+            .and_then(|d| d.write_raw(&[0u16; 32]))
+            .unwrap();
+        f.close().unwrap();
+        let e = import(&root, "cam/F_00001", &work.join("f.h5"), 1, &mut |_, _| {
+            true
+        })
+        .err()
+        .unwrap();
         assert!(
             e.to_string()
                 .ends_with("4x4, not 5x4 as the first projection"),

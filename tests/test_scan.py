@@ -1,3 +1,4 @@
+import json
 import unicodedata
 
 import h5py
@@ -187,6 +188,61 @@ def test_import_averages_a_step_scans_frames_at_each_angle(project, run_job):
         # Frames 2 and 3 block (0, 0): (20 + 30)/2 + (0 + 1 + 6 + 7)/4 = 28.5 -> 28.
         assert f["exchange/data"][1, 0, 0] == 28
         assert f["lamino_pal"].attrs["frames_per_angle"] == 2
+
+
+def _camera(path, frames):
+    """A camera h5 as the beamline's areaDetector leaves it: `entry/data/data`
+    one frame a chunk, growable, in the latest file format, with per-frame
+    attributes beside it."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with h5py.File(path, "w", libver="latest") as f:
+        one = frames.shape[1:]
+        f.create_dataset("entry/data/data", data=frames, chunks=(1, *one), maxshape=(None, *one))
+        f["entry/instrument/NDAttributes/SampleRotation"] = np.zeros(len(frames))
+
+
+def test_a_camera_h5_folder_imports_as_its_tiff_copy(project, run_job):
+    """A beamline folder that kept the camera's h5 and metadata_from_db.txt
+    (db2tif.link_raw) imports as the TIFF copy h5_to_tif.py makes of it."""
+    rng = np.random.default_rng(0)
+    proj, bff, aff = (rng.integers(0, 65535, (n, 4, 6), "u2", endpoint=True) for n in (4, 3, 2))
+    proj[3, 0, 0] = 65535
+    meta = {"exptime": 0.5, "numprj": 4, "scan_speed": 180.0, "current_energy": 8332.9, "start_angle": -2.0}
+    name = "x_8332.92_00001"
+    cam = project.raw_root / "x15" / name
+    for role, frames in (("FF_bff__b", bff), ("TOMO__t", proj), ("FF_aff__a", aff)):
+        _camera(cam / f"{role}_000000.h5", frames)
+    (cam / "metadata_from_db.txt").write_text(json.dumps(meta))
+    (cam / "unused__10fr__u_000000.h5").write_bytes(b"a take the camera cut")
+    copy = project.raw_root / "_from_db" / name
+    copy.mkdir(parents=True)
+    for role, frames in (("FF_bff", bff), ("FF_aff", aff), ("TOMO", proj)):
+        for k, frame in enumerate(frames):
+            tifffile.imwrite(copy / f"{role}_{k:05d}.tif", frame)
+    (copy / "metadata.txt").write_text(json.dumps(meta))
+
+    d = _discover(project)
+    assert [(s.raw, s.tag, s.n, s.n_flat, s.energy_ev) for s in d.scans] == [
+        (f"_from_db/{name}", "f360_N4_180dps", 4, 5, 8332.9),
+        (f"x15/{name}", "f360_N4_180dps", 4, 5, 8332.9),
+    ]
+    assert d.skipped == []
+    for b in (1, 2):
+        h = run_job(project, "scan.import", {"raw": f"x15/{name}", "tag": f"h{b}", "bin": b})
+        t = run_job(project, "scan.import", {"raw": f"_from_db/{name}", "tag": f"t{b}", "bin": b})
+        assert (h.shape, h.saturated) == (t.shape, t.saturated) == ((4, 4 // b, 6 // b), 1)
+        with h5py.File(project.work_dir / h.h5) as fh, h5py.File(project.work_dir / t.h5) as ft:
+            for k in ("data", "data_white", "data_dark", "theta", "theta_white"):
+                assert np.array_equal(fh["exchange"][k][()], ft["exchange"][k][()]), (b, k)
+    with h5py.File(project.work_dir / "h5/h1_bin1.h5") as f:
+        assert np.array_equal(f["exchange/data"][()], proj)
+        # The flats before the scan, then those after it.
+        assert np.array_equal(f["exchange/data_white"][()], np.concatenate([bff, aff]))
+        # FF_bff at the first angle, FF_aff a step past the last.
+        assert f["exchange/theta_white"][()].tolist() == [0.0] * 3 + [360.0] * 2
+        # From the scan setup: the frames have no angle, and start_angle is not read.
+        assert f["exchange/theta"][()].tolist() == [0.0, 90.0, 180.0, 270.0]
+        assert f["lamino_pal"].attrs["source"] == f"x15/{name}"
 
 
 def test_reimport_needs_overwrite_and_keeps_the_group(project, raw, run_job):

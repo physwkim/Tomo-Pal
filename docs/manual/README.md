@@ -88,7 +88,9 @@ metadata에 없어서 geometry는 직접 고른다. 띄운 뒤에는 File ▸ Op
    찾는다(**Discover**와 같다). 표에는 폴더, tag, 종류(step/fly), 투영 수 N(각도마다
    k장씩 찍은 step 스캔은 `N ×k`; 가져올 때 k장을 평균해 투영 한 장으로 만든다),
    flat 수, 회전 범위, 속도, 노출, 에너지, 이미 가져온 tag(`imported`), 그 scan의
-   group이 나온다(오른쪽 칸은 가로 스크롤).
+   group이 나온다(오른쪽 칸은 가로 스크롤). TIFF 대신 카메라 h5
+   (`TOMO__*.h5`, `FF_bff__*.h5`, `FF_aff__*.h5`)와 `metadata_from_db.txt`만 남은
+   fly 폴더도 fly 스캔으로 나오고, 그 TIFF 사본과 같은 h5로 가져온다.
 
    ![Discover](02-discover.png)
 

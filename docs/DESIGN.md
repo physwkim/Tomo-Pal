@@ -123,7 +123,12 @@ maturin cdylib, `abi3-py312`, feature `cuda`를 tomoxide로 전달. 의존: tomo
 - `bl7c`: scan 탐색(NFD 폴더명 그대로 처리), `metadata.txt` JSON과 `.dat`
   header/column 해석, import. step: theta = `.dat` 앞 N행, flat = 뒤쪽 행. fly:
   `theta = linspace(0, R, N, endpoint=False)`, `R = round(N·speed·exptime)`,
-  R ∉ {180, 360}이면 거부. dark = 0, b×b mean binning, saturation 수 보고, h5의
+  R ∉ {180, 360}이면 거부. TIFF exporter가 없을 때의 fly 폴더(`metadata_from_db.txt`
+  + 카메라 h5 `TOMO__*.h5`, `FF_bff__*.h5`, `FF_aff__*.h5`, frame은
+  `entry/data/data`)도 같은 fly scan으로 읽는다: 파일 이름 순서의 frame 순서가 TIFF
+  사본의 `TOMO_00000.tif`… 순서와 같고, flat은 TIFF든 h5든 `FF_bff_*`·`BFF_*`·그 밖의
+  `FF_*`가 scan 앞, `FF_aff_*`·`AFF_*`가 scan 뒤다. 각도는 metadata에서
+  (h5의 SampleRotation은 0). dark = 0, b×b mean binning, saturation 수 보고, h5의
   `/lamino_pal` group에 attribute `binning, source, energy_ev, kind` 기록. 출력
   경로가 raw root 아래면 거부. 출력은 `artifacts.written`의 `.<stem>.part<suffix>`에
   쓰고 rename하므로 실패나 취소 뒤에 반쪽 파일이 남지 않는다. `scan.import`는 project당 하나씩
