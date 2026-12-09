@@ -396,7 +396,11 @@ Chemistry의 피팅이 온다.
    - **Shift curve.** "Auto curve"는 tree에서 고른 volume으로 method 칸의
      방식대로 job을 낸다. focus climb(기본)은 `align.curve_climb`, reprojection
      rounds는 `align.curve_loop`이고, "at most N rounds" 칸은 rounds일 때만
-     켜져 `max_rounds`로 간다. new tag를 비우면 `<scan>_curve`부터 project에
+     켜져 `max_rounds`로 간다. rounds는 기본으로 `max_change_px`에서 멈춘다
+     (`stop_rule: "change"`). 3D-XANES map을 만드는 에너지의 loop는 MCP나
+     CLI에서 `stop_rule: "curve"`로 돌리고, map을 fit하기 전에
+     `align.loop_report`로 그 volume들의 loop가 curve rule 안에서 멈췄는지
+     확인한다. 이 둘은 GUI에 칸이 없다. new tag를 비우면 `<scan>_curve`부터 project에
      없는 첫 이름을 쓴다. stage curve 칸에 `align.stage_curve` artifact를 넣으면
      그것을 `seed`로 넘긴다: rounds는 round 0 전에 스테이지 runout을 빼고
      verdict에 round 0의 focus 변화를, climb은 오르는 곡선을 runout에 더하고

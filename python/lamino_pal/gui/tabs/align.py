@@ -678,8 +678,13 @@ class AlignTab(Tab):
         )
         if st.result.get("seed_gain") is not None:
             head += f"; the stage curve gave round 0 focus {st.result['seed_gain']:+.0%}"
+        # The curve rule's other ways to end; the change rule's two need no word.
+        reason = st.result.get("stop_reason")
+        reason = None if reason in ("converged", "budget") else reason
         if st.result["converged"]:
-            badge(self.verdict, f"{head}; converged", GOOD)
+            badge(self.verdict, f"{head}; converged" + (f": {reason}" if reason else ""), GOOD)
+        elif reason:
+            badge(self.verdict, f"{head}; not converged: {reason}", WARN)
         else:
             moving = f"the curve still moving {last['change_px']:.2f} px"
             badge(self.verdict, f"{head}; not converged within {st.params['max_rounds']} rounds: {moving}", WARN)

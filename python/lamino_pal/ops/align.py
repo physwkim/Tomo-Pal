@@ -287,11 +287,13 @@ def _stem(x: float) -> str:
     return f"{x:g}".replace(".", "p").replace("-", "m")
 
 
-def _digest(p: OutputParams) -> str:
+def _digest(p: OutputParams, unless_none: tuple[str, ...] = ()) -> str:
     """Of every param but the output's, for an output name that shows only
     some: params that differ elsewhere name another file, not one a submit
-    is refused for as existing."""
-    s = json.dumps(p.model_dump(mode="json", exclude={"out", "overwrite"}), sort_keys=True)
+    is refused for as existing. Params `unless_none` are left out while
+    None: ones added since, so that outputs keep the names they had."""
+    d = p.model_dump(mode="json", exclude={"out", "overwrite"})
+    s = json.dumps({k: v for k, v in d.items() if v is not None or k not in unless_none}, sort_keys=True)
     return hashlib.sha1(s.encode()).hexdigest()[:6]
 
 
