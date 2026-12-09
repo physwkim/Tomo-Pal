@@ -308,7 +308,7 @@ def test_another_processs_short_call_shows_in_its_tab_as_the_guis_own_does(app, 
     np.testing.assert_array_equal(vt._focus.arrays["focus"], r.arrays["focus"])
     # An op no tab shows leaves the window as it is.
     _mcp(app, win, "log.tail")
-    assert win.current_tab() is vt
+    assert win.current_tab() is vt and win.show_call("log.tail", {}, r) is False
 
 
 def test_another_processs_result_drops_the_tabs_own_call_on_its_channel(app, win, monkeypatch):
@@ -776,7 +776,7 @@ def test_the_center_estimate_offers_the_kinds_methods_and_its_center_starts_the_
     assert not align.estimates.isRowVisible(align.estimator)
     assert align.estimates.isRowVisible(align.ring_step) and not align.decide_rings_button.isHidden()
     # Rings is not offered on a scan short of a full turn; another method is.
-    align._range(SimpleNamespace(kind="half"))
+    align.on_turn(SimpleNamespace(kind="half"))
     assert not align.estimate_button.isEnabled() and "open arcs" in align.estimate_out.text()
     workflow = {"kind": "tomo", "xanes": False}
     dispatch.run("project.workflow", workflow, project=win.project, caller="gui")
@@ -944,10 +944,20 @@ def test_the_status_bar_shows_the_projects_roll_and_confirm_decides_it_again(app
     assert ran == [("geometry.decide", {**decide, "note": ""})]
 
 
+def test_the_scan_in_view_has_its_range_checked_once_for_every_tab(app, win, monkeypatch):
+    ran, run = [], win.runner.run
+    monkeypatch.setattr(win.runner, "run", lambda op, *a, **kw: (ran.append(op), run(op, *a, **kw))[1])
+    win.set_context(tag=None)
+    win.set_context(tag="s")
+    raw, align = win.tabs["Raw"], win.tabs["Align"]
+    assert pump(app, 10, lambda: raw.range.text() and align._turn is not None)
+    assert ran.count("raw.range_check") == 1 and f"{align._turn} turn: " in raw.range.text()
+
+
 def test_a_measured_angle_that_rounds_to_zero_reads_unsigned(win):
     tab = win.tabs["Raw"]
     turn = dict(nproj=801, last_deg=360.0, step_deg=0.45, step_spread_deg=0.0, kind="full", turn_index=800)
-    tab._range(RangeResult(first_deg=-0.001, warnings=[], **turn))
+    tab.on_turn(RangeResult(first_deg=-0.001, warnings=[], **turn))
     tab._flow(TiltFlowResult(
         tilt_deg=19.999, tilt_sigma_deg=0.1, roll_deg=-0.001, roll_sigma_deg=0.1,
         axis_px=1009.0, axis_sigma_px=1.0, pairs=[], decided_tilt_deg=None,

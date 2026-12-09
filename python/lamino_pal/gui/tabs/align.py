@@ -5,9 +5,7 @@ figure it was read from."""
 
 from __future__ import annotations
 
-import itertools
 import json
-import math
 from pathlib import Path
 
 import numpy as np
@@ -19,12 +17,13 @@ from lamino_pal.artifacts import load_h5
 from lamino_pal.gui import prompts
 from lamino_pal.gui.actions import figure_name
 from lamino_pal.gui.tabs.base import BAD, GOOD, WARN, Tab, badge, button, dspin, floats, offers, spin, tilted
+from lamino_pal.gui.viewer import clicked
 from lamino_pal.jobs import JobState
 from lamino_pal.mcp import figures
 from lamino_pal.ops.curve import runout, stage_mean
 from lamino_pal.ops.registry import REGISTRY, Result
 from lamino_pal.ops.volume import provenance
-from lamino_pal.project import ProjectFile
+from lamino_pal.project import ProjectFile, under
 from lamino_pal.render import GAP, grid, origins, png, to_u8, window
 
 TRUSTWORTHY = 8.0  # ring prominence, `align.rings`
@@ -270,10 +269,8 @@ class AlignTab(Tab):
         self.estimate_out.clear()
         self._turn = None
         self._open_arc()
-        if self._tag is not None:
-            self.run("raw.range_check", {"tag": self._tag}, self._range, channel="align-range")
 
-    def _range(self, r: Result) -> None:
+    def on_turn(self, r: Result) -> None:
         self._turn = r.kind
         self._open_arc()
 
@@ -371,13 +368,10 @@ class AlignTab(Tab):
         """A click on a tile, not a drag of the view, picks it."""
         if event.button != 1 or not self._tiles:
             return
-        at, pos = event.position[-2:], np.asarray(event.pos)
-        yield
-        while event.type == "mouse_move":
-            yield
-        if np.hypot(*(np.asarray(event.pos) - pos)) > 4:
+        at = yield from clicked(event)
+        if at is None:
             return
-        y, x = (math.floor(p + 0.5) for p in at)
+        y, x = at
         for (ty, tx, h, w), v in zip(self._tiles, self._values):
             if ty <= y < ty + h and tx <= x < tx + w:
                 self._choose(v)
@@ -657,8 +651,7 @@ class AlignTab(Tab):
             return
         with_roll = self.with_roll.isChecked()
         stem = f"{tag}_{'geometry' if with_roll else 'curve'}"
-        names = (f"{stem}{n if n > 1 else ''}" for n in itertools.count(1))
-        new = self.new_tag.text().strip() or next(t for t in names if self.project.data.find_scan(t) is None)
+        new = self.new_tag.text().strip() or self.free_tag(stem)
         params = {"tag": tag, "volume": volume, "new_tag": new}
         name = CURVE_METHODS[self.method.currentText()]
         rounds = name == "align.curve_loop"
@@ -783,8 +776,7 @@ class AlignTab(Tab):
             halves = (f"{t}_{half}{moved}" for half in ("even", "odd") for moved in ("", "_moved"))
             return all(self.project.data.find_scan(h) is None for h in halves)
 
-        names = (f"{tag}_holdout{n if n > 1 else ''}" for n in itertools.count(1))
-        new = self.new_tag.text().strip() or next(t for t in names if free(t))
+        new = self.new_tag.text().strip() or self.free_tag(f"{tag}_holdout", free)
         method = CURVE_METHODS[self.method.currentText()].removeprefix("align.curve_")
         params = {"tag": tag, "volume": volume, "new_tag": new, "method": method}
         if not self.on_gpu.isChecked():
@@ -814,16 +806,14 @@ class AlignTab(Tab):
             self.verdict.setText(f"{head}; the stage's where the first two are near and well over the third")
 
     def _pick_seed(self) -> None:
-        start = str(self.project.work_dir / "artifacts")
-        path = prompts.open_file(self, "Stage curve", start, "curves (*.h5)")
+        path = self.pick_curve("Stage curve")
         if path:
             self.set_seed(path)
 
     def set_seed(self, path: str) -> None:
         """`path` in the stage-curve field, under the work directory as
         relative to it, and shown."""
-        p, wd = Path(path).resolve(), self.project.work_dir.resolve()
-        self.seed.setText(p.relative_to(wd).as_posix() if p.is_relative_to(wd) else str(p))
+        self.seed.setText(under(path, self.project.work_dir))
         self._show_seed()
 
     def _show_seed(self) -> None:
@@ -952,8 +942,7 @@ class AlignTab(Tab):
         if self.project.data.geometry.roll_deg is None:
             self.say("Align: decide a roll first: Roll scan, then Decide roll")
             return
-        names = (f"{st.params['new_tag']}_roll{n if n > 1 else ''}" for n in itertools.count(1))
-        new = next(t for t in names if self.project.data.find_scan(t) is None)
+        new = self.free_tag(f"{st.params['new_tag']}_roll")
         params = {"tag": st.params["tag"], "curve": st.result["curve"], "new_tag": new}
         prov = provenance(st.params["volume_out"])
         if "recipe" in prov:

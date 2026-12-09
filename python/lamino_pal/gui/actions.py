@@ -72,7 +72,7 @@ ACTIONS = {
     "volume.valid_fov": "Volume",
     "export.window": "Export",
     "export.tiff16": "Export",
-    "export.bin": "Export",
+    "export.bin": "Volume",
     "export.mip": "Export",
     "log.tail": "Tools",
 }
@@ -104,10 +104,11 @@ def job_figure(project: Project, st: JobState):
     return save_figure(project, st.op, st.result, arrays, figure_name(st.op, st))
 
 
-def pixmap(png: bytes, width: int | None = None) -> qt.QPixmap:
+def pixmap(png: bytes) -> qt.QPixmap:
+    """`png`, at most 1600 px wide."""
     pm = qt.QPixmap()
     pm.loadFromData(png, "PNG")
-    return pm if width is None or pm.width() <= width else pm.scaledToWidth(width, qt.Qt.SmoothTransformation)
+    return pm if pm.width() <= 1600 else pm.scaledToWidth(1600, qt.Qt.SmoothTransformation)
 
 
 class RunOpDialog(qt.QDialog):
@@ -128,7 +129,7 @@ class RunOpDialog(qt.QDialog):
             # Only the ops this project has: the rest would be refused.
             for name in [n for n, t in ACTIONS.items() if t == tab and REGISTRY[n].refusal(data) is None]:
                 o = REGISTRY[name]
-                self.combo.addItem(f"{tab} · {name}  [{o.cost}{', GPU' if o.gpu else ''}]", name)
+                self.combo.addItem(f"{tab} · {name}  [{o.cost}{', GPU' if o.gpu else ''}]")
                 self._names.append(name)
                 form = ParamsForm(o)
                 scroll = qt.QScrollArea()
@@ -204,5 +205,5 @@ class RunOpDialog(qt.QDialog):
         if fig is None:
             return
         rel, png, caption = fig
-        self.image.setPixmap(pixmap(png, 1600))
+        self.image.setPixmap(pixmap(png))
         self.caption.setText(f"{caption}\nSaved as {rel}.")

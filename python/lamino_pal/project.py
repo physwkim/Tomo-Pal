@@ -204,6 +204,14 @@ def is_under(path: Path, root: Path) -> bool:
     return path.resolve().is_relative_to(root.resolve())
 
 
+def under(path: str | os.PathLike[str], root: Path) -> str:
+    """`path`, a relative one from `root`, as named from `root`: relative
+    to it when under it, else whole."""
+    r = root.resolve()
+    p = (r / path).resolve()
+    return p.relative_to(r).as_posix() if p.is_relative_to(r) else str(p)
+
+
 class Project:
     def __init__(self, path: str | os.PathLike[str]):
         self.path = Path(path).resolve()

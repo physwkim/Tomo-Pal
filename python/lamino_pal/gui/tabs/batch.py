@@ -84,12 +84,10 @@ class BatchTab(Tab):
 
     def refresh(self) -> None:
         g = self.win.find_group()
-        self.gpu.blockSignals(True)
         keep = self.gpu.currentText()
         self.gpu.clear()
         self.gpu.addItems([str(n) for n in self.project.data.gpu.batch])
         self.gpu.setCurrentText(keep)
-        self.gpu.blockSignals(False)
         self._locks()
         tags = self.win.group_tags()
         self._params.clear()

@@ -4,6 +4,7 @@ runner."""
 
 from __future__ import annotations
 
+import itertools
 import math
 from functools import partial
 from typing import Any, Callable
@@ -15,12 +16,13 @@ from silx import config
 from silx.gui import qt
 from silx.gui.plot import Plot1D, PlotWidget
 
+from lamino_pal.gui import prompts
 from lamino_pal.gui.actions import figure_name, job_figure, save_figure
 from lamino_pal.gui.runner import by_hand
 from lamino_pal.gui.viewer import Viewer
 from lamino_pal.jobs import JobState
 from lamino_pal.ops.registry import REGISTRY, Result
-from lamino_pal.project import TILTED, Method, ProjectFile
+from lamino_pal.project import TILTED, Method, ProjectFile, under
 
 GOOD, WARN, BAD = "#070", "#b60", "#b00"
 
@@ -70,6 +72,17 @@ def _blank(p: PlotWidget, clear: Callable[[], None], empty: str) -> None:
 
 def badge(label: qt.QLabel, text: str, color: str | None = None) -> None:
     label.setText(text if color is None else f"<span style='color:{color}'><b>{text}</b></span>")
+
+
+def refill(combo: qt.QComboBox, names: list[str]) -> None:
+    """`combo` offering `names`, its text kept and nothing told, when it offered others."""
+    if names != [combo.itemText(i) for i in range(combo.count())]:
+        current = combo.currentText()
+        combo.blockSignals(True)
+        combo.clear()
+        combo.addItems(names)
+        combo.setCurrentText(current)
+        combo.blockSignals(False)
 
 
 def button(text: str, slot: Callable[[], None], tip: str = "") -> qt.QPushButton:
@@ -204,6 +217,18 @@ class Tab(qt.QWidget):
     def say(self, text: str, secs: int = 20) -> None:
         self.win.statusBar().showMessage(text, secs * 1000)
 
+    def free_tag(self, stem: str, free: Callable[[str], bool] | None = None) -> str:
+        """The first of `stem`, `stem`2, `stem`3, … that `free` passes: by
+        default, that no scan has for its tag."""
+        free = free or (lambda t: self.project.data.find_scan(t) is None)
+        return next(t for n in itertools.count(1) if free(t := f"{stem}{n if n > 1 else ''}"))
+
+    def pick_curve(self, title: str) -> str:
+        """The curve file the user picks, the artifacts shown first, as named
+        from the work directory; "" for none."""
+        path = prompts.open_file(self, title, str(self.project.work_dir / "artifacts"), "curves (*.h5)")
+        return path and under(path, self.project.work_dir)
+
     def need(self, what: str) -> Any:
         """The window's current `what` (tag, group or volume), or None with
         the user told to pick one."""
@@ -251,10 +276,10 @@ class Tab(qt.QWidget):
             self.say(f"{op}: job {st.id} queued" + ("" if st.gpu is None else f" for GPU {st.gpu}"), 10)
         return st
 
-    def figure(self, op: str, r: Result, name: str | None = None) -> str | None:
+    def figure(self, op: str, r: Result) -> str | None:
         """Op `op`'s figure of result `r`, saved to cite: its path under the
         work directory, None for an op without one."""
-        fig = save_figure(self.project, op, r.model_dump(mode="json"), r.arrays, name or figure_name(op))
+        fig = save_figure(self.project, op, r.model_dump(mode="json"), r.arrays, figure_name(op))
         return None if fig is None else fig[0]
 
     def job_figure(self, st: JobState) -> str | None:
@@ -279,6 +304,9 @@ class Tab(qt.QWidget):
 
     def on_context(self) -> None:
         """The group, scan or volume in view changed."""
+
+    def on_turn(self, r: Result) -> None:
+        """What the scan in view's angles cover, `raw.range_check`'s, is known."""
 
     def on_project(self) -> None:
         """project.toml or the work directory changed."""
