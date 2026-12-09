@@ -6,9 +6,9 @@ import pytest
 from pydantic import ValidationError
 from test_energy import _blob, _decided, _final, _frames, run
 
-from lamino_pal import Refused
-from lamino_pal.artifacts import save_h5
-from lamino_pal.ops.chem import (
+from tomo_pal import Refused
+from tomo_pal.artifacts import save_h5
+from tomo_pal.ops.chem import (
     FitParams,
     _smoothed,
     _spectra,
@@ -246,7 +246,7 @@ def test_the_fitted_spectra_are_smoothed_among_the_masks_voxels_alone_and_then_e
 def test_the_gpus_median_is_the_hosts(size, monkeypatch):
     """`_smoothed` and `_within` give the same medians on a GPU and off it,
     the volume's ends included."""
-    from lamino_pal.ops import chem
+    from tomo_pal.ops import chem
 
     if not chem._gpu():
         pytest.skip("no CUDA device")

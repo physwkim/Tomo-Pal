@@ -12,10 +12,10 @@ import pytest
 from conftest import DATA, band_at
 from pydantic import ValidationError
 
-from lamino_pal import LaminoPalError, Refused, _core, dispatch
-from lamino_pal.artifacts import load_h5
-from lamino_pal.ops import REGISTRY, recon
-from lamino_pal.project import RECIPE, ZBand
+from tomo_pal import Refused, TomoPalError, _core, dispatch
+from tomo_pal.artifacts import load_h5
+from tomo_pal.ops import REGISTRY, recon
+from tomo_pal.project import RECIPE, ZBand
 
 
 def _scan(project, tag, nproj=16, shape=(8, 64)):
@@ -91,13 +91,13 @@ def test_an_analysis_output_is_named_by_every_param(project):
         assert validate(project, name, tag="s", **a).out != validate(project, name, tag="s", **b).out, name
 
 
-def test_a_recipe_may_not_set_what_lamino_pal_sets(project):
+def test_a_recipe_may_not_set_what_tomo_pal_sets(project):
     _scan(project, "s")
     _decide(project, "s", center_px=64.5)
-    with pytest.raises(Refused, match="Lamino-Pal sets lamino_angle itself"):
+    with pytest.raises(Refused, match="Tomo-Pal sets lamino_angle itself"):
         validate(project, "recon.preview", tag="s", recipe={"lamino_angle": 20})
     project.commit(lambda f: f.recon.update(save_format="h5"))
-    with pytest.raises(Refused, match="Lamino-Pal sets save_format itself"):
+    with pytest.raises(Refused, match="Tomo-Pal sets save_format itself"):
         validate(project, "recon.preview", tag="s")
     with pytest.raises(Refused, match="tomoxide Config has no field filter"):
         validate(project, "recon.preview", tag="s", recipe={"filter": "shepp"})
@@ -108,7 +108,7 @@ def test_compare_checks_each_variant_over_the_recipe(project):
     _decide(project, "s", center_px=64.5)
     with pytest.raises(Refused, match="unknown filter 'nope'"):
         validate(project, "recon.compare", tag="s", variants=[{}, {"filter_name": "nope"}])
-    with pytest.raises(Refused, match="Lamino-Pal sets output itself"):
+    with pytest.raises(Refused, match="Tomo-Pal sets output itself"):
         validate(project, "recon.compare", tag="s", variants=[{"output": "x"}])
     with pytest.raises(ValidationError, match="signal and background go together"):
         validate(project, "recon.compare", tag="s", signal=(0, 4, 0, 4))
@@ -335,7 +335,7 @@ def test_run_writes_the_volume_with_its_provenance_and_leaves_nothing_else(
     ]
     assert (0.05 + 0.95 * 4 / 8, "row 4/8") in seen and (1.0, "row 8/8") in seen
     with h5py.File(out) as f:
-        prov = dict(f["lamino_pal/provenance"].attrs)
+        prov = dict(f["tomo_pal/provenance"].attrs)
     argv = json.loads(prov["argv"])
     assert argv[argv.index("--center") + 1] == "32.0"  # bin 2 column of full 64.5
     assert (prov["bin"], prov["kind"], prov["center_px"], prov["tilt_deg"]) == (2, "lamino", 64.5, 20.0)
@@ -362,7 +362,7 @@ def test_a_tomo_run_passes_no_lamino_angle_and_records_its_kind(project, run_job
     r = run_job(project, "recon.run", {"tag": "s", "recipe": {"algorithm": "fourierrec"}})
     assert r.tilt_deg is None
     with h5py.File(r.artifacts[0]) as f:
-        prov = dict(f["lamino_pal/provenance"].attrs)
+        prov = dict(f["tomo_pal/provenance"].attrs)
     assert "--lamino_angle" not in json.loads(prov["argv"])
     assert prov["kind"] == "tomo" and "tilt_deg" not in prov
 
@@ -374,7 +374,7 @@ def test_a_run_of_fewer_slices_asks_tomoxide_for_them_and_says_where_they_sit(pr
     monkeypatch.setattr(recon, "tomoxide_cli", lambda: _fake_cli(tmp_path, FAKE_RECON))
     r = run_job(project, "recon.run", {"tag": "s", "depth": 6})
     with h5py.File(r.artifacts[0]) as f:
-        prov = dict(f["lamino_pal/provenance"].attrs)
+        prov = dict(f["tomo_pal/provenance"].attrs)
     argv = json.loads(prov["argv"])
     assert argv[argv.index("--lamino_rh") + 1] == "6" and (prov["z0"], prov["whole_depth"]) == (2, 10)
     with h5py.File(r.artifacts[0]) as f:
@@ -383,7 +383,7 @@ def test_a_run_of_fewer_slices_asks_tomoxide_for_them_and_says_where_they_sit(pr
         assert (setup["reconstruction_slice_start"][()], setup["reconstruction_slice_end"][()]) == (2, 2 + nz - 1)
     r = run_job(project, "recon.run", {"tag": "s"})
     with h5py.File(r.artifacts[0]) as f:
-        prov = dict(f["lamino_pal/provenance"].attrs)
+        prov = dict(f["tomo_pal/provenance"].attrs)
     assert "--lamino_rh" not in json.loads(prov["argv"]) and "z0" not in prov
 
 
@@ -393,7 +393,7 @@ def test_a_failed_run_says_why_and_leaves_nothing(project, run_job, tmp_path, mo
     _decide(project, "s", center_px=64.5, tilt_deg=20.0)
     body = FAKE_RECON.replace("with h5py", "sys.exit(print('Error: out of memory') or 3)\nwith h5py")
     monkeypatch.setattr(recon, "tomoxide_cli", lambda: _fake_cli(tmp_path, body))
-    with pytest.raises(LaminoPalError, match="(?s)exited 3:.*Error: out of memory"):
+    with pytest.raises(TomoPalError, match="(?s)exited 3:.*Error: out of memory"):
         run_job(project, "recon.run", {"tag": "s"})
     assert [p.name for p in project.work_dir.iterdir() if "final_s" in p.name] == []
 

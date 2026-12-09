@@ -1,4 +1,4 @@
-//! tomoxide's alignment steps for `lamino_pal._core`.
+//! tomoxide's alignment steps for `tomo_pal._core`.
 //!
 //! Arrays cross as numpy, results with fields as JSON (as the bl7c bindings
 //! do). Every call that reads a file or computes releases the GIL. CUDA work
@@ -28,12 +28,12 @@ use tomoxide::{
 };
 
 use crate::prep;
-use crate::python::{LaminoPalError, Refused};
+use crate::python::{Refused, TomoPalError};
 
 fn tomoxide_err(e: Error) -> PyErr {
     match e {
         Error::InvalidParam(why) => Refused::new_err(why),
-        e => LaminoPalError::new_err(e.to_string()),
+        e => TomoPalError::new_err(e.to_string()),
     }
 }
 
@@ -145,7 +145,7 @@ fn register_volume<'py>(
             let (f, m) = (f.as_slice().expect("owned"), m.as_slice().expect("owned"));
             crate::register::register(f, m, [nx, ny, nz], levels, mesh, lattice)
         })
-        .map_err(LaminoPalError::new_err)?;
+        .map_err(TomoPalError::new_err)?;
     let field =
         PyArray1::from_vec(py, r.field.clone()).reshape([3, lattice[2], lattice[1], lattice[0]])?;
     Ok((
@@ -183,7 +183,7 @@ fn array3(a: &PyReadonlyArray3<f32>) -> Array3<f32> {
 
 /// `band` `[nb, n, n]`, slices `z0..z0+nb` of a volume `depth` slices deep,
 /// held on the GPU for `project`. CUDA.
-#[pyclass(frozen, module = "lamino_pal._core")]
+#[pyclass(frozen, module = "tomo_pal._core")]
 struct LaminoReprojector(tomoxide::cuda::LaminoReprojector);
 
 #[pymethods]
@@ -245,7 +245,7 @@ impl LaminoReprojector {
 
 /// A band of a stack's reconstruction held on the GPU by
 /// `Stack.band_focus`, scored for per-projection shifts and a centre. CUDA.
-#[pyclass(frozen, module = "lamino_pal._core")]
+#[pyclass(frozen, module = "tomo_pal._core")]
 struct BandFocus(Mutex<tomoxide::cuda::LaminoBandFocus>);
 
 #[pymethods]
@@ -511,8 +511,8 @@ fn focus_json(f: &TiltFocus) -> Value {
 }
 
 /// A cancel for a call that takes one: `cancel()` from any thread stops it
-/// at its next check, raising `LaminoPalError("cancelled")`.
-#[pyclass(frozen, module = "lamino_pal._core")]
+/// at its next check, raising `TomoPalError("cancelled")`.
+#[pyclass(frozen, module = "tomo_pal._core")]
 #[derive(Default)]
 struct CancelToken(tomoxide::CancelToken);
 
@@ -533,7 +533,7 @@ impl CancelToken {
 }
 
 /// A DXchange file's whole projection stack, prepped, in host memory.
-#[pyclass(frozen, module = "lamino_pal._core")]
+#[pyclass(frozen, module = "tomo_pal._core")]
 struct Stack(PreppedStack);
 
 /// A centre sweep: its frames, each centre's focus and the rows scored.
@@ -1058,7 +1058,7 @@ impl Stack {
         }
         let shape = r.map_err(tomoxide_err)?;
         if shape != (rh, n, n) {
-            return Err(LaminoPalError::new_err(format!(
+            return Err(TomoPalError::new_err(format!(
                 "reconstruction is {shape:?}, not ({rh}, {n}, {n})"
             )));
         }

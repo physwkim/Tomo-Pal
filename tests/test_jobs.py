@@ -12,8 +12,8 @@ import jobops
 import psutil
 import pytest
 
-from lamino_pal import LaminoPalError, Refused, dispatch, jobs
-from lamino_pal.ops import REGISTRY
+from tomo_pal import Refused, TomoPalError, dispatch, jobs
+from tomo_pal.ops import REGISTRY
 
 
 @pytest.fixture(autouse=True)
@@ -84,8 +84,8 @@ def test_a_jobs_out_log_is_utf8_whatever_the_locale(project, monkeypatch):
 @pytest.mark.parametrize(
     "name, params, err, why, status",
     [
-        ("test.nope", {}, LaminoPalError, "unknown op test.nope", "error"),
-        ("log.tail", {}, LaminoPalError, "log.tail is not a job op", "error"),
+        ("test.nope", {}, TomoPalError, "unknown op test.nope", "error"),
+        ("log.tail", {}, TomoPalError, "log.tail is not a job op", "error"),
         ("test.steps", {"n": "x"}, Exception, "valid integer", "invalid"),
     ],
 )
@@ -304,7 +304,7 @@ def test_job_ids_do_not_leave_the_jobs_directory(project):
 
 
 def test_cli_runs_an_op_and_prints_its_result(project, tmp_path, capsys):
-    from lamino_pal.cli import main
+    from tomo_pal.cli import main
 
     params = tmp_path / "p.json"
     params.write_text('{"n": 2}')
@@ -340,7 +340,7 @@ def test_ctrl_c_cancels_the_job_the_cli_follows(project):
     assert p.wait(30) == 1
     out, err = p.stdout.read(), p.stderr.read()
     assert out == "", err
-    assert f"lamino-pal: job {jid} cancelled: stopped inside a call" in err
+    assert f"tomo-pal: job {jid} cancelled: stopped inside a call" in err
     assert jobs.get(project, jid).status == "cancelled"
 
 

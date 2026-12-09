@@ -9,9 +9,9 @@ import pytest
 from conftest import DATA
 from test_recon import _scan, run
 
-from lamino_pal import Refused, _core, dispatch, locks
-from lamino_pal.artifacts import written
-from lamino_pal.ops import volume
+from tomo_pal import Refused, _core, dispatch, dxchange, locks
+from tomo_pal.artifacts import written
+from tomo_pal.ops import curve, volume
 
 
 def _volume(path, vol, **kw):
@@ -157,7 +157,7 @@ def test_valid_fov_takes_the_scan_center_and_tilt_from_the_provenance(project):
     with pytest.raises(Refused, match="has no provenance: pass tag, center_px and tilt_deg"):
         run(project, "volume.valid_fov", volume=path)
     with h5py.File(path, "r+") as f:
-        f.require_group("lamino_pal/provenance").attrs.update(tag="s", center_px=64.5, tilt_deg=20.0)
+        f.require_group("tomo_pal/provenance").attrs.update(tag="s", center_px=64.5, tilt_deg=20.0)
     r = run(project, "volume.valid_fov", volume=path)
     want = json.loads(_core.valid_fov(64, 32, 32.0, 20.0))
     assert (r.tag, r.center_px, r.tilt_deg) == ("s", 64.5, 20.0)
@@ -171,12 +171,12 @@ def test_valid_fov_of_a_tomo_volume_is_in_parallel_beam(project):
     _scan(project, "s", shape=(32, 64))
     path = _volume(project.work_dir / "v.h5", np.zeros((32, 64, 64), np.float32))
     with h5py.File(path, "r+") as f:
-        f.require_group("lamino_pal/provenance").attrs.update(tag="s", kind="tomo", center_px=64.5)
+        f.require_group("tomo_pal/provenance").attrs.update(tag="s", kind="tomo", center_px=64.5)
     r = run(project, "volume.valid_fov", volume=path)
     want = json.loads(_core.valid_fov(64, 32, 32.0))
     assert (r.tilt_deg, r.full_z) == (None, tuple(want["full_z"]))
     with h5py.File(path, "r+") as f:
-        f["lamino_pal/provenance"].attrs["kind"] = "lamino"
+        f["tomo_pal/provenance"].attrs["kind"] = "lamino"
     with pytest.raises(Refused, match="has no provenance: pass tag, center_px and tilt_deg"):
         run(project, "volume.valid_fov", volume=path)
     depth = _core.lamino_depth(32, 20.0)
@@ -189,7 +189,7 @@ def test_valid_fov_of_a_binned_volume_is_in_its_voxels(project, run_job):
     depth = _core.lamino_depth(32, 20.0)
     path = _volume(project.work_dir / "v.h5", np.zeros((depth, 64, 64), np.float32))
     with h5py.File(path, "r+") as f:
-        f.require_group("lamino_pal/provenance").attrs.update(tag="s", center_px=64.5, tilt_deg=20.0, bin=2)
+        f.require_group("tomo_pal/provenance").attrs.update(tag="s", center_px=64.5, tilt_deg=20.0, bin=2)
     binned = run_job(project, "export.bin", {"volume": path}).artifacts[0]
     full = json.loads(_core.valid_fov(64, 32, 32.0, 20.0))
     r = run(project, "volume.valid_fov", volume=binned)
@@ -198,7 +198,7 @@ def test_valid_fov_of_a_binned_volume_is_in_its_voxels(project, run_job):
     assert len(r.arrays["radius"]) == depth // 2
     assert r.arrays["radius"][6] == full["radius"][12] / 2 < 16.0
     with h5py.File(binned, "r+") as f:
-        f["lamino_pal/provenance"].attrs["bin"] = 3
+        f["tomo_pal/provenance"].attrs["bin"] = 3
     with pytest.raises(Refused, match="is bin 3, not a multiple of scan s's bin 2"):
         run(project, "volume.valid_fov", volume=binned)
 
@@ -210,7 +210,7 @@ def test_valid_fov_of_a_volume_of_fewer_slices_is_of_the_slices_it_holds(project
     path = _volume(project.work_dir / "v.h5", np.zeros((20, 64, 64), np.float32))
     with h5py.File(path, "r+") as f:
         prov = {"tag": "s", "center_px": 64.5, "tilt_deg": 20.0, "bin": 2, "z0": 8, "whole_depth": depth}
-        f.require_group("lamino_pal/provenance").attrs.update(prov)
+        f.require_group("tomo_pal/provenance").attrs.update(prov)
     full = json.loads(_core.valid_fov(64, 32, 32.0, 20.0))
     r = run(project, "volume.valid_fov", volume=path)
     assert (depth, full["full_z"], r.full_z) == (36, [13, 23], (5, 15))
@@ -225,7 +225,7 @@ def test_valid_fov_of_a_volume_of_fewer_slices_is_of_the_slices_it_holds(project
     assert len(r.arrays["radius"]) == 10 and r.full_z == (3, 7)
     assert r.arrays["radius"][2] == full["radius"][12] / 2 < 16.0
     with h5py.File(path, "r+") as f:
-        f["lamino_pal/provenance"].attrs["z0"] = 6
+        f["tomo_pal/provenance"].attrs["z0"] = 6
     with pytest.raises(Refused, match="is 20x64x64; scan s reconstructs 24x64x64 \\(tilt 20°\\)"):
         run(project, "volume.valid_fov", volume=path)
 
@@ -251,3 +251,25 @@ def test_valid_fov_of_the_bin2_final(golden_project):
     r = run(golden_project, "volume.valid_fov", volume=path, tag="step1000", center_px=1008.5, tilt_deg=20.0)
     # Bin-2 column 504 of 1024: the width allows 504 px, full at slices 184..906.
     assert (r.r_lateral, len(r.arrays["radius"]), r.full_z) == (504.0, 1090, (184, 906))
+
+
+def test_what_the_programs_first_name_wrote_is_read_and_renamed_when_written(tmp_path):
+    # A file's record was /lamino_pal: read where it is, /tomo_pal once written to.
+    path = tmp_path / "old.h5"
+    with h5py.File(path, "w") as f:
+        f.create_group("lamino_pal").attrs["binning"] = 4
+        f.create_group("lamino_pal/provenance").attrs["center_px"] = 64.5
+    assert volume.provenance(path) == {"center_px": 64.5}
+    with h5py.File(path, "r") as f:
+        assert dxchange.attrs(f) == {"binning": 4} and list(f) == ["lamino_pal"]
+        assert dxchange.record(f, "loop") is None
+    with h5py.File(path, "r+") as f:
+        dxchange.record(f, "provenance", write=True).attrs["tilt_deg"] = 20.0
+        assert list(f) == ["tomo_pal"] and dxchange.attrs(f) == {"binning": 4}
+    assert volume.provenance(path) == {"center_px": 64.5, "tilt_deg": 20.0}
+    # The shelf of stage curves, a folder by the program's name, comes along.
+    was = tmp_path / "share" / "lamino-pal" / "stage"
+    was.mkdir(parents=True)
+    (was / "curve_0.h5").write_bytes(b"")
+    assert curve.shelf() == tmp_path / "share" / "tomo-pal" / "stage"
+    assert [p.name for p in curve.shelf().iterdir()] == ["curve_0.h5"] and not was.exists()

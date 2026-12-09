@@ -102,8 +102,7 @@ mod tests {
     /// 5 projections of 3x4 with 2 flats, at angles `theta_white` if any,
     /// and a nonzero dark.
     fn dxchange(name: &str, theta_white: &[f32]) -> std::path::PathBuf {
-        let path =
-            std::env::temp_dir().join(format!("lamino-pal-{name}-{}.h5", std::process::id()));
+        let path = std::env::temp_dir().join(format!("tomo-pal-{name}-{}.h5", std::process::id()));
         let file = H5File::create(&path).unwrap();
         let ex = file.create_group("exchange").unwrap();
         let put = |name: &str, n: usize, px: &dyn Fn(usize) -> u16| {

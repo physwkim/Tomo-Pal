@@ -615,23 +615,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "lamino_pal_core"
-version = "0.1.1"
-dependencies = [
- "ndarray 0.16.1",
- "numpy",
- "pyo3",
- "rayon",
- "rust-hdf5 0.7.10",
- "serde",
- "serde_json",
- "sitk",
- "tiff",
- "tomoxide",
- "tomoxide-dxchange",
-]
-
-[[package]]
 name = "lazy_static"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1524,6 +1507,23 @@ name = "toml_write"
 version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d99f8c9a7727884afe522e9bd5edbfc91a3312b36a77b5fb8926e4c31a41801"
+
+[[package]]
+name = "tomo_pal_core"
+version = "0.1.1"
+dependencies = [
+ "ndarray 0.16.1",
+ "numpy",
+ "pyo3",
+ "rayon",
+ "rust-hdf5 0.7.10",
+ "serde",
+ "serde_json",
+ "sitk",
+ "tiff",
+ "tomoxide",
+ "tomoxide-dxchange",
+]
 
 [[package]]
 name = "tomoxide"

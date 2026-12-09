@@ -87,11 +87,11 @@ jobs:
           environment-file: env.yaml
           cache-environment: true
       - name: build the core
-        run: micromamba run -n lamino-pal maturin develop --release
+        run: micromamba run -n tomo-pal maturin develop --release
       - name: import it
-        run: micromamba run -n lamino-pal python -c "from lamino_pal import _core; assert _core.cuda_enabled()"
+        run: micromamba run -n tomo-pal python -c "from tomo_pal import _core; assert _core.cuda_enabled()"
       - name: build the CLI as recon.run does
-        run: micromamba run -n lamino-pal python -c "from lamino_pal.ops import recon; print(recon.tomoxide_cli())"
+        run: micromamba run -n tomo-pal python -c "from tomo_pal.ops import recon; print(recon.tomoxide_cli())"
 
   test:
     name: test (${{ matrix.os }})

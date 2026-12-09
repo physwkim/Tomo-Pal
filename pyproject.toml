@@ -3,7 +3,7 @@ requires = ["maturin>=1.8,<2"]
 build-backend = "maturin"
 
 [project]
-name = "lamino-pal"
+name = "tomo-pal"
 version = "0.1.1"
 description = "BL7C laminography reconstruction GUI and MCP server on tomoxide"
 requires-python = ">=3.12"
@@ -14,14 +14,14 @@ dependencies = ["numpy", "h5py", "pydantic>=2", "tomli-w", "tifffile", "mcp>=2.3
 gui = ["pyside6", "silx>=2.1", "napari==0.6.6", "dask", "pyopengl"]
 
 [project.scripts]
-lamino-pal = "lamino_pal.cli:main"
-lamino-pal-mcp = "lamino_pal.mcp.server:main"
-lamino-pal-gui = "lamino_pal.gui.app:main"
+tomo-pal = "tomo_pal.cli:main"
+tomo-pal-mcp = "tomo_pal.mcp.server:main"
+tomo-pal-gui = "tomo_pal.gui.app:main"
 
 [tool.maturin]
 python-source = "python"
 bindings = "pyo3"
-module-name = "lamino_pal._core"
+module-name = "tomo_pal._core"
 # A `-F` on the maturin command line replaces this list, extension-module too.
 features = ["pyo3/extension-module", "cuda"]
 # The wheel links the CUDA runtime the machine has instead of bundling it.
@@ -32,10 +32,10 @@ testpaths = ["tests"]
 # napari's pytest plugins import napari into every run.
 addopts = "-p no:napari -p no:npe2 -p no:napari-plugin-engine"
 markers = [
-    "golden: imports LAMINO_PAL_DATA and compares with the 261003 h5 files",
+    "golden: imports TOMO_PAL_DATA and compares with the 261003 h5 files",
     "gpu: runs a GPU op, which a core built without cuda refuses",
     "gpus(n): runs on n GPUs at once, skipped when fewer are visible",
 ]
 # Ours only: the GUI stack imports dependencies that still warn on import.
 # EncodingWarning is raised only under PYTHONWARNDEFAULTENCODING, as CI sets.
-filterwarnings = ["error::DeprecationWarning:lamino_pal", "error::EncodingWarning:lamino_pal"]
+filterwarnings = ["error::DeprecationWarning:tomo_pal", "error::EncodingWarning:tomo_pal"]

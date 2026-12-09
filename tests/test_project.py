@@ -5,8 +5,8 @@ import tomllib
 import pytest
 import tomli_w
 
-from lamino_pal import Refused, _core
-from lamino_pal.project import RECIPE, Energy, Group, Project, Scan, ZBand
+from tomo_pal import Refused, _core
+from tomo_pal.project import RECIPE, Energy, Group, Project, Scan, ZBand
 
 
 def test_a_new_project_starts_from_the_recipe_and_tomoxide_reads_it_so(project):

@@ -19,15 +19,15 @@ from conftest import DATA
 from test_align import _group
 from test_recon import _scan
 
-from lamino_pal import dispatch, jobs, launch, remote
-from lamino_pal.mcp import figures
-from lamino_pal.mcp.figures import FIGURES
-from lamino_pal.render import to_u8, window
-from lamino_pal.mcp.server import build
-from lamino_pal.ops import REGISTRY, recon
-from lamino_pal.ops.registry import Params, Result
-from lamino_pal.ops.registry import build as build_op
-from lamino_pal.project import Project
+from tomo_pal import dispatch, jobs, launch, remote
+from tomo_pal.mcp import figures
+from tomo_pal.mcp.figures import FIGURES
+from tomo_pal.render import to_u8, window
+from tomo_pal.mcp.server import build
+from tomo_pal.ops import REGISTRY, recon
+from tomo_pal.ops.registry import Params, Result
+from tomo_pal.ops.registry import build as build_op
+from tomo_pal.project import Project
 
 pytestmark = pytest.mark.anyio
 
@@ -157,7 +157,7 @@ async def test_an_op_judged_by_eye_returns_its_image_saved_to_cite(project):
 async def test_the_gui_tools_reach_the_gui_open_on_the_project(project):
     async with Client(build(project)) as c:
         r = await c.call_tool("gui_state", {})
-        assert r.is_error and r.content[0].text.endswith(f": no Lamino-Pal GUI is open on {project.path}")
+        assert r.is_error and r.content[0].text.endswith(f": no Tomo-Pal GUI is open on {project.path}")
         seen = []
         gui = remote.Server(project.path, lambda cmd, args: seen.append((cmd, args)) or {"x": args["x"]})
         try:
@@ -443,7 +443,7 @@ async def test_project_open_opens_or_creates_and_resources_follow_it(project, tm
         prompt = await c.get_prompt("align_mount", {"group": "g1"})
     assert toml == project.path.read_text()
     assert log == dispatch.log_path(project).read_text()
-    assert guide.startswith("# Aligning a mount group with Lamino-Pal")
+    assert guide.startswith("# Aligning a mount group with Tomo-Pal")
     assert "Align mount group g1 of the open project" in prompt.messages[0].content.text
 
 
@@ -453,7 +453,7 @@ def _env():
 
 async def test_the_stdio_server_answers_once_it_has_pinned_its_gpu(project):
     server = StdioServerParameters(
-        command=sys.executable, args=["-m", "lamino_pal.mcp", "--project", str(project.path)], env=_env()
+        command=sys.executable, args=["-m", "tomo_pal.mcp", "--project", str(project.path)], env=_env()
     )
     async with Client(server) as c:
         r = await c.call_tool("project_info", {})
@@ -465,7 +465,7 @@ async def test_the_stdio_server_answers_once_it_has_pinned_its_gpu(project):
 async def test_the_stdio_server_runs_on_the_projects_interactive_gpu(project):
     project.commit(lambda f: setattr(f.gpu, "interactive", 1))
     server = StdioServerParameters(
-        command=sys.executable, args=["-m", "lamino_pal.mcp", "--project", str(project.path)], env=_env()
+        command=sys.executable, args=["-m", "tomo_pal.mcp", "--project", str(project.path)], env=_env()
     )
     async with Client(server) as c:
         r = await c.call_tool("project_info", {})
@@ -476,7 +476,7 @@ def test_an_unreadable_project_stops_the_server(tmp_path):
     bad = tmp_path / "project.toml"
     bad.write_text("not toml [")
     p = subprocess.run(
-        [sys.executable, "-m", "lamino_pal.mcp", "--project", str(bad)],
+        [sys.executable, "-m", "tomo_pal.mcp", "--project", str(bad)],
         env=_env(), capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60,
     )
     assert p.returncode == 2 and f"cannot read project {bad}" in p.stderr
@@ -493,7 +493,7 @@ async def test_the_stdio_server_aligns_previews_and_cancels_a_run_on_step1000(tm
     # Built here, so the run's cancel below stops the reconstruction, not cargo.
     recon.tomoxide_cli()
     server = StdioServerParameters(
-        command=sys.executable, args=["-m", "lamino_pal.mcp", "--project", str(p.path)], env=_env()
+        command=sys.executable, args=["-m", "tomo_pal.mcp", "--project", str(p.path)], env=_env()
     )
     async with Client(server) as c:
         r = await c.call_tool("align_rings", {"tag": "step1000"})

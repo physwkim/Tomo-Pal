@@ -708,7 +708,7 @@ mod tests {
         use std::sync::atomic::{AtomicUsize, Ordering};
         static N: AtomicUsize = AtomicUsize::new(0);
         let d = std::env::temp_dir().join(format!(
-            "lamino-pal-bl7c-{}-{}",
+            "tomo-pal-bl7c-{}-{}",
             std::process::id(),
             N.fetch_add(1, Ordering::Relaxed)
         ));

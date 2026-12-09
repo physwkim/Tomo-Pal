@@ -6,10 +6,10 @@ import pytest
 from test_chem import EV, FIT, SHAPE, _mu
 from test_energy import _blob, _decided, _final, _frames, run
 
-from lamino_pal import Refused
-from lamino_pal.artifacts import save_h5
-from lamino_pal.ops import texture as T
-from lamino_pal.ops.energy import stacked
+from tomo_pal import Refused
+from tomo_pal.artifacts import save_h5
+from tomo_pal.ops import texture as T
+from tomo_pal.ops.energy import stacked
 
 MIDDLE, RADIUS = (16, 32, 32), 13
 
@@ -42,8 +42,8 @@ def fitted(project, run_job, request):
         out = _final(project, t, (_ball() * _mu(e, 8350.0) + noise).astype("f4"))
         if kind == "tomo":
             with h5py.File(out, "r+") as f:
-                del f["lamino_pal/provenance"].attrs["tilt_deg"]
-                f["lamino_pal/provenance"].attrs["kind"] = "tomo"
+                del f["tomo_pal/provenance"].attrs["tilt_deg"]
+                f["tomo_pal/provenance"].attrs["kind"] = "tomo"
     run_job(project, "energy.register", {"series": "s", "residual_limit_vox": 5.0})
     run_job(project, "energy.stack", {"series": "s"})
     run_job(project, "chem.fit", FIT)

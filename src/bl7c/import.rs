@@ -137,7 +137,7 @@ fn write(
         .create("theta")
         .and_then(|d| d.write_raw(&lay.theta))
         .map_err(h5)?;
-    let lp = file.create_group("lamino_pal").map_err(h5)?;
+    let lp = file.create_group("tomo_pal").map_err(h5)?;
     lp.set_attr_numeric("binning", &(bin as u32)).map_err(h5)?;
     lp.set_attr_numeric("frames_per_angle", &(per as u32))
         .map_err(h5)?;
@@ -329,7 +329,7 @@ mod tests {
             read::<f32>(&f, "exchange/theta").1,
             [0.0, 90.0, 180.0, 270.0]
         );
-        let lp = f.root_group().group("lamino_pal").unwrap();
+        let lp = f.root_group().group("tomo_pal").unwrap();
         assert_eq!(lp.attr_string("source").unwrap(), "fly/F_00001");
         assert_eq!(lp.attr_string("kind").unwrap(), "fly");
         let mut names = lp.attr_names().unwrap();
@@ -409,7 +409,7 @@ mod tests {
         );
         assert_eq!(read::<f32>(&f, "exchange/theta").1, [0.001, 120.0, 240.002]);
         assert_eq!(read::<f32>(&f, "exchange/theta_white").1, [0.001; 2]);
-        let lp = f.root_group().group("lamino_pal").unwrap();
+        let lp = f.root_group().group("tomo_pal").unwrap();
         assert_eq!(attr::<u32>(&lp, "frames_per_angle"), 2);
     }
 

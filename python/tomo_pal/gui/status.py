@@ -1,0 +1,120 @@
+"""A group's progress, computed from the project each time it is shown."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+
+from pydantic import ValidationError
+
+from tomo_pal import TomoPalError, dispatch
+from tomo_pal.ops.chem import fit_holds, fits
+from tomo_pal.ops.energy import registration
+from tomo_pal.ops.registry import REGISTRY
+from tomo_pal.project import TILTED, Decision, Geometry, Group, Project
+
+FIELDS = ("center_px", "z_band")
+
+
+def latest(owner: Group | Geometry, field: str) -> Decision | None:
+    return next((d for d in reversed(owner.decisions) if d.field == field), None)
+
+
+def source(owner: Group | Geometry, field: str) -> str | None:
+    """How `field` of a group or of the project's geometry was decided: None
+    while it is not, "file" when no decision records its value, "agent" for an
+    agent's still to be confirmed, else its method or "user"."""
+    value = getattr(owner, field)
+    if value is None:
+        return None
+    d = latest(owner, field)
+    if d is None or d.value != value:
+        return "file"
+    if d.by == "agent":
+        return "agent"
+    return d.method or "user"
+
+
+def unconfirmed(owner: Group | Geometry) -> list[Decision]:
+    """The agent's decisions that still stand."""
+    fields = dict.fromkeys(d.field for d in owner.decisions)
+    return [d for f in fields if source(owner, f) == "agent" for d in [latest(owner, f)]]
+
+
+def finals(project: Project, group: Group) -> tuple[int, int]:
+    """How many of the group's scans have their final volume, of how many: a
+    scan `recon.run` refuses to name one for has none."""
+    tags = [s.tag for s in project.data.scan if s.group == group.name]
+    done = 0
+    for t in tags:
+        try:
+            p = dispatch.resolve(REGISTRY["recon.run"], {"tag": t}, project)
+        except (TomoPalError, ValidationError):
+            continue
+        done += Path(p.out).exists()
+    return done, len(tags)
+
+
+def registered(project: Project, group: Group) -> bool:
+    """Whether every energy series of the group's scans is registered whole,
+    and its registration still holds."""
+    scans = project.data.scan
+    for series in {s.series for s in scans if s.group == group.name and s.series is not None}:
+        reg = registration(project, series)
+        held = set() if reg is None else {e.tag for e in reg[0].scans} - reg[1]
+        if {s.tag for s in scans if s.series == series} - held:
+            return False
+    return True
+
+
+def fitted(project: Project, group: Group) -> bool:
+    """Whether every energy series of the group's scans has a fit of its
+    stack as that stands."""
+    scans = project.data.scan
+    series = {s.series for s in scans if s.group == group.name and s.series is not None}
+    return all(any(fit_holds(project, f) for f in fits(project, s)) for s in series)
+
+
+@dataclass(frozen=True)
+class GroupStatus:
+    center: str | None
+    tilt: str | None
+    roll: str | None
+    z_band: str | None
+    finals: tuple[int, int]
+    next_tab: str
+    next_why: str  # what is to be done there
+
+
+def status(project: Project, group: Group | None) -> GroupStatus:
+    if group is None:
+        return GroupStatus(None, None, None, None, (0, 0), "Data", "pick or make a group")
+    s = {f: source(group, f) for f in FIELDS}
+    geo = project.data.geometry
+    tilt = source(geo, "tilt_deg")
+    n, m = finals(project, group)
+    energy = project.data.energy
+    serial = any(s.series is not None for s in project.data.scan if s.group == group.name)
+    unset = [("center", s["center_px"] is None), ("tilt", tilt is None and geo.kind in TILTED)]
+    undecided = [w for w, none in unset if none]
+    if m == 0:
+        nxt = "Data", "assign scans"
+    elif energy is not None and not serial:
+        nxt = "Data", "put the scans in an energy series"
+    elif energy is not None and energy.ref_ev is None:
+        # The center and sample band are decided at it.
+        nxt = "Energy", "pick the reference energy"
+    elif undecided:
+        nxt = "Align", "decide " + " and ".join(undecided)
+    elif s["z_band"] is None:
+        # The band is read off a volume at the decided geometry.
+        nxt = ("Volume", "read the z band") if n else ("Batch", "reconstruct a volume")
+    elif n < m:
+        nxt = "Batch", "reconstruct the finals"
+    elif energy is not None and not registered(project, group):
+        nxt = "Energy", "register the energies to the reference"
+    elif energy is not None and not fitted(project, group):
+        nxt = "Chemistry", "fit the spectra"
+    else:
+        nxt = "Export", "export the finals"
+    return GroupStatus(s["center_px"], tilt, source(geo, "roll_deg"), s["z_band"], (n, m), *nxt)

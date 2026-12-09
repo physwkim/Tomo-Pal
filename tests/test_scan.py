@@ -6,9 +6,9 @@ import numpy as np
 import pytest
 import tifffile
 
-from lamino_pal import LaminoPalError, Refused, _core, dispatch
-from lamino_pal.ops import REGISTRY
-from lamino_pal.project import Project, Scan
+from tomo_pal import Refused, TomoPalError, _core, dispatch
+from tomo_pal.ops import REGISTRY
+from tomo_pal.project import Project, Scan
 
 STEP = unicodedata.normalize("NFD", "360도 step")
 STEP_RAW = f"{STEP}/S_N4_proj"
@@ -68,8 +68,8 @@ def test_import_writes_the_h5_and_commits_the_scan(project, raw, run_job):
         assert f["exchange/theta"][()].tolist() == pytest.approx([0.0, 90.1, 180.0, 270.0])
         # Frame 1 block (0, 0): 10 + (0 + 1 + 6 + 7)/4 = 13.5 -> 14.
         assert f["exchange/data"][1, 0, 0] == 14
-        assert f["lamino_pal"].attrs["source"] == STEP_RAW
-        assert f["lamino_pal"].attrs["frames_per_angle"] == 1
+        assert f["tomo_pal"].attrs["source"] == STEP_RAW
+        assert f["tomo_pal"].attrs["frames_per_angle"] == 1
     assert Project(project.path).data.scan == [
         Scan(tag="s", kind="step", raw=STEP_RAW, h5="h5/s_bin2.h5", bin=2)
     ]
@@ -148,7 +148,7 @@ def test_conform_brings_an_older_file_to_what_an_import_writes(project, raw, run
             del f[name]
         del f["exchange/theta"].attrs["units"]
         for name in ("exptime_s", "speed_dps"):
-            del f["lamino_pal"].attrs[name]
+            del f["tomo_pal"].attrs[name]
     old = project.work_dir / "old.h5"
     with h5py.File(old, "w") as f:
         f["exchange/data"] = np.zeros((2, 2, 3), "u2")
@@ -187,7 +187,7 @@ def test_import_averages_a_step_scans_frames_at_each_angle(project, run_job):
         assert f["exchange/theta"][()].tolist() == pytest.approx([0.001, 180.0])
         # Frames 2 and 3 block (0, 0): (20 + 30)/2 + (0 + 1 + 6 + 7)/4 = 28.5 -> 28.
         assert f["exchange/data"][1, 0, 0] == 28
-        assert f["lamino_pal"].attrs["frames_per_angle"] == 2
+        assert f["tomo_pal"].attrs["frames_per_angle"] == 2
 
 
 def _camera(path, frames):
@@ -242,7 +242,7 @@ def test_a_camera_h5_folder_imports_as_its_tiff_copy(project, run_job):
         assert f["exchange/theta_white"][()].tolist() == [0.0] * 3 + [360.0] * 2
         # From the scan setup: the frames have no angle, and start_angle is not read.
         assert f["exchange/theta"][()].tolist() == [0.0, 90.0, 180.0, 270.0]
-        assert f["lamino_pal"].attrs["source"] == f"x15/{name}"
+        assert f["tomo_pal"].attrs["source"] == f"x15/{name}"
 
 
 def test_reimport_needs_overwrite_and_keeps_the_group(project, raw, run_job):
@@ -304,7 +304,7 @@ def test_an_import_that_loses_its_tag_removes_its_file(project, raw, run_job, tm
 
 def test_a_failed_import_ends_its_wait_message(project, raw, run_job):
     seen = []
-    with pytest.raises(LaminoPalError):
+    with pytest.raises(TomoPalError):
         run_job(project, "scan.import", {"raw": "missing/S_proj", "tag": "s"}, lambda f, m: seen.append((f, m)))
     assert seen == [(0.0, "waiting for another import"), (0.0, "importing missing/S_proj")]
 

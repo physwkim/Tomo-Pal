@@ -1,0 +1,343 @@
+"""The one path every op call takes: validate, guard paths, lock a GPU, run, log.
+
+The log entry is written here, in `finally`, so no op call escapes log.jsonl.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import time
+from contextlib import ExitStack, contextmanager, nullcontext
+from functools import cache
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Callable, Iterator, Literal
+
+from pydantic import BaseModel, ValidationError
+
+from tomo_pal import Refused, TomoPalError, _core, calls, locks, remote
+from tomo_pal.ops.registry import REGISTRY, Op, Params, Result, _In, _Out
+from tomo_pal.project import Project, is_under
+
+Caller = Literal["gui", "mcp", "cli"]
+Progress = Callable[[float, str], None]
+
+# The entries of this process's op calls in progress, for a job that exits
+# from under one.
+_open: dict[int, tuple[Path, dict[str, Any], float]] = {}
+
+
+class Cancelled(Exception):
+    """An op call its cancel cut short, whatever the op raised."""
+
+
+def log_path(project: Project) -> Path:
+    return project.work_dir / "log.jsonl"
+
+
+@dataclass
+class Context:
+    """What an op sees besides its params."""
+
+    project: Project
+    caller: Caller
+    progress: Progress  # raises `Cancelled` once `cancel` fired
+    cancel: _core.CancelToken  # for a tomoxide call that takes one
+    gpu: int | None = None
+
+    @contextmanager
+    def waiting(self, what: str, then: str) -> Iterator[None]:
+        """Report waiting for `what` through the block, then `then`: a wait's
+        message must not outlive the wait."""
+        self.progress(0.0, f"waiting for {what}")
+        yield
+        self.progress(0.0, then)
+
+
+def run(
+    name: str,
+    params: dict[str, Any] | Params,
+    *,
+    project: Project,
+    caller: Caller,
+    progress: Progress | None = None,
+    cancel: _core.CancelToken | None = None,
+    gpu_wait_s: float = 30.0,
+) -> Result:
+    """Run instant or interactive op `name` here, a GPU op on the project's
+    interactive GPU. Once `cancel` fires, the op stops at its next progress
+    call and whatever it raises is raised as `Cancelled`."""
+    return _run(name, params, project, caller, progress, gpu_wait_s, job=False, cancel=cancel)
+
+
+def run_job(
+    name: str,
+    params: dict[str, Any] | Params,
+    *,
+    project: Project,
+    caller: Caller,
+    progress: Progress | None = None,
+    cancel: _core.CancelToken | None = None,
+) -> Result:
+    """Run job op `name` in this job process, a GPU op on one of the project's
+    batch GPUs, waiting for it as long as other jobs hold it. `cancel` as
+    `run`'s."""
+    return _run(name, params, project, caller, progress, None, job=True, cancel=cancel)
+
+
+def _run(
+    name: str,
+    params: dict[str, Any] | Params,
+    project: Project,
+    caller: Caller,
+    progress: Progress | None,
+    gpu_wait_s: float | None,
+    job: bool,
+    cancel: _core.CancelToken | None,
+) -> Result:
+    if cancel is None:
+        cancel = _core.CancelToken()
+    with logged(name, params, project, caller, cancel.is_cancelled) as entry:
+        op = lookup(name, job)
+        p = validate(op, params, project)
+        entry["params"] = p.model_dump(mode="json")
+        with ExitStack() as held:
+            # The GUI's own calls show on its status bar, a job in its state.
+            if op.cost == "interactive" and caller != "gui":
+                rec = calls.recording(project, name, caller, process_gpu() if op.gpu else None, cancel, progress)
+                progress = held.enter_context(rec)
+            ctx = Context(project, caller, _heeding(cancel, progress), cancel)
+            if op.prepare is not None:
+                op.prepare(ctx, p)
+            if op.gpu:
+                gpu = process_gpu()
+                gpus = project.data.gpu.batch if job else [project.data.gpu.interactive]
+                if gpu not in gpus:
+                    on = "no single GPU" if gpu is None else f"GPU {gpu}"
+                    which = "a batch GPU" if job else "the interactive GPU"
+                    raise Refused(
+                        f"{name} runs on {which} {gpus if job else gpus[0]}; this process's "
+                        f"CUDA runs on {on} (start it with TOMOXIDE_CUDA_DEVICES set to one)"
+                    )
+                with ctx.waiting(f"GPU {gpu}", f"on GPU {gpu}") if gpu_wait_s is None else nullcontext():
+                    ctx.gpu = held.enter_context(gpu_lock(gpu, gpu_wait_s))
+            r = op.fn(ctx, p)
+        if not isinstance(r, op.result):
+            raise TypeError(f"{name} returned {type(r).__name__}, not {op.result.__name__}")
+        entry.update(status="ok", result=r.model_dump(mode="json"))
+    # Past the log entry and the GPU: a GUI's drawing is not the call's.
+    if caller != "gui" and not job:
+        remote.show(project, name, entry["params"], r)
+    return r
+
+
+def _heeding(cancel: _core.CancelToken, progress: Progress | None) -> Progress:
+    def heed(frac: float, msg: str) -> None:
+        if cancel.is_cancelled():
+            raise Cancelled("cancelled")
+        if progress is not None:
+            progress(frac, msg)
+
+    return heed
+
+
+def lookup(name: str, job: bool) -> Op:
+    """Op `name`, refused unless it is a job op exactly when `job`, and a GPU
+    op on a core built without CUDA."""
+    op = REGISTRY.get(name)
+    if op is None:
+        raise TomoPalError(f"unknown op {name}")
+    if (op.cost == "job") != job:
+        raise TomoPalError(f"{name} is a job op; submit it through jobs" if not job else f"{name} is not a job op")
+    # Such a core sees no GPU, which `_run` would take for a process pinned to none.
+    if op.gpu and not _core.cuda_enabled():
+        raise Refused(f"{name} runs on an NVIDIA GPU; this core is built without CUDA")
+    return op
+
+
+@contextmanager
+def logged(
+    name: str,
+    params: dict[str, Any] | Params,
+    project: Project,
+    caller: Caller,
+    cancelled: Callable[[], bool] = lambda: False,
+) -> Iterator[dict[str, Any]]:
+    """The log entry of one call of op `name`, written however the call ends:
+    the caller records its checked params and its success, an exception its
+    failure. Once `cancelled()`, whatever is raised is raised as `Cancelled`."""
+    t0 = time.monotonic()
+    entry: dict[str, Any] = {
+        "ts": datetime.now().astimezone().isoformat(timespec="milliseconds"),
+        "op": name,
+        "caller": caller,
+        "revision": project.revision,
+        "tomoxide": _core.tomoxide_rev(),
+    }
+    _open[id(entry)] = (log_path(project), entry, t0)
+    try:
+        yield entry
+    except BaseException as e:
+        # A tomoxide call that took the cancel raises its own error, and a
+        # job's cancel stops the op's children too.
+        if cancelled():
+            entry.update(status="cancelled", error=f"{type(e).__name__}: {e}")
+            if isinstance(e, Cancelled):
+                raise
+            raise Cancelled(entry["error"]) from e
+        if isinstance(e, Refused):
+            entry.update(status="refused", error=str(e))
+        elif isinstance(e, ValidationError):
+            entry.update(status="invalid", error=str(e))
+        else:
+            entry.update(status="error", error=f"{type(e).__name__}: {e}")
+        raise
+    finally:
+        _open.pop(id(entry), None)
+        _close(log_path(project), entry, params, t0)
+
+
+def abandon(status: str, error: str) -> None:
+    """Log the op calls still running here as ended `status`: this process
+    exits from under them."""
+    for path, entry, t0 in list(_open.values()):
+        entry.update(status=status, error=error)
+        _close(path, entry, entry.get("params"), t0)
+    _open.clear()
+
+
+def _close(path: Path, entry: dict[str, Any], params: Any, t0: float) -> None:
+    entry.setdefault("params", params)
+    entry["elapsed_s"] = round(time.monotonic() - t0, 4)
+    _append_log(path, entry)
+
+
+def validate(op: Op, params: dict[str, Any] | Params, project: Project) -> Params:
+    """`params` checked against `op`, with its paths resolved and checked: an
+    output that exists is refused without overwrite, and one that is a scan's
+    file unless `op` writes that scan. The scan `op` writes is refused without
+    overwrite too, wherever its file is."""
+    p = resolve(op, params, project)
+    mine = getattr(p, op.writes_scan) if op.writes_scan else None
+    for k in op.path_fields(_Out):
+        path = Path(getattr(p, k))
+        if path.exists() and not getattr(p, "overwrite"):
+            raise Refused(f"{k}: {path} exists; pass overwrite to replace it")
+        refuse_scan_file(project, k, path, mine)
+    if mine and project.reload().find_scan(mine) and not getattr(p, "overwrite"):
+        raise Refused(f"{op.writes_scan}: scan {mine} exists; pass overwrite to replace it")
+    return p
+
+
+def refuse_scan_file(project: Project, field: str, path: Path, mine: str | None) -> None:
+    """Refused when output `path` is the file of a scan other than `mine`: a
+    scan's frames are what everything else is made from."""
+    if not path.exists():
+        return
+    for s in project.reload().scan:
+        if s.tag != mine and (project.work_dir / s.h5).resolve() == path:
+            raise Refused(f"{field}: {path} is scan {s.tag}'s file")
+
+
+def resolve(op: Op, params: dict[str, Any] | Params, project: Project) -> Params:
+    """`params` checked against `op`, with its paths resolved and checked, an
+    output that exists allowed. Refused in a project `op` is not for."""
+    why = op.refusal(project.data)
+    if why is not None:
+        raise Refused(why)
+    if isinstance(params, BaseModel):
+        params = params.model_dump()
+    p = op.params.model_validate(params)
+    if op.bind is not None:
+        p = op.bind(p, project)
+    return _resolve_paths(op, p, project)
+
+
+def _resolve_paths(op: Op, p: Params, project: Project) -> Params:
+    wd, raw = project.work_dir, project.raw_root
+    unset = [k for k in op.path_fields(_Out) if getattr(p, k) is None]
+    if unset:
+        names = op.default_out(p, project)
+        p = p.model_copy(update={k: names[k] for k in unset})
+    upd: dict[str, str] = {}
+    for k in op.path_fields(_In):
+        if getattr(p, k) is None:
+            continue
+        path = (wd / getattr(p, k)).resolve()
+        if not path.exists():
+            raise Refused(f"{k}: {path} does not exist")
+        upd[k] = str(path)
+    for k in op.path_fields(_Out):
+        path = (wd / getattr(p, k)).resolve()
+        if not is_under(path, wd):
+            raise Refused(f"{k}: {path} is outside the work directory {wd}")
+        if is_under(path, raw):
+            raise Refused(f"{k}: {path} is under the raw root {raw}")
+        upd[k] = str(path)
+    return p.model_copy(update=upd)
+
+
+@cache
+def process_gpu() -> int | None:
+    """The GPU tomoxide runs this process's CUDA work on, or None for none or
+    several. The launcher fixes it with TOMOXIDE_CUDA_DEVICES, which tomoxide
+    reads on every call; nothing sets it in a running process, where setenv
+    racing another thread's getenv is undefined."""
+    d = _core.cuda_devices()
+    return d[0] if len(d) == 1 else None
+
+
+def gpu_lock_path(n: int, slot: int = 0) -> Path:
+    return locks.runtime_dir() / (f"gpu{n}.lock" if slot == 0 else f"gpu{n}.{slot}.lock")
+
+
+def gpu_slots(n: int) -> int:
+    """How many ops may hold GPU `n` at once: the whole number in
+    `gpu<n>.slots` beside the locks, else 1. An op that holds the GPU also
+    reads, filters and measures on the CPU, so one at a time can leave a
+    large card mostly idle; the file changes it for running processes too."""
+    try:
+        return max(1, int((locks.runtime_dir() / f"gpu{n}.slots").read_text(encoding="utf-8").split()[0]))
+    except (OSError, ValueError, IndexError):
+        return 1
+
+
+def gpu_busy(n: int) -> bool:
+    """Whether every slot of GPU `n` is held now."""
+    for s in range(gpu_slots(n)):
+        with locks.locked(gpu_lock_path(n, s), wait_s=0) as f:
+            if f is not None:
+                return False
+    return True
+
+
+@contextmanager
+def gpu_lock(n: int, wait_s: float | None) -> Iterator[int]:
+    """Hold a slot of GPU `n` across processes (one slot unless `gpu_slots`
+    says more); refuse after `wait_s`, or wait for good with None."""
+    deadline = None if wait_s is None else time.monotonic() + wait_s
+    slots, read_at = gpu_slots(n), time.monotonic()
+    while True:
+        for s in range(slots):
+            with locks.locked(gpu_lock_path(n, s), "a+", 0) as f:
+                if f is not None:
+                    f.seek(0)
+                    f.truncate()
+                    f.write(f"pid {os.getpid()}")
+                    f.flush()
+                    yield n
+                    return
+        if deadline is not None and time.monotonic() >= deadline:
+            holder = gpu_lock_path(n).read_text(encoding="utf-8").strip() or "holder unknown"
+            raise Refused(f"GPU {n} is busy ({holder})")
+        time.sleep(0.05)
+        if time.monotonic() - read_at > 2.0:
+            slots, read_at = gpu_slots(n), time.monotonic()
+
+
+def _append_log(path: Path, entry: dict[str, Any]) -> None:
+    line = json.dumps(entry, default=str, ensure_ascii=False) + "\n"
+    with locks.locked(path, encoding="utf-8") as f:
+        f.write(line)

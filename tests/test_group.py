@@ -1,8 +1,8 @@
 import pytest
 from pydantic import ValidationError
 
-from lamino_pal import Refused, dispatch
-from lamino_pal.project import Energy, Group, Scan, ZBand
+from tomo_pal import Refused, dispatch
+from tomo_pal.project import Energy, Group, Scan, ZBand
 
 
 def run(project, name, caller="cli", **params):

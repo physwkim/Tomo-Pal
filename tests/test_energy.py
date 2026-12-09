@@ -8,11 +8,11 @@ import pytest
 from pydantic import ValidationError
 from scipy import ndimage
 
-from lamino_pal import Refused, _core, dispatch, jobs, scans
-from lamino_pal.artifacts import save_h5
-from lamino_pal.ops.energy import registration, scales
-from lamino_pal.ops.registry import REGISTRY
-from lamino_pal.project import Scan, ZBand
+from tomo_pal import Refused, _core, dispatch, jobs, scans
+from tomo_pal.artifacts import save_h5
+from tomo_pal.ops.energy import registration, scales
+from tomo_pal.ops.registry import REGISTRY
+from tomo_pal.project import Scan, ZBand
 
 
 def run(project, name, **params):
@@ -20,9 +20,9 @@ def run(project, name, **params):
 
 
 def _scan(project, tag, ev=None):
-    """Scan `tag` whose file's /lamino_pal records energy `ev`."""
+    """Scan `tag` whose file's /tomo_pal records energy `ev`."""
     with h5py.File(project.work_dir / f"{tag}.h5", "w") as f:
-        g = f.create_group("lamino_pal")
+        g = f.create_group("tomo_pal")
         if ev is not None:
             g.attrs["energy_ev"] = ev
     project.commit(lambda f: f.scan.append(Scan(tag=tag, kind="fly", h5=f"{tag}.h5", bin=2)))
@@ -195,7 +195,7 @@ def test_an_energy_is_written_at_the_references_magnification_about_the_optical_
         ("hi_m", "g", "s", 7000.0),
     ]
     with h5py.File(scans.find(p, "hi_m")[1], "r") as h:
-        mark = json.loads(h["lamino_pal"].attrs["curve"])
+        mark = json.loads(h["tomo_pal"].attrs["curve"])
     assert mark == {
         "source": "hi",
         "curve": None,
@@ -287,7 +287,7 @@ def _final(project, tag, vol):
     with h5py.File(out, "w") as f:
         f["exchange/data"] = vol
         made = {"bin": 2, "tilt_deg": 20.0, "tag": tag, "center_px": 54.5}
-        f.create_group("lamino_pal/provenance").attrs.update(made)
+        f.create_group("tomo_pal/provenance").attrs.update(made)
     return out
 
 

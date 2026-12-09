@@ -8,8 +8,8 @@ from pathlib import Path
 
 from pydantic import Field
 
-from lamino_pal.artifacts import written
-from lamino_pal.ops.registry import OptOutPath, OutputParams, Result, build
+from tomo_pal.artifacts import written
+from tomo_pal.ops.registry import OptOutPath, OutputParams, Result, build
 
 
 class StepsParams(OutputParams):

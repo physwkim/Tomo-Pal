@@ -6,15 +6,15 @@ import socket
 import numpy as np
 import pytest
 
-from lamino_pal import LaminoPalError, remote
-from lamino_pal.artifacts import load_h5
-from lamino_pal.calls import calls_dir
-from lamino_pal.ops.raw import MeanResult
+from tomo_pal import TomoPalError, remote
+from tomo_pal.artifacts import load_h5
+from tomo_pal.calls import calls_dir
+from tomo_pal.ops.raw import MeanResult
 
 
 def test_one_gui_serves_a_project_until_it_closes(tmp_path):
     p = tmp_path / "project.toml"
-    with pytest.raises(remote.NoGui, match="no Lamino-Pal GUI is open on"):
+    with pytest.raises(remote.NoGui, match="no Tomo-Pal GUI is open on"):
         remote.call(p, "state")
     first = remote.Server(p, lambda cmd, args: ["first", cmd, args])
     second = remote.Server(p, lambda cmd, args: ["second", cmd, args])
@@ -54,14 +54,14 @@ def test_a_commands_error_reaches_the_caller(tmp_path):
 
     def handle(cmd, args):
         if cmd == "refuse":
-            raise LaminoPalError("no tab Foo")
+            raise TomoPalError("no tab Foo")
         return {}[cmd]
 
     server = remote.Server(p, handle)
     try:
-        with pytest.raises(LaminoPalError, match="^no tab Foo$"):
+        with pytest.raises(TomoPalError, match="^no tab Foo$"):
             remote.call(p, "refuse")
-        with pytest.raises(LaminoPalError, match="^KeyError: 'other'$"):
+        with pytest.raises(TomoPalError, match="^KeyError: 'other'$"):
             remote.call(p, "other")
     finally:
         server.close()
@@ -75,7 +75,7 @@ def test_a_result_reaches_the_gui_with_its_arrays_and_leaves_no_file(project):
     def handle(cmd, args):
         seen.append((cmd, args, load_h5(args["arrays"])[1]))
         if len(seen) == 2:
-            raise LaminoPalError("drawing failed")
+            raise TomoPalError("drawing failed")
         return True
 
     server = remote.Server(project.path, handle)

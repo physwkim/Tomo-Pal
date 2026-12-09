@@ -7,9 +7,9 @@ import pytest
 from scipy import ndimage
 from test_chem import FIT, _model, _speck, stacked  # noqa: F401  (the stacked fixture)
 
-from lamino_pal import Refused
-from lamino_pal.ops import particles as P
-from lamino_pal.ops.recon import frame_subset
+from tomo_pal import Refused
+from tomo_pal.ops import particles as P
+from tomo_pal.ops.recon import frame_subset
 
 VX = 0.27
 
@@ -106,12 +106,12 @@ def test_even_odd_and_excluded_frames(tmp_path):
         f["exchange/data"] = np.arange(th.size)[:, None, None] * np.ones((1, 2, 3), "u2")
         f["exchange/theta"] = th
         f["exchange/data_white"] = np.ones((1, 2, 3), "u2")
-        f.create_group("lamino_pal").attrs["binning"] = 4
+        f.create_group("tomo_pal").attrs["binning"] = 4
     kept, of = frame_subset(src, tmp_path / "e.h5", "even", [])
     assert (kept, of) == (360, 720)
     with h5py.File(tmp_path / "e.h5", "r") as f:
         assert f["exchange/theta"][1] == 1.0 and f["exchange/data"][1, 0, 0] == 2 and f["exchange/data_white"].shape == (1, 2, 3)
-        assert f["lamino_pal"].attrs["binning"] == 4
+        assert f["tomo_pal"].attrs["binning"] == 4
     kept, _ = frame_subset(src, tmp_path / "x.h5", "all", [(54.0, 68.0), (150.0, 163.0)])
     with h5py.File(tmp_path / "x.h5", "r") as f:
         t = f["exchange/theta"][()]

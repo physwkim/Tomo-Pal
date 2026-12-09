@@ -8,12 +8,12 @@ import h5py
 import numpy as np
 import pytest
 
-from lamino_pal import dispatch
-from lamino_pal.project import Project
+from tomo_pal import dispatch
+from tomo_pal.project import Project
 
 pytestmark = pytest.mark.golden
 
-DATA = Path(os.environ.get("LAMINO_PAL_DATA", "~/work/261003_Lamino_test")).expanduser()
+DATA = Path(os.environ.get("TOMO_PAL_DATA", "~/work/261003_Lamino_test")).expanduser()
 
 # Proposed tag -> the original bin-2 file, and the projection pixels at 65535
 # its build log reported.
@@ -39,7 +39,7 @@ GOLDEN = {
 
 @pytest.fixture(scope="module")
 def found(tmp_path_factory):
-    assert DATA.is_dir(), f"LAMINO_PAL_DATA {DATA} is missing"
+    assert DATA.is_dir(), f"TOMO_PAL_DATA {DATA} is missing"
     p = Project.create(tmp_path_factory.mktemp("golden") / "project.toml", str(DATA))
     return p, {s.tag: s for s in dispatch.run("scan.discover", {}, project=p, caller="cli").scans}
 
