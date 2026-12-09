@@ -19,7 +19,7 @@ from scipy import ndimage
 from tomo_pal import Refused, TomoPalError, _core, dispatch, dxchange, scans, units
 from tomo_pal.artifacts import load_h5, save_h5, written
 from tomo_pal.dispatch import Context, refuse_scan_file
-from tomo_pal.ops.curve import _apply_out, _moved_from, _refuse_corrected, _shifts, _write_moved
+from tomo_pal.ops.curve import _apply_out, _centered, _moved_from, _refuse_corrected, _shifts, _write_moved
 from tomo_pal.ops.registry import REGISTRY, OptInPath, OptOutPath, OutputParams, Params, Result, op
 from tomo_pal.ops.scan import _import_lock, _put, _relative
 from tomo_pal.ops.volume import provenance, tilt_of
@@ -94,8 +94,8 @@ class ReferenceResult(Result):
 @op("energy.reference", cost="instant", params=ReferenceParams, result=ReferenceResult, xanes=True)
 def reference(ctx: Context, p: ReferenceParams) -> ReferenceResult:
     """Make `ref_ev`, an energy a series holds, the reference energy: where
-    the center and sample band are decided, and what every other energy is
-    registered to. None leaves it undecided."""
+    the sample band is decided, and what every other energy is registered
+    to. None leaves it undecided. Every energy's scan has its own center."""
     previous = None
 
     def mutate(f: ProjectFile) -> None:
@@ -161,7 +161,7 @@ def optics(ctx: Context, p: OpticsParams) -> OpticsResult:
 class ApplyParams(OutputParams):
     tag: str  # a series' scan at one energy
     new_tag: Tag  # its frames at the reference's magnification: it takes the energy's place in the series
-    curve: OptInPath = None  # an `align.curve_measure` of the original frames: each moved too, its axis to the center
+    curve: OptInPath = None  # an `align.curve_measure` of the original frames: each moved too
     roll_deg: float | None = None  # default: the project's decided roll, else 0
     out: OptOutPath = None  # default h5/<new_tag>_bin<bin>.h5
 
@@ -173,7 +173,7 @@ class ApplyResult(Result):
     source: str  # the scan whose original frames were read
     scale: float
     roll_deg: float
-    shift_px: float  # full-resolution columns: what put the curve's axis on the group's center; 0 without a curve
+    center_px: float | None  # the new scan's: its source's, the curve's with one, where the scaling puts it; None: undecided
 
 
 def _bind_roll(p: ApplyParams, project: Project) -> ApplyParams:
@@ -210,11 +210,13 @@ def apply(ctx: Context, p: ApplyParams) -> ApplyResult:
     """Write series scan `tag`'s energy at the reference energy's
     magnification as new scan `new_tag`, which takes `tag`'s place in the
     series. The original frames, `tag`'s or those it was moved from, are
-    resampled once: output o reads M (c + s (o + e - c) + d - m) + m, with s
+    resampled once: output o reads M (c + s (o - c) + d - m) + m, with s
     the energy's scale, c the optical axis, M the roll `roll_deg` about the
-    frame middle m as `align.curve_apply` turns frames. With `curve`, d is
-    each frame's shift and e puts the curve's axis, scaled, on the group's
-    center; without, both are 0 and the axis stays where the reference's is."""
+    frame middle m as `align.curve_apply` turns frames, and d each frame's
+    shift by `curve`, 0 without one. The scaling carries an axis at column
+    a to c + (a - c) / s: that is the new scan's own center, from the
+    curve's `next_center_px` with one, else from the center decided for the
+    scan the frames are read from, undecided while that one's is."""
     f = ctx.project.reload()
     scan, path = scans.find(ctx.project, p.tag)
     s = _scale(f, scan)
@@ -231,17 +233,32 @@ def apply(ctx: Context, p: ApplyParams) -> ApplyResult:
     xy = f.energy.optical_axis_px
     axis = mid if xy is None else np.array([units.center_for_scan(orig, xy[1]), units.center_for_scan(orig, xy[0])])
     c = (axis - mid) @ M + mid  # the optical axis in the turned frame
-    d, ex = np.zeros((n, 2)), 0.0
+    d = np.zeros((n, 2))
     if p.curve is not None:
         meta, dy, dx = _shifts(orig, opath, p.curve)
-        g = scans.group_of(ctx.project, scan)
-        if g is None or g.center_px is None:
-            raise Refused(f"scan {p.tag}'s group has no center for the curve's axis: decide it at the reference energy")
         d = np.stack([dy, dx], 1)
-        c_e, c_ref = units.center_for_scan(orig, meta["next_center_px"]), units.center_for_scan(orig, g.center_px)
-        ex = c[1] + (c_e - c[1]) / s - c_ref
+        was = float(meta["next_center_px"])
+    else:
+        was = orig.center_px
+
+    def carried(full: float) -> float:
+        return units.center_full(orig, c[1] + (units.center_for_scan(orig, full) - c[1]) / s)
+
+    if was is None:
+        center = {}
+    elif p.curve is not None:
+        center = _centered(ctx, carried(was), p.curve)
+    else:
+        last = orig.decisions[-1:]
+        center = {
+            "center_px": carried(was),
+            "decisions": [
+                x.model_copy(update={"value": carried(was), "note": f"scan {source}'s {was:g} px at scale {s:.6g}"})
+                for x in last
+            ],
+        }
     a = s * M
-    t = ((1 - s) * c + s * np.array([0.0, ex]) + d - mid) @ M.T + mid
+    t = ((1 - s) * c + d - mid) @ M.T + mid
     out = Path(p.out)
     with _import_lock(ctx, p.new_tag):
         # Rechecked under the lock; the dispatcher checked the tag before it.
@@ -255,7 +272,6 @@ def apply(ctx: Context, p: ApplyParams) -> ApplyResult:
             "energy_ev": scan.energy_ev,
             "scale": s,
             "optical_axis_px": xy,
-            "shift_px": ex * orig.bin,
         }
         with written(out) as part:
             shape = _write_moved(
@@ -275,6 +291,7 @@ def apply(ctx: Context, p: ApplyParams) -> ApplyResult:
             group=scan.group,
             series=scan.series,
             energy_ev=scan.energy_ev,
+            **center,
         )
 
         def mutate(f: ProjectFile) -> None:
@@ -296,7 +313,7 @@ def apply(ctx: Context, p: ApplyParams) -> ApplyResult:
         source=source,
         scale=s,
         roll_deg=p.roll_deg,
-        shift_px=ex * orig.bin,
+        center_px=center.get("center_px"),
         artifacts=[p.out],
     )
 

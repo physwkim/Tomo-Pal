@@ -35,10 +35,13 @@ def run(project, name, caller="cli", **params):
     return dispatch.run(name, params, project=project, caller=caller)
 
 
-def _group(project, tags, **fields):
+def _group(project, tags, center_px=None, **fields):
+    """Scans `tags` in group m, each at `center_px`, with the group's `fields`."""
     run(project, "scan.assign_group", tags=tags, group="m")
 
     def set_(f):
+        for t in tags:
+            f.find_scan(t).center_px = center_px
         for k, v in fields.items():
             setattr(f.group[0], k, v)
 
@@ -303,7 +306,7 @@ def test_tilt_scan_carries_the_band_to_each_tilt(mount, run_job):
     ]
     assert seen[-3:] == pytest.approx([1 / 3, 2 / 3, 1.0])
     meta, arrays = load_h5(r.artifacts[0])
-    assert re.search(r"artifacts/step1000_tilts_cgroup_t18-22_[0-9a-f]{6}\.h5$", r.artifacts[0])
+    assert re.search(r"artifacts/step1000_tilts_cscan_t18-22_[0-9a-f]{6}\.h5$", r.artifacts[0])
     assert meta["center_px"] == 1008.5 and arrays["layer"].shape == (3, 1024, 1024)
     # Each tilt shows its band's middle, one layer at every tilt, not z_peak.
     assert [t.slice for t in r.tilts] == [504, 510, 517] == [sum(t.band) // 2 for t in r.tilts]
@@ -492,7 +495,7 @@ def test_curve_apply_refuses_another_scans_curve(project, run_job):
     _scan(project, "a", [0, 90, 180, 270])
     _scan(project, "b", [0, 90, 180, 270])
     theta = np.array([0.0, 90, 180, 270])
-    save_h5(project.work_dir / "c.h5", {"tag": "a"}, theta_deg=theta, dy_px=np.zeros(4), dx_px=np.zeros(4))
+    save_h5(project.work_dir / "c.h5", {"tag": "a", "next_center_px": 16.5}, theta_deg=theta, dy_px=np.zeros(4), dx_px=np.zeros(4))
     with pytest.raises(Refused, match="measured on scan a, not b"):
         run_job(project, "align.curve_apply", {"tag": "b", "curve": "c.h5", "new_tag": "n"})
 
@@ -506,7 +509,7 @@ def test_curve_apply_writes_a_float_scan_unrounded(project, run_job):
         f["exchange/data_dark"] = np.zeros((1, 8, 16), "f4")
         f["exchange/theta"] = theta.astype("f4")
     run(project, "scan.adopt", tag="f", h5="f.h5", bin=2, kind="step")
-    save_h5(project.work_dir / "c.h5", {"tag": "f"}, theta_deg=theta, dy_px=np.zeros(4), dx_px=np.zeros(4))
+    save_h5(project.work_dir / "c.h5", {"tag": "f", "next_center_px": 16.5}, theta_deg=theta, dy_px=np.zeros(4), dx_px=np.zeros(4))
     run_job(project, "align.curve_apply", {"tag": "f", "curve": "c.h5", "new_tag": "f2"})
     with h5py.File(project.work_dir / project.reload().find_scan("f2").h5) as f:
         assert f["exchange/data"].dtype == np.float32
@@ -527,7 +530,7 @@ def test_curve_apply_moves_the_transmission_under_each_frames_own_flat(project, 
         f["exchange/data_dark"] = np.zeros((1, 8, 16), "f4")
         f["exchange/theta"] = theta.astype("f4")
     run(project, "scan.adopt", tag="d", h5="d.h5", bin=2, kind="step")
-    save_h5(project.work_dir / "c.h5", {"tag": "d"}, theta_deg=theta, dy_px=np.zeros(4), dx_px=np.full(4, 4.0))
+    save_h5(project.work_dir / "c.h5", {"tag": "d", "next_center_px": 16.5}, theta_deg=theta, dy_px=np.zeros(4), dx_px=np.full(4, 4.0))
     run_job(project, "align.curve_apply", {"tag": "d", "curve": "c.h5", "new_tag": "d2"})
     with h5py.File(project.work_dir / project.reload().find_scan("d2").h5) as f:
         np.testing.assert_allclose(f["exchange/data"][:, :, 4:-4], data[:, None, 4:-4].repeat(8, 1), rtol=1e-5)
@@ -538,8 +541,8 @@ def test_curve_apply_turns_the_frames_by_the_roll_the_curve_was_measured_at(proj
     theta = np.array([0.0, 90, 180, 270])
     _scan(project, "a", theta)
     still = {"theta_deg": theta, "dy_px": np.zeros(4), "dx_px": np.zeros(4)}
-    save_h5(project.work_dir / "turned.h5", {"tag": "a", "roll_deg": -2.0}, **still)
-    save_h5(project.work_dir / "c.h5", {"tag": "a"}, **still)
+    save_h5(project.work_dir / "turned.h5", {"tag": "a", "roll_deg": -2.0, "next_center_px": 16.5}, **still)
+    save_h5(project.work_dir / "c.h5", {"tag": "a", "next_center_px": 16.5}, **still)
 
     def applied(new_tag, **params):
         run_job(project, "align.curve_apply", {"tag": "a", "new_tag": new_tag, **params})
@@ -561,7 +564,7 @@ def test_curve_apply_keeps_the_scans_it_does_not_write(project, run_job):
     theta = np.array([0.0, 90, 180, 270])
     _scan(project, "a", theta)
     _scan(project, "b", theta)
-    save_h5(project.work_dir / "c.h5", {"tag": "a"}, theta_deg=theta, dy_px=np.zeros(4), dx_px=np.zeros(4))
+    save_h5(project.work_dir / "c.h5", {"tag": "a", "next_center_px": 16.5}, theta_deg=theta, dy_px=np.zeros(4), dx_px=np.zeros(4))
     before = (project.work_dir / "a.h5").read_bytes()
     with pytest.raises(Refused, match="new_tag: scan a keeps the original frames"):
         run_job(project, "align.curve_apply", {"tag": "a", "curve": "c.h5", "new_tag": "a", "out": "a.h5", "overwrite": True})
@@ -578,7 +581,7 @@ def test_a_curve_op_refuses_an_existing_new_tag_when_submitted(project, monkeypa
     theta = np.array([0.0, 90, 180, 270])
     _scan(project, "a", theta)
     _scan(project, "b", theta)
-    save_h5(project.work_dir / "c.h5", {"tag": "a"}, theta_deg=theta, dy_px=np.zeros(4), dx_px=np.zeros(4))
+    save_h5(project.work_dir / "c.h5", {"tag": "a", "next_center_px": 16.5}, theta_deg=theta, dy_px=np.zeros(4), dx_px=np.zeros(4))
     # b's file is not the default out, so no output of the job exists yet.
     for name, more in [
         ("align.curve_apply", {"curve": "c.h5"}),

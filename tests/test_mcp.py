@@ -148,9 +148,9 @@ async def test_an_op_judged_by_eye_returns_its_image_saved_to_cite(project):
         assert (im.size, im.mode) == ((30, 20), "L")
         assert saved.read_bytes() == base64.b64decode(r.content[1].data)
         evidence = [fig["path"]]
-        r = await c.call_tool("group_decide", {"group": "m", "field": "center_px", "value": 30.0, "evidence": evidence})
+        r = await c.call_tool("scan_decide", {"tag": "s", "field": "center_px", "value": 30.0, "evidence": evidence})
     assert not r.is_error
-    (d,) = project.reload().group[0].decisions
+    (d,) = project.reload().find_scan("s").decisions
     assert (d.by, d.evidence) == ("agent", evidence)
 
 

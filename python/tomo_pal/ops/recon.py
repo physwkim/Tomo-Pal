@@ -61,7 +61,7 @@ Rect = Annotated[
 
 class Setup(Params):
     tag: str
-    center_px: float | None = None  # default: the group's decided center
+    center_px: float | None = None  # default: the scan's decided center
     tilt_deg: float | None = None  # default: the project's, else 20; none in tomo
     recipe: Recipe | None = None  # default: the project's [recon]
 
@@ -73,10 +73,9 @@ class Where(Params):
 
 def _bind(p: Setup, project: Project, tilt_decided: bool = False) -> Setup:
     scan, _ = scans.find(project, p.tag)
-    group = scans.group_of(project, scan)
     upd: dict[str, Any] = {}
     if p.center_px is None:
-        upd["center_px"] = _decided_center(scan, group, None)
+        upd["center_px"] = _decided_center(scan, None)
     geo = project.data.geometry
     if tilt_decided and p.tilt_deg is None and geo.kind == "lamino" and geo.tilt_deg is None:
         raise Refused("the project has no decided tilt: pass tilt_deg")

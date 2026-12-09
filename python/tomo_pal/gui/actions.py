@@ -62,6 +62,7 @@ ACTIONS = {
     "align.stage_keep": "Align",
     "align.stage_shelf": "Align",
     "group.decide": "Align",
+    "scan.decide": "Align",
     "geometry.decide": "Align",
     "recon.preview": "Preview",
     "recon.compare": "Preview",

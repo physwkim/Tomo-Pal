@@ -11,17 +11,14 @@ from tomo_pal import TomoPalError, dispatch
 from tomo_pal.ops.chem import fit_holds, fits
 from tomo_pal.ops.energy import registration
 from tomo_pal.ops.registry import REGISTRY
-from tomo_pal.project import TILTED, Decision, Geometry, Group, Project
+from tomo_pal.project import TILTED, Decision, Geometry, Group, Project, Scan
 
-FIELDS = ("center_px", "z_band")
-
-
-def latest(owner: Group | Geometry, field: str) -> Decision | None:
+def latest(owner: Group | Geometry | Scan, field: str) -> Decision | None:
     return next((d for d in reversed(owner.decisions) if d.field == field), None)
 
 
-def source(owner: Group | Geometry, field: str) -> str | None:
-    """How `field` of a group or of the project's geometry was decided: None
+def source(owner: Group | Geometry | Scan, field: str) -> str | None:
+    """How `field` of a scan, a group or the project's geometry was decided: None
     while it is not, "file" when no decision records its value, "agent" for an
     agent's still to be confirmed, else its method or "user"."""
     value = getattr(owner, field)
@@ -35,7 +32,7 @@ def source(owner: Group | Geometry, field: str) -> str | None:
     return d.method or "user"
 
 
-def unconfirmed(owner: Group | Geometry) -> list[Decision]:
+def unconfirmed(owner: Group | Geometry | Scan) -> list[Decision]:
     """The agent's decisions that still stand."""
     fields = dict.fromkeys(d.field for d in owner.decisions)
     return [d for f in fields if source(owner, f) == "agent" for d in [latest(owner, f)]]
@@ -77,7 +74,7 @@ def fitted(project: Project, group: Group) -> bool:
 
 @dataclass(frozen=True)
 class GroupStatus:
-    center: str | None
+    centers: tuple[int, int]  # how many of the group's scans have their center, of how many
     tilt: str | None
     roll: str | None
     z_band: str | None
@@ -88,25 +85,28 @@ class GroupStatus:
 
 def status(project: Project, group: Group | None) -> GroupStatus:
     if group is None:
-        return GroupStatus(None, None, None, None, (0, 0), "Data", "pick or make a group")
-    s = {f: source(group, f) for f in FIELDS}
+        return GroupStatus((0, 0), None, None, None, (0, 0), "Data", "pick or make a group")
+    z_band = source(group, "z_band")
+    mine = [s for s in project.data.scan if s.group == group.name]
+    without = [s.tag for s in mine if s.center_px is None]
     geo = project.data.geometry
     tilt = source(geo, "tilt_deg")
     n, m = finals(project, group)
     energy = project.data.energy
-    serial = any(s.series is not None for s in project.data.scan if s.group == group.name)
-    unset = [("center", s["center_px"] is None), ("tilt", tilt is None and geo.kind in TILTED)]
+    serial = any(s.series is not None for s in mine)
+    more = f" and {len(without) - 1} more" if len(without) > 1 else ""
+    unset = [(f"scan {without[0]}'s center{more}" if without else "", bool(without)), ("tilt", tilt is None and geo.kind in TILTED)]
     undecided = [w for w, none in unset if none]
     if m == 0:
         nxt = "Data", "assign scans"
     elif energy is not None and not serial:
         nxt = "Data", "put the scans in an energy series"
     elif energy is not None and energy.ref_ev is None:
-        # The center and sample band are decided at it.
+        # The sample band is decided at it.
         nxt = "Energy", "pick the reference energy"
     elif undecided:
         nxt = "Align", "decide " + " and ".join(undecided)
-    elif s["z_band"] is None:
+    elif z_band is None:
         # The band is read off a volume at the decided geometry.
         nxt = ("Volume", "read the z band") if n else ("Batch", "reconstruct a volume")
     elif n < m:
@@ -117,4 +117,4 @@ def status(project: Project, group: Group | None) -> GroupStatus:
         nxt = "Chemistry", "fit the spectra"
     else:
         nxt = "Export", "export the finals"
-    return GroupStatus(s["center_px"], tilt, source(geo, "roll_deg"), s["z_band"], (n, m), *nxt)
+    return GroupStatus((len(mine) - len(without), len(mine)), tilt, source(geo, "roll_deg"), z_band, (n, m), *nxt)

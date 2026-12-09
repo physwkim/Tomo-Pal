@@ -10,44 +10,72 @@ def run(project, name, caller="cli", **params):
 
 
 def test_decide_sets_the_field_and_records_who_and_why(project):
-    project.commit(lambda f: f.group.append(Group(name="m")))
+    def add(f):
+        f.group.append(Group(name="m"))
+        f.scan.extend(Scan(tag=t, kind="step", h5=f"{t}.h5", bin=2, group="m") for t in "ab")
+
+    project.commit(add)
     ev = project.work_dir / "artifacts" / "sweep.png"
     ev.parent.mkdir()
     ev.write_bytes(b"")
-    r = run(project, "group.decide", group="m", field="center_px", value=1008.5, evidence=[str(ev)])
+    r = run(project, "scan.decide", tag="a", field="center_px", value=1008.5, evidence=[str(ev)])
     assert (r.previous, r.by) == (None, "user")
-    r = run(project, "group.decide", "mcp", group="m", field="center_px", value=1009.0,
+    r = run(project, "scan.decide", "mcp", tag="a", field="center_px", value=1009.0,
             evidence=["artifacts/sweep.png"], method="sweep", note="rival 976 blurred")
     assert (r.previous, r.by) == (1008.5, "agent")
-    g = project.reload().group[0]
-    assert g.center_px == 1009.0
-    assert [(d.value, d.by, d.evidence, d.method, d.note) for d in g.decisions] == [
+    a, b = project.reload().scan
+    # The center is scan a's alone: b, of the same mount, has none.
+    assert (a.center_px, b.center_px, b.decisions) == (1009.0, None, [])
+    assert [(d.value, d.by, d.evidence, d.method, d.note) for d in a.decisions] == [
         (1008.5, "user", ["artifacts/sweep.png"], None, ""),
         (1009.0, "agent", ["artifacts/sweep.png"], "sweep", "rival 976 blurred"),
     ]
     band = {"z": [420, 600], "bin": 2, "tilt_deg": 20.0, "depth": 1090}
     run(project, "group.decide", group="m", field="z_band", value=band, evidence=["artifacts/sweep.png"])
-    assert project.reload().group[0].z_band == ZBand(**band)
+    g = project.reload().group[0]
+    assert g.z_band == ZBand(**band) and [d.field for d in g.decisions] == ["z_band"]
+
+
+BAND = {"z": [1, 2], "bin": 2, "tilt_deg": 20.0, "depth": 9}
 
 
 @pytest.mark.parametrize(
-    "params, why",
+    "name, params, why",
     [
-        ({"group": "x", "field": "center_px", "value": 20.0}, "no group x"),
-        ({"group": "m", "field": "z_band", "value": 20.0}, "z_band takes a z band"),
-        ({"group": "m", "field": "center_px", "value": {"z": [1, 2], "bin": 2, "tilt_deg": 20.0, "depth": 9}},
-         "center_px takes a number"),
-        ({"group": "m", "field": "center_px", "value": 20.0, "evidence": ["none.png"]}, "evidence none.png"),
-        ({"group": "m", "field": "center_px", "value": 20.0, "evidence": ["/etc/hostname"]},
+        ("scan.decide", {"tag": "x", "field": "center_px", "value": 20.0}, "no scan x"),
+        ("scan.decide", {"tag": "s", "field": "center_px", "value": 20.0, "evidence": ["none.png"]}, "evidence none.png"),
+        ("scan.decide", {"tag": "s", "field": "center_px", "value": 20.0, "evidence": ["/etc/hostname"]},
          "evidence /etc/hostname"),
+        ("group.decide", {"group": "x", "field": "z_band", "value": BAND}, "no group x"),
+        ("group.decide", {"group": "m", "field": "z_band", "value": BAND, "evidence": ["none.png"]}, "evidence none.png"),
     ],
 )
-def test_decide_refuses(project, params, why):
-    project.commit(lambda f: f.group.append(Group(name="m")))
+def test_decide_refuses(project, name, params, why):
+    def add(f):
+        f.group.append(Group(name="m"))
+        f.scan.append(Scan(tag="s", kind="step", h5="s.h5", bin=2, group="m"))
+
+    project.commit(add)
     (project.work_dir / "e.png").write_bytes(b"")
     with pytest.raises(Refused, match=why):
-        run(project, "group.decide", **{"evidence": ["e.png"], **params})
-    assert project.reload().group[0].decisions == []
+        run(project, name, **{"evidence": ["e.png"], **params})
+    f = project.reload()
+    assert f.group[0].decisions == [] == f.scan[0].decisions
+
+
+@pytest.mark.parametrize(
+    "name, params",
+    [
+        # A group has no center, a scan no band, and each takes its own kind of value.
+        ("group.decide", {"group": "m", "field": "center_px", "value": 20.0}),
+        ("group.decide", {"group": "m", "field": "z_band", "value": 20.0}),
+        ("scan.decide", {"tag": "s", "field": "z_band", "value": BAND}),
+        ("scan.decide", {"tag": "s", "field": "center_px", "value": BAND}),
+    ],
+)
+def test_a_center_is_a_scans_and_a_band_a_groups(project, name, params):
+    with pytest.raises(ValidationError):
+        run(project, name, **{"evidence": ["e.png"], **params})
 
 
 def test_the_tilt_and_roll_are_the_projects_not_a_groups(project):

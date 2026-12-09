@@ -1,7 +1,7 @@
 """Raw projections: look at them, and check the scan before aligning it.
 
 Detector positions and distances in results are full-resolution pixels, as a
-group's center is; arrays stay at the scan's binning.
+scan's center is; arrays stay at the scan's binning.
 """
 
 from __future__ import annotations

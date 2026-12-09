@@ -35,7 +35,7 @@ from tomo_pal.ops.recon import Recipe, _build_cli, _checked
 from tomo_pal.ops.registry import LAMINO, REGISTRY, InPath, OptInPath, OptOutPath, OutputParams, Params, Result, op
 from tomo_pal.ops.scan import _import_lock, _put, _relative
 from tomo_pal.ops.volume import provenance
-from tomo_pal.project import Project, Scan, Tag
+from tomo_pal.project import CenterDecision, Project, Scan, Tag
 
 # The attribute of a scan's /tomo_pal that says its frames were already moved.
 CORRECTED = "curve"
@@ -615,6 +615,14 @@ def _shifts(scan: Scan, path: Path, curve: str) -> tuple[dict, np.ndarray, np.nd
     return meta, arrays["dy_px"] / scan.bin, arrays["dx_px"] / scan.bin
 
 
+def _centered(ctx: Context, center_px: float, curve: str) -> dict[str, Any]:
+    """What a scan of frames moved by `curve` holds of its center: the
+    frames' axis after the move, decided by the curve."""
+    by = "agent" if ctx.caller == "mcp" else "user"
+    d = CenterDecision(field="center_px", value=center_px, by=by, evidence=[_relative(ctx, curve)], method="curve")
+    return {"center_px": center_px, "decisions": [d]}
+
+
 def _copied(f: h5py.File, g: h5py.File, but: set[str]) -> h5py.Group:
     """Scan file `f` copied into `g` but for datasets `but` of its /exchange:
     `g`'s /exchange, to write them in."""
@@ -672,8 +680,7 @@ def curve_apply(ctx: Context, p: ApplyParams) -> ApplyResult:
     in the same group, so each round interpolates the original frames once.
     The new file is as large as the scan. An existing tag other than `tag` is
     replaced only with `overwrite`. Its center is the curve's
-    `next_center_px`, not necessarily the group's: pass it to the
-    reconstruction. Without `roll_deg` the frames are also turned by the
+    `next_center_px`, recorded as the new scan's own. Without `roll_deg` the frames are also turned by the
     roll `curve` was measured at, its `roll_deg`: the curve is the shift of
     frames so turned."""
     if p.new_tag == p.tag:
@@ -698,7 +705,15 @@ def curve_apply(ctx: Context, p: ApplyParams) -> ApplyResult:
                 lambda e, n: ctx.progress(e / n, f"{e}/{n} frames"),
             )
         h5 = _relative(ctx, p.out)
-        entry = Scan(tag=p.new_tag, kind=scan.kind, raw=scan.raw, h5=h5, bin=scan.bin, group=scan.group)
+        entry = Scan(
+            tag=p.new_tag,
+            kind=scan.kind,
+            raw=scan.raw,
+            h5=h5,
+            bin=scan.bin,
+            group=scan.group,
+            **_centered(ctx, float(meta["next_center_px"]), p.curve),
+        )
         ctx.project.commit(lambda f: _put(f, entry, p.overwrite))
     return ApplyResult(tag=p.new_tag, h5=h5, shape=shape, artifacts=[p.out])
 

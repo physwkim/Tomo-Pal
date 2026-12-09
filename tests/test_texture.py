@@ -34,7 +34,7 @@ def fitted(project, run_job, request):
     run(project, "energy.series", tags=tags, series="s", energies_ev=EV)
     run(project, "energy.reference", ref_ev=8350.0)
     if kind == "tomo":
-        project.commit(lambda f: setattr(f.group[0], "center_px", 54.5))
+        project.commit(lambda f: [setattr(s, "center_px", 54.5) for s in f.scan])
     else:
         _decided(project)
     for i, (t, e) in enumerate(zip(tags, EV)):

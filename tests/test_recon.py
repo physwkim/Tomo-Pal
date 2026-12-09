@@ -43,7 +43,7 @@ def _decide(project, tag, tilt_deg=None, **fields):
     def set_(f):
         f.geometry.tilt_deg = tilt_deg
         for k, v in fields.items():
-            setattr(f.group[0], k, v)
+            setattr(f.find_scan(tag), k, v)
 
     project.commit(set_)
 

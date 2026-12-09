@@ -67,7 +67,7 @@ class EnergyTab(Tab):
         self.new_tag.setToolTip("the corrected frames take the energy's place in the series; the original leaves it")
         mag.addRow("new tag", self.new_tag)
         self.curve = qt.QLineEdit(placeholderText="none: no shift curve")
-        tip = "an align.curve_measure of the original frames: each frame moved too, its axis to the group's center"
+        tip = "an align.curve_measure of the original frames: each frame moved too; its center becomes the new scan's"
         self.curve.setToolTip(tip)
         pick = button("…", self._pick_curve, "pick the scan's shift curve")
         pick.setMaximumWidth(32)
@@ -192,7 +192,8 @@ class EnergyTab(Tab):
     def on_job(self, st: JobState) -> None:
         if st.status == "done" and st.op == "energy.apply":
             r = st.result
-            said = f"{r['source']} as {r['tag']}, scale {r['scale']:.5f}, shifted {r['shift_px']:+.2f} px"
+            c = "undecided" if r["center_px"] is None else f"{r['center_px']:.2f} px"
+            said = f"{r['source']} as {r['tag']}, scale {r['scale']:.5f}, center {c}"
             self.say(f"Energy: job {st.id} corrected {said}", 10)
         if st.status == "done" and st.op == "energy.register":
             others = [e for e in st.result["scans"] if e["state"] != "reference"]

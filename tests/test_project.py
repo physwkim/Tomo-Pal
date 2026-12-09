@@ -17,13 +17,14 @@ def test_a_new_project_starts_from_the_recipe_and_tomoxide_reads_it_so(project):
 
 def test_commit_roundtrips_and_bumps_revision(project):
     def add(f):
-        f.group.append(Group(name="mountA", center_px=1008.5))
+        f.group.append(Group(name="mountA"))
+        f.scan.append(Scan(tag="s", kind="step", h5="s.h5", bin=2, group="mountA", center_px=1008.5))
         f.geometry.tilt_deg = 20.0
 
     project.commit(add)
     again = Project(project.path)
     assert again.revision == 1
-    assert (again.data.group[0].center_px, again.data.geometry.tilt_deg) == (1008.5, 20.0)
+    assert (again.data.scan[0].center_px, again.data.geometry.tilt_deg) == (1008.5, 20.0)
     assert again.work_dir == project.path.parent
 
 
@@ -121,8 +122,9 @@ def test_the_groups_one_tilt_moves_to_the_project_with_its_decisions(project):
     _old(project.path, a, {"name": "b", "tilt_deg": 20.0}, {"name": "c"})
     f = Project(project.path).data
     assert f.geometry.tilt_deg == 20.0 and [d.method for d in f.geometry.decisions] == ["eye"]
-    assert [(g.name, [d.field for d in g.decisions]) for g in f.group] == [("a", ["center_px"]), ("b", []), ("c", [])]
-    assert f.group[0].center_px == 1047.0
+    # The group's one center is not carried over: each scan's is its own.
+    assert [(g.name, g.decisions) for g in f.group] == [("a", []), ("b", []), ("c", [])]
+    assert "center_px" not in f.group[0].model_dump()
 
 
 def test_groups_holding_different_tilts_are_refused(project):

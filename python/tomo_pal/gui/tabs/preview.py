@@ -149,11 +149,11 @@ class PreviewTab(Tab):
         return p
 
     def _inputs(self, p: dict) -> str:
-        """Params `p` and what the op binds a blank one to: the group's center
-        and z band, the project's tilt, and the scan's file."""
+        """Params `p` and what the op binds a blank one to: the scan's center
+        and file, its group's z band and the project's tilt."""
         scan = self.project.data.find_scan(p["tag"])
         g = next((g for g in self.project.data.group if g.name == scan.group), None)
-        bound = None if g is None else (g.center_px, g.z_band and g.z_band.model_dump())
+        bound = None if g is None else g.z_band and g.z_band.model_dump()
         tilt = self.project.data.geometry.tilt_deg
         return json.dumps([p, scan.model_dump(), bound, tilt], sort_keys=True)
 
@@ -228,8 +228,8 @@ class PreviewTab(Tab):
         self.on_project()
 
     def on_project(self) -> None:
-        g = self.win.find_group()
-        self.center.setPlaceholderText("" if g is None or g.center_px is None else f"{g.center_px:.2f}")
+        s = self.project.data.find_scan(self.win.tag) if self.win.tag else None
+        self.center.setPlaceholderText("" if s is None or s.center_px is None else f"{s.center_px:.2f}")
         t = self.project.data.geometry.tilt_deg
         self.tilt.setPlaceholderText("20" if t is None else f"{t:g}")
         self.preview()
