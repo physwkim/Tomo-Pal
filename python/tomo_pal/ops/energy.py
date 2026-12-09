@@ -543,15 +543,18 @@ class _Reference:
     def _cut(self, s: tuple) -> tuple:
         return tuple(slice(a, a + m) for a, m in zip(s, self.side))
 
-    def _stretch(self, seen: np.ndarray) -> tuple[np.ndarray, np.ndarray] | None:
-        """What the reference's blocks still find of `seen`, a volume's cubes
-        read through its transform: (S, s), (z, y, x) in voxels, the affine
-        map their shifts fit by least squares, the blocks farthest from it
-        left out; the reference's voxel o is like `seen` at S o + s. None for
-        under 8 blocks. An axis the blocks do not spread along keeps its scale."""
-        if len(self.blocks) < 8:
-            return None
-        k = self.f * np.array([_shift(w, _white(seen[self._cut(at)], self.window, self.low)) for at, w in self.blocks])
+    def _moved(self, seen: np.ndarray) -> np.ndarray:
+        """The shift, (z, y, x) in voxels, each of the reference's blocks
+        still finds of `seen`, a volume's cubes read through its transform."""
+        return self.f * np.array(
+            [_shift(w, _white(seen[self._cut(at)], self.window, self.low)) for at, w in self.blocks]
+        )
+
+    def _stretch(self, k: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """(S, s), (z, y, x) in voxels: the affine map the blocks' shifts `k`
+        fit by least squares, the blocks farthest from it left out; the
+        reference's voxel o is like the volume read at S o + s. An axis the
+        blocks do not spread along keeps its scale."""
         c = self.first + self.f * (np.array([at for at, _ in self.blocks]) + (np.array(self.side) - 1) / 2)
         X = np.c_[c - c.mean(0), np.ones(len(c))]
         ok = np.ones(len(c), bool)
@@ -577,7 +580,7 @@ class _Reference:
         """`e` with the transform that carries the reference's voxels onto
         `d`'s, and its field over the lattice: `_core.register_volume`'s, of
         cubes, in voxels, and on it the stretch its blocks' shifts fit,
-        kept where the quarters agree with it better. Its residual is the
+        kept where the blocks, read through it, find less left. Its residual is the
         RMS of the shifts the object masks of the reference and of `d` read
         through the transform still find in the quarters of the object,
         None for under four."""
@@ -599,8 +602,10 @@ class _Reference:
             )
         )
         seen, left = self._left(e, field, v, top)
-        more = self._stretch(seen) if left else None
-        if more is not None:
+        # Under 8 blocks fit no affine map.
+        if left and len(self.blocks) >= 8:
+            was = self._moved(seen)
+            more = self._stretch(was)
             # Read at S o + s, the transform's matrix and offset take both in; the field's
             # part moves by under a voxel of a field that bends over many.
             S, s = more[0][::-1, ::-1], more[1][::-1]
@@ -612,9 +617,10 @@ class _Reference:
                     stretch=tuple(tuple(float(k) for k in row) for row in S),
                 )
             )
-            # Blocks of two phases that moved apart fit a map of neither: the quarters judge it too.
-            after = self._left(stretched, field, v, top)[1]
-            if np.sum(np.square(after)) < np.sum(np.square(left)):
+            # The blocks judge it, not the quarters: those read an outline four times, each to
+            # a fifth of a cube, and below an edge the outline is not the reference's.
+            again, after = self._left(stretched, field, v, top)
+            if np.sum(np.square(self._moved(again))) < np.sum(np.square(was)):
                 e, left = stretched, after
         mid = [np.array([(a + b) / 2]) for a, b in self.lattice]
         moved = (_carried(e, self.lattice, field, mid)[:, 0] - np.concatenate(mid))[::-1]

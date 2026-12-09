@@ -10,6 +10,7 @@ from scipy import ndimage
 
 from tomo_pal import Refused, _core, dispatch, jobs, scans
 from tomo_pal.artifacts import save_h5
+from tomo_pal.ops import energy
 from tomo_pal.ops.energy import registration, scales
 from tomo_pal.ops.registry import REGISTRY
 from tomo_pal.project import Scan, ZBand
@@ -369,6 +370,25 @@ def test_each_energys_final_volume_registers_to_the_references_moved_turned_and_
     # Another reference energy: none of it holds.
     run(p, "energy.reference", ref_ev=7000.0)
     assert registration(p, "s")[1] == {"lo", "hi"}
+
+
+def test_a_stretch_is_kept_by_what_its_blocks_find_left_not_by_the_quarters(energies, run_job, monkeypatch):
+    p = energies
+    run(p, "energy.reference", ref_ev=6000.0)
+    _decided(p)
+    _final(p, "lo", _sample(seed=1))
+    _final(p, "hi", _sample((1.33, -2.71, 4.18), scale=1.01, seed=2))
+    # Below an edge the object's outline is not the reference's: the quarters
+    # find more left through the stretch its blocks find less left through.
+    read, quarters = energy._Reference._left, iter([0.1, 1.0])
+
+    def left(self, e, field, v, top):
+        return read(self, e, field, v, top)[0], [np.full(3, next(quarters))] * 4
+
+    monkeypatch.setattr(energy._Reference, "_left", left)
+    hi = run_job(p, "energy.register", {"series": "s"}).scans[1]
+    assert np.array(hi.stretch) == pytest.approx(np.diag([1.01, 1.01, 1.0]), abs=2e-3)
+    assert (hi.residual_vox, hi.state) == (pytest.approx(3**0.5), "check")
 
 
 def test_a_registration_reads_the_groups_sample_band_once_decided_and_volumes_alike(energies, run_job):

@@ -514,8 +514,11 @@ Chemistry의 피팅이 온다.
      물체가 15 %를 넘는 것, 최대 256개)으로 나누어, 값의 phase만으로 block마다
      남은 이동을 재고, 그 이동들에 affine 하나를 최소제곱으로(가장 벗어난
      block은 빼고) 맞춘다. 입자가 붙어 한 덩어리가 되어 짝을 못 찾는 시료에서
-     E에 따라 변하는 배율(축마다)이 여기서 잡힌다. 네 구역의 남은 이동이 줄
-     때만 받아들이고 matrix·offset에 곱해 넣는다. 결과는 E마다 matrix·offset과
+     E에 따라 변하는 배율(축마다)이 여기서 잡힌다. 그 affine으로 다시 읽어 block들의
+     남은 이동이 줄 때만 받아들이고 matrix·offset에 곱해 넣는다(네 구역의 mask는
+     판정하지 않는다: 1/5 cube 단위로 네 번 읽을 뿐이고, edge 아래에서는 윤곽이
+     기준과 달라, 261209 NCM의 8335~8346 eV에서 block의 남은 이동을 1.6에서
+     0.35 voxel로 줄이는 +0.1~0.2 % 배율을 버렸다). 결과는 E마다 matrix·offset과
      변형 field다: 기준의
      voxel p가 그 볼륨의 matrix (p + field(p)) + offset에 있다. 찾은 변환으로
      읽은 뒤에도 물체 mask가 물체 네 구역에서 찾는 남은 이동의 RMS가 residual
