@@ -16,12 +16,13 @@ from silx import config
 from silx.gui import qt
 from silx.gui.plot import Plot1D, PlotWidget
 
+from lamino_pal.gui import prompts
 from lamino_pal.gui.actions import figure_name, job_figure, save_figure
 from lamino_pal.gui.runner import by_hand
 from lamino_pal.gui.viewer import Viewer
 from lamino_pal.jobs import JobState
 from lamino_pal.ops.registry import REGISTRY, Result
-from lamino_pal.project import TILTED, Method, ProjectFile
+from lamino_pal.project import TILTED, Method, ProjectFile, under
 
 GOOD, WARN, BAD = "#070", "#b60", "#b00"
 
@@ -221,6 +222,12 @@ class Tab(qt.QWidget):
         default, that no scan has for its tag."""
         free = free or (lambda t: self.project.data.find_scan(t) is None)
         return next(t for n in itertools.count(1) if free(t := f"{stem}{n if n > 1 else ''}"))
+
+    def pick_curve(self, title: str) -> str:
+        """The curve file the user picks, the artifacts shown first, as named
+        from the work directory; "" for none."""
+        path = prompts.open_file(self, title, str(self.project.work_dir / "artifacts"), "curves (*.h5)")
+        return path and under(path, self.project.work_dir)
 
     def need(self, what: str) -> Any:
         """The window's current `what` (tag, group or volume), or None with

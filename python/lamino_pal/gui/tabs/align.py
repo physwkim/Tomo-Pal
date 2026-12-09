@@ -23,7 +23,7 @@ from lamino_pal.mcp import figures
 from lamino_pal.ops.curve import runout, stage_mean
 from lamino_pal.ops.registry import REGISTRY, Result
 from lamino_pal.ops.volume import provenance
-from lamino_pal.project import ProjectFile
+from lamino_pal.project import ProjectFile, under
 from lamino_pal.render import GAP, grid, origins, png, to_u8, window
 
 TRUSTWORTHY = 8.0  # ring prominence, `align.rings`
@@ -779,16 +779,14 @@ class AlignTab(Tab):
             self.verdict.setText(f"{head}; the stage's where the first two are near and well over the third")
 
     def _pick_seed(self) -> None:
-        start = str(self.project.work_dir / "artifacts")
-        path = prompts.open_file(self, "Stage curve", start, "curves (*.h5)")
+        path = self.pick_curve("Stage curve")
         if path:
             self.set_seed(path)
 
     def set_seed(self, path: str) -> None:
         """`path` in the stage-curve field, under the work directory as
         relative to it, and shown."""
-        p, wd = Path(path).resolve(), self.project.work_dir.resolve()
-        self.seed.setText(p.relative_to(wd).as_posix() if p.is_relative_to(wd) else str(p))
+        self.seed.setText(under(path, self.project.work_dir))
         self._show_seed()
 
     def _show_seed(self) -> None:

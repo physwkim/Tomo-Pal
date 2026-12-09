@@ -16,7 +16,7 @@ from lamino_pal.jobs import JobState
 from lamino_pal.launch import ENV
 from lamino_pal.ops.registry import REGISTRY, Result
 from lamino_pal.ops.volume import provenance
-from lamino_pal.project import TILTED, Group, Project, is_under
+from lamino_pal.project import TILTED, Group, Project, under
 from lamino_pal.gui import prompts, status
 from lamino_pal.gui.actions import ACTIONS, RunOpDialog
 from lamino_pal.gui.docks import JobsWidget, LogWidget
@@ -244,8 +244,7 @@ class MainWindow(qt.QMainWindow):
         if tab is None or not (tab.shows(op) and self.shown(tab.NAME)):
             return False
         if params.get("volume") is not None:
-            path, wd = Path(params["volume"]), self.project.work_dir
-            self._volume(path.relative_to(wd).as_posix() if is_under(path, wd) else str(path))
+            self._volume(under(params["volume"], self.project.work_dir))
         elif params.get("tag") is not None:
             self.set_context(tag=params["tag"])
         self.show_tab(tab.NAME)

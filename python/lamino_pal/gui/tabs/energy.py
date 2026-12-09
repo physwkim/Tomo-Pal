@@ -3,11 +3,9 @@ absorption edge, and the reference energy the others are registered to."""
 
 from __future__ import annotations
 
-from pathlib import Path
 
 from silx.gui import qt
 
-from lamino_pal.gui import prompts
 from lamino_pal.gui.table import fill
 from lamino_pal.gui.tabs.base import BAD, GOOD, WARN, Tab, badge, button, floats, refill
 from lamino_pal.jobs import JobState
@@ -187,11 +185,9 @@ class EnergyTab(Tab):
         self.submit("energy.register", params)
 
     def _pick_curve(self) -> None:
-        start = str(self.project.work_dir / "artifacts")
-        path = prompts.open_file(self, "Shift curve", start, "curves (*.h5)")
+        path = self.pick_curve("Shift curve")
         if path:
-            p, wd = Path(path).resolve(), self.project.work_dir.resolve()
-            self.curve.setText(p.relative_to(wd).as_posix() if p.is_relative_to(wd) else str(p))
+            self.curve.setText(path)
 
     def on_job(self, st: JobState) -> None:
         if st.status == "done" and st.op == "energy.apply":
