@@ -70,7 +70,7 @@ ACTIONS = {
     "volume.valid_fov": "Volume",
     "export.window": "Export",
     "export.tiff16": "Export",
-    "export.bin": "Export",
+    "export.bin": "Volume",
     "export.mip": "Export",
     "log.tail": "Tools",
 }
