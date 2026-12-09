@@ -398,7 +398,10 @@ class AlignTab(Tab):
         if op == "align.rings":
             params = {"tag": tag, "step": self.ring_step.value(), "bands": self.ring_bands.value()}
         elif op == "align.center_halves":
-            self.submit(op, {"tag": tag})
+            try:
+                self.submit(op, {"tag": tag, "center_px": _opt(self.center)})
+            except ValueError as e:
+                self.say(f"Align: {e}")
             return
         else:
             params = {"tag": tag, "method": method}

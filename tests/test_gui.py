@@ -781,7 +781,13 @@ def test_the_center_estimate_offers_the_kinds_methods_and_its_center_starts_the_
     align.submit = lambda op, p: submitted.append((op, p))
     align.estimator.setCurrentText("Half turns")
     align.estimate()
-    assert submitted == [("align.center_halves", {"tag": "s"})]
+    # It starts at the center field's, pc's when the field is empty.
+    assert submitted == [("align.center_halves", {"tag": "s", "center_px": float(align.center.text())})]
+    kept = align.center.text()
+    align.center.clear()
+    align.estimate()
+    assert submitted[1] == ("align.center_halves", {"tag": "s", "center_px": None})
+    align.center.setText(kept)
     halves = {"center_px": 61.25, "slices": [3, 9], "agreement": [0.5, 0.9], "trustworthy": True}
     align.on_job(_job("align.center_halves", {"tag": "other"}, halves))
     assert align.center.text() == f"{r.center_px:.2f}"
