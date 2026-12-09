@@ -15,6 +15,7 @@ from napari.layers import Points
 from silx.gui import qt
 
 from lamino_pal import Refused
+from lamino_pal.gui import prompts
 from lamino_pal.gui.charge3d import Charge3D
 from lamino_pal.gui.tabs.base import GOOD, WARN, Tab, badge, button, dspin, floats, spin
 from lamino_pal.jobs import JobState
@@ -645,7 +646,7 @@ class ChemistryTab(Tab):
             self.say("Chemistry: no fit to save: Run fit first")
             return
         start = str(self.project.work_dir / self.path.name)
-        dest, _ = qt.QFileDialog.getSaveFileName(self, "Save results h5", start, "HDF5 (*.h5)")
+        dest = prompts.save_file(self, "Save results h5", start, "HDF5 (*.h5)")
         if not dest:
             return
         try:

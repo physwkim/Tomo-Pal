@@ -1,6 +1,7 @@
 """The GUI offscreen, without GL: the layers, the steps and the widgets
 around them. What the canvases draw is test_render.py's."""
 
+import base64
 import gc
 import io
 import json
@@ -841,12 +842,33 @@ def test_an_agent_shows_a_tab_and_zooms_a_viewer_and_a_graph(app, win):
     assert cam["zoom"] == v.model.camera.zoom == 3.0 and cam["center"][1:] == [10.0, 20.0]
     cam = _remote(app, win, "view", tab="Align", viewer="align", fit=True)
     assert cam["center"][1:] == [19.5, 29.5]
+    # The viewer's own buttons: the drag mode, 2D or 3D, the grid, the axes' order.
+    assert (cam["mode"], cam["display"], cam["grid"], cam["order"]) == ("zoom", 2, False, [0, 1])
+    cam = _remote(app, win, "view", tab="Align", viewer="align", mode="pan", display=3, grid=True, order=[1, 0])
+    assert (cam["mode"], cam["display"], cam["grid"], cam["order"]) == ("pan", 3, True, [1, 0])
+    assert v.pan_mode.isChecked() and v.model.dims.ndisplay == 3 and v.model.grid.enabled
+    cam = _remote(app, win, "view", tab="Align", viewer="align", mode="zoom", display=2, grid=False, order=[0, 1])
+    assert (cam["mode"], cam["display"], cam["grid"], cam["order"]) == ("zoom", 2, False, [0, 1])
+    for bad, said in (
+        ({"mode": "turn"}, "^no mode turn; modes: zoom, pan$"),
+        ({"display": 4}, "^display takes 2 or 3, not 4$"),
+        ({"order": [0, 0]}, r"^order takes the axes 0 to 1, each once, not \[0, 0\]$"),
+    ):
+        with pytest.raises(LaminoPalError, match=said):
+            _remote(app, win, "view", tab="Align", viewer="align", **bad)
     plot = win.tabs["Align"].plot
     plot.addCurve([0, 10], [0, 5], legend="c")
     lim = _remote(app, win, "graph", tab="Align", graph="focus", x=[1.0, 2.0], y=[-1.0, 1.0])
-    assert lim == {"x": [1.0, 2.0], "y": [-1.0, 1.0]} and plot.getXAxis().getLimits() == (1.0, 2.0)
+    assert (lim["x"], lim["y"]) == ([1.0, 2.0], [-1.0, 1.0]) and plot.getXAxis().getLimits() == (1.0, 2.0)
+    assert (lim["x_log"], lim["y_log"], lim["grid"]) == (False, False, False)
     lim = _remote(app, win, "graph", tab="Align", graph="focus", reset=True)
     assert lim["x"][0] <= 0 and lim["x"][1] >= 10
+    # Its toolbar's: the log axes and the grid.
+    lim = _remote(app, win, "graph", tab="Align", graph="focus", y_log=True, grid=True)
+    assert (lim["x_log"], lim["y_log"], lim["grid"]) == (False, True, True)
+    assert plot.getYAxis().getScale() == "log" and plot.getGraphGrid() is not None
+    lim = _remote(app, win, "graph", tab="Align", graph="focus", y_log=False, grid=False)
+    assert (lim["y_log"], lim["grid"]) == (False, False) and plot.getYAxis().getScale() == "linear"
     with pytest.raises(LaminoPalError, match="^no tab Foo; tabs: Data, Raw"):
         _remote(app, win, "show_tab", tab="Foo")
     with pytest.raises(LaminoPalError, match="^Align has no graph FRC; graphs: focus$"):
@@ -2394,3 +2416,178 @@ def test_naparis_buttons_act_on_the_viewer_whose_layer_list_shows(app, win, monk
     qv.layerButtons.deleteButton.click()
     assert "ROI" not in pt.view.model.layers
     assert raised == [] and qv.viewerButtons.consoleButton.isHidden()
+
+
+def _control(state, name):
+    return next(c for c in state["controls"] if c["name"] == name)
+
+
+def test_an_agent_reads_sets_and_presses_a_tabs_controls_as_its_user_does(app, win):
+    _remote(app, win, "select", kind="scan", value="s")
+    st = _remote(app, win, "controls", scope="Raw")
+    assert win.current_tab() is win.tabs["Raw"] and st["scope"] == "Raw"
+    step = {"name": "every n-th", "kind": "number", "value": 10, "range": [1, 1000], "section": "Mean projection"}
+    assert _control(st, "every n-th") == step and _control(st, "Mean")["kind"] == "button"
+    # Names met twice carry their section; Qt's own buttons are no control.
+    sweep = [c["name"] for c in _remote(app, win, "controls", scope="Align")["controls"] if "± px" in c["name"]]
+    assert sweep == ["2. Center sweep: ± px (half)", "2. Center sweep: ± px (cstep)"]
+    assert not [c for c in _remote(app, win, "controls", scope="Window")["controls"] if c["name"].startswith("button")]
+    # Set and pressed, the op runs as the user's click runs it.
+    st = _remote(app, win, "set", scope="Raw", control="every n-th", value=4)
+    assert _control(st, "every n-th")["value"] == 4 and st["asked"] == []
+    assert _remote(app, win, "press", scope="Raw", control="Mean")["asked"] == []
+    assert pump(app, 20, lambda: "mean" in names(win.tabs["Raw"].view))
+    log = [json.loads(line) for line in dispatch.log_path(win.project).read_text().splitlines()]
+    assert [(e["caller"], e["params"]["step"]) for e in log if e["op"] == "raw.mean_projection"] == [("gui", 4)]
+    # Text is entered as typed, a choice is one of its list.
+    st = _remote(app, win, "set", scope="Align", control="method", value="reprojection rounds")
+    assert _control(st, "rounds").get("enabled", True) and _control(st, "method")["value"] == "reprojection rounds"
+    st = _remote(app, win, "set", scope="Align", control="tilt °", value="19.5")
+    assert win.tabs["Align"].tilt.text() == "19.5" and _control(st, "tilt °")["value"] == "19.5"
+    for args, why in (
+        ({"scope": "Raw", "control": "every n-th", "value": 0}, "Raw's every n-th takes 1 to 1000, not 0"),
+        ({"scope": "Raw", "control": "every n-th", "value": "4"}, "takes a number, not '4'"),
+        ({"scope": "Align", "control": "method", "value": "guess"}, "choices: focus climb, reprojection rounds"),
+        ({"scope": "Raw", "control": "Mean", "value": 1}, "Raw's Mean is a button, not a text or"),
+        ({"scope": "Raw", "control": "Median", "value": 1}, "Raw has no control Median; controls: every n-th, Mean,"),
+        ({"scope": "Rwa", "control": "Mean", "value": 1}, "no tab Rwa; tabs: Data, Raw,"),
+        ({"scope": "Energy", "control": "Mean", "value": 1}, "tab Energy is hidden"),
+    ):
+        with pytest.raises(LaminoPalError, match=re.escape(why)):
+            _remote(app, win, "set", **args)
+    for name in ("Quit", "Open project…"):
+        with pytest.raises(LaminoPalError, match="ends the window"):
+            _remote(app, win, "press", scope="Window", control=name)
+    assert win.isVisible()
+
+
+def test_what_a_press_asks_its_user_takes_the_agents_answers_and_opens_no_dialog(app, win, monkeypatch, shelf_dir):
+    at, wd = win.tabs["Align"], win.project.work_dir
+
+    def dialog(*_):
+        raise AssertionError("a dialog opened")
+
+    for name in ("getOpenFileName", "getOpenFileNames", "getSaveFileName"):
+        monkeypatch.setattr(qt.QFileDialog, name, dialog)
+    monkeypatch.setattr(qt.QMessageBox, "question", dialog)
+    t = np.radians(np.arange(600) * 0.6)
+    for k, tag in enumerate("ab", 1):
+        meta = {"tag": tag, "cc_median": 0.8, "tilt_deg": 20.0}
+        save_h5(wd / "artifacts" / f"{tag}.h5", meta, theta_deg=np.degrees(t), dy_px=k * np.sin(t), dx_px=k * np.cos(t))
+    a = str(wd / "artifacts" / "a.h5")
+    # Unanswered, a question is declined as its Cancel does, and the call says so.
+    with pytest.raises(LaminoPalError, match='Align\'s … asked "Stage curve" for a path; no answer was passed'):
+        _remote(app, win, "press", scope="Align", control="…")
+    with pytest.raises(LaminoPalError, match=re.escape("the answer True is not a path")):
+        _remote(app, win, "press", scope="Align", control="…", answers=[True])
+    assert at.seed.text() == ""
+    r = _remote(app, win, "press", scope="Align", control="…", answers=[a])
+    assert r["asked"] == [{"question": "Stage curve", "wants": "a path", "answer": a}]
+    assert at.seed.text() == "artifacts/a.h5" and _control(r, "stage curve")["value"] == "artifacts/a.h5"
+    # An answer nothing asked for is refused.
+    with pytest.raises(LaminoPalError, match="1 of the answers were not asked for"):
+        _remote(app, win, "press", scope="Align", control="…", answers=[a, a])
+    # A dialog the press opens is the tab's: its buttons pressed, its table's rows checked.
+    _remote(app, win, "press", scope="Align", control="Stage curve…")
+    d = at._stage
+    files = [str(wd / "artifacts" / f"{tag}.h5") for tag in "ab"]
+    asked = _remote(app, win, "press", scope="Align", control="Add files…", answers=[files])["asked"]
+    assert asked[0]["question"] == "Keep curves on the shelf" and asked[0]["answer"] == files
+    assert pump(app, 10, lambda: d.table.rowCount() == 2)
+    r = _remote(app, win, "table", scope="Align", table="table", check=[0, 1], select=[1])
+    assert r["columns"] == list(d.COLUMNS) and [row[0] for row in r["rows"]] == ["a", "b"]
+    assert r["checked"] == [0, 1] and r["selected"] == [1] and d.dx.getCurve("mean") is not None
+    with pytest.raises(LaminoPalError, match="Align's table selects one row at a time"):
+        _remote(app, win, "table", scope="Align", table="table", select=[0, 1])
+    with pytest.raises(LaminoPalError, match="has rows 0 to 1, not 2"):
+        _remote(app, win, "table", scope="Align", table="table", check=[2])
+    with pytest.raises(LaminoPalError, match="row 0's tag is not typed into"):
+        _remote(app, win, "table", scope="Align", table="table", cell={"row": 0, "column": "tag", "text": "x"})
+    _remote(app, win, "press", scope="Align", control="Make")
+    assert pump(app, 10, lambda: at.seed.text().startswith("artifacts/stage_curve_"))
+    assert "Make" not in [c["name"] for c in _remote(app, win, "controls", scope="Align")["controls"]]
+    # A yes or no: the workflow's switch to Tomo clears the tilt, asked first.
+    with pytest.raises(LaminoPalError, match="Clear the tilt 20°.* for true or false; no answer was passed"):
+        _remote(app, win, "set", scope="Window", control="Tomo", value=True)
+    assert win.project.reload().geometry.kind == "lamino" and win.workflow_bar.geometry.buttons()[1].isChecked()
+    with pytest.raises(LaminoPalError, match="one of a group"):
+        _remote(app, win, "set", scope="Window", control="Lamino", value=False)
+    r = _remote(app, win, "set", scope="Window", control="Tomo", value=True, answers=[True])
+    assert r["asked"][0]["answer"] is True
+    assert pump(app, 10, lambda: win.project.data.geometry.kind == "tomo")
+
+
+def test_an_agent_works_a_viewer_and_a_graph_with_its_users_mouse(app, win):
+    at, _ = _ambiguous_sweep(app, win)
+    (sweep,) = _remote(app, win, "state")["tabs"]["Align"]["viewers"]
+    # The slider, then a click on the graph, pick a candidate.
+    r = _remote(app, win, "layers", tab="Align", viewer=sweep, step=[0])
+    assert (r["step"], r["steps"]) == ([0], [4]) and at._picked("center_px") == 63.0
+    assert [(lay["name"], lay["shape"]) for lay in r["layers"]] == [("sweep", [4, 8, 8])]
+    marks = _remote(app, win, "graph_click", tab="Align", graph="focus", x=65.9)["markers"]
+    assert at._picked("center_px") == 66.0 and {"name": "picked", "x": 66.0, "draggable": False} in marks
+    with pytest.raises(LaminoPalError, match=re.escape("900 is outside what Align's graph focus shows")):
+        _remote(app, win, "graph_click", tab="Align", graph="focus", x=900)
+    look = {"contrast_limits": [0.25, 0.5], "opacity": 0.5, "gamma": 1.5, "colormap": "viridis"}
+    r = _remote(app, win, "layers", tab="Align", viewer=sweep, layer="sweep", **look)
+    assert {k: r["layers"][0][k] for k in look} == look and r["step"] == [3]
+    for args, why in (
+        ({"step": [4]}, "has 1 sliders of [4] steps, from 0: not [4]"),
+        ({"visible": False}, "name the layer to set visible of"),
+        ({"layer": "sweeps"}, "has no layer sweeps; layers: sweep"),
+        ({"layer": "sweep", "rectangles": []}, "layer sweep holds no shapes"),
+        ({"layer": "sweep", "colormap": "grey"}, "no colormap grey; colormaps: "),
+        ({"layer": "sweep", "opacity": 2}, "opacity is 0 to 1, not 2"),
+    ):
+        with pytest.raises(LaminoPalError, match=re.escape(why)):
+            _remote(app, win, "layers", tab="Align", viewer=sweep, **args)
+    # A double click sets a volume's planes; a drag zooms to its box.
+    _remote(app, win, "select", kind="volume", value="v.h5")
+    pump(app, 0.2)
+    vt = win.tabs["Volume"]
+    z = vt.views["z"].model
+    _remote(app, win, "click", tab="Volume", viewer=z.title, at=[20, 40], double=True)
+    assert vt.at[1:] == [20, 40]
+    zoom = z.camera.zoom
+    _remote(app, win, "click", tab="Volume", viewer=z.title, at=[10, 10], to=[20, 20])
+    assert z.camera.zoom > zoom and np.allclose(z.camera.center[-2:], [15, 15], atol=0.5)
+    with pytest.raises(LaminoPalError, match=re.escape("[0, 60] is outside what Volume's viewer")):
+        _remote(app, win, "click", tab="Volume", viewer=z.title, at=[0, 60])
+    with pytest.raises(LaminoPalError, match="a double click is not dragged"):
+        _remote(app, win, "click", tab="Volume", viewer=z.title, at=[15, 15], to=[16, 16], double=True)
+    # The tab's own pages are a control of it.
+    pages = _control(_remote(app, win, "controls", scope="Volume"), "pages")
+    assert (pages["kind"], pages["value"], pages["choices"]) == ("pages", "Slices", ["Slices", "3D"])
+    _remote(app, win, "set", scope="Volume", control="pages", value="3D")
+    assert vt.pages.currentIndex() == 1
+    with pytest.raises(LaminoPalError, match=re.escape("Volume's pages has no page 2D; pages: Slices, 3D")):
+        _remote(app, win, "set", scope="Volume", control="pages", value="2D")
+    _remote(app, win, "set", scope="Volume", control="pages", value="Slices")
+    # A draggable marker is dragged; another is not.
+    r = FocusResult(shape=(150, 8, 8), step=1, peak_z=70, peak_focus=1.0, band=(70, 149), air=[], wrap=None)
+    vt._show_focus(r.with_arrays(focus=np.ones(150)))
+    (focus,) = [n for n, g in vt.graphs.items() if g is vt.plot]
+    marks = _remote(app, win, "graph_marker", tab="Volume", graph=focus, marker="z0", x=5)["markers"]
+    assert vt.z0.value() == 5 and {"name": "z0", "x": 5.0, "draggable": True} in marks
+    with pytest.raises(LaminoPalError, match="marker peak is not dragged"):
+        _remote(app, win, "graph_marker", tab="Volume", graph=focus, marker="peak", x=80)
+    with pytest.raises(LaminoPalError, match="has no marker z2; markers: "):
+        _remote(app, win, "graph_marker", tab="Volume", graph=focus, marker="z2", x=80)
+
+
+def test_an_agent_draws_the_roi_and_sees_the_window(app, win):
+    pt = win.tabs["Preview"]
+    _remote(app, win, "press", scope="Preview", control="Add ROI layer")
+    title = pt.view.model.title
+    rects = [[2.0, 3.0, 10.0, 12.0], [20.0, 20.0, 28.0, 30.0]]
+    r = _remote(app, win, "layers", tab="Preview", viewer=title, layer="ROI", rectangles=rects)
+    roi = pt.view.model.layers["ROI"]
+    assert next(lay for lay in r["layers"] if lay["name"] == "ROI")["rectangles"] == rects
+    assert list(roi.shape_type) == ["rectangle"] * 2 and np.array_equal(roi.data[0][:, -2:].min(0), [2, 3])
+    r = _remote(app, win, "layers", tab="Preview", viewer=title, layer="ROI", rectangles=rects[:1])
+    assert len(roi.data) == 1
+    shot = _remote(app, win, "screenshot")
+    img = PILImage.open(io.BytesIO(base64.b64decode(shot["png"])))
+    assert img.size == (shot["width"], shot["height"]) == (win.width(), win.height()) and shot["windows"] == []
+    with pytest.raises(LaminoPalError, match="no open dialog Stage curve; open: none"):
+        _remote(app, win, "screenshot", window="Stage curve")

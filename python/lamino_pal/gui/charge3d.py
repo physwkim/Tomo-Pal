@@ -13,6 +13,7 @@ from silx.gui import qt
 from vispy import scene
 from vispy.color import Colormap
 
+from lamino_pal.gui import prompts
 from lamino_pal.ops.chem import FitResult
 
 MAPS = {"White-line energy": "peak_energies", "e50": "e50"}
@@ -148,7 +149,7 @@ class Charge3D(qt.QWidget):
         self.canvas.update()
 
     def _save(self) -> None:
-        dest, _ = qt.QFileDialog.getSaveFileName(self, "Save screenshot", "charge3d.png", "PNG (*.png)")
+        dest = prompts.save_file(self, "Save screenshot", "charge3d.png", "PNG (*.png)")
         if dest:
             self.grab().save(dest)
 

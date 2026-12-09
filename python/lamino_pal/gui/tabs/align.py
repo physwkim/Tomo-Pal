@@ -16,6 +16,7 @@ from silx.gui import qt
 
 from lamino_pal import scans, units
 from lamino_pal.artifacts import load_h5
+from lamino_pal.gui import prompts
 from lamino_pal.gui.actions import figure_name
 from lamino_pal.gui.tabs.base import BAD, GOOD, WARN, Tab, badge, button, dspin, floats, offers, spin, tilted
 from lamino_pal.jobs import JobState
@@ -814,7 +815,7 @@ class AlignTab(Tab):
 
     def _pick_seed(self) -> None:
         start = str(self.project.work_dir / "artifacts")
-        path, _ = qt.QFileDialog.getOpenFileName(self, "Stage curve", start, "curves (*.h5)")
+        path = prompts.open_file(self, "Stage curve", start, "curves (*.h5)")
         if path:
             self.set_seed(path)
 
@@ -1068,7 +1069,7 @@ class StageDialog(qt.QDialog):
 
     def _add(self) -> None:
         start = str(self.tab.project.work_dir / "artifacts")
-        paths, _ = qt.QFileDialog.getOpenFileNames(self, "Keep curves on the shelf", start, "curves (*.h5)")
+        paths = prompts.open_files(self, "Keep curves on the shelf", start, "curves (*.h5)")
         for p in paths:
             self.tab.run(
                 "align.stage_keep",

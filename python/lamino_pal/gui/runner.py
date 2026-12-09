@@ -64,6 +64,11 @@ class Runner(qt.QObject):
         self._gen: dict[str, int] = {}
         self._running: dict[str, tuple[str, _core.CancelToken]] = {}  # channel: op, its cancel
 
+    def running(self) -> list[str]:
+        """The ops running now, one a channel."""
+        with self._lock:
+            return sorted(op for op, _ in self._running.values())
+
     def run(
         self,
         name: str,
