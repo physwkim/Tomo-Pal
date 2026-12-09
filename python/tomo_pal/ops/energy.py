@@ -551,18 +551,22 @@ class _Reference:
         )
 
     def _stretch(self, k: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        """(S, s), (z, y, x) in voxels: the affine map the blocks' shifts `k`
-        fit by least squares, the blocks farthest from it left out; the
-        reference's voxel o is like the volume read at S o + s. An axis the
-        blocks do not spread along keeps its scale."""
+        """(S, s), (z, y, x) in voxels: one magnification, the same along
+        every axis as the optics', with a small turn and a shift, that the
+        blocks' shifts `k` fit by least squares, the blocks farthest from it
+        left out; the reference's voxel o is like the volume read at S o + s."""
         c = self.first + self.f * (np.array([at for at, _ in self.blocks]) + (np.array(self.side) - 1) / 2)
-        X = np.c_[c - c.mean(0), np.ones(len(c))]
+        d = c - c.mean(0)
+        # A block at d moved by a d + w x d + t: the columns are a, w and t.
+        turn = np.cross(np.eye(3)[:, None], d)  # [i, block] = e_i x d
+        X = np.concatenate([d[None], turn, np.broadcast_to(np.eye(3)[:, None], (3, *d.shape))]).transpose(1, 2, 0)
         ok = np.ones(len(c), bool)
         for _ in range(3):
-            co = np.linalg.lstsq(X[ok], k[ok], rcond=None)[0]
+            co = np.linalg.lstsq(X[ok].reshape(-1, 7), k[ok].ravel(), rcond=None)[0]
             r = np.linalg.norm(k - X @ co, axis=1)
             ok = r <= max(3 * np.median(r), 0.3)
-        return np.eye(3) + co[:3].T, co[3] - co[:3].T @ c.mean(0)
+        A = co[0] * np.eye(3) + np.cross(co[1:4], np.eye(3)).T
+        return np.eye(3) + A, co[4:] - A @ c.mean(0)
 
     def _left(self, e: Registered, field: np.ndarray, v: np.ndarray, top: float) -> tuple[np.ndarray, list]:
         """`v`, a volume's cubes, read through `e`'s transform and `field`
@@ -650,7 +654,8 @@ def register(ctx: Context, p: RegisterParams) -> RegisterResult:
     Read through that, the shifts 32-cube blocks of the object still show
     against the reference's, by the phases of their values, fit `stretch`:
     the magnification an energy changes where the particles touch into one,
-    by axis, and a turn; it is kept only where the residual falls by it.
+    the same along every axis, and a turn; it is kept only where the blocks,
+    read through it, show less.
     The volumes are read in cubes that keep 256 voxels a side.
     `scale`, `turn_deg` and `bend_vox`, the field's longest
     displacement, say what was found; `shift_vox` what the band's middle

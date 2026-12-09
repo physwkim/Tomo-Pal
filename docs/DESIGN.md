@@ -512,9 +512,11 @@ Chemistry의 피팅이 온다.
      patch 하나는 평균 8개 이상의 짝을 가진다. 그 위에 stretch를 얹는다: 그
      변환으로 읽은 볼륨과 기준의 물체를 한 변 32 cube의 block(절반씩 겹침,
      물체가 15 %를 넘는 것, 최대 256개)으로 나누어, 값의 phase만으로 block마다
-     남은 이동을 재고, 그 이동들에 affine 하나를 최소제곱으로(가장 벗어난
+     남은 이동을 재고, 그 이동들에 배율 하나와 작은 회전·이동을 최소제곱으로(가장 벗어난
      block은 빼고) 맞춘다. 입자가 붙어 한 덩어리가 되어 짝을 못 찾는 시료에서
-     E에 따라 변하는 배율(축마다)이 여기서 잡힌다. 그 affine으로 다시 읽어 block들의
+     E에 따라 변하는 배율이 여기서 잡힌다. 배율은 세 축 공통의 값 하나다: zone
+     plate는 상을 고르게 키우고, 축마다 맞추면 block이 조금만 걸친 회전축
+     방향이 따로 놀았다(261209 NCM 8335 eV: 단면 +0.2 %, 회전축 −0.03 %). 그 변환으로 다시 읽어 block들의
      남은 이동이 줄 때만 받아들이고 matrix·offset에 곱해 넣는다(네 구역의 mask는
      판정하지 않는다: 1/5 cube 단위로 네 번 읽을 뿐이고, edge 아래에서는 윤곽이
      기준과 달라, 261209 NCM의 8335~8346 eV에서 block의 남은 이동을 1.6에서
@@ -523,7 +525,7 @@ Chemistry의 피팅이 온다.
      voxel p가 그 볼륨의 matrix (p + field(p)) + offset에 있다. 찾은 변환으로
      읽은 뒤에도 물체 mask가 물체 네 구역에서 찾는 남은 이동의 RMS가 residual
      이고, limit을 넘거나 잴 수 없으면 check. 표에 shift x, y, z(band 가운데의
-     이동), fit(배율, 회전 °, 변형 최대 vox; tooltip에 stretch의 축별 %), residual을 보이고, 최종 볼륨이 다시
+     이동), fit(배율, 회전 °, 변형 최대 vox; tooltip에 stretch의 배율 %), residual을 보이고, 최종 볼륨이 다시
      만들어지거나 기준이 바뀌면 registration stale로 보인다.
    - 정합 stack(`energy.stack`): E마다 최종 볼륨을 정합 변환(이동, 회전, 배율,
      변형)이 가리키는 자리에서 cubic spline으로 한 번 읽어 기준 E의 voxel에

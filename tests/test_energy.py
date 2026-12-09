@@ -336,12 +336,12 @@ def test_each_energys_final_volume_registers_to_the_references_moved_turned_and_
     assert (got.scans, stale) == (r.scans, set())
     assert hi.stretch == pytest.approx(np.eye(3), abs=2e-3)
     # Magnified, one object still has no particle: the shifts of its blocks
-    # fit the magnification across it, and none through its 16 slices.
+    # across it fit the magnification, one along every axis.
     _final(p, "hi", _sample((1.33, -2.71, 4.18), scale=1.03, seed=2))
     r = run_job(p, "energy.register", {"series": "s", "overwrite": True})
     hi = r.scans[1]
     assert (hi.scale, hi.particles) == (1.0, 0)
-    assert np.array(hi.stretch) == pytest.approx(np.diag([1.03, 1.03, 1.0]), abs=5e-3)
+    assert np.array(hi.stretch) == pytest.approx(1.03 * np.eye(3), abs=5e-3)
     assert np.array(hi.matrix).reshape(3, 3) == pytest.approx(np.array(hi.stretch))
     assert hi.residual_vox < 0.2
     # Particles give a magnification and a turn about z with the shift.
@@ -387,7 +387,7 @@ def test_a_stretch_is_kept_by_what_its_blocks_find_left_not_by_the_quarters(ener
 
     monkeypatch.setattr(energy._Reference, "_left", left)
     hi = run_job(p, "energy.register", {"series": "s"}).scans[1]
-    assert np.array(hi.stretch) == pytest.approx(np.diag([1.01, 1.01, 1.0]), abs=2e-3)
+    assert np.array(hi.stretch) == pytest.approx(1.01 * np.eye(3), abs=2e-3)
     assert (hi.residual_vox, hi.state) == (pytest.approx(3**0.5), "check")
 
 
