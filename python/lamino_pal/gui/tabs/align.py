@@ -267,10 +267,8 @@ class AlignTab(Tab):
         self.estimate_out.clear()
         self._turn = None
         self._open_arc()
-        if self._tag is not None:
-            self.run("raw.range_check", {"tag": self._tag}, self._range, channel="align-range")
 
-    def _range(self, r: Result) -> None:
+    def on_turn(self, r: Result) -> None:
         self._turn = r.kind
         self._open_arc()
 

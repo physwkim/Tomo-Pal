@@ -298,6 +298,9 @@ class Tab(qt.QWidget):
     def on_context(self) -> None:
         """The group, scan or volume in view changed."""
 
+    def on_turn(self, r: Result) -> None:
+        """What the scan in view's angles cover, `raw.range_check`'s, is known."""
+
     def on_project(self) -> None:
         """project.toml or the work directory changed."""
 

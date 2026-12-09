@@ -186,7 +186,7 @@ class MainWindow(qt.QMainWindow):
         if "tag" in kw and "group" not in kw and kw["tag"] is not None:
             s = self.project.data.find_scan(kw["tag"])
             kw["group"] = s.group if s else None
-        changed = False
+        tag, changed = self.tag, False
         for k, v in kw.items():
             if getattr(self, k) != v:
                 setattr(self, k, v)
@@ -195,6 +195,15 @@ class MainWindow(qt.QMainWindow):
             self._status()
             for tab in self.tabs.values():
                 tab.on_context()
+        if self.tag is None:
+            self.runner.supersede("raw-range")
+        elif self.tag != tag:
+            self.runner.run("raw.range_check", {"tag": self.tag}, self.turned, channel="raw-range")
+
+    def turned(self, r: Result) -> None:
+        """`raw.range_check` of the scan in view, run once for every tab."""
+        for tab in self.tabs.values():
+            tab.on_turn(r)
 
     def context_params(self, op: str) -> dict[str, Any]:
         """The params of op `op` the context fills."""
