@@ -182,6 +182,15 @@ def test_the_fits_ranges_are_ordered_and_its_windows_odd():
     assert FitParams(**FIT, smooth="savgol", width=7) == FitParams(**FIT, sigma_vox=0.0, spectrum="savgol", width=7)
 
 
+def test_a_quadratic_that_opens_upward_has_no_white_line():
+    E = np.arange(8330.0, 8371.0, 5.0)
+    wl = (8340.0, 8356.0)
+    # A valley at 8346 eV: its largest sample in `wl` is 8355, and the quadratic about it is the valley's.
+    valley, peak = (E - 8346.0) ** 2 / 100, 1 - (E - 8346.0) ** 2 / 100
+    got = white_line_quadratic(E, np.stack([valley, peak], 1), wl, 5)
+    assert np.isnan(got[0]) and got[1] == pytest.approx(8346.0)
+
+
 def test_a_box_fits_one_grain_cut_from_those_it_touches_on_the_stacks_voxels(stacked, run_job):
     p, box = stacked
     dist, bead, *_ = (v[tuple(slice(a, b) for a, b in box)] for v in _model())
