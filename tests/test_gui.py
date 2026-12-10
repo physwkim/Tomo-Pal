@@ -47,7 +47,7 @@ from vispy.app.canvas import MouseEvent
 from vispy.gloo.gl import _gl2
 
 from tomo_pal import TomoPalError, _core, dispatch, jobs, remote
-from tomo_pal.artifacts import save_h5
+from tomo_pal.artifacts import load_h5, save_h5
 from tomo_pal.gui import status
 from tomo_pal.gui.actions import ACTIONS, RunOpDialog
 from tomo_pal.gui.form import ParamsForm
@@ -817,6 +817,35 @@ def test_chemistry_finds_grains_and_fits_the_box_of_the_one_picked(app, chem_win
     # The fit's own slice shows first, and its box and neck fill the form again.
     assert (ch.z.value(), ch.box.text(), ch.neck.value()) == (sum(box[0]) // 2, said, 1)
     assert np.isfinite(ch.view.model.layers["White-line energy"].data).any()
+
+
+def test_an_artifact_that_does_not_read_is_said_by_its_tab_and_the_rest_are_told(app, chem_win, monkeypatch):
+    win = chem_win
+    p, g, says = win.project, win.project.data.group[0], win.statusBar().currentMessage
+    win.on_project()
+    heard = []
+    for name in ("Volume", "Export"):
+        monkeypatch.setattr(win.tabs[name], "on_project", lambda name=name: heard.append(name))
+    bad = p.work_dir / "artifacts" / "s_chem_fit_wl_quad5.h5"
+    bad.write_bytes(b"cut short")
+    # No fit that holds, to the status; the tab that shows fits says why, the tabs after it hear.
+    assert not status.fitted(p, g)
+    win.on_project()
+    assert says().startswith("Chemistry: OSError: ") and heard == ["Volume", "Export"]
+    assert win.shown("Export") and win.tabs["Chemistry"].path is None
+    monkeypatch.setattr(status, "registration", lambda *a: load_h5(bad))
+    assert not status.registered(p, g)
+    # Each of a tab's hooks alike.
+    told = {"on_context": (), "on_job": (_job("recon.run", {}, {}),), "on_turn": (None,)}
+    for tab in win.tabs.values():
+        monkeypatch.setattr(tab, "on_turn", lambda r: None)
+    for hook in told:
+        monkeypatch.setattr(win.tabs["Raw"], hook, lambda *a, hook=hook: {}[hook])
+        monkeypatch.setattr(win.tabs["Export"], hook, lambda *a, hook=hook: heard.append(hook))
+    win.set_context(group=None if win.group else g.name)
+    win._job_ended(told["on_job"][0])
+    win.turned(None)
+    assert heard[2:] == list(told) and says() == "Raw: KeyError: 'on_turn'"
 
 
 def test_chemistry_shows_a_fits_box_in_3d_coloured_as_its_map(app, chem_win):

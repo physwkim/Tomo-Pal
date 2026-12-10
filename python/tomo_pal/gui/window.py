@@ -201,7 +201,7 @@ class MainWindow(qt.QMainWindow):
         if changed:
             self._status()
             for tab in self.tabs.values():
-                tab.on_context()
+                self._tell(tab, "on_context")
         if self.tag is None:
             self.runner.supersede("raw-range")
         elif self.tag != tag:
@@ -210,7 +210,15 @@ class MainWindow(qt.QMainWindow):
     def turned(self, r: Result) -> None:
         """`raw.range_check` of the scan in view, run once for every tab."""
         for tab in self.tabs.values():
-            tab.on_turn(r)
+            self._tell(tab, "on_turn", r)
+
+    def _tell(self, tab, hook: str, *args: Any) -> None:
+        """Tab `tab`'s `hook` called; an artifact it could not read is said,
+        and the tabs after it are told all the same."""
+        try:
+            getattr(tab, hook)(*args)
+        except (OSError, KeyError, ValueError) as e:
+            self.statusBar().showMessage(f"{tab.NAME}: {message(e)}", 30000)
 
     def context_params(self, op: str) -> dict[str, Any]:
         """The params of op `op` the context fills."""
@@ -267,7 +275,7 @@ class MainWindow(qt.QMainWindow):
                     return
                 self.set_context(tag=st.params.get("tag", self.tag))
                 self.show_tab(tab.NAME)
-                tab.on_job(st)
+                self._tell(tab, "on_job", st)
                 return
         self.statusBar().showMessage(f"{rel}: no job of this project wrote it", 20000)
 
@@ -336,7 +344,7 @@ class MainWindow(qt.QMainWindow):
             self.statusBar().showMessage(f"{st.op} job {st.id} failed: {st.error}", 30000)
         # Not only the op's own tab: Volume bins for its 3D view.
         for tab in self.tabs.values():
-            tab.on_job(st)
+            self._tell(tab, "on_job", st)
 
     def _progress(self, channel: str, frac: float, msg: str) -> None:
         # Until the call ends: a step may take minutes and say nothing more.
@@ -378,7 +386,7 @@ class MainWindow(qt.QMainWindow):
         f = self.project.data
         for i, (name, tab) in enumerate(self.tabs.items()):
             tab.follow(f)
-            tab.on_project()
+            self._tell(tab, "on_project")
             # A tab shows in a project that offers one of its ops.
             self.tabWidget.setTabVisible(i, offers(*(o for o, t in ACTIONS.items() if t == name))(f))
 

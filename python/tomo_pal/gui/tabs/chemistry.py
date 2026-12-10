@@ -245,6 +245,15 @@ class ChemistryTab(Tab):
         self._show(self._seen[1])
 
     def _show(self, path: Path | None) -> None:
+        if path is not None:
+            # Read whole first: one that does not read leaves the fit shown.
+            with h5py.File(path, "r") as h:
+                meta = FitResult.model_validate_json(h.attrs["meta"])
+                attrs = dict(h.attrs)
+                shape = h["mask"].shape
+                counts, edges = h["histogram"][()], h["histogram_edges"][()]
+                mean = h["mean_spectrum"][()]
+            p = FitParams.model_validate_json(attrs["params"])
         self.path, self.at = path, None
         self.spectrum.clear()
         if path is None:
@@ -262,14 +271,8 @@ class ChemistryTab(Tab):
             )
             return
         self.spectrum.setGraphTitle("A click on the map draws the spectrum there")
-        with h5py.File(path, "r") as h:
-            self.meta = FitResult.model_validate_json(h.attrs["meta"])
-            self.attrs = dict(h.attrs)
-            self.shape = h["mask"].shape
-            self.counts, self.edges = h["histogram"][()], h["histogram_edges"][()]
-            self.mean = h["mean_spectrum"][()]
+        self.meta, self.attrs, self.shape, self.counts, self.edges, self.mean = meta, attrs, shape, counts, edges, mean
         self.E = np.array(self.meta.energies_ev)
-        p = FitParams.model_validate_json(self.attrs["params"])
         self._fill(p)
         lo, hi = p.wl_range_ev
         if p.wl == "quadratic":

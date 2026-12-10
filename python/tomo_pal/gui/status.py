@@ -57,7 +57,10 @@ def registered(project: Project, group: Group) -> bool:
     and its registration still holds."""
     scans = project.data.scan
     for series in {s.series for s in scans if s.group == group.name and s.series is not None}:
-        reg = registration(project, series)
+        try:
+            reg = registration(project, series)
+        except (OSError, KeyError, ValueError):  # one that does not read is none
+            reg = None
         held = set() if reg is None else {e.tag for e in reg[0].scans} - reg[1]
         if {s.tag for s in scans if s.series == series} - held:
             return False
@@ -69,7 +72,10 @@ def fitted(project: Project, group: Group) -> bool:
     stack as that stands."""
     scans = project.data.scan
     series = {s.series for s in scans if s.group == group.name and s.series is not None}
-    return all(any(fit_holds(project, f) for f in fits(project, s)) for s in series)
+    try:
+        return all(any(fit_holds(project, f) for f in fits(project, s)) for s in series)
+    except (OSError, KeyError, ValueError):  # a fit that does not read holds for none
+        return False
 
 
 @dataclass(frozen=True)
