@@ -755,8 +755,8 @@ cargo로 빌드해 `$XDG_CACHE_HOME/tomo-pal/<커밋>/tomoxide`(기본 `~/.cache
 
 ## 9. 시험
 
-시험 데이터는 `TOMO_PAL_DATA=~/work/261003_Lamino_test`이다. 없으면 data 시험은
-skip이 아니라 실패로 처리한다.
+시험 데이터는 `TOMO_PAL_DATA=~/work/261003_Lamino_test`이다. 없으면 `golden`
+표시가 붙은 data 시험은 건너뛴다.
 
 - Rust(`cargo nextest run --no-default-features`): `.dat`/metadata 해석, fly R 판정, binning, units.
 - 구조:
