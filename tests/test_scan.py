@@ -7,6 +7,7 @@ import pytest
 import tifffile
 
 from tomo_pal import Refused, TomoPalError, _core, dispatch, jobs
+from tomo_pal import project as project_file
 from tomo_pal.ops import REGISTRY
 from tomo_pal.project import Project, Scan
 
@@ -323,6 +324,34 @@ def test_an_import_that_loses_its_tag_removes_its_file(project, raw, run_job, tm
     assert list((project.work_dir / "h5").iterdir()) == []
     (s,) = Project(project.path).data.scan
     assert s.h5 == str(other)
+
+
+@pytest.mark.parametrize("op", ["scan.import", "scan.import_from"])
+def test_an_import_whose_commit_fails_leaves_the_scan_it_was_to_replace(project, raw, run_job, monkeypatch, op):
+    run_job(project, "scan.import", {"raw": STEP_RAW, "tag": "s"})
+    out = project.work_dir / "h5/s_bin2.h5"
+    frames, record = out.read_bytes(), project.path.read_bytes()
+    with h5py.File(raw / "t.h5", "w") as f:
+        f["exchange/data"] = np.ones((4, 4, 6), "u2")
+        f["exchange/data_white"] = np.ones((1, 4, 6), "u2")
+        f["exchange/data_dark"] = np.zeros((1, 4, 6), "u2")
+        f["exchange/theta"] = np.array([0.0, 45.0, 90.0, 135.0])
+    params = {
+        "scan.import": {"raw": FLY_RAW},
+        "scan.import_from": {"format": "aps_2bm", "path": "t.h5", "bin": 2},
+    }[op]
+
+    def full(path, data):
+        raise OSError("disk full")
+
+    # The project file's write is a commit's last step.
+    monkeypatch.setattr(project_file, "_write", full)
+    for more in ({"tag": "s", "overwrite": True}, {"tag": "n"}):
+        with pytest.raises(OSError, match="disk full"):
+            run_job(project, op, params | more)
+        assert out.read_bytes() == frames
+        assert project.path.read_bytes() == record
+        assert [f.name for f in out.parent.iterdir()] == ["s_bin2.h5"]
 
 
 def test_a_failed_import_ends_its_wait_message(project, raw, run_job):

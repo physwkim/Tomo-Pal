@@ -10,12 +10,13 @@ import os
 import tomllib
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Annotated, Any, Callable, Iterator, Literal
+from typing import Annotated, Any, Callable, Iterator, Literal, Mapping
 
 import tomli_w
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from tomo_pal import Refused, locks
+from tomo_pal.artifacts import restored
 
 
 class _Model(BaseModel):
@@ -301,18 +302,27 @@ class Project:
             self.data = self._read()
         return self.data
 
-    def commit(self, mutation: Callable[[ProjectFile], None]) -> ProjectFile:
+    def commit(self, mutation: Callable[[ProjectFile], None], files: Mapping[Path, Path] | None = None) -> ProjectFile:
         """Apply `mutation` to the file as it is now on disk.
 
         Concurrent committers serialize on the lock, and each one rereads, so
         none overwrites another's change and revisions never repeat.
+
+        `files` are the files the mutation's record names, each by the
+        scratch file (`artifacts.staged`) holding its new content: they take
+        their places once the record has passed its checks, and what was
+        there is back if it is not written.
         """
+        files = files or {}
         with self._lock():
             cur = self._read()
             mutation(cur)
             cur.project.revision += 1
             new = ProjectFile.model_validate(cur.model_dump())
-            _write(self.path, new)
+            with restored(files):
+                for path, part in files.items():
+                    locks.replace(part, path)
+                _write(self.path, new)
             self.data = new
             return new
 

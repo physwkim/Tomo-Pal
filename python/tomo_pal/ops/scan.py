@@ -12,7 +12,7 @@ import numpy as np
 from pydantic import BaseModel, Field
 
 from tomo_pal import Refused, _core, beamlines, dxchange, locks
-from tomo_pal.artifacts import written
+from tomo_pal.artifacts import staged
 from tomo_pal.dispatch import Context, import_lock_path, refuse_scan_file
 from tomo_pal.ops.registry import InPath, OptOutPath, OutputParams, Params, Result, op
 from tomo_pal.project import Group, ProjectFile, Scan, Tag, is_under
@@ -130,11 +130,10 @@ def import_(ctx: Context, p: ImportParams) -> ImportResult:
         # Rechecked under the lock; the dispatcher checked both before it.
         if ctx.project.reload().find_scan(p.tag) and not p.overwrite:
             raise Refused(f"scan {p.tag} exists; pass overwrite to replace it")
-        existed = out.exists()
-        if existed and not p.overwrite:
+        if out.exists() and not p.overwrite:
             raise Refused(f"out: {out} exists; pass overwrite to replace it")
         refuse_scan_file(ctx.project, "out", out, p.tag)
-        with written(out) as part:
+        with staged(out) as part:
             r = json.loads(
                 _core.bl7c_import(
                     str(ctx.project.raw_root),
@@ -145,17 +144,11 @@ def import_(ctx: Context, p: ImportParams) -> ImportResult:
                 )
             )
             dxchange.conform(part)
-        scan = RawScan(**r["scan"])
-        h5 = _relative(ctx, p.out)
-        entry = Scan(tag=p.tag, kind=scan.kind, raw=scan.raw, h5=h5, bin=p.bin)
-        try:
-            ctx.project.commit(lambda f: _put(f, entry, p.overwrite))
-        except BaseException:
-            # No entry (an adopt may have taken the tag): a file this import
-            # created must not outlive it.
-            if not existed:
-                out.unlink(missing_ok=True)
-            raise
+            scan = RawScan(**r["scan"])
+            h5 = _relative(ctx, p.out)
+            entry = Scan(tag=p.tag, kind=scan.kind, raw=scan.raw, h5=h5, bin=p.bin)
+            # No entry (an adopt may have taken the tag), no file.
+            ctx.project.commit(lambda f: _put(f, entry, p.overwrite), {out: part})
     return ImportResult(
         scan=scan,
         tag=p.tag,
@@ -242,8 +235,7 @@ def import_from(ctx: Context, p: ImportFromParams) -> ImportFromResult:
     with _import_lock(ctx, p.path):
         if ctx.project.reload().find_scan(p.tag) and not p.overwrite:
             raise Refused(f"scan {p.tag} exists; pass overwrite to replace it")
-        existed = out.exists()
-        if existed and not p.overwrite:
+        if out.exists() and not p.overwrite:
             raise Refused(f"out: {out} exists; pass overwrite to replace it")
         refuse_scan_file(ctx.project, "out", out, p.tag)
         if not src.exists() and not src.parent.is_dir():
@@ -251,18 +243,13 @@ def import_from(ctx: Context, p: ImportFromParams) -> ImportFromResult:
         lay = beamlines.layout(p.format, src, given)
         theta = beamlines.angles(lay, lay.proj.about()[0], p.first_deg, p.last_deg, f"{p.format} {src}")
         attrs = {"binning": np.uint32(p.bin), "kind": p.kind, "source": p.path, "format": p.format}
-        with written(out) as part:
+        with staged(out) as part:
             shape = beamlines.write(
                 lay, part, theta, attrs, lambda done, total: ctx.progress(done / total, f"{done}/{total} frames")
             )
-        h5 = _relative(ctx, p.out)
-        entry = Scan(tag=p.tag, kind=p.kind, raw=p.path, h5=h5, bin=p.bin)
-        try:
-            ctx.project.commit(lambda f: _put(f, entry, p.overwrite))
-        except BaseException:
-            if not existed:
-                out.unlink(missing_ok=True)
-            raise
+            h5 = _relative(ctx, p.out)
+            entry = Scan(tag=p.tag, kind=p.kind, raw=p.path, h5=h5, bin=p.bin)
+            ctx.project.commit(lambda f: _put(f, entry, p.overwrite), {out: part})
     return ImportFromResult(
         tag=p.tag, h5=h5, shape=shape, n_flat=lay.flat.about()[0], n_dark=lay.dark.about()[0], artifacts=[p.out]
     )

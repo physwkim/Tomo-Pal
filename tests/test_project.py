@@ -5,7 +5,8 @@ import tomllib
 import pytest
 import tomli_w
 
-from tomo_pal import Refused, _core
+from tomo_pal import Refused, _core, artifacts
+from tomo_pal import project as project_file
 from tomo_pal.project import RECIPE, Energy, Group, Project, Scan, ZBand
 
 
@@ -38,6 +39,61 @@ def test_failed_mutation_writes_nothing(project):
     with pytest.raises(RuntimeError):
         project.commit(bad)
     assert project.path.read_bytes() == before
+
+
+def test_a_commits_files_take_their_places_only_with_its_record(project, monkeypatch):
+    old, new = project.work_dir / "old.h5", project.work_dir / "new.h5"
+    old.write_bytes(b"old")
+    files = lambda: {p.name: p.read_bytes() for p in project.work_dir.iterdir() if p.suffix == ".h5"}
+
+    def commit(mutation):
+        with artifacts.staged(old) as a, artifacts.staged(new) as b:
+            a.write_bytes(b"replaced")
+            b.write_bytes(b"made")
+            project.commit(mutation, {old: a, new: b})
+
+    def refuse(f):
+        raise Refused("no")
+
+    def full(path, data):
+        raise OSError("disk full")
+
+    with pytest.raises(Refused):
+        commit(refuse)
+    assert files() == {"old.h5": b"old"}
+    with monkeypatch.context() as m:
+        # After the files took their places.
+        m.setattr(project_file, "_write", full)
+        with pytest.raises(OSError):
+            commit(lambda f: None)
+    assert files() == {"old.h5": b"old"}
+    assert project.reload().project.revision == 0
+    commit(lambda f: None)
+    assert files() == {"old.h5": b"replaced", "new.h5": b"made"}
+    assert project.reload().project.revision == 1
+
+
+def test_files_are_put_back_as_the_innermost_block_that_did_not_end_found_them(tmp_path):
+    a, b = tmp_path / "a", tmp_path / "b"
+    a.write_bytes(b"0")
+    undone = []
+    with artifacts.restored([a, b], lambda: undone.append("outer")):
+        with artifacts.written(a) as part:
+            part.write_bytes(b"1")
+        with pytest.raises(KeyError), artifacts.restored([a, b], lambda: undone.append("inner")):
+            with artifacts.written(a) as part:
+                part.write_bytes(b"2")
+            b.write_bytes(b"2")
+            raise KeyError
+        assert (a.read_bytes(), b.exists(), undone) == (b"1", False, ["inner"])
+        b.write_bytes(b"1")
+    assert (a.read_bytes(), b.read_bytes(), undone) == (b"1", b"1", ["inner"])
+    with artifacts.restored([a, b]):
+        a.unlink()
+        # As a job stopped inside a call leaves, the block never hearing of it.
+        artifacts.discard()
+        assert (a.read_bytes(), b.read_bytes()) == (b"1", b"1")
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["a", "b"]
 
 
 def test_invalid_mutation_is_rejected(project):
