@@ -24,7 +24,7 @@ from pydantic import AfterValidator, BaseModel, Field, model_validator
 
 import tomo_pal
 from tomo_pal import Refused, TomoPalError, _core, dxchange, locks, scans, units
-from tomo_pal.artifacts import save_h5, scratch, written
+from tomo_pal.artifacts import in_place, save_h5, scratch, written
 from tomo_pal.dispatch import Context
 from tomo_pal.ops.align import _decided_center, _digest, _slice, _stem, _tilt
 from tomo_pal.ops.registry import OptOutPath, OutputParams, Params, Result, op
@@ -609,7 +609,7 @@ def run(ctx: Context, p: RunParams) -> RunResult:
                 proc.wait()
         if rc != 0:
             raise TomoPalError(f"tomoxide recon exited {rc}:\n" + "\n".join(tail))
-        with h5py.File(part, "r+") as f:
+        with h5py.File(in_place(part), "r+") as f:
             shape = f["exchange/data"].shape
             prov = dxchange.record(f, "provenance", write=True)
             prov.attrs.update(

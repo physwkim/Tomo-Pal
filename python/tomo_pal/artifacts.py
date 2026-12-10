@@ -83,6 +83,24 @@ def put(part: str | os.PathLike[str], path: str | os.PathLike[str]) -> None:
     locks.replace(part, path)
 
 
+def in_place(path: str | os.PathLike[str]) -> Path:
+    """`path`, to open for writing in place, as every such open of a file
+    does: where a `restored` block keeps the file, by a hard link beside
+    it, the name first takes a copy of its own by `put`, so what is kept
+    stays as the block found it and the write is put back as a file put
+    there is."""
+    path = Path(os.path.abspath(path))
+    here = os.stat(path)
+    for old in path.parent.glob(f".{glob.escape(path.name)}.*.kept"):
+        with suppress(FileNotFoundError):
+            if os.path.samestat(here, os.stat(old)):
+                with staged(path) as part:
+                    shutil.copy2(path, part)
+                    put(part, path)
+                break
+    return path
+
+
 def _line(f: IO, d: dict[str, Any]) -> None:
     f.write(json.dumps(d) + "\n")
     f.flush()
@@ -109,8 +127,8 @@ def restored(
     """Unless the block ends, each of `paths` is put back as the block found
     it, with the file it held or with none. A file some record names is
     replaced only in such a block, which ends once the record names the new
-    content. The block replaces a file by `put`, as `written` does: one
-    written in place is not put back, and one that holds a file another put
+    content. The block replaces a file by `put`, as `written` does, and
+    writes in one through `in_place`: a path that holds a file another put
     there since is left, and said to be.
 
     The block only journals beside the record `beside` what it holds, with

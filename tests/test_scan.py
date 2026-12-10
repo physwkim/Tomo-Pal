@@ -494,3 +494,21 @@ def test_conform_is_refused_under_a_job_only_on_the_scans_it_reads(project, raw,
     under("align.curve_holdout", {"tag": "g", "new_tag": "n"}, f"job {d.name} is reading .*c_bin2.h5", other)
     project.commit(lambda f: f.scan.remove(f.find_scan("n_odd_moved")))
     under("align.curve_holdout", {"tag": "g", "new_tag": "n"})
+
+
+def test_a_file_written_in_place_in_a_step_that_does_not_end_is_back_as_the_step_found_it(project, raw, run_job):
+    r = run_job(project, "scan.import", {"raw": FLY_RAW, "tag": "f"})
+    path = project.work_dir / r.h5
+    with h5py.File(path, "r+") as f:
+        del f["implements"]
+    was = path.read_bytes()
+    with pytest.raises(KeyError), project.whole([], [path]):
+        dispatch.run("scan.conform", {}, project=project, caller="cli")
+        with h5py.File(path) as f:
+            assert "implements" in f
+        raise KeyError
+    assert path.read_bytes() == was
+    # Not held, it is written where it is.
+    at = path.stat().st_ino
+    dispatch.run("scan.conform", {}, project=project, caller="cli")
+    assert path.stat().st_ino == at and path.read_bytes() != was

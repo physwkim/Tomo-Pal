@@ -13,6 +13,8 @@ from typing import Any
 import h5py
 import numpy as np
 
+from tomo_pal.artifacts import in_place
+
 IMPLEMENTS = "exchange:measurement:process"
 RECORD = "tomo_pal"
 _WAS = "lamino_pal"  # the record's name in files written under the program's first name
@@ -115,7 +117,7 @@ def conform(path: str | Path, known: dict[str, Any] | None = None) -> None:
     all is not opened for writing."""
     if conforms(path, known):
         return
-    with h5py.File(path, "r+") as f:
+    with h5py.File(in_place(path), "r+") as f:
         ex = f["exchange"]
         white, angles, entries = _unstated(f, known)
         if white:
@@ -132,7 +134,7 @@ def conform_volume(path: str | Path) -> None:
     /process/tomo_rec entries its /tomo_pal/provenance states. The center
     is the column of the volume's own binning; the slices are stated for a
     volume as reconstructed, not for one binned from it."""
-    with h5py.File(path, "r+") as f:
+    with h5py.File(in_place(path), "r+") as f:
         prov = attrs(f, "provenance")
         _put(f, "implements", "exchange:process")
         rec = "process/tomo_rec"
