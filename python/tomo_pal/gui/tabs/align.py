@@ -999,7 +999,9 @@ class StageDialog(qt.QDialog):
     def _fill(self, r: Result) -> None:
         was = {self._shelf.curves[i].curve for i in self.checked()} if self._shelf is not None else set()
         self._shelf = r
-        self.where.setText(f"{len(r.curves)} curves kept on the shelf, {r.shelf}")
+        n = len(r.left_out)
+        left_out = f"\n{n} file{'s' if n > 1 else ''} left out: {'; '.join(r.left_out)}" if n else ""
+        self.where.setText(f"{len(r.curves)} curves kept on the shelf, {r.shelf}{left_out}")
         self.table.blockSignals(True)
         self.table.setRowCount(len(r.curves))
         for i, c in enumerate(r.curves):

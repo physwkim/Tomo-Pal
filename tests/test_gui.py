@@ -1938,6 +1938,11 @@ def test_a_stage_curve_is_picked_shown_and_made_of_curves_kept_on_the_shelf(app,
     assert d.dx.getCurve("mean") is not None
     d.table.item(row["c"], 0).setCheckState(qt.Qt.Unchecked)
     assert d.table.item(row["c"], 1).text() == "" and d.dx.getCurve(f"curve {row['c']}") is None
+    # A shelf file that is no curve is left out of the rows, and named with why.
+    (shelf_dir / "cut.h5").write_bytes(b"cut short")
+    d.refresh()
+    assert pump(app, 10, lambda: "\n1 file left out: cut.h5: " in d.where.text())
+    assert d.where.text().startswith("3 curves kept on the shelf") and d.table.rowCount() == 3
     # Make writes their stage curve into the project and puts it in the field.
     d._make()
     assert pump(app, 10, lambda: at.seed.text().startswith("artifacts/stage_curve_"))

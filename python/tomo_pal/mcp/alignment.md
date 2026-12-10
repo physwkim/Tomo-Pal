@@ -308,7 +308,8 @@ stage, another detector or an unconverged loop. A converged loop's last curve
 kept with `align_stage_keep(curve)` goes on a shelf outside the project;
 `align_stage_shelf()` lists the shelf's curves with their scan, project and
 date, and their paths there go in `align_stage_curve`'s `curves` from any
-later project.
+later project; a file there it cannot read as a whole turn's curve is not
+listed, and `left_out` names it with the reason.
 
 Check the result before deciding from it: a curve measured on the odd frames
 should sharpen the even frames and reversed should blur them, and 0.8× and
