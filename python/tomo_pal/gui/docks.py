@@ -115,16 +115,38 @@ def _line(e: dict) -> str:
     return f"{head}  {e.get('elapsed_s', 0):.2f} s  {tail}".rstrip()
 
 
+def _tail(f, lines: int) -> int:
+    """Where the last `lines` whole lines of `f` start, read from its end."""
+    pos = f.seek(0, 2)
+    need = lines + 1  # newlines: one more ends the line before them
+    while pos > 0:
+        step = min(1 << 16, pos)
+        pos -= step
+        f.seek(pos)
+        block = f.read(step)
+        n = block.count(b"\n")
+        if n >= need:
+            i = len(block)
+            for _ in range(need):
+                i = block.rfind(b"\n", 0, i)
+            return pos + i + 1
+        need -= n
+    return 0
+
+
 class LogWidget(qt.QPlainTextEdit):
-    """log.jsonl's entries, one line each, followed from where it was read."""
+    """log.jsonl's last entries, one line each, followed from where it was
+    read."""
+
+    KEEP = 2000
 
     def __init__(self, project: Project, parent: qt.QWidget | None = None):
         super().__init__(parent)
         self.setReadOnly(True)
-        self.setMaximumBlockCount(2000)
+        self.setMaximumBlockCount(self.KEEP)
         self.setLineWrapMode(qt.QPlainTextEdit.NoWrap)
         self.path = dispatch.log_path(project)
-        self._offset = 0
+        self._offset: int | None = None  # None: not read yet
         self.timer = qt.QTimer(self)
         self.timer.timeout.connect(self.poll)
         self.timer.start(POLL_MS)
@@ -139,6 +161,8 @@ class LogWidget(qt.QPlainTextEdit):
         if not self.path.exists():
             return
         with open(self.path, "rb") as f:
+            if self._offset is None:
+                self._offset = _tail(f, self.KEEP)
             f.seek(self._offset)
             chunk = f.read()
         end = chunk.rfind(b"\n") + 1  # a line still being written waits

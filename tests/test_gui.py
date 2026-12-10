@@ -1139,6 +1139,32 @@ def test_an_op_dialog_closed_is_deleted_and_hears_no_more_jobs(app, win):
     dialog._show("volume.focus_by_z", FocusResult(shape=(1, 1, 1), step=1, peak_z=0, peak_focus=1.0, band=(0, 0), air=[], wrap=None))
 
 
+def test_the_log_dock_reads_only_the_lines_it_keeps_of_a_long_log(app, scene, monkeypatch):
+    from tomo_pal.gui import docks
+
+    path = dispatch.log_path(scene)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    entry = lambda i: json.dumps({"ts": "2026-01-01T00:00:00.000", "caller": "cli", "op": f"op{i}", "status": "ok"})  # noqa: E731
+    path.write_text("".join(entry(i) + "\n" for i in range(20000)) + '{"op": "half')
+    read = []
+
+    class Counted(io.FileIO):
+        def read(self, n=-1):
+            read.append(len(b := super().read(n)))
+            return b
+
+    monkeypatch.setattr(docks, "open", lambda p, mode: Counted(p), raising=False)
+    log = docks.LogWidget(scene)
+    lines = log.toPlainText().splitlines()
+    assert len(lines) == 2000 and " op18000 " in lines[0] and " op19999 " in lines[-1]
+    assert sum(read) < path.stat().st_size / 3  # the tenth it keeps, found then read
+    # It follows from there: the line being written shows once whole.
+    with open(path, "a") as f:
+        f.write('"}\n')
+    log.poll()
+    assert log.toPlainText().splitlines()[-1].split()[0] == "half"
+
+
 def test_the_jobs_dock_shows_an_mcp_call_while_it_runs_and_cancels_it(app, win, project, held):
     h = held(project, "mcp")
     t = win.jobs.table
