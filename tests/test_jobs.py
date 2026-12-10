@@ -608,6 +608,29 @@ def test_a_job_whose_state_is_unreadable_is_listed_failed_and_hides_no_other(pro
     assert state.read_text() == ""
 
 
+def test_a_state_that_fails_to_be_read_is_raised_and_frees_no_file_of_a_running_job(project, monkeypatch):
+    st = jobs.submit(project, "test.steps", {"n": 1, "dt": 60}, "cli")
+    read, failing = jobs._read, [True]
+
+    def stale(d):
+        if failing and d.name == st.id:
+            raise OSError(116, "Stale file handle", str(d / "state.json"))
+        return read(d)
+
+    monkeypatch.setattr(jobs, "_read", stale)
+    for call in (
+        lambda: jobs.get(project, st.id),
+        lambda: jobs.list_(project),
+        lambda: jobs.submit(project, "test.steps", {"n": 1, "overwrite": True}, "cli"),
+    ):
+        with pytest.raises(OSError, match="Stale file handle"):
+            call()
+    failing.clear()
+    jobs.cancel(project, st.id)
+    assert jobs.wait(project, st.id, 20).status == "cancelled"
+    assert len(jobs.list_(project)) == 1
+
+
 def test_job_ids_do_not_leave_the_jobs_directory(project):
     with pytest.raises(Refused, match="no job ../work"):
         jobs.get(project, "../work")

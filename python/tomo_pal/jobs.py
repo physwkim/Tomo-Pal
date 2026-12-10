@@ -536,13 +536,14 @@ def _read(d: Path) -> JobState:
 
 
 def _load(d: Path, project: Project) -> JobState:
-    """`d`'s state as one outside the job reads it: a state that cannot be
-    read (cut short by a power loss, another version's) is a failed job
+    """`d`'s state as one outside the job reads it: a state that is none
+    (cut short by a power loss, another version's, removed) is a failed job
     naming the file, so one such job does not hide the others. The file is
-    left as it is."""
+    left as it is. A read that fails otherwise is raised: the job may be
+    running, and its files are not to be given to another."""
     try:
         return _read(d)
-    except (OSError, ValueError) as e:
+    except (FileNotFoundError, ValueError) as e:
         path = d / "state.json"
         # <date>-<time>-<op>-<token>, as `submit` names it.
         parts = d.name.split("-")
