@@ -1478,6 +1478,19 @@ def test_a_tag_typed_for_a_folder_stays_as_the_data_table_is_filled_again(app, w
     assert tags() == {"a": "other", "b": "s", "c": "typing"}
 
 
+def test_a_folder_imported_under_several_tags_is_grouped_and_put_in_series_with_all_of_them(app, win, monkeypatch):
+    tab, ran = win.tabs["Data"], []
+    monkeypatch.setattr(tab, "run", lambda op, params, done=None, **kw: ran.append((op, params)))
+    tab._found = [_found("a", "a", ["s", "s_bin4"]), _found("b", "b", ["t"]), _found("c", "c")]
+    tab._fill()
+    tab.table.sortByColumn(0, qt.Qt.AscendingOrder)
+    tab.table.selectAll()
+    tab.assign("m2")
+    tab.in_series("e")
+    tags = ["s", "s_bin4", "t"]
+    assert ran == [("scan.assign_group", {"tags": tags, "group": "m2"}), ("energy.series", {"tags": tags, "series": "e"})]
+
+
 def _sweep_result():
     """A sweep of four 8×8 candidates, 65 best and 63 its rival."""
     rival = Rival(index=0, center_px=63.0, prominence=1.0, deficit=0.01)

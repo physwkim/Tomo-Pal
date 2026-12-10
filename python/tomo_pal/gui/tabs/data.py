@@ -143,8 +143,10 @@ class DataTab(Tab):
             self.submit("scan.import", {"raw": raw, "tag": tag, "bin": self.bin.value()})
 
     def _imported(self) -> list[str]:
-        """The selected rows' imported tags; none with the user told to select some."""
-        tags = [t for _, t, imported in self._rows() if imported]
+        """The selected rows' imported tags, every one a folder was imported
+        under; none with the user told to select some."""
+        made = {f["raw"]: f["imported"] for f in self._found}
+        tags = [t for raw, _, _ in self._rows() for t in made.get(raw, [])]
         if not tags:
             self.say("Data: select imported scans")
         return tags
