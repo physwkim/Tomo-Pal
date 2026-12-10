@@ -917,6 +917,11 @@ def test_chemistry_shows_a_fits_box_in_3d_coloured_as_its_map(app, chem_win):
     ch.hist.sigPlotSignal.emit(prepareMarkerSignal("markerMoved", "left", "start", "marker", True, False, (lo, 0)))
     assert (v.lo, v.hi) == (lo, ch.marks[2])
     drawn_as_the_marks()
+    # Close together the lines' names would overlap on the plot: the title names them by color.
+    assert [m.getText() for m in ch.hist.getItems() if isinstance(m, MarkerBase)] == [""] * 3
+    assert ch.hist.getGraphTitle() == (
+        "drag the lines: start and stop (blue) color the white-line map, split (black) divides it"
+    )
     # Start stays below stop, dragged past it or not, and stop above start: a range the other way is none.
     stop = ch.marks[2]
     start = next(m for m in ch.hist.getItems() if isinstance(m, MarkerBase) and m.getName() == "start")

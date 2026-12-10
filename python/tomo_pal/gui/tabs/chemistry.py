@@ -503,8 +503,8 @@ class ChemistryTab(Tab):
         for name, x in zip(MARKS, self.marks):
             color = "black" if name == "split" else "blue"
             kept = lambda x, y, name=name: (self._kept(name, x), y)  # noqa: E731
-            self.hist.addXMarker(x, legend=name, text=name, color=color, draggable=True, constraint=kept)
-        self.hist.setGraphTitle("drag the three lines: start and stop color the white-line map, split divides it")
+            self.hist.addXMarker(x, legend=name, color=color, draggable=True, constraint=kept)
+        self.hist.setGraphTitle("drag the lines: start and stop (blue) color the white-line map, split (black) divides it")
         self._said_split()
 
     def _kept(self, name: str, x: float) -> float:
