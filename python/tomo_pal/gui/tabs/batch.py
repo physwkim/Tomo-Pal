@@ -145,7 +145,11 @@ class BatchTab(Tab):
         return f"job {b.job.id} is {b.doing} {Path(b.path).name}"
 
     def _locks(self) -> None:
-        held = [f"GPU {n} {'busy' if dispatch.gpu_busy(n) else 'free'}" for n in self.project.data.gpu.batch]
+        try:
+            held = [f"GPU {n} {'busy' if dispatch.gpu_busy(n) else 'free'}" for n in self.project.data.gpu.batch]
+        except TomoPalError as e:  # no place for the locks: what a submit is refused with
+            badge(self.gpus, f"batch GPUs: {e}", BAD)
+            return
         badge(self.gpus, "batch GPUs: " + (", ".join(held) or "none (gpu.batch is empty)"))
 
     def _selected(self) -> list[str]:

@@ -293,6 +293,24 @@ def test_the_runtime_dir_in_a_shared_tmp_is_each_users_own(tmp_path, monkeypatch
     assert mine.name != f"tomo-pal-{other}"
 
 
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="POSIX modes, as a user they bind")
+def test_a_gpu_lock_directory_this_user_may_not_make_is_refused_saying_who_makes_it(tmp_path, monkeypatch):
+    theirs = tmp_path / "lock"
+    theirs.mkdir(mode=0o555)
+    d = theirs / "tomo-pal"
+    monkeypatch.setenv("TOMO_PAL_GPU_LOCK_DIR", str(d))
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    said = rf"{d} cannot be made \(Permission denied\).*`install -d -m 1777 {d}`.*`d {d} 1777 root root -`.*TOMO_PAL_GPU_LOCK_DIR"
+    # Every way to the locks says it; none falls to a directory of this user's or to one slot.
+    for ask in (locks.gpu_dir, lambda: dispatch.gpu_slots(1), lambda: dispatch.gpu_busy(1)):
+        with pytest.raises(TomoPalError, match=said):
+            ask()
+    with pytest.raises(TomoPalError, match=said):
+        with dispatch.gpu_lock(1, 0.1):
+            pass
+    assert os.listdir(tmp_path) == ["lock"]
+
+
 @pytest.mark.skipif(os.name == "nt", reason="POSIX modes and links")
 def test_the_gpu_locks_are_the_machines_and_follow_no_link(tmp_path, monkeypatch):
     d = locks.gpu_dir()

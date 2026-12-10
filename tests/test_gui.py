@@ -1525,6 +1525,21 @@ def test_a_batch_refresh_reads_the_project_once_and_says_what_it_could_not_read(
     assert win.statusBar().currentMessage() == "Batch: OSError: Stale file handle"
 
 
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="POSIX modes, as a user they bind")
+def test_batch_says_on_its_gpu_badge_that_the_gpu_locks_have_no_place(app, win, tmp_path, monkeypatch):
+    win.set_context(tag="s")
+    win.show_tab("Batch")
+    tab = win.tabs["Batch"]
+    pump(app, 0.1)
+    theirs = tmp_path / "lock"
+    theirs.mkdir(mode=0o555)
+    monkeypatch.setenv("TOMO_PAL_GPU_LOCK_DIR", str(theirs / "tomo-pal"))
+    # As its timer calls it: nothing leaves the slot.
+    tab._locks()
+    assert f"batch GPUs: {theirs / 'tomo-pal'} cannot be made (Permission denied)" in tab.gpus.text()
+    assert "install -d -m 1777" in tab.gpus.text()
+
+
 def test_the_batch_state_column_still_fills_the_table_after_a_refresh(app, win):
     win.set_context(tag="s")
     win.show_tab("Batch")

@@ -92,7 +92,9 @@ GPU_DIR = "/var/lock/tomo-pal"
 def gpu_dir() -> Path:
     """Where the machine's processes keep the GPU locks: `GPU_DIR`, open to
     every user as /tmp is, or `runtime_dir` where there is no /var/lock.
-    TOMO_PAL_GPU_LOCK_DIR names another, for the tests' own."""
+    TOMO_PAL_GPU_LOCK_DIR names another every user shares. One this user
+    may not make is refused, not replaced by a directory of their own:
+    locks no other user sees hold no GPU."""
     from tomo_pal import TomoPalError
 
     GPU_DIR = Path(os.environ.get("TOMO_PAL_GPU_LOCK_DIR") or globals()["GPU_DIR"])
@@ -104,7 +106,11 @@ def gpu_dir() -> Path:
     except FileExistsError:
         pass
     except OSError as e:
-        raise TomoPalError(f"{GPU_DIR} cannot be made ({e.strerror}): the GPU locks live there") from e
+        raise TomoPalError(
+            f"{GPU_DIR} cannot be made ({e.strerror}): the GPU locks of every user live there. An administrator "
+            f"makes it with `install -d -m 1777 {GPU_DIR}` (kept across reboots by a tmpfiles.d line "
+            f"`d {GPU_DIR} 1777 root root -`), or TOMO_PAL_GPU_LOCK_DIR names another directory every user shares"
+        ) from e
     st = GPU_DIR.lstat()
     if not stat.S_ISDIR(st.st_mode):
         raise TomoPalError(f"{GPU_DIR} is not a directory: remove it")

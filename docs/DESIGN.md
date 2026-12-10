@@ -286,7 +286,11 @@ MCP 서버와 `tomo-pal run`의 interactive 호출은 도는 동안 `work_dir/ca
 
 **GPU.** GPU마다 `/var/lock/tomo-pal/gpu<N>.lock`을 exclusive flock으로
 잡는다(logout에도 남고 machine의 모든 사용자가 같이 쓴다; `/var/lock`이 없으면
-`$XDG_RUNTIME_DIR/tomo-pal`). 기본값은 interactive = GPU 0, batch = GPU 1–3이고, 설정으로 바꾼다.
+`$XDG_RUNTIME_DIR/tomo-pal`). `/var/lock`은 있는데 이 디렉터리를 만들 권한이 없으면
+사용자별 디렉터리로 물러나지 않고 거절한다(다른 사용자가 못 보는 lock은 GPU를 잡지
+못한다): 관리자가 `install -d -m 1777 /var/lock/tomo-pal`로 만들거나(재부팅 뒤에도
+남기려면 tmpfiles.d에 `d /var/lock/tomo-pal 1777 root root -`), 모든 사용자가 함께 쓰는
+다른 디렉터리를 `TOMO_PAL_GPU_LOCK_DIR`로 준다. 기본값은 interactive = GPU 0, batch = GPU 1–3이고, 설정으로 바꾼다.
 tomoxide는 CUDA 장치를 호출마다 `TOMOXIDE_CUDA_DEVICES`에서 읽으므로(없으면 GPU
 전부), 프로세스의 GPU는 띄우는 쪽이 이 env로 하나만 정하고 실행 중에는 바꾸지
 않는다. dispatcher는 그 GPU가 project의 interactive GPU일 때만 GPU op를 돌린다.
