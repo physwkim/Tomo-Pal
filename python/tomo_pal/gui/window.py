@@ -122,6 +122,7 @@ class MainWindow(qt.QMainWindow):
         self.runner.progressed.connect(self._progress)
         self.runner.ended.connect(self._progress_ended)
         self._progress_said: dict[str, str] = {}  # channel: its call's last progress line
+        self._said: tuple[Any, str] | None = None  # the tab that spoke last, and what it said
         self.jobs = JobsWidget(project)
         self.layoutJobs.addWidget(self.jobs)
         self.runner.submitted.connect(self.jobs.track)
@@ -218,7 +219,12 @@ class MainWindow(qt.QMainWindow):
         try:
             getattr(tab, hook)(*args)
         except (OSError, KeyError, ValueError) as e:
-            self.statusBar().showMessage(f"{tab.NAME}: {message(e)}", 30000)
+            self.say(tab, f"{tab.NAME}: {message(e)}", 30000)
+
+    def say(self, tab, text: str, ms: int) -> None:
+        """Tab `tab`'s `text` on the status bar, known as its own."""
+        self._said = (tab, text)
+        self.statusBar().showMessage(text, ms)
 
     def context_params(self, op: str) -> dict[str, Any]:
         """The params of op `op` the context fills."""
@@ -303,9 +309,9 @@ class MainWindow(qt.QMainWindow):
 
     def _tab_changed(self, i: int) -> None:
         self.stackParams.setCurrentIndex(i)
-        # What another tab said, each under its name, would read as this one's.
-        said = self.statusBar().currentMessage()
-        if any(said.startswith(f"{name}: ") for n, name in enumerate(self.tabs) if n != i):
+        # What another tab said, still on the bar, would read as this one's.
+        tab, said = self._said or (None, None)
+        if tab not in (None, self.current_tab()) and self.statusBar().currentMessage() == said:
             self.statusBar().clearMessage()
         self._fit.start()
 

@@ -236,7 +236,7 @@ class Tab(qt.QWidget):
             v.close_canvas()
 
     def say(self, text: str, secs: int = 20) -> None:
-        self.win.statusBar().showMessage(text, secs * 1000)
+        self.win.say(self, text, secs * 1000)
 
     def free_tag(self, stem: str, free: Callable[[str], bool] | None = None) -> str:
         """The first of `stem`, `stem`2, `stem`3, … that `free` passes: by

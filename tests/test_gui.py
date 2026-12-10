@@ -307,18 +307,31 @@ def test_a_calls_progress_line_stays_until_the_call_ends(app, win, monkeypatch):
     assert pump(app, 10, lambda: win.statusBar().currentMessage() == "")
 
 
-def test_what_a_tab_said_leaves_the_status_bar_with_the_tab(app, win):
+def test_what_a_tab_said_leaves_the_status_bar_with_the_tab(app, win, monkeypatch):
     bar = win.statusBar()
     win.show_tab("Data")
-    win.tabs["Data"].say("Data: name the group")
-    win.show_tab("Align")
-    assert bar.currentMessage() == ""
-    # What is not the tab left's stays: the window's, or the tab's shown now.
-    for said in ("recon.run job j1 failed: no GPU", "Batch: skipped s: see the state column"):
-        bar.showMessage(said)
-        win.show_tab("Batch")
-        assert bar.currentMessage() == said
+    # Its own by who said it, whatever it starts with.
+    for said in ("Data: name the group", "recon.run: job j1 queued"):
+        win.show_tab("Data")
+        win.tabs["Data"].say(said)
         win.show_tab("Align")
+        assert bar.currentMessage() == ""
+    # What is not the tab left's stays: the tab's shown now, the window's since, a call's progress.
+    win.tabs["Batch"].say("Batch: skipped s: see the state column")
+    win.show_tab("Batch")
+    assert bar.currentMessage() == "Batch: skipped s: see the state column"
+    bar.showMessage("Data: recon.run job j1 failed: no GPU")
+    win.show_tab("Align")
+    assert bar.currentMessage() == "Data: recon.run job j1 failed: no GPU"
+    win.tabs["Align"].say("Align: sweeping")
+    win._progress("c", 0.3, "49 candidates")
+    win.show_tab("Batch")
+    assert bar.currentMessage() == "c: 30% 49 candidates"
+    # What the window says of a tab's hook is that tab's.
+    monkeypatch.setattr(win.tabs["Batch"], "on_turn", lambda r: {}["gone"])
+    win._tell(win.tabs["Batch"], "on_turn", None)
+    assert bar.currentMessage() == "Batch: KeyError: 'gone'"
+    win.show_tab("Align")
     assert bar.currentMessage() == ""
 
 
