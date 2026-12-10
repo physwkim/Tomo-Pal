@@ -1555,19 +1555,17 @@ def _rounds(p, seed=None, slow=0.75, fast=0.5, creep=None, flip=None, fade=0.0):
         applied = seed
         path.start(seed[:, 0], seed[:, 1])
     two = np.column_stack([_turns(2), _turns(2, 0, 1)])
-    numbers, moved, before, center = [], [applied], None, 100.0
+    numbers, moved, center = [], [applied], 100.0
     for k in range(p.max_rounds + 1):
         star = STAR + (0 if creep is None else k * creep)
         move, rest = curve._move(TURN, applied - star, 20.0)
         slowest = two @ np.linalg.lstsq(two, rest, rcond=None)[0]
         c = star + slow * slowest + fast * (rest - slowest) + move + DRIFT + (flip if flip is not None and k % 2 else 0)
         focus = (1 - curve._rms(rest) ** 2) * (1 - fade) ** k
-        change = None if before is None else curve._rms(c - before)
-        before = c
         a = {"dy_px": c[:, 0], "dx_px": c[:, 1], "dy_smooth": c[:, 0], "dx_smooth": c[:, 1]}
-        more = {"change_px": change, "band_focus": focus, "curve": c, "center": center}
+        more = {"band_focus": focus, "curve": c, "center": center}
         numbers.append(path.add(a, focus, center, 100.0 + k / 1000) | more)
-        reason = path.reason(change)
+        reason = path.reason()
         dy, dx, center, look = path.next(reason is not None)
         center += 0.5 * look
         applied = np.column_stack([dy, dx])
@@ -1739,7 +1737,7 @@ def _driven(p, pending, focus, steps=None, turn=None):
         c = applied + size * shape * (-1 if turn and k in turn else 1)
         a = {"dy_px": c[:, 0], "dx_px": c[:, 1], "dy_smooth": c[:, 0], "dx_smooth": c[:, 1]}
         path.add(a, sharp, 100.0, 100.0 + (steps[k] if steps else 0.001))
-        reason = path.reason(None)
+        reason = path.reason()
         dy, dx, *_ = path.next(reason is not None)
         applied = np.column_stack([dy, dx])
         if reason:
@@ -1962,6 +1960,11 @@ def test_an_extrapolated_round_that_leaves_more_to_move_is_not_built_on(monkeypa
     assert r[5]["q"] == pytest.approx(r[5]["pending_nonrigid_px"] / r[3]["pending_nonrigid_px"])
     assert r[5]["gain"] == r[5]["band_focus"] / r[3]["band_focus"] - 1
     assert reason == "converged" and len(r) > 6 and path.record(reason)["per_round"]["on_path"][4] is False
+    # By the change rule too: what round 5 moved the curve by is from round 3's, which it went on from.
+    path, _, r, _ = _rounds(_rule(mpe_after=3, max_change_px=1e-6))
+    assert [x["on_path"] for x in r[:6]] == [True] * 4 + [False, True]
+    assert r[4]["change_px"] == curve._rms(r[4]["curve"] - r[3]["curve"])
+    assert r[5]["change_px"] == curve._rms(r[5]["curve"] - r[3]["curve"]) != curve._rms(r[5]["curve"] - r[4]["curve"])
     # A step ten times the last round's update is not taken at all.
     far = lambda xs: (np.ravel(xs[-1]) - 11 * (np.ravel(xs[-1]) - np.ravel(xs[-2])), np.zeros(len(xs) - 1))  # noqa: E731
     monkeypatch.setattr(curve, "_mpe", far)

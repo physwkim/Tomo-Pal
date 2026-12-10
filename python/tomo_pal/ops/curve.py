@@ -784,7 +784,7 @@ class LoopRound(BaseModel):
     cc_median: float
     mean_dx_px: float
     next_center_px: float  # where the band of the frames moved by this round's curve is sharpest
-    change_px: float | None  # how far the smooth curve moved from the round before's, RMS over frames
+    change_px: float | None  # how far the smooth curve moved from that of the last round on the path before, RMS over frames
     curve: str  # measured against this round's band
     applied_px: float | None = None  # how far its frames were moved from the round before's, RMS over frames
     applied_nonrigid_px: float | None = None  # that less the object's in-plane move
@@ -1016,6 +1016,7 @@ class _Path:
         pending = _move(self.theta, smooth - applied, self.tilt, keep)[1]
         r: dict[str, Any] = {
             "gain": None,
+            "change_px": None,
             "applied_px": None,
             "applied_nonrigid_px": None,
             "pending_nonrigid_px": _rms(pending[over]),
@@ -1032,6 +1033,7 @@ class _Path:
             b = self.rounds[self.on[-1]]
             moved = applied - self._applied[self.on[-1]]
             r["gain"] = band_focus / b["band_focus"] - 1
+            r["change_px"] = _rms(smooth - self._smooth[self.on[-1]])
             r["applied_px"] = _rms(moved[over])
             r["applied_nonrigid_px"] = _rms(_move(self.theta, moved, self.tilt, keep)[1][over])
             r["q"] = r["pending_nonrigid_px"] / b["pending_nonrigid_px"] if b["pending_nonrigid_px"] > 0 else None
@@ -1061,15 +1063,14 @@ class _Path:
         self._hand.append((a, step, next_center))
         return r
 
-    def reason(self, change: float | None) -> StopReason | None:
-        """Why the loop stops at its last round, if it does (StopReason);
-        `change` is how far that round moved the smooth curve. The focus
-        only ever ends the loop where it is: it picks no round."""
+    def reason(self) -> StopReason | None:
+        """Why the loop stops at its last round, if it does (StopReason).
+        The focus only ever ends the loop where it is: it picks no round."""
         p, k, r = self.p, len(self.rounds) - 1, self.rounds[-1]
         if not r["on_path"]:
             return None
         if p.stop_rule == "change":
-            if change is not None and change < p.max_change_px:
+            if r["change_px"] is not None and r["change_px"] < p.max_change_px:
                 return "converged"
         else:
             numbers = r["pending_nonrigid_px"], r["applied_nonrigid_px"], r["gain"], r["center_step_px"]
@@ -1435,7 +1436,6 @@ def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
         _, dy, dx = _seed_curve(p.seed, s.theta)
         path.start(dy, dx)
     rounds: list[LoopRound] = []
-    before = None  # the round before's smooth curve
     known = None  # fail_cc: the measured frames that failed in a round so far
     for k in range(n):
         lo, hi = 0.7 * k / n, 0.7 * (k + 1) / n
@@ -1449,13 +1449,10 @@ def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
         sub = replace(ctx, progress=lambda f, m, lo=lo, hi=hi, k=k: ctx.progress(lo + (hi - lo) * f, f"round {k}: {m}"))
         m = _fitted(mp, s, z, c, _registered(sub, s, rp, stack.frames), sharpest, owned, known)
         del rp
-        smooth = np.column_stack([m.arrays["dy_smooth"], m.arrays["dx_smooth"]])
         failed = m.arrays.get("failed")
         if failed is not None:
             # A frame that failed in one round stays failed: in and out of a run by turns, it turns the curve back and forth.
             known = failed[s.index]
-        change = None if before is None else float(np.sqrt(np.mean(np.sum((smooth - before) ** 2, axis=1))))
-        before = smooth
         if p.seed and not rounds:
             seed_gain = sharp / unseeded - 1
         rounds.append(
@@ -1465,16 +1462,16 @@ def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
                 cc_median=m.cc_median,
                 mean_dx_px=m.mean_dx_px,
                 next_center_px=m.next_center_px,
-                change_px=change,
                 curve=m.artifacts[0],
                 **path.add(m.arrays, sharp, c, m.next_center_px, ~failed if failed is not None else None),
             )
         )
+        change = rounds[-1].change_px
         moved = "" if change is None else f", curve moved {change:.2f} px"
         if p.stop_rule == "curve":
             moved += f", {rounds[-1].pending_nonrigid_px:.3f} px less the object's move pending"
         ctx.progress(hi, f"round {k}: focus {sharp:.4g}, next center {m.next_center_px:.2f} px{moved}")
-        reason = path.reason(change)
+        reason = path.reason()
         dy, dx, c, look = path.next(reason is not None)
         if look:
             ctx.progress(hi, f"round {k}: looking for the extrapolated curve's center")
