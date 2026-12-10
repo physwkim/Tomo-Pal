@@ -536,6 +536,7 @@ def _fitted(
     result=MeasureResult,
     gpu=True,
     default_out=_measure_out,
+    scans=("tag",),
 )
 def curve_measure(ctx: Context, p: MeasureParams) -> MeasureResult:
     """Reproject the sample band of `volume` at the angles of scan `tag` and
@@ -685,6 +686,7 @@ def _write_moved(
     result=ApplyResult,
     default_out=_apply_out,
     writes_scan="new_tag",
+    scans=("tag",),
 )
 def curve_apply(ctx: Context, p: ApplyParams) -> ApplyResult:
     """Write the frames of scan `tag` moved by `curve` as new scan `new_tag`
@@ -1236,6 +1238,7 @@ def _recorded(volume: str | Path) -> dict[str, Any] | None:
     bind=_bind_loop,
     prepare=_build_cli,
     writes_scan="new_tag",
+    scans=("tag", "new_tag"),
 )
 @_whole(lambda ctx, p: [p.out, p.volume_out, *_fit_files(ctx, p.new_tag, p.max_rounds)])
 def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
@@ -1889,6 +1892,7 @@ def _settled(r: Any) -> bool:
     default_out=_climb_out,
     prepare=_build_cli,
     writes_scan="new_tag",
+    scans=("tag", "new_tag"),
 )
 @_whole(lambda ctx, p: [p.out, p.volume_out, p.curve_out])
 def curve_climb(ctx: Context, p: ClimbParams) -> ClimbResult:
@@ -2152,6 +2156,7 @@ def _write_half(path: Path, dst: Path, frames: np.ndarray) -> None:
     result=HoldoutResult,
     gpu=True,
     prepare=_build_cli,
+    # No `scans`: it reads the halves it writes, which no field names.
 )
 @_whole(_half_files, _halves)
 def curve_holdout(ctx: Context, p: HoldoutParams) -> HoldoutResult:
@@ -2302,6 +2307,7 @@ def _bind_roll(p: RollApplyParams, project: Project) -> RollApplyParams:
     prepare=_build_cli,
     writes_scan="new_tag",
     kinds=LAMINO,
+    scans=("tag", "new_tag"),
 )
 @_whole(lambda ctx, p: [p.out, p.volume_out])
 def roll_apply(ctx: Context, p: RollApplyParams) -> RollApplyResult:
@@ -2368,6 +2374,7 @@ def _roll_out(p: RollParams, _: Project) -> dict[str, str]:
     gpu=True,
     default_out=_roll_out,
     kinds=LAMINO,
+    scans=("tag",),
 )
 def roll_scan(ctx: Context, p: RollParams) -> RollScanResult:
     """Move the frames of scan `tag` by `curve`, turn them by each roll in
@@ -2621,6 +2628,7 @@ def _scan_arrays(got: list[_Recon]) -> dict[str, np.ndarray]:
     default_out=_loop_out,
     prepare=_build_cli,
     writes_scan="new_tag",
+    scans=("tag", "new_tag"),
 )
 def geometry_loop(ctx: Context, p: GeometryParams) -> GeometryResult:
     """The shift curve, then the roll, until the roll stops moving, in one

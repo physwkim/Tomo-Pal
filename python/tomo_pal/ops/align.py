@@ -232,6 +232,7 @@ def _halves_out(p: HalvesParams, _: Project) -> dict[str, str]:
     gpu=True,
     default_out=_halves_out,
     kinds=TOMO,
+    scans=("tag",),
 )
 def center_halves(ctx: Context, p: HalvesParams) -> HalvesResult:
     """The rotation axis of a full-turn scan `tag` where its two half turns,
@@ -471,6 +472,7 @@ def _tilt_scan_out(p: TiltScanParams, _: Project) -> dict[str, str]:
     gpu=True,
     default_out=_tilt_scan_out,
     kinds=LAMINO,
+    scans=("tag",),
 )
 def tilt_scan(ctx: Context, p: TiltScanParams) -> TiltScanResult:
     """Reconstruct scan `tag` fully at each tilt, score it by the mean slice
@@ -575,6 +577,7 @@ def _parallel_focus(
     result=CompareResult,
     gpu=True,
     default_out=_compare_out,
+    scans=("tag",),
 )
 def center_compare(ctx: Context, p: CompareParams) -> CompareResult:
     """Reconstruct scan `tag` fully at each center of `centers_px` and keep

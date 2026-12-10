@@ -444,3 +444,30 @@ def test_assign_group_creates_moves_and_unassigns(project, raw, run_job):
     with pytest.raises(Refused, match=r"no scan \['x'\]"):
         assign(["s", "x"], "m1")
     assert Project(project.path).data.find_scan("s").group is None
+
+
+def test_conform_is_refused_under_an_alignment_job_only_on_the_scan_it_reads(project, raw, run_job):
+    r = run_job(project, "scan.import", {"raw": FLY_RAW, "tag": "f"})
+    path = project.work_dir / r.h5
+    d = jobs.jobs_dir(project) / "20260101-000000-align-abcd"
+    d.mkdir(parents=True)
+    at = {"project": str(project.path), "gpu": None, "created": "2026-01-01T00:00:00", "host": "elsewhere"}
+    more = {"volume": "v.h5", "curve": "c.h5", "new_tag": "n", "centers_px": [1.0, 2.0]}
+    named = [name for name, o in REGISTRY.items() if name.startswith("align.") and o.cost == "job" and o.scans]
+    assert len(named) == 10
+    for name in [*named, "align.curve_holdout"]:
+        need = {k: more[k] for k, f in REGISTRY[name].params.model_fields.items() if f.is_required() and k != "tag"}
+        for tag in ("g", "f"):
+            st = jobs.JobState(id=d.name, op=name, params=need | {"tag": tag}, caller="cli", status="running", **at)
+            (d / "state.json").write_text(st.model_dump_json())
+            with h5py.File(path, "r+") as f:
+                f.pop("implements", None)
+            if name in named and tag == "g":
+                dispatch.run("scan.conform", {}, project=project, caller="cli")
+                with h5py.File(path) as f:
+                    assert "implements" in f
+                continue
+            # The holdout reads halves no field of its names.
+            why = "is reading .*f_bin2.h5" if name in named else "may read any scan"
+            with pytest.raises(Refused, match=why):
+                dispatch.run("scan.conform", {}, project=project, caller="cli")
