@@ -254,6 +254,7 @@ def _series(tag, ev, series="s"):
         (False, [_series("a", 8350.0)], r"scans \['a'\] are in energy series; the project has no \[energy\]"),
         (True, [_series("a", None)], "scan a: in series s without energy_ev"),
         (True, [_series("a", 8350.0), _series("b", 8350.0)], "series s holds 8350.0 eV twice"),
+        (True, [_series("a", 8350.001), _series("b", 8350.004)], "series s holds 8350.001 and 8350.004 eV: .* one, 8350.00"),
     ],
 )
 def test_an_energy_series_is_xanes_and_holds_each_energy_once(project, xanes, scans, why):
@@ -265,8 +266,8 @@ def test_an_energy_series_is_xanes_and_holds_each_energy_once(project, xanes, sc
 
 def test_two_series_may_share_an_energy(project):
     def add(f):
-        f.scan.extend([_series("a", 8350.0), _series("b", 8350.0, series="t"), _scan("c")])
+        f.scan.extend([_series("a", 8350.0), _series("b", 8350.0, series="t"), _series("d", 8350.01), _scan("c")])
         f.energy = Energy(ref_ev=8350.0)  # validated on assignment: after the series holding it
 
     f = project.commit(add)
-    assert [(s.series, s.energy_ev) for s in f.scan] == [("s", 8350.0), ("t", 8350.0), (None, None)]
+    assert [(s.series, s.energy_ev) for s in f.scan] == [("s", 8350.0), ("t", 8350.0), ("s", 8350.01), (None, None)]

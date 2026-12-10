@@ -226,6 +226,13 @@ class ProjectFile(_Model):
         dup = sorted({a for a in at if at.count(a) > 1})
         if dup:
             raise ValueError(f"series {dup[0][0]} holds {dup[0][1]} eV twice")
+        # A stack names a series' energies to 0.01 eV (`energy.stack_keys`).
+        names = [(n, f"{e:.2f}") for n, e in at]
+        one = [(a, k) for a, k in zip(at, names) if names.count(k) > 1]
+        if one:
+            (n, _), (_, k) = one[0]
+            twice = " and ".join(repr(e) for (_, e), q in one if q == (n, k))
+            raise ValueError(f"series {n} holds {twice} eV: a stack names its energies to 0.01 eV, and these are one, {k}")
         ref = None if self.energy is None else self.energy.ref_ev
         if ref is not None and ref not in {e for _, e in at}:
             raise ValueError(f"ref_ev {ref} eV: no series holds it")
