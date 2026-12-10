@@ -852,6 +852,17 @@ def _held(project: Project, series: str) -> tuple[RegisterResult, tuple[int, int
     return r, _stamp(project.work_dir / _register_out(RegisterParams(series=series), project)["out"])
 
 
+def stack_keys(energies_ev: list[float], whose: str) -> list[str]:
+    """Each energy's name under a stack's `reconstructions`, to 0.01 eV;
+    refused where two of `whose` energies take one name."""
+    keys = [f"{e:.2f}" for e in energies_ev]
+    for k in keys:
+        if keys.count(k) > 1:
+            twice = ", ".join(repr(float(e)) for e, n in zip(energies_ev, keys) if n == k)
+            raise Refused(f"{whose} holds {twice} eV: a stack names its energies to 0.01 eV, and these are one, {k}")
+    return keys
+
+
 def _stack_out(p: StackParams, _: Project) -> dict[str, str]:
     return {"out": f"artifacts/{p.series}_stack.h5"}
 
@@ -882,6 +893,7 @@ def stack(ctx: Context, p: StackParams) -> StackResult:
     not hold for a scan of the series, or reads check for one."""
     f = ctx.project.reload()
     r, stamp = _held(ctx.project, p.series)
+    keys = stack_keys([e.energy_ev for e in r.scans], f"series {p.series}")
     reg = ctx.project.work_dir / _register_out(RegisterParams(series=p.series), ctx.project)["out"]
     fields = load_h5(reg)[1]["field"]
     vol = ctx.project.work_dir / next(e.volume for e in r.scans if e.tag == r.reference)
@@ -910,7 +922,7 @@ def stack(ctx: Context, p: StackParams) -> StackResult:
     with written(p.out) as part, h5py.File(part, "w") as out:
         g = out.create_group("reconstructions")
         for i, (e, field) in enumerate(zip(r.scans, fields)):
-            ds = g.create_dataset(f"{e.energy_ev:.2f}", shape, np.float32, compression="lzf", chunks=True)
+            ds = g.create_dataset(keys[i], shape, np.float32, compression="lzf", chunks=True)
             with h5py.File(ctx.project.work_dir / e.volume, "r") as h:
                 d = h["exchange/data"]
                 for a in range(0, shape[0], STACK_ROWS):

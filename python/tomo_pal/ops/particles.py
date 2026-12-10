@@ -30,7 +30,7 @@ from scipy import ndimage
 from tomo_pal import Refused
 from tomo_pal.artifacts import load_h5, save_h5
 from tomo_pal.dispatch import Context
-from tomo_pal.ops.energy import StackParams, _stack_out, _stack_reads, _stamp, stacked
+from tomo_pal.ops.energy import StackParams, _stack_out, _stack_reads, _stamp, stack_keys, stacked
 from tomo_pal.ops.registry import InPath, OptOutPath, OutputParams, Result, op
 from tomo_pal.project import Project, Tag
 
@@ -291,7 +291,8 @@ def corrected_stack(path: Path, median_px: int, bg_um: float, voxel_um: float) -
     the voxels every energy covers."""
     with h5py.File(path, "r") as h:
         E = h["energies"][()]
-        V = {float(e): np.asarray(h[f"reconstructions/{e:.2f}"][()], np.float32) for e in E}
+        keys = stack_keys(E.tolist(), Path(path).name)
+        V = {float(e): np.asarray(h[f"reconstructions/{k}"][()], np.float32) for e, k in zip(E, keys)}
     valid = np.ones(next(iter(V.values())).shape, bool)
     for v in V.values():
         valid &= np.isfinite(v) & (v != 0)

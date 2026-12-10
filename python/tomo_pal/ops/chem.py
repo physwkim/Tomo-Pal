@@ -19,7 +19,7 @@ from tomo_pal import Refused, _core
 from tomo_pal.artifacts import load_h5, written
 from tomo_pal.dispatch import Context
 from tomo_pal.ops import cap
-from tomo_pal.ops.energy import StackParams, _final, _stack_out, _stack_reads, _stamp, stacked
+from tomo_pal.ops.energy import StackParams, _final, _stack_out, _stack_reads, _stamp, stack_keys, stacked
 from tomo_pal.ops.registry import OptOutPath, OutputParams, Result, op
 from tomo_pal.ops.volume import seen
 from tomo_pal.project import Project, Tag
@@ -372,7 +372,7 @@ def fit(ctx: Context, p: FitParams) -> FitResult:
         raise Refused(f"series {p.series}'s stack lies outside what every projection saw")
     with h5py.File(path, "r") as h:
         E = h["energies"][()]
-        whole = [h[f"reconstructions/{e:.2f}"] for e in E]
+        whole = [h[f"reconstructions/{k}"] for k in stack_keys(E.tolist(), path.name)]
         full = whole[0].shape
         box = [(0, n) if p.box is None else (ab[0], min(n, ab[1])) for n, ab in zip(full, p.box or full)]
         if any(b <= a for a, b in box):

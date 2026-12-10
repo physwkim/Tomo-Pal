@@ -10,7 +10,7 @@ from scipy import ndimage
 
 from tomo_pal import Refused, _core, dispatch, jobs, scans
 from tomo_pal.artifacts import save_h5
-from tomo_pal.ops.energy import off_reference, registration, scales
+from tomo_pal.ops.energy import off_reference, registration, scales, stack_keys
 from tomo_pal.ops.registry import REGISTRY
 from tomo_pal.project import Scan, ZBand
 
@@ -497,6 +497,21 @@ def test_the_stack_moves_each_energy_onto_the_references_voxels_about_its_object
     p.commit(lambda f: setattr(f.group[0], "z_band", ZBand(z=(4, 50), bin=2, tilt_deg=20.0, depth=64)))
     run_job(p, "energy.register", {"series": "s", "overwrite": True})
     assert run_job(p, "energy.stack", {"series": "s", "overwrite": True}).box[0] == (4, 40)
+
+
+def test_the_stack_is_refused_energies_its_names_do_not_tell_apart(energies, run_job):
+    p = energies
+    # 0.004 eV apart: two energies to the project, one to the stack's two decimals.
+    run(p, "energy.series", tags=["hi"], series="s", energies_ev=[6000.004])
+    run(p, "energy.reference", ref_ev=6000.0)
+    _decided(p)
+    _final(p, "lo", _sample(seed=1))
+    _final(p, "hi", _sample((1.33, -2.71, 4.18), seed=2))
+    run_job(p, "energy.register", {"series": "s"})
+    with pytest.raises(Refused, match=r"series s holds 6000\.0, 6000\.004 eV: a stack names .* these are one, 6000\.00"):
+        run_job(p, "energy.stack", {"series": "s"})
+    assert not (p.work_dir / "artifacts/s_stack.h5").exists()
+    assert stack_keys([6000.0, 6000.01], "series s") == ["6000.00", "6000.01"]
 
 
 def test_the_stack_is_refused_while_the_registration_does_not_hold_or_reads_check(energies, run_job):
