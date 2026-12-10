@@ -145,6 +145,8 @@ def test_the_fit_is_refused_while_the_stack_does_not_hold_or_an_edge_side_has_no
         run_job(p, "chem.fit", {**FIT, "pre_below_ev": 8300.0})
     with pytest.raises(Refused, match="series s has no energy above post_above_ev"):
         run_job(p, "chem.fit", {**FIT, "post_above_ev": 8460.0})
+    with pytest.raises(Refused, match=r"series s has no energy in wl_range_ev 8321\.\.8335 eV.*: its energies are 8300, 8320, 8336, "):
+        run_job(p, "chem.fit", {**FIT, "wl_range_ev": (8321.0, 8335.0)})
     with pytest.raises(Refused, match="series s has 20 energies; a window of 21 needs as many"):
         run_job(p, "chem.fit", {**FIT, "spectrum": "savgol", "width": 21})
     fit = Path(run_job(p, "chem.fit", FIT).artifacts[0])

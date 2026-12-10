@@ -386,6 +386,12 @@ def fit(ctx: Context, p: FitParams) -> FitResult:
         if not pre.any() or not post.any():
             side = "below pre_below_ev" if not pre.any() else "above post_above_ev"
             raise Refused(f"series {p.series} has no energy {side}: its energies run {E[0]:g}..{E[-1]:g} eV")
+        if p.wl == "quadratic" and not ((E >= p.wl_range_ev[0]) & (E < p.wl_range_ev[1])).any():
+            lo, hi = p.wl_range_ev
+            raise Refused(
+                f"series {p.series} has no energy in wl_range_ev {lo:g}..{hi:g} eV, where a quadratic is fitted about"
+                f" the largest: its energies are {', '.join(f'{e:g}' for e in E)} eV"
+            )
         if p.spectrum != "none" and len(E) < p.width:
             raise Refused(f"series {p.series} has {len(E)} energies; a window of {p.width} needs as many")
         shape = V[0].shape
