@@ -26,7 +26,7 @@ from collections import Counter
 from contextlib import ExitStack, contextmanager
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Iterator, Literal
+from typing import Any, Iterator, Literal, NamedTuple
 
 import psutil
 from pydantic import BaseModel, ValidationError
@@ -204,17 +204,30 @@ def _ins(st: JobState, project: Project) -> set[str]:
         return {st.params.get(k) for k in o.path_fields(_In)} - {None}
 
 
-def refuse_busy(project: Project, reads: set[str], writes: set[str]) -> None:
-    """Refused when an active job writes one of the files `reads` or
-    `writes`, or reads one of `writes`: each would run on a file other than
-    the one it was checked against."""
-    for st in list_(project):
+class Busy(NamedTuple):
+    job: JobState
+    doing: Literal["writing", "reading"]
+    path: str
+
+
+def busy(project: Project, states: list[JobState], reads: set[str], writes: set[str]) -> Busy | None:
+    """The first active job of `states` that writes one of the files `reads`
+    or `writes`, or reads one of `writes`: a call on them would run on a file
+    other than the one it was checked against."""
+    for st in states:
         if not st.active:
             continue
         if hit := _outs(st) & (reads | writes):
-            raise Refused(f"job {st.id} is writing {min(hit)}")
+            return Busy(st, "writing", min(hit))
         if hit := _ins(st, project) & writes:
-            raise Refused(f"job {st.id} is reading {min(hit)}")
+            return Busy(st, "reading", min(hit))
+    return None
+
+
+def refuse_busy(project: Project, reads: set[str], writes: set[str]) -> None:
+    """Refused when a job is `busy` on `reads` or `writes` now."""
+    if b := busy(project, list_(project), reads, writes):
+        raise Refused(f"job {b.job.id} is {b.doing} {b.path}")
 
 
 @contextmanager
@@ -225,12 +238,6 @@ def no_submit(project: Project, reads: set[str], writes: set[str]) -> Iterator[N
     with locks.locked(jobs_dir(project) / "submit.lock"):
         refuse_busy(project, reads, writes)
         yield
-
-
-def writers(states: list[JobState]) -> dict[str, JobState]:
-    """Each path the active jobs of `states` write, to its job: a submit
-    reading or writing one is refused (`refuse_busy`)."""
-    return {o: st for st in states if st.active for o in _outs(st)}
 
 
 def _dir(project: Project, jid: str) -> Path:

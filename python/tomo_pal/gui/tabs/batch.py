@@ -16,7 +16,7 @@ from tomo_pal.gui.table import fill
 from tomo_pal.gui.tabs.base import BAD, GOOD, Tab, badge, button, tilted
 from tomo_pal.jobs import JobState
 from tomo_pal.launch import ENV
-from tomo_pal.ops.registry import REGISTRY
+from tomo_pal.ops.registry import REGISTRY, Op, Params
 
 COLUMNS = ("scan", "center px", "tilt °", "algorithm", "filter", "output", "state")
 
@@ -44,7 +44,7 @@ class BatchTab(Tab):
         layout.addWidget(self.table, 1)
         layout.addWidget(self.gpus)
         self._params: dict[str, dict] = {}  # tag -> the params that bind
-        self._writing: dict[str, str] = {}  # path -> the status of the job writing it
+        self._active: list[JobState] = []  # as last polled
         win.jobs.polled.connect(self._jobs)
 
         run = self.section("Run")
@@ -76,10 +76,10 @@ class BatchTab(Tab):
         self.on_context()
 
     def _jobs(self, states: list[JobState]) -> None:
-        """Refreshed as a job, of this window or not, starts or stops writing."""
-        writing = {o: st.status for o, st in jobs.writers(states).items()}
-        if writing != self._writing:
-            self._writing = writing
+        """Refreshed as a job, of this window or not, starts, runs or ends."""
+        active = [st for st in states if st.active]
+        if [(st.id, st.status) for st in active] != [(st.id, st.status) for st in self._active]:
+            self._active = active
             self.on_context()
 
     def refresh(self) -> None:
@@ -118,7 +118,7 @@ class BatchTab(Tab):
                     c["algorithm"],
                     c["filter_name"],
                     out.name,
-                    self._writing.get(p.out) or ("exists" if out.exists() else "to make"),
+                    self._busy(op, p) or ("exists" if out.exists() else "to make"),
                 ]
                 color = GOOD if cells[-1] == "exists" else None
             items = []
@@ -130,6 +130,16 @@ class BatchTab(Tab):
                 items.append(item)
             rows.append(items)
         fill(self.table, rows)
+
+    def _busy(self, op: Op, p: Params) -> str | None:
+        """What a submit of the row would be refused for (`jobs.busy`): the
+        status of the job writing its volume, else that job and what it does."""
+        b = jobs.busy(self.project, self._active, dispatch.reads(op, p, self.project), {p.out})
+        if b is None:
+            return None
+        if (b.doing, b.path) == ("writing", p.out):
+            return b.job.status
+        return f"job {b.job.id} is {b.doing} {Path(b.path).name}"
 
     def _locks(self) -> None:
         held = [f"GPU {n} {'busy' if dispatch.gpu_busy(n) else 'free'}" for n in self.project.data.gpu.batch]

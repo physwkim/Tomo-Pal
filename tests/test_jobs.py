@@ -155,6 +155,23 @@ def test_what_an_active_job_writes_or_reads_is_refused_to_the_other_calls(projec
     assert b.read_text() == "touched"
 
 
+def test_busy_names_the_active_job_on_a_file_from_states_already_read(project):
+    a, b = (str(project.work_dir / n) for n in ("a.txt", "b.txt"))
+    Path(b).write_text("")
+
+    def job(i, status):
+        at = {"project": str(project.path), "caller": "cli", "gpu": None, "created": ""}
+        return jobs.JobState(id=i, op="test.steps", params={"out": a, "src": b}, status=status, **at)
+
+    # No state file of theirs exists: it reads none.
+    states = [job("done", "done"), job("queued", "queued"), job("running", "running")]
+    assert jobs.busy(project, states, {a}, set()) == (states[1], "writing", a)
+    assert jobs.busy(project, states[2:], set(), {a}) == (states[2], "writing", a)
+    assert jobs.busy(project, states, set(), {b}) == (states[1], "reading", b)
+    assert jobs.busy(project, states, {b}, {"c.txt"}) is None
+    assert jobs.busy(project, states[:1], {a, b}, {a, b}) is None
+
+
 def test_a_done_job_answers_a_submit_of_its_params_until_what_it_read_changes(project):
     old = time.time() - 60
     os.utime(project.path, (old, old))

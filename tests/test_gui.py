@@ -1459,6 +1459,20 @@ def test_a_batch_row_whose_final_a_job_is_writing_reads_that_jobs_status(app, wi
     assert pump(app, 3, lambda: tab.table.item(0, 6).text() == "to make")
 
 
+def test_a_batch_row_a_submit_would_be_refused_for_names_the_job_reading_its_final(app, win):
+    win.set_context(tag="s")
+    win.show_tab("Batch")
+    tab = win.tabs["Batch"]
+    pump(app, 0.1)
+    out = dispatch.resolve(REGISTRY["recon.run"], {"tag": "s"}, win.project).out
+    at = {"project": str(win.project.path), "caller": "mcp", "gpu": None, "created": ""}
+    reader = JobState(id="j", op="export.bin", params={"volume": out, "out": out + ".bin.h5"}, status="queued", **at)
+    tab._jobs([reader])
+    assert tab.table.item(0, 6).text() == f"job j is reading {os.path.basename(out)}"
+    tab._jobs([reader.model_copy(update={"status": "done"})])
+    assert tab.table.item(0, 6).text() == "to make"
+
+
 def test_the_batch_state_column_still_fills_the_table_after_a_refresh(app, win):
     win.set_context(tag="s")
     win.show_tab("Batch")
