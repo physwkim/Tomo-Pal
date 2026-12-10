@@ -14,12 +14,13 @@ import numpy as np
 from PIL import Image
 from silx.gui import qt
 
-from tomo_pal import Refused, TomoPalError, units
+from tomo_pal import Refused, TomoPalError, scans, units
 from tomo_pal.gui.tabs.base import BAD, GOOD, WARN, Tab, badge, button, spin
 from tomo_pal.jobs import JobState
 from tomo_pal.mcp import figures
 from tomo_pal.ops.registry import Result
 from tomo_pal.ops.volume import Unheld, data, provenance, tilt_of
+from tomo_pal.project import Group
 from tomo_pal.render import window
 
 # What each rendering draws along a ray; None draws the voxels themselves.
@@ -193,7 +194,7 @@ class VolumeTab(Tab):
             s.setRange(0, nz - 1)
         # The group's band, else every slice: never the last volume's band.
         z0, z1 = 0, nz - 1
-        g = self.win.find_group()
+        g = self._group(prov)
         zb = None if g is None else g.z_band
         if zb is not None and "bin" in prov:
             # A band read at another binning, or a volume of unknown tilt, is not shown.
@@ -205,6 +206,13 @@ class VolumeTab(Tab):
         self.run("volume.valid_fov", {"volume": vol}, failed=self._no_fov)
         if self.pages.currentIndex() == 1:
             self._load3d()
+
+    def _group(self, prov: dict) -> Group | None:
+        """The group of the scan the volume was made from, the one whose z
+        band is the volume's, as `export` binds it; None when the project has
+        no such scan."""
+        scan = self.project.data.find_scan(prov.get("tag", ""))
+        return None if scan is None else scans.group_of(self.project, scan)
 
     def on_project(self) -> None:
         if self.win.volume is not None and not (self.project.work_dir / self.win.volume).exists():
@@ -340,10 +348,16 @@ class VolumeTab(Tab):
         if "bin" not in prov:
             self.say(unknown)
             return
+        g = self._group(prov)
+        if g is None:
+            scan = f"scan {prov['tag']}" if "tag" in prov else "the scan this volume was made from"
+            lacks = "has no group" if self.project.data.find_scan(prov.get("tag", "")) else "is not in the project"
+            self.say(f"Volume: {scan} {lacks}: no group's z band is this volume's")
+            return
         z0, z1 = sorted((self.z0.value(), self.z1.value()))
         band = {"z": [z0, z1], "bin": int(prov["bin"]), "tilt_deg": tilt, "depth": self.shape[0]}
         suggested = r.band is not None and tuple(r.band) == (z0, z1)
-        self.decide("z_band", band, [self.figure("volume.focus_by_z", r)], "focus" if suggested else "eye")
+        self.decide("z_band", band, [self.figure("volume.focus_by_z", r)], "focus" if suggested else "eye", g.name)
 
     # 3D --------------------------------------------------------------------
 

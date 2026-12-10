@@ -2107,6 +2107,44 @@ def test_the_volume_tab_shows_the_band_carried_to_the_volumes_tilt(app, win):
     assert lo > 0 and (vt.z0.value(), vt.z1.value()) == (0, d30 // 2 - 1)
 
 
+def test_the_volumes_band_is_its_scans_groups_whatever_group_is_in_view(app, win, monkeypatch):
+    vt, wd, ran = win.tabs["Volume"], win.project.work_dir, []
+    (wd / "fig.png").write_bytes(b"")
+    depth = _core.lamino_depth(32, 20.0)
+    band = {"z": [2, 20], "bin": 2, "tilt_deg": 20.0, "depth": depth}
+    decide = {"group": "m", "field": "z_band", "value": band, "evidence": ["fig.png"], "method": "eye"}
+
+    def elsewhere():
+        dispatch.run("group.decide", decide, project=win.project, caller="cli")
+        _scan(win.project, "t", shape=(32, 64))
+        dispatch.run("scan.assign_group", {"tags": ["t"], "group": "n"}, project=win.project, caller="cli")
+
+    _elsewhere(app, elsewhere)
+    with h5py.File(wd / "o.h5", "w") as f:
+        f["exchange/data"] = np.random.default_rng(0).random((depth, 8, 8), dtype="f4")
+        f.require_group("tomo_pal/provenance").attrs.update(tag="gone", center_px=64.5, tilt_deg=20.0, bin=2)
+    monkeypatch.setattr(vt, "figure", lambda op, r: "fig.png")
+    r = FocusResult(shape=(depth, 8, 8), step=1, peak_z=5, peak_focus=1.0, band=None, air=[], wrap=None)
+    r.with_arrays(focus=np.ones(depth))
+    # Group n in view, the volume of a scan of group m: m's band, and m's to decide.
+    win.set_context(tag="t")
+    win.set_context(volume="v.h5")
+    assert win.group == "n" and (vt.z0.value(), vt.z1.value()) == (2, 20)
+    monkeypatch.setattr(win.runner, "run", lambda op, p, done, channel=None, failed=None: ran.append((op, p)))
+    vt._show_focus({"volume": "v.h5"}, r)
+    vt.z0.setValue(3)
+    vt.decide_band()
+    assert [(op, p["group"], p["value"]["z"]) for op, p in ran if op == "group.decide"] == [("group.decide", "m", [3, 20])]
+    # A volume of a scan the project does not have is no group's.
+    win.set_context(tag="s")
+    win.set_context(volume="o.h5")
+    assert win.group == "m" and (vt.z0.value(), vt.z1.value()) == (0, depth - 1)
+    vt._show_focus({"volume": "o.h5"}, r)
+    vt.decide_band()
+    assert len([op for op, _ in ran if op == "group.decide"]) == 1
+    assert "scan gone is not in the project" in win.statusBar().currentMessage()
+
+
 def test_the_focus_curve_shades_the_band_air_and_z_wrap(app, win):
     vt = win.tabs["Volume"]
     f = [0.3] * 30 + [0.01] * 40 + [1.0] * 80

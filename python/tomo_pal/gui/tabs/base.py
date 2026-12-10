@@ -330,9 +330,12 @@ class Tab(qt.QWidget):
         fig = job_figure(self.project, st)
         return None if fig is None else fig[0]
 
-    def decide(self, field: str, value: Any, evidence: list[str | None], method: Method) -> None:
+    def decide(
+        self, field: str, value: Any, evidence: list[str | None], method: Method, group: str | None = None
+    ) -> None:
         """Decide as the user `field` of the project's geometry (tilt_deg,
-        roll_deg), of the scan in view (center_px) or of the current group."""
+        roll_deg), of the scan in view (center_px) or of `group` (default:
+        the current one)."""
         params = {"field": field, "value": value, "evidence": [e for e in evidence if e], "method": method}
         if field in ("tilt_deg", "roll_deg"):
             op, whose = "geometry.decide", "project"
@@ -342,7 +345,7 @@ class Tab(qt.QWidget):
                 return
             params["tag"] = whose
         else:
-            op, whose = "group.decide", self.need("group")
+            op, whose = "group.decide", group or self.need("group")
             if whose is None:
                 return
             params["group"] = whose
