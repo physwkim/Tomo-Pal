@@ -398,9 +398,8 @@ class Tab(qt.QWidget):
         """project.toml or the work directory changed."""
 
     def on_job(self, st: JobState) -> None:
-        """A job ended, or the artifact of one of this tab's jobs was picked:
-        every tab hears every job, and shows a done one of an `on_done` op
-        whose params are in view."""
+        """A job ended: every tab hears every job, and shows a done one of an
+        `on_done` op whose params are in view."""
         show = self._ends.get(st.op)
         if show is None or st.status != "done":
             return
@@ -410,3 +409,8 @@ class Tab(qt.QWidget):
         what, name = owner(st.params)
         whose = f"{'scan' if what == 'tag' else what} {name}"
         self.say(f"{self.NAME}: {st.op} job {st.id} is {whose}'s, not in view: pick that, then the job's artifact")
+
+    def on_pick(self, st: JobState) -> None:
+        """The artifact of this tab's job `st` was picked: shown as its end is,
+        unless the tab shows what is asked for otherwise."""
+        self.on_job(st)

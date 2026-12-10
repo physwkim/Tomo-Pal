@@ -281,7 +281,7 @@ class MainWindow(qt.QMainWindow):
                 self._view(st.params)
                 self.show_tab(tab.NAME)
                 # Asked for: a tab may show it as it does not a job's end.
-                self._tell(tab, "on_pick" if hasattr(tab, "on_pick") else "on_job", st)
+                self._tell(tab, "on_pick", st)
                 return
         self.statusBar().showMessage(f"{rel}: no job of this project wrote it", 20000)
 

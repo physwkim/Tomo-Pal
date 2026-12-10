@@ -2542,6 +2542,19 @@ def test_a_volumes_jobs_artifact_picked_shows_with_its_volume_brought_into_view(
     assert ex.exported.text().startswith(f"job {st.id}: MIPs of slices [0, 4)")
 
 
+def test_a_picked_artifact_is_told_to_its_tabs_on_pick_which_shows_it_as_a_jobs_end(win, monkeypatch):
+    ex, heard = win.tabs["Export"], []
+    result = {"artifacts": [str(win.project.work_dir / "v.tif")], "window": [0, 1], "shape": [1, 1, 1]}
+    st = _job("export.tiff16", {"volume": "v.h5"}, result)
+    monkeypatch.setattr(jobs, "list_", lambda *a, **kw: [st])
+    monkeypatch.setattr(ex, "on_job", heard.append)
+    win._artifact("v.tif")
+    assert heard == [st]
+    monkeypatch.setattr(ex, "on_pick", lambda st: heard.append("picked"))
+    win._artifact("v.tif")
+    assert heard == [st, "picked"]
+
+
 def test_save_the_view_says_why_it_saves_nothing(win):
     vt = win.tabs["Volume"]
     vt.snapshot()
