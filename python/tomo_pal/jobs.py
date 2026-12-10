@@ -146,7 +146,7 @@ def submit(
             _write(d, st.model_copy(update={"status": "failed", "error": f"could not start: {e}", "finished": _now()}))
             raise
         try:
-            threading.Thread(target=proc.wait, daemon=True).start()
+            threading.Thread(target=_reap, args=(proc, project.path), daemon=True).start()
             st = st.model_copy(update={"pid": proc.pid})
             _write(d, st)
         except BaseException:
@@ -155,6 +155,18 @@ def submit(
             raise
         entry.update(status="queued", job=st.id)
     return st
+
+
+def _reap(proc: subprocess.Popen, path: Path) -> None:
+    """Wait for the job process, and put back at once what one that did not
+    end by itself held: stopped inside a commit or a step, it left files
+    half replaced. Its end is in its state already; a failure here is the
+    next open's to raise."""
+    if proc.wait() != 0:
+        try:
+            Project(path)
+        except Exception:
+            pass
 
 
 def answering(project: Project, name: str, params: dict[str, Any]) -> JobState | None:

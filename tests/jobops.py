@@ -8,7 +8,8 @@ from pathlib import Path
 
 from pydantic import Field
 
-from tomo_pal.artifacts import written
+from tomo_pal import project
+from tomo_pal.artifacts import staged, written
 from tomo_pal.ops.registry import OptInPath, OptOutPath, OutputParams, Result, build
 
 
@@ -59,12 +60,22 @@ def _steps(ctx, p):
     return StepsResult(n=p.n, gpu=ctx.gpu, child=child, artifacts=[p.out])
 
 
+def _held(ctx, p):
+    """Replace `out` in a commit that sleeps before it writes its record."""
+    project._write = lambda *_: time.sleep(60)
+    with staged(p.out) as part:
+        part.write_text("new")
+        ctx.project.commit(lambda f: None, {Path(p.out): part})
+    return StepsResult(n=p.n, gpu=ctx.gpu, child=None, artifacts=[p.out])
+
+
 def _out(p, _):
     return {"out": f"artifacts/steps{p.n}.txt"}
 
 
 OPS = [
     build("test.steps", cost="job", params=StepsParams, result=StepsResult, fn=_steps, default_out=_out),
+    build("test.held", cost="job", params=StepsParams, result=StepsResult, fn=_held, default_out=_out),
     build("test.gpu_steps", cost="job", params=StepsParams, result=StepsResult, fn=_steps, gpu=True,
           default_out=_out),
 ]

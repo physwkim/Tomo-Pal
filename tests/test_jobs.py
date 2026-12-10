@@ -243,6 +243,20 @@ def test_a_job_deaf_inside_a_call_is_stopped_after_the_grace_and_leaves_no_part(
     until(lambda: gone(st.pid))
 
 
+def test_a_job_stopped_inside_a_commit_leaves_the_files_as_the_commit_found_them(project):
+    out = project.work_dir / "artifacts/steps1.txt"
+    out.parent.mkdir(exist_ok=True)
+    out.write_text("old")
+    st = jobs.submit(project, "test.held", {"n": 1, "overwrite": True}, "cli")
+    until(lambda: out.read_text() == "new")
+    jobs.cancel(project, st.id)
+    st = jobs.wait(project, st.id, 20)
+    assert (st.status, st.message) == ("cancelled", "stopped inside a call")
+    # With no open of the project by anyone.
+    until(lambda: out.read_text() == "old", 5)
+    until(lambda: not [f for f in project.path.parent.glob(".*") if f.suffix in (".held", ".kept")], 5)
+
+
 def test_cancel_refuses_a_pid_that_is_not_the_jobs(project, sleeper):
     st = jobs.submit(project, "test.steps", {"n": 1, "dt": 60}, "cli")
     until(lambda: jobs.get(project, st.id).status == "running")
