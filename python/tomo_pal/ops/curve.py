@@ -1914,6 +1914,12 @@ def curve_climb(ctx: Context, p: ClimbParams) -> ClimbResult:
         depth, *across = f["exchange/data"].shape
     if across != [cols, cols]:
         raise Refused(f"{p.volume} is {tuple(across)} across; scan {p.tag}'s frames are {cols} wide")
+    # The center is climbed as far as the nearer edge of the frames.
+    at_scan = units.center_for_scan(scan, center)
+    center_bound = scan.bin * min(at_scan, cols - 1 - at_scan)
+    if center_bound < 0:
+        on = f"{units.center_full(scan, 0):g} to {units.center_full(scan, cols - 1):g}"
+        raise Refused(f"center {center:g} px is not on scan {p.tag}'s frames, whose columns are at {on} px: the climb keeps it on them")
     start = _profile(ctx, p.volume, (0.0, 0.02), "the volume")
     if p.z is None:
         geometry = (tilt, units.center_for_scan(scan, center), rows)
@@ -1940,8 +1946,6 @@ def curve_climb(ctx: Context, p: ClimbParams) -> ClimbResult:
     n, mx, my = theta.size, dx_cols.shape[1], dy_cols.shape[1]
     names += [f"{a} frame {j}" for a in ("dx", "dy") for j in range(n)]
     harmonics, frames = np.arange(1, 1 + mx + my), np.arange(1 + mx + my, 1 + mx + my + 2 * n)
-    at_scan = units.center_for_scan(scan, center)
-    center_bound = scan.bin * min(at_scan, cols - 1 - at_scan)
     bound = np.concatenate([[center_bound], np.full(mx + my, HARMONIC_BOUND_PX), np.full(2 * n, FRAME_BOUND_PX)])
     seed_dy = seed_dx = np.zeros(n)
     if p.seed:

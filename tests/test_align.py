@@ -723,6 +723,14 @@ def test_curve_climb_climbs_the_curve_the_frames_were_moved_by(project, run_job)
     ]:
         with pytest.raises(Refused, match=why):
             run_job(project, "align.curve_climb", {"tag": "m", "volume": v} | params)
+    # A center off the frames has no room to be climbed in: refused, not handed to L-BFGS-B as a bound under zero.
+    off = project.work_dir / "off.h5"
+    off.write_bytes(Path(v).read_bytes())
+    for at in (-3.0, 300.0):
+        with h5py.File(off, "r+") as f:
+            f["tomo_pal/provenance"].attrs["center_px"] = at
+        with pytest.raises(Refused, match=rf"center {at:g} px is not on scan m's frames, whose columns are at 0.5 to 254.5 px"):
+            run_job(project, "align.curve_climb", {"tag": "m", "volume": str(off), "new_tag": "m2"})
     r = run_job(project, "align.curve_climb", {"tag": "m", "volume": v, "new_tag": "m2"})
     climbed = [(b.bin, b.climbed) for b in r.levels]
     assert climbed == [(8, "harmonics"), (4, "harmonics"), (2, "harmonics"), (2, "frames")]
