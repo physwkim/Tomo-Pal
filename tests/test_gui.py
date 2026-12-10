@@ -866,6 +866,37 @@ def test_chemistry_shows_a_fits_box_in_3d_coloured_as_its_map(app, chem_win):
     assert ch.volume is not v and ch.volume.isVisible() and not v.isVisible()
 
 
+def _fit_of(path, box, shape):
+    """A chem.fit artifact of `box`, its white line 8350 eV everywhere."""
+    from tomo_pal.ops.chem import FitResult
+
+    meta = FitResult(series="x", energies_ev=[], stack=(0, 0), box=box, voxels=0, objects=0, white_line_ev=None, e50_ev=None)
+    with h5py.File(path, "w") as h:
+        h.attrs["meta"] = meta.model_dump_json()
+        for key in ("peak_energies", "e50"):
+            h[key] = np.full(shape, 8350.0, np.float32)
+    return path
+
+
+def test_a_fits_box_thinner_than_its_3d_views_cubes_is_drawn_whole(app, tmp_path):
+    from tomo_pal.gui.charge3d import Charge3D
+
+    v = Charge3D(_fit_of(tmp_path / "fit.h5", ((2, 3), (0, 600), (10, 610)), (4, 600, 610)), 8340.0, 8360.0)
+    v.show()
+    pump(app, 0.2)
+    # One slice, not binned away with the 600 either side of it.
+    assert v.bin == 3 and np.asarray(v.volume._last_data).shape == (1, 200, 200)
+    assert np.asarray(v.volume._last_data) == pytest.approx(0.55)
+    # A cut is at its slice of each side as that side is drawn.
+    v.cut.setCurrentText("left of an x slice")
+    assert v.at.value() == 310 and v.volume.clipping_planes.tolist() == [[[100.0, 0.0, 0.0], [1.0, 0.0, 0.0]]]
+    v.cut.setCurrentText("above a z slice")
+    assert v.at.value() == 2 and v.volume.clipping_planes.tolist() == [[[0.0, 0.0, 0.0], [0.0, 0.0, 1.0]]]
+    # Drawn as thick as it is: a third of a cube.
+    assert v.volume.transform.scale[:3].tolist() == [1.0, 1.0, pytest.approx(1 / 3)]
+    v.close_canvas()
+
+
 def test_the_center_estimate_offers_the_kinds_methods_and_its_center_starts_the_sweep(app, win):
     align = win.tabs["Align"]
 
