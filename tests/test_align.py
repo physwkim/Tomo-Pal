@@ -10,6 +10,7 @@ from conftest import DATA, band_at, phantom
 from scipy import ndimage
 
 from tomo_pal import Refused, _core, dispatch, jobs, scans
+from tomo_pal import project as project_file
 from tomo_pal.artifacts import load_h5, save_h5
 from tomo_pal.ops import REGISTRY, curve
 from tomo_pal.project import Project, ZBand
@@ -612,6 +613,29 @@ def test_curve_apply_keeps_the_scans_it_does_not_write(project, run_job):
     assert [(s.tag, s.h5) for s in project.reload().scan] == [("a", "a.h5"), ("b", "b.h5")]
 
 
+def _full(path, data):
+    """In place of `project._write`, a commit's last step."""
+    raise OSError("disk full")
+
+
+def test_a_curve_apply_whose_commit_fails_leaves_the_scan_it_was_to_replace(project, run_job, monkeypatch):
+    theta = np.array([0.0, 90, 180, 270])
+    _scan(project, "a", theta)
+    for name, dx in [("c.h5", 0.0), ("d.h5", 2.0)]:
+        curve = {"theta_deg": theta, "dy_px": np.zeros(4), "dx_px": np.full(4, dx)}
+        save_h5(project.work_dir / name, {"tag": "a", "next_center_px": 16.5 + dx}, **curve)
+    run_job(project, "align.curve_apply", {"tag": "a", "curve": "c.h5", "new_tag": "n"})
+    out = project.work_dir / "h5/n_bin2.h5"
+    frames, record = out.read_bytes(), project.path.read_bytes()
+    monkeypatch.setattr(project_file, "_write", _full)
+    for more in ({"new_tag": "n", "overwrite": True}, {"new_tag": "k"}):
+        with pytest.raises(OSError, match="disk full"):
+            run_job(project, "align.curve_apply", {"tag": "a", "curve": "d.h5"} | more)
+        assert out.read_bytes() == frames
+        assert project.path.read_bytes() == record
+        assert [f.name for f in out.parent.iterdir()] == ["n_bin2.h5"]
+
+
 def test_a_curve_op_refuses_an_existing_new_tag_when_submitted(project, monkeypatch):
     # Submit refuses a GPU op first on a core without CUDA; nothing here runs.
     monkeypatch.setattr(dispatch._core, "cuda_enabled", lambda: True)
@@ -813,9 +837,15 @@ def test_curve_loop_in_a_tomo_project_leaves_what_half_turn_partners_hand_back(p
 
 
 @pytest.mark.gpu
-def test_curve_holdout_scores_each_halfs_curve_on_the_half_it_never_saw(project, run_job):
+def test_curve_holdout_scores_each_halfs_curve_on_the_half_it_never_saw(project, run_job, monkeypatch):
     _, c, _, tilt, _, _ = _curve_scan(project, n=180)
     v = run_job(project, "recon.run", {"tag": "m", "center_px": c, "tilt_deg": tilt}).artifacts[0]
+    record = project.path.read_bytes()
+    with monkeypatch.context() as m:
+        m.setattr(project_file, "_write", _full)
+        with pytest.raises(OSError, match="disk full"):
+            run_job(project, "align.curve_holdout", {"tag": "m", "volume": v, "new_tag": "h"})
+    assert not list((project.work_dir / "h5").iterdir()) and project.path.read_bytes() == record
     r = run_job(project, "align.curve_holdout", {"tag": "m", "volume": v, "new_tag": "h"})
     assert [(h.tag, h.held) for h in r.halves] == [("h_even", "h_odd"), ("h_odd", "h_even")]
     assert [s.tag for s in project.reload().scan] == ["m", "h_even", "h_odd", "h_even_moved", "h_odd_moved"]

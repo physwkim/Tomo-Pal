@@ -28,7 +28,7 @@ from scipy import ndimage
 from scipy.optimize import minimize, minimize_scalar
 
 from tomo_pal import Refused, _core, dxchange, scans, units
-from tomo_pal.artifacts import load_h5, save_h5, written
+from tomo_pal.artifacts import load_h5, save_h5, staged
 from tomo_pal.dispatch import Context, refuse_scan_file, validate
 from tomo_pal.ops.align import TiltFocus, TiltScanResult, _band_as_read, _digest, _padded, _stem
 from tomo_pal.ops.recon import Recipe, _build_cli, _checked
@@ -705,7 +705,7 @@ def curve_apply(ctx: Context, p: ApplyParams) -> ApplyResult:
             raise Refused(f"scan {p.new_tag} exists; pass overwrite to replace it")
         refuse_scan_file(ctx.project, "out", out, p.new_tag)
         mark = {"source": p.tag, "curve": _relative(ctx, p.curve), "roll_deg": roll}
-        with written(out) as part:
+        with staged(out) as part:
             shape = _write_moved(
                 path,
                 part,
@@ -713,17 +713,17 @@ def curve_apply(ctx: Context, p: ApplyParams) -> ApplyResult:
                 mark,
                 lambda e, n: ctx.progress(e / n, f"{e}/{n} frames"),
             )
-        h5 = _relative(ctx, p.out)
-        entry = Scan(
-            tag=p.new_tag,
-            kind=scan.kind,
-            raw=scan.raw,
-            h5=h5,
-            bin=scan.bin,
-            group=scan.group,
-            **_centered(ctx, float(meta["next_center_px"]), p.curve),
-        )
-        ctx.project.commit(lambda f: _put(f, entry, p.overwrite))
+            h5 = _relative(ctx, p.out)
+            entry = Scan(
+                tag=p.new_tag,
+                kind=scan.kind,
+                raw=scan.raw,
+                h5=h5,
+                bin=scan.bin,
+                group=scan.group,
+                **_centered(ctx, float(meta["next_center_px"]), p.curve),
+            )
+            ctx.project.commit(lambda f: _put(f, entry, p.overwrite), {out: part})
     return ApplyResult(tag=p.new_tag, h5=h5, shape=shape, artifacts=[p.out])
 
 
@@ -2159,10 +2159,10 @@ def curve_holdout(ctx: Context, p: HoldoutParams) -> HoldoutResult:
         ctx.progress(0.03 * first, f"writing scan {t}")
         with _import_lock(ctx, t):
             refuse_scan_file(ctx.project, "new_tag", out, t)
-            with written(out) as part:
+            with staged(out) as part:
                 _write_half(path, part, frames[first])
-            entry = Scan(tag=t, kind=scan.kind, raw=scan.raw, h5=_relative(ctx, str(out)), bin=scan.bin)
-            ctx.project.commit(lambda f, entry=entry: _put(f, entry, p.overwrite))
+                entry = Scan(tag=t, kind=scan.kind, raw=scan.raw, h5=_relative(ctx, str(out)), bin=scan.bin)
+                ctx.project.commit(lambda f, entry=entry: _put(f, entry, p.overwrite), {out: part})
     name = {"climb": "align.curve_climb", "loop": "align.curve_loop"}[p.method]
     more = {"per_frame": p.per_frame} if p.method == "loop" else {}
     z, runs = p.z, []
