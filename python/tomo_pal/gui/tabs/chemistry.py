@@ -502,12 +502,12 @@ class ChemistryTab(Tab):
         self.hist.addHistogram(self.counts, self.edges, legend="voxels", color="gray")
         for name, x in zip(MARKS, self.marks):
             color = "black" if name == "split" else "blue"
-            kept = lambda x, y, name=name: (self._kept(name, x), y)  # noqa: E731
+            kept = lambda x, y, name=name: (self._stays(name, x), y)  # noqa: E731
             self.hist.addXMarker(x, legend=name, color=color, draggable=True, constraint=kept)
         self.hist.setGraphTitle("drag the lines: start and stop (blue) color the white-line map, split (black) divides it")
         self._said_split()
 
-    def _kept(self, name: str, x: float) -> float:
+    def _stays(self, name: str, x: float) -> float:
         """Where mark `name` dragged to `x` stays: start below stop, which
         are the map's color range."""
         if name == "start":
@@ -517,7 +517,7 @@ class ChemistryTab(Tab):
     def _marker_moved(self, event: dict) -> None:
         if event.get("event") != "markerMoved" or event.get("label") not in MARKS:
             return
-        self.marks[MARKS.index(event["label"])] = self._kept(event["label"], float(event["x"]))
+        self.marks[MARKS.index(event["label"])] = self._stays(event["label"], float(event["x"]))
         self._said_split()
         if self.path is not None and event["label"] != "split":
             self.view.model.layers["White-line energy"].contrast_limits = (self.marks[0], self.marks[2])
