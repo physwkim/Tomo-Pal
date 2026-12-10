@@ -34,6 +34,8 @@ class ProjectTree(qt.QObject):
 
     def __init__(self, tree: qt.QTreeWidget, project: Project):
         super().__init__(tree)
+        # One scan's volumes differ at their names' ends.
+        tree.setTextElideMode(qt.Qt.ElideMiddle)
         self.tree = tree
         self.project = project
         tree.itemSelectionChanged.connect(self._on_select)
@@ -102,6 +104,7 @@ class ProjectTree(qt.QObject):
     @staticmethod
     def _item(parent, label: str, key: tuple[str, str] | None) -> qt.QTreeWidgetItem:
         item = qt.QTreeWidgetItem(parent, [label])
+        item.setToolTip(0, label)
         if key is not None:
             item.setData(0, KIND, key[0])
             item.setData(0, VALUE, key[1])

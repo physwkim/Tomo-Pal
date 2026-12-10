@@ -1130,6 +1130,13 @@ def test_an_agent_selects_a_tree_item_as_a_click_does(app, win):
         _remote(app, win, "select", kind="volume", value="w.h5")
 
 
+def test_a_tree_name_too_long_for_the_dock_is_cut_in_its_middle_and_whole_in_its_tooltip(win):
+    """Volumes of one scan differ at their names' ends."""
+    assert win.treeProject.textElideMode() == qt.Qt.ElideMiddle
+    items = [i for i in win.tree._items() if _key(i) is not None]
+    assert items and all(i.toolTip(0) == i.text(0) for i in items)
+
+
 def test_an_agent_is_refused_a_viewer_or_graph_that_shows_nothing(app, win):
     with pytest.raises(TomoPalError, match="^Align's viewer align shows nothing yet$"):
         _remote(app, win, "view", tab="Align", viewer="align", zoom=2.0)
