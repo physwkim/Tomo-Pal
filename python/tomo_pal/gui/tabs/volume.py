@@ -107,6 +107,7 @@ class VolumeTab(Tab):
         layout.addWidget(self.fov)
         layout.addWidget(self.pages, 1)
         self.path: Path | None = None
+        self._file: tuple | None = None  # `volume_file` of the one shown
         self.shape: tuple[int, int, int] | None = None
         self.at = [0, 0, 0]  # (z, y, x) the three planes cross at
         self._fov: Result | None = None  # kept: "focus", the focus by z drawn
@@ -146,9 +147,14 @@ class VolumeTab(Tab):
         super().on_context()
         vol = self.win.volume
         path = None if vol is None else self.project.work_dir / vol
-        if path == self.path:
+        file = self.volume_file()
+        if file == self._file:
             return
+        self._file = file
         self.path = path
+        # Of the same params when the file was rewritten, and no longer its.
+        self.keep("focus", {}, None)
+        self.runner.supersede("volume-focus")
         self.shape = None  # no plane follows the sliders until the layers exist
         self._fov = None
         self.plot.clear()
@@ -203,6 +209,8 @@ class VolumeTab(Tab):
     def on_project(self) -> None:
         if self.win.volume is not None and not (self.project.work_dir / self.win.volume).exists():
             self.win.set_context(volume=None)
+        else:
+            self.on_context()
 
     # The three planes ------------------------------------------------------
 

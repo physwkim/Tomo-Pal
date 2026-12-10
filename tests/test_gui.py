@@ -2069,6 +2069,22 @@ def test_the_volume_header_reads_its_provenance_in_units(win):
     assert win.tabs["Volume"].info.text().endswith("; tag s, bin 2, center 64.50 px, tilt 20°")
 
 
+def test_a_volume_rewritten_at_its_path_is_loaded_again(app, win):
+    vt, path = win.tabs["Volume"], win.project.work_dir / "v.h5"
+    win._select("volume", "v.h5")
+    nz = vt.shape[0]
+    r = FocusResult(shape=vt.shape, step=1, peak_z=1, peak_focus=1.0, band=None, air=[], wrap=None)
+    vt._show_focus({"volume": "v.h5"}, r.with_arrays(focus=np.ones(nz)))
+    new = path.with_name("new.h5")
+    with h5py.File(new, "w") as f:
+        f["exchange/data"] = np.random.default_rng(1).random((nz + 2, 8, 8), dtype="f4")
+    os.replace(new, path)
+    win.on_project()
+    # The focus by z was the old file's.
+    assert vt.shape == (nz + 2, 8, 8) and vt.kept("focus") is None
+    assert vt.info.text().endswith("; no provenance")
+
+
 def test_the_volume_tab_shows_the_band_carried_to_the_volumes_tilt(app, win):
     (win.project.work_dir / "fig.png").write_bytes(b"")
     d20, d30 = _core.lamino_depth(32, 20.0), _core.lamino_depth(32, 30.0)

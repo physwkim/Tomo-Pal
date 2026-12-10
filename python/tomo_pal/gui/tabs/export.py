@@ -52,6 +52,7 @@ class ExportTab(Tab):
         layout.addWidget(self.exported)
         layout.addWidget(split, 1)
         self._vol: str | None = None
+        self._file: tuple | None = None  # `volume_file` of the one shown
         self._z: tuple | None = None  # the default z range last set, with its reason
 
         rng = self.section("Slices [z0, z1)")
@@ -66,8 +67,8 @@ class ExportTab(Tab):
 
     def on_context(self) -> None:
         super().on_context()
-        if self.win.volume != self._vol:
-            self._vol = self.win.volume
+        if self.volume_file() != self._file:
+            self._vol, self._file = self.win.volume, self.volume_file()
             self._z = None
             self.exported.clear()
             self.hist.clear()

@@ -250,6 +250,18 @@ class Tab(qt.QWidget):
             return named is not None and under(params["volume"], root) == under(named, root)
         return True
 
+    def volume_file(self) -> tuple | None:
+        """The file of the volume in view, as `ops.volume.data` keys it: one
+        rewritten at its path is another."""
+        vol = self.win.volume
+        if vol is None:
+            return None
+        try:
+            st = (self.project.work_dir / vol).stat()
+        except OSError:
+            return (vol,)
+        return (vol, st.st_mtime_ns, st.st_size, st.st_ino)
+
     def on_result(self, op: str, show: Callable[[dict[str, Any], Result], None], channel: str | None = None) -> None:
         """`show(params, r)` shows op `op`'s result `r` on `params`, of this
         tab's calls on `channel` (default: the op) and another process's, while
