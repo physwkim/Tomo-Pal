@@ -353,7 +353,9 @@ def fit(ctx: Context, p: FitParams) -> FitResult:
     on the stack's voxels. The mask is found in the
     energies smoothed among every voxel, and that J is the one written; the
     spectra fitted are smoothed among the mask's voxels alone and normalised
-    by their own jump. With `dichroism`, each voxel's spectrum, smoothed in
+    by their own jump; a voxel of the mask whose own jump is not positive (a
+    hole filled in) has no spectrum to normalise: its maps are NaN and the
+    mean spectrum is without it. With `dichroism`, each voxel's spectrum, smoothed in
     space and less its pre-edge, first loses the part that follows
     chem.texture_spectrum's coefficients: its amplitude by least squares
     beside the mask's mean spectrum and that one's slope along energy, so
@@ -437,7 +439,7 @@ def fit(ctx: Context, p: FitParams) -> FitResult:
             found = {"e50": [], "peak_energies": []}
             lo, hi = p.wl_range_ev
             hist = np.zeros(HIST_BINS, np.int64)
-            total = np.zeros(len(E))
+            total, fitted = np.zeros(len(E)), 0
             for a in range(0, shape[0], rows):
                 b = min(shape[0], a + rows)
                 idx = np.flatnonzero(mask[a:b])
@@ -447,8 +449,11 @@ def fit(ctx: Context, p: FitParams) -> FitResult:
                         v -= np.outer(g, amplitude @ (v - v[pre].mean(0))).astype(np.float32)
                     v = _spectra(v, p)
                     base = v[pre].mean(0)
+                    own_jump = v[post].mean(0) - base
+                    # Over no jump, or a negative one, a spectrum is not normalised: inf, or upside down.
+                    idx, v, base, own_jump = (x[..., own_jump > 0] for x in (idx, v, base, own_jump))
                     with np.errstate(divide="ignore", invalid="ignore"):
-                        mun = (v - base) / (v[post].mean(0) - base)
+                        mun = (v - base) / own_jump
                         got = {
                             "e50": e50(E, mun, p.pre_below_ev),
                             "peak_energies": white_line_quadratic(E, mun, p.wl_range_ev, p.points)
@@ -459,6 +464,7 @@ def fit(ctx: Context, p: FitParams) -> FitResult:
                     wl = got["peak_energies"]
                     hist += np.histogram(wl[np.isfinite(wl)], HIST_BINS, p.wl_range_ev)[0]
                     total += mun.sum(1, np.float64)
+                    fitted += idx.size
                     for k, x in got.items():
                         m = np.full((b - a) * shape[1] * shape[2], np.nan, np.float32)
                         m[idx] = x
@@ -513,7 +519,7 @@ def fit(ctx: Context, p: FitParams) -> FitResult:
             )
             out["histogram"] = hist
             out["histogram_edges"] = np.linspace(lo, hi, HIST_BINS + 1)
-            out["mean_spectrum"] = total / res.voxels
+            out["mean_spectrum"] = total / fitted if fitted else np.full(len(E), np.nan)
             out.attrs.update(
                 pre_max=p.pre_below_ev,
                 post_min=p.post_above_ev,

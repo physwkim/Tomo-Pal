@@ -110,7 +110,8 @@ def test_the_fit_finds_each_voxels_white_line_and_e50_over_the_largest_object(st
         v = np.stack([f[f"reconstructions/{e:.2f}"][()][mask] for e in EV])
     E = np.array(EV)
     pre = E < FIT["pre_below_ev"]
-    np.testing.assert_allclose(got["mean_spectrum"], ((v - v[pre].mean(0)) / got["edge_jump"][mask]).mean(1), 1e-5)
+    jump = got["edge_jump"][mask]
+    np.testing.assert_allclose(got["mean_spectrum"], ((v - v[pre].mean(0)) / jump)[:, jump > 0].mean(1, np.float64), 1e-5, 1e-7)
     # Against the noiseless spectra: the white line is their maximum, 0.3 eV above `wl` where the edge still rises.
     inner = (dist > 4.5) & (dist < 9)
     dense = np.arange(8330.0, 8370.0, 0.001)
@@ -138,6 +139,29 @@ def test_the_fit_finds_each_voxels_white_line_and_e50_over_the_largest_object(st
     r = run_job(p, "chem.fit", {**FIT, "largest": False, "overwrite": True})
     assert _maps(r.artifacts[0])[0]["mask"][bead].any()
     assert fits(p, "s") == [p.work_dir / f"artifacts/s_chem_fit_wl_{k}.h5" for k in ("quad5", "kernel")]
+
+
+def test_a_mask_voxel_without_a_positive_jump_of_its_own_is_not_fitted_and_not_in_the_mean(stacked, run_job):
+    p, box = stacked
+    # Two holes in the ball's shell, which the mask fills in: one with no jump, one whose spectrum falls.
+    none, falls = ((16 - box[0][0], 32 - box[1][0], x - box[2][0]) for x in (19, 33))
+    with h5py.File(p.work_dir / "artifacts/s_stack.h5", "r+") as f:
+        v = [f[f"reconstructions/{e:.2f}"] for e in EV]
+        fell = [d[falls] for d in v][::-1]
+        for d, value in zip(v, fell):
+            d[none], d[falls] = 0.3, value
+    got, _ = _maps(run_job(p, "chem.fit", {**FIT, "sigma_vox": 0.0}).artifacts[0])
+    mask = got["mask"] > 0
+    assert mask[none] and mask[falls] and got["edge_jump"][none] == 0 and got["edge_jump"][falls] < -0.5
+    for at in (none, falls):
+        assert all(np.isnan(got[k][at]) for k in ("peak_energies", "e50", "concentration"))
+    fitted = mask & (got["edge_jump"] > 0)
+    assert np.isfinite(got["peak_energies"][fitted]).mean() > 0.99
+    with h5py.File(p.work_dir / "artifacts/s_stack.h5", "r") as f:
+        v = np.stack([f[f"reconstructions/{e:.2f}"][()][fitted] for e in EV])
+    pre = np.array(EV) < FIT["pre_below_ev"]
+    mean = ((v - v[pre].mean(0)) / got["edge_jump"][fitted]).mean(1, np.float64)
+    np.testing.assert_allclose(got["mean_spectrum"], mean, 1e-5, 1e-7)
 
 
 def test_the_fit_is_refused_while_the_stack_does_not_hold_or_an_edge_side_has_no_energy(stacked, run_job):
