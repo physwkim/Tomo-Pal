@@ -1,10 +1,12 @@
 import json
 import os
 import time
+import tomllib
 
 import h5py
 import numpy as np
 import pytest
+import tomli_w
 from pydantic import ValidationError
 from scipy import ndimage
 
@@ -12,7 +14,7 @@ from tomo_pal import Refused, _core, dispatch, jobs, scans
 from tomo_pal.artifacts import save_h5
 from tomo_pal.ops.energy import off_reference, registration, scales, stack_keys
 from tomo_pal.ops.registry import REGISTRY
-from tomo_pal.project import Scan, ZBand
+from tomo_pal.project import Project, Scan, ZBand
 
 
 def run(project, name, **params):
@@ -509,12 +511,37 @@ def test_a_series_is_refused_energies_a_stacks_names_do_not_tell_apart(energies)
     p = energies
     # 0.004 eV apart: one to the stack's two decimals, so not two of one series.
     one = r"series s holds 6000\.0(, | and )6000\.004 eV: a stack names .* these are one, 6000\.00"
-    with pytest.raises(ValidationError, match=one):
+    with pytest.raises(Refused, match=one):
         run(p, "energy.series", tags=["hi"], series="s", energies_ev=[6000.004])
     assert [(q.tag, q.energy_ev) for q in p.reload().scan] == [("lo", 6000.0), ("hi", 7000.0)]
     with pytest.raises(Refused, match=one):
         stack_keys([6000.0, 6000.004], "series s")
     assert stack_keys([6000.0, 6000.01], "series s") == ["6000.00", "6000.01"]
+
+
+def test_a_project_that_holds_a_series_of_one_name_twice_opens_and_takes_no_third(energies, run_job):
+    p = energies
+    run(p, "energy.reference", ref_ev=6000.0)
+    # As a version without the rule wrote it.
+    data = tomllib.loads(p.path.read_text(encoding="utf-8"))
+    next(s for s in data["scan"] if s["tag"] == "hi")["energy_ev"] = 6000.004
+    p.path.write_text(tomli_w.dumps(data), encoding="utf-8")
+    assert [(q.tag, q.energy_ev) for q in Project(p.path).data.scan] == [("lo", 6000.0), ("hi", 6000.004)]
+    # It is changed elsewhere as it is, and a member is replaced at its energy.
+    _decided(p)
+    _scan(p, "mid")
+    with pytest.raises(Refused, match=r"series s holds 6000\.0 and 6000\.002 and 6000\.004 eV: .* these are one, 6000\.00"):
+        run(p, "energy.series", tags=["mid"], series="s", energies_ev=[6000.002])
+    run(p, "energy.series", tags=["mid"], series="s", energies_ev=[6000.01])
+    with pytest.raises(Refused, match=r"series s holds 6000\.0 and 6000\.003 and 6000\.004 eV"):
+        p.commit(lambda f: setattr(f.find_scan("mid"), "energy_ev", 6000.003))
+    run(p, "energy.series", tags=["mid"], series=None)
+    # A stack of it is refused.
+    _final(p, "lo", _sample(seed=1))
+    _final(p, "hi", _sample((1.33, -2.71, 4.18), seed=2))
+    run_job(p, "energy.register", {"series": "s"})
+    with pytest.raises(Refused, match=r"series s holds 6000\.0, 6000\.004 eV: a stack names .* these are one, 6000\.00"):
+        run_job(p, "energy.stack", {"series": "s"})
 
 
 def test_the_stack_is_refused_while_the_registration_does_not_hold_or_reads_check(energies, run_job):

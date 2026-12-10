@@ -226,13 +226,6 @@ class ProjectFile(_Model):
         dup = sorted({a for a in at if at.count(a) > 1})
         if dup:
             raise ValueError(f"series {dup[0][0]} holds {dup[0][1]} eV twice")
-        # A stack names a series' energies to 0.01 eV (`energy.stack_keys`).
-        names = [(n, f"{e:.2f}") for n, e in at]
-        one = [(a, k) for a, k in zip(at, names) if names.count(k) > 1]
-        if one:
-            (n, _), (_, k) = one[0]
-            twice = " and ".join(repr(e) for (_, e), q in one if q == (n, k))
-            raise ValueError(f"series {n} holds {twice} eV: a stack names its energies to 0.01 eV, and these are one, {k}")
         ref = None if self.energy is None else self.energy.ref_ev
         if ref is not None and ref not in {e for _, e in at}:
             raise ValueError(f"ref_ev {ref} eV: no series holds it")
@@ -240,6 +233,27 @@ class ProjectFile(_Model):
 
     def find_scan(self, tag: str) -> Scan | None:
         return next((s for s in self.scan if s.tag == tag), None)
+
+
+def _named(f: ProjectFile) -> dict[tuple[str, str], list[float]]:
+    """The energies of each series of `f` under each name a stack gives
+    them, to 0.01 eV (`energy.stack_keys`)."""
+    at: dict[tuple[str, str], list[float]] = {}
+    for s in f.scan:
+        if s.series is not None and s.energy_ev is not None:
+            at.setdefault((s.series, f"{s.energy_ev:.2f}"), []).append(s.energy_ev)
+    return {k: sorted(v) for k, v in at.items()}
+
+
+def _refuse_one_name(before: ProjectFile, after: ProjectFile) -> None:
+    """Refused where the change from `before` to `after` puts an energy of a
+    series under a name that holds another: a rule on the change, so a file
+    that holds such a series is read, and changed elsewhere, as it is."""
+    was = _named(before)
+    for (n, k), es in _named(after).items():
+        if len(es) > 1 and es != was.get((n, k)):
+            twice = " and ".join(repr(e) for e in es)
+            raise Refused(f"series {n} holds {twice} eV: a stack names its energies to 0.01 eV, and these are one, {k}")
 
 
 def _of_center(group: dict[str, Any]) -> list[Any]:
@@ -327,9 +341,11 @@ class Project:
 
     def _commit(self, mutation: Callable[[ProjectFile], None], files: Mapping[Path, Path]) -> ProjectFile:
         cur = self._read()
+        was = cur.model_copy(deep=True)
         mutation(cur)
         cur.project.revision += 1
         new = ProjectFile.model_validate(cur.model_dump())
+        _refuse_one_name(was, new)
         with ExitStack() as held:
             if files:
                 held.enter_context(restored(self.path, files, self._recover, {"revision": new.project.revision}))

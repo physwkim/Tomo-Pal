@@ -435,7 +435,6 @@ def _series(tag, ev, series="s"):
         (False, [_series("a", 8350.0)], r"scans \['a'\] are in energy series; the project has no \[energy\]"),
         (True, [_series("a", None)], "scan a: in series s without energy_ev"),
         (True, [_series("a", 8350.0), _series("b", 8350.0)], "series s holds 8350.0 eV twice"),
-        (True, [_series("a", 8350.001), _series("b", 8350.004)], "series s holds 8350.001 and 8350.004 eV: .* one, 8350.00"),
     ],
 )
 def test_an_energy_series_is_xanes_and_holds_each_energy_once(project, xanes, scans, why):
@@ -443,6 +442,13 @@ def test_an_energy_series_is_xanes_and_holds_each_energy_once(project, xanes, sc
         project.commit(lambda f: setattr(f, "energy", Energy()))
     with pytest.raises(ValueError, match=why):
         project.commit(lambda f: f.scan.extend(scans))
+
+
+def test_a_commit_is_refused_the_energy_it_puts_under_a_stack_name_that_holds_another(project):
+    project.commit(lambda f: setattr(f, "energy", Energy()))
+    with pytest.raises(Refused, match="series s holds 8350.001 and 8350.004 eV: .* one, 8350.00"):
+        project.commit(lambda f: f.scan.extend([_series("a", 8350.001), _series("b", 8350.004)]))
+    assert project.reload().scan == []
 
 
 def test_two_series_may_share_an_energy(project):
