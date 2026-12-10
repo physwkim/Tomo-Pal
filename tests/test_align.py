@@ -618,6 +618,27 @@ def _full(path, data):
     raise OSError("disk full")
 
 
+def _failing(monkeypatch, name, nth=1):
+    """An op in a curve op's job failing as it starts: the `nth` run of `name`."""
+    within, ran = curve._within, []
+
+    def fail(ctx, op, *rest):
+        ran.append(op)
+        if op == name and ran.count(name) == nth:
+            raise OSError("disk full")
+        return within(ctx, op, *rest)
+
+    monkeypatch.setattr(curve, "_within", fail)
+
+
+def _state(project, tag):
+    """The project's scans, every file named for a scan `tag`*, and any file kept aside."""
+    wd = project.work_dir
+    named = [q for at in ("h5", ".", "artifacts") for q in wd.glob(f"{at}/*{tag}*.h5")]
+    files = {str(q.relative_to(wd)): q.read_bytes() for q in [*named, *wd.rglob(".*.kept")]}
+    return files | {"scans": [q.model_dump() for q in project.reload().scan]}
+
+
 def test_a_curve_apply_whose_commit_fails_leaves_the_scan_it_was_to_replace(project, run_job, monkeypatch):
     theta = np.array([0.0, 90, 180, 270])
     _scan(project, "a", theta)
@@ -846,6 +867,13 @@ def test_curve_holdout_scores_each_halfs_curve_on_the_half_it_never_saw(project,
         with pytest.raises(OSError, match="disk full"):
             run_job(project, "align.curve_holdout", {"tag": "m", "volume": v, "new_tag": "h"})
     assert not list((project.work_dir / "h5").iterdir()) and project.path.read_bytes() == record
+    # Nor does one that fails in the second half's alignment leave the halves or the first's.
+    before = _state(project, "h_")
+    with monkeypatch.context() as m:
+        _failing(m, "recon.run", 2)
+        with pytest.raises(OSError, match="disk full"):
+            run_job(project, "align.curve_holdout", {"tag": "m", "volume": v, "new_tag": "h"})
+    assert _state(project, "h_") == before and list(before) == ["scans"]
     r = run_job(project, "align.curve_holdout", {"tag": "m", "volume": v, "new_tag": "h"})
     assert [(h.tag, h.held) for h in r.halves] == [("h_even", "h_odd"), ("h_odd", "h_even")]
     assert [s.tag for s in project.reload().scan] == ["m", "h_even", "h_odd", "h_even_moved", "h_odd_moved"]
@@ -869,6 +897,12 @@ def test_curve_holdout_scores_each_halfs_curve_on_the_half_it_never_saw(project,
     assert theirs.read_bytes() == b"theirs" and not (project.work_dir / "h5/k_even_bin2.h5").exists()
     assert not project.reload().find_scan("k_even")
     again = {"tag": "m", "volume": v, "new_tag": "h", "method": "loop", "overwrite": True}
+    before = _state(project, "h_")
+    with monkeypatch.context() as m:
+        _failing(m, "recon.run", 2)
+        with pytest.raises(OSError, match="disk full"):
+            run_job(project, "align.curve_holdout", again)
+    assert _state(project, "h_") == before and len(before) == 9
     r = run_job(project, "align.curve_holdout", again)
     assert r.method == "loop" and all(h.converged and h.held_gain > h.center_gain + 0.1 for h in r.halves)
     assert len(project.reload().scan) == 5

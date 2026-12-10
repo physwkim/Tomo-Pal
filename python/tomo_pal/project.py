@@ -10,7 +10,7 @@ import os
 import tomllib
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Annotated, Any, Callable, Iterator, Literal, Mapping
+from typing import Annotated, Any, Callable, Iterable, Iterator, Literal, Mapping
 
 import tomli_w
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
@@ -325,6 +325,30 @@ class Project:
                 _write(self.path, new)
             self.data = new
             return new
+
+    @contextmanager
+    def whole(self, tags: Iterable[str], files: Iterable[Path]) -> Iterator[None]:
+        """A step of several commits, done or not at all: unless the block
+        ends, the scans `tags` are back as it found them, there or not, and
+        so is each of `files` (`artifacts.restored`)."""
+        before = {t: self.reload().find_scan(t) for t in tags}
+
+        def back(f: ProjectFile) -> None:
+            for t, old in before.items():
+                cur = f.find_scan(t)
+                if old is None:
+                    f.scan = [s for s in f.scan if s is not cur]
+                elif cur is None:
+                    f.scan.append(old)
+                else:
+                    f.scan[f.scan.index(cur)] = old
+
+        def undo() -> None:
+            if any(self.reload().find_scan(t) != old for t, old in before.items()):
+                self.commit(back)
+
+        with restored(files, undo):
+            yield
 
     def _read(self) -> ProjectFile:
         with open(self.path, "rb") as f:

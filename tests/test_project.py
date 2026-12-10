@@ -96,6 +96,31 @@ def test_files_are_put_back_as_the_innermost_block_that_did_not_end_found_them(t
     assert sorted(p.name for p in tmp_path.iterdir()) == ["a", "b"]
 
 
+def test_a_whole_step_that_does_not_end_leaves_the_scans_and_files_it_found(project):
+    scan = lambda tag, bin: Scan(tag=tag, kind="fly", h5=f"{tag}.h5", bin=bin)
+    project.commit(lambda f: f.scan.extend([scan("a", 2), scan("b", 2)]))
+    a, n = project.work_dir / "a.h5", project.work_dir / "n.h5"
+    a.write_bytes(b"old")
+
+    def step():
+        with project.whole(["a", "n"], [a, n]):
+            a.unlink()
+            n.write_bytes(b"new")
+            project.commit(lambda f: f.scan.__setitem__(0, scan("a", 4)))
+            project.commit(lambda f: f.scan.extend([scan("n", 2), scan("c", 2)]))
+            raise KeyError
+
+    with pytest.raises(KeyError):
+        step()
+    # Not c, which is not the step's.
+    assert [(s.tag, s.bin) for s in project.reload().scan] == [("a", 2), ("b", 2), ("c", 2)]
+    assert a.read_bytes() == b"old" and not n.exists()
+    at = project.revision
+    with pytest.raises(KeyError), project.whole(["a", "n"], [a, n]):
+        raise KeyError
+    assert project.reload().project.revision == at
+
+
 def test_invalid_mutation_is_rejected(project):
     def bad(f):
         f.group.append(Group(name="g"))

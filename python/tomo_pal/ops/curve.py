@@ -16,10 +16,11 @@ import re
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
+from functools import wraps
 from datetime import datetime
 from itertools import count, islice
 from pathlib import Path
-from typing import Any, Callable, Literal
+from typing import Any, Callable, Iterable, Literal
 
 import h5py
 import numpy as np
@@ -839,6 +840,37 @@ def _within(ctx: Context, name: str, params: dict[str, Any], span: tuple[float, 
     lo, hi = span
     sub = replace(ctx, progress=lambda f, m: ctx.progress(lo + (hi - lo) * f, f"{what}, {name}: {m}"))
     return o.fn(sub, validate(o, params, ctx.project))
+
+
+def _fit_files(ctx: Context, new_tag: str, rounds: int) -> list[Path]:
+    """The files in artifacts/ a climb, or a loop of up to `rounds` rounds,
+    into `new_tag` writes or removes."""
+    at = ctx.project.work_dir / "artifacts"
+    names = ["curve", "rounds", "applied", *(f"curve{k}" for k in range(rounds + 1))]
+    return [*(at / f"{new_tag}_{n}.h5" for n in names), *at.glob(f"{new_tag}_curve*.h5")]
+
+
+def _whole(
+    files: Callable[[Context, Any], Iterable[str | Path]],
+    tags: Callable[[Any], list[str]] = lambda p: [p.new_tag],
+    fresh: bool = False,
+) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+    """An op that replaces scans `tags` and `files` over several commits,
+    whole (`Project.whole`): run with `overwrite` and failed or cancelled, it
+    leaves the scans and the files it found, which name one another. With
+    `fresh`, without `overwrite` too: none of what it began."""
+
+    def whole(fn: Callable[..., Any]) -> Callable[..., Any]:
+        @wraps(fn)
+        def run(ctx: Context, p: Any) -> Any:
+            if not (p.overwrite or fresh):
+                return fn(ctx, p)
+            with ctx.project.whole(tags(p), [Path(f) for f in files(ctx, p)]):
+                return fn(ctx, p)
+
+        return run
+
+    return whole
 
 
 def _clear_left(ctx: Context, new_tag: str, names: str, mine: tuple[str | None, ...]) -> None:
@@ -2087,6 +2119,27 @@ def _half_frames(theta: np.ndarray, h: int) -> list[np.ndarray]:
     return [j[(j % h if h else j) % 2 == first] for first in (0, 1)]
 
 
+def _halves(p: HoldoutParams) -> list[str]:
+    return [f"{p.new_tag}_even", f"{p.new_tag}_odd"]
+
+
+def _holdout_files(ctx: Context, p: HoldoutParams) -> list[Path]:
+    """Each half's file and what its alignment writes by default
+    (`_loop_out`), at `align.curve_loop`'s default `max_rounds`."""
+    wd, b = ctx.project.work_dir, scans.find(ctx.project, p.tag)[0].bin
+    rounds = LoopParams.model_fields["max_rounds"].default
+    return [
+        f
+        for t in _halves(p)
+        for f in (
+            wd / f"h5/{t}_bin{b}.h5",
+            wd / f"h5/{t}_moved_bin{b}.h5",
+            wd / f"final_{t}_moved_bin{b}.h5",
+            *_fit_files(ctx, f"{t}_moved", rounds),
+        )
+    ]
+
+
 def _write_half(path: Path, dst: Path, frames: np.ndarray) -> None:
     """Scan file `path` copied to `dst` with its `frames` and their angles."""
     with h5py.File(path, "r") as f, h5py.File(dst, "w") as g:
@@ -2107,6 +2160,7 @@ def _write_half(path: Path, dst: Path, frames: np.ndarray) -> None:
     gpu=True,
     prepare=_build_cli,
 )
+@_whole(_holdout_files, lambda p: [t + more for t in _halves(p) for more in ("", "_moved")], fresh=True)
 def curve_holdout(ctx: Context, p: HoldoutParams) -> HoldoutResult:
     """Whether an alignment of scan `tag` finds the stage's motion or fits
     the frames it was run on: the even and the odd frames are written as
@@ -2134,7 +2188,9 @@ def curve_holdout(ctx: Context, p: HoldoutParams) -> HoldoutResult:
     moved half, `<half>_moved`, and that one's volume, as it does for any
     scan: with the halves, about twice the scan's size and one volume more
     than a run on the scan. An existing scan of one of those tags, or
-    file where a half goes, is replaced only with `overwrite`."""
+    file where a half goes, is replaced only with `overwrite`. A holdout
+    that fails or is cancelled leaves those scans and files as it found
+    them, there or not."""
     scan, path = scans.find(ctx.project, p.tag)
     _refuse_corrected(path, p.tag)
     prov = provenance(p.volume)
@@ -2145,7 +2201,7 @@ def curve_holdout(ctx: Context, p: HoldoutParams) -> HoldoutResult:
     recipe = json.loads(prov["recipe"]) if "recipe" in prov else _checked(dict(ctx.project.data.recon))
     theta = scans.theta_deg(path)
     frames = _half_frames(theta, _half_turn(theta) if ctx.project.data.geometry.kind == "tomo" else 0)
-    tags = [f"{p.new_tag}_even", f"{p.new_tag}_odd"]
+    tags = _halves(p)
     files = [ctx.project.work_dir / f"h5/{t}_bin{scan.bin}.h5" for t in tags]
     if not p.overwrite:
         for t in (t + more for t in tags for more in ("", "_moved")):
