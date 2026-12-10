@@ -38,8 +38,14 @@ class JobsWidget(qt.QWidget):
         super().__init__(parent)
         self.project = project
         # The ended jobs whose end is told, or was before the window: one
-        # that runs between two polls is told too.
-        self._told = {st.id for st in jobs.list_(project) if not st.active}
+        # that runs between two polls is told too. None until they list.
+        self._told: set[str] | None = None
+        self._tracked: set[str] = set()  # before they listed
+        self._said = ""  # why they do not list, said once
+        try:
+            self._seed(jobs.list_(project))
+        except (OSError, ValueError):
+            pass  # poll says so
         self._calls: set[str] = set()  # the ids of the call rows shown
         self.table = qt.QTableWidget(0, len(COLUMNS))
         self.table.setHorizontalHeaderLabels(COLUMNS)
@@ -66,20 +72,36 @@ class JobsWidget(qt.QWidget):
         h = rows + 2 * t.frameWidth() + self.layout().spacing() + self.cancel.sizeHint().height()
         return qt.QSize(super().sizeHint().width(), h)
 
+    def _seed(self, states: list[JobState]) -> None:
+        self._told = {st.id for st in states if not st.active} - self._tracked
+
     def track(self, st: JobState) -> None:
-        self._told.discard(st.id)
+        if self._told is None:
+            self._tracked.add(st.id)
+        else:
+            self._told.discard(st.id)
         # After the submitter has its id: a done job ends on this poll.
         qt.QTimer.singleShot(0, self.poll)
 
     def poll(self) -> None:
-        live = calls.list_(self.project)[::-1]
+        try:
+            live = calls.list_(self.project)[::-1]
+            states = jobs.list_(self.project)[::-1]
+        except (OSError, ValueError) as e:
+            # The table stays as last listed; the next poll tries again.
+            if self._said != (said := f"Jobs: {message(e)}"):
+                self._said = said
+                self.window().statusBar().showMessage(said)
+            return
+        self._said = ""
+        if self._told is None:
+            self._seed(states)
         self._calls = {c.id for c in live}
         rows = []
         for c in live:
             gpu = "" if c.gpu is None else str(c.gpu)
             cells = (c.id, "running", f"{c.progress:.0%}", _eta(c.eta_s), gpu, c.message)
             rows.append([qt.QTableWidgetItem(text) for text in cells])
-        states = jobs.list_(self.project)[::-1]
         for st in states:
             cells = (
                 f"{st.id}",

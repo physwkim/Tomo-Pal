@@ -1165,6 +1165,42 @@ def test_the_log_dock_reads_only_the_lines_it_keeps_of_a_long_log(app, scene, mo
     assert log.toPlainText().splitlines()[-1].split()[0] == "half"
 
 
+def test_the_jobs_dock_says_once_that_the_jobs_do_not_list_and_tells_none_old_once_they_do(app, win, monkeypatch):
+    from tomo_pal.gui.docks import JobsWidget
+
+    old, new = _job("recon.run", {}, {}, id="old"), _job("recon.run", {}, {}, id="new")
+    listed = [old]
+
+    def list_(project):
+        if listed is None:
+            raise OSError("state.json: unreadable")
+        return list(listed)
+
+    monkeypatch.setattr(jobs, "list_", list_)
+    bar, heard = win.statusBar(), []
+    win.jobs.poll()
+    listed = None
+    win.jobs.poll()
+    assert bar.currentMessage() == "Jobs: OSError: state.json: unreadable"
+    bar.clearMessage()
+    win.jobs.poll()
+    assert bar.currentMessage() == ""
+    # A dock made while they do not list tells no job that ended before it could.
+    late = JobsWidget(win.project, win)
+    late.timer.stop()
+    late.ended.connect(heard.append)
+    listed = [old]
+    late.poll()
+    listed = [old, new]
+    late.poll()
+    assert [st.id for st in heard] == ["new"]
+    # Said again when they stop listing again.
+    win.jobs.poll()
+    listed = None
+    win.jobs.poll()
+    assert bar.currentMessage() == "Jobs: OSError: state.json: unreadable"
+
+
 def test_the_jobs_dock_shows_an_mcp_call_while_it_runs_and_cancels_it(app, win, project, held):
     h = held(project, "mcp")
     t = win.jobs.table
