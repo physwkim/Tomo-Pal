@@ -322,7 +322,11 @@ def conform(ctx: Context, p: ConformParams) -> ConformResult:
     flats' angles, /measurement and /process) into the files of scans `tags`
     as an import now does, in place and without reading the raw frames. What
     a file's /tomo_pal does not record is taken from the project's entry
-    and, when the raw root is there, from the scan folder's own header."""
+    and, when the raw root is there, from the scan folder's own header. A
+    file that states it all already is left as it is; one that does not is
+    refused while a job is active, which may be reading it."""
+    from tomo_pal import jobs
+
     f = ctx.project.reload()
     scans = f.scan if p.tags is None else [f.find_scan(t) for t in p.tags]
     if None in scans:
@@ -331,7 +335,7 @@ def conform(ctx: Context, p: ConformParams) -> ConformResult:
     if Path(ctx.project.raw_root).is_dir():
         d = json.loads(_core.bl7c_discover(str(ctx.project.raw_root)))
         found = {s["raw"]: s for s in d["scans"]}
-    files = []
+    todo: dict[Path, dict] = {}
     for s in scans:
         raw = found.get(s.raw, {})
         known = {
@@ -341,10 +345,16 @@ def conform(ctx: Context, p: ConformParams) -> ConformResult:
             "exptime_s": raw.get("exptime_s"),
             "speed_dps": raw.get("speed_dps"),
         }
-        path = ctx.project.work_dir / s.h5
-        dxchange.conform(path, {k: v for k, v in known.items() if v is not None})
-        files.append(str(path))
-    return ConformResult(files=files)
+        todo[ctx.project.work_dir / s.h5] = {k: v for k, v in known.items() if v is not None}
+    stale = {str(path) for path, known in todo.items() if not dxchange.conforms(path, known)}
+    if stale:
+        # Scans are read by tag, which no job declares: any active one may.
+        with jobs.no_submit(ctx.project, set(), stale):
+            if busy := [st.id for st in jobs.list_(ctx.project) if st.active]:
+                raise Refused(f"job {busy[0]} is active: {min(stale)} is not rewritten under it")
+            for path, known in todo.items():
+                dxchange.conform(path, known)
+    return ConformResult(files=[str(path) for path in todo])
 
 
 class AssignParams(Params):

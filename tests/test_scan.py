@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 import tifffile
 
-from tomo_pal import Refused, TomoPalError, _core, dispatch
+from tomo_pal import Refused, TomoPalError, _core, dispatch, jobs
 from tomo_pal.ops import REGISTRY
 from tomo_pal.project import Project, Scan
 
@@ -162,12 +162,35 @@ def test_conform_brings_an_older_file_to_what_an_import_writes(project, raw, run
         assert f["measurement/instrument/detector/binning_x"][()] == 4
         assert f["process/acquisition/setup/number_of_whites"][()] == 0
         assert "theta_white" not in f["exchange"]
-    # Twice is once.
+    # Twice is once, and the second writes nothing.
+    was = path.stat().st_mtime_ns
     dispatch.run("scan.conform", {"tags": ["f"]}, project=project, caller="cli")
     with h5py.File(path) as f:
         assert tree(f) == want
+    assert path.stat().st_mtime_ns == was
     with pytest.raises(Refused, match="no scan"):
         dispatch.run("scan.conform", {"tags": ["none"]}, project=project, caller="cli")
+
+
+def test_conform_is_refused_under_an_active_job_unless_it_writes_nothing(project, raw, run_job):
+    r = run_job(project, "scan.import", {"raw": FLY_RAW, "tag": "f"})
+    path = project.work_dir / r.h5
+    d = jobs.jobs_dir(project) / "20260101-000000-scan.import-abcd"
+    d.mkdir(parents=True)
+    at = {"project": str(project.path), "gpu": None, "created": "2026-01-01T00:00:00", "host": "elsewhere"}
+    st = jobs.JobState(id=d.name, op="scan.import", params={}, caller="cli", status="running", **at)
+    (d / "state.json").write_text(st.model_dump_json())
+    assert dispatch.run("scan.conform", {}, project=project, caller="cli").files == [str(path)]
+    with h5py.File(path, "r+") as f:
+        del f["implements"]
+    was = path.stat().st_mtime_ns
+    with pytest.raises(Refused, match=f"job {d.name} is active: .*f_bin2.h5 is not rewritten under it"):
+        dispatch.run("scan.conform", {}, project=project, caller="cli")
+    assert path.stat().st_mtime_ns == was
+    (d / "state.json").write_text(st.model_copy(update={"status": "done"}).model_dump_json())
+    dispatch.run("scan.conform", {}, project=project, caller="cli")
+    with h5py.File(path) as f:
+        assert "implements" in f
 
 
 def test_import_averages_a_step_scans_frames_at_each_angle(project, run_job):
