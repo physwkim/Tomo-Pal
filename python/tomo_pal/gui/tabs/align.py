@@ -601,11 +601,11 @@ class AlignTab(Tab):
             )
             x = [t["tilt_deg"] for t in rows]
             self.plot.addCurve(x, [t["focus"] for t in rows], legend="focus", symbol="o", color="gray")
-            self.plot.setGraphTitle(f"{TILT_FOCUS}; {PICKED}")
+            self.plot.setGraphTitle(PICKED)
             self.plot.getXAxis().setLabel("tilt °")
             self.verdict.setText(
                 f"job {st.id}: each tilt's band-middle slice at center {st.result['center_px']:.2f} px,"
-                " its xz plane below"
+                f" its xz plane below. The focus is {TILT_FOCUS}"
             )
         else:
             self._show_mode("centers")

@@ -35,6 +35,7 @@ SPECTRUM = {"None": "none", "Savitzky–Golay": "savgol", "Median": "median"}
 METRIC = {"White line, quadratic": "quadratic", "White line, Gaussian kernel": "kernel"}
 MARKS = ("start", "split", "stop")
 GAP = 0.01  # eV start stays below stop by, at least
+DRAG = "Drag the lines: start and stop color the white-line map, split divides it."
 CUBE = 1  # the spectrum at a click: the mean of the cube of this radius about it
 NECK = 3  # the neck a picked grain is cut at, where none is set
 
@@ -277,7 +278,7 @@ class ChemistryTab(Tab):
                 else "Put scans in an energy series in Data first."
             )
             return
-        self.spectrum.setGraphTitle("A click on the map draws the spectrum there")
+        self.spectrum.caption.setText("A click on the map draws the spectrum there")
         self.meta, self.attrs, self.shape, self.counts, self.edges, self.mean = meta, attrs, shape, counts, edges, mean
         self.E = np.array(self.meta.energies_ev)
         self.keys = stack_keys(self.meta.energies_ev, path.name)  # each energy's volume in the stack
@@ -505,7 +506,7 @@ class ChemistryTab(Tab):
             color = "black" if name == "split" else "blue"
             kept = lambda x, y, name=name: (self._stays(name, x), y)  # noqa: E731
             self.hist.addXMarker(x, legend=name, color=color, draggable=True, constraint=kept)
-        self.hist.setGraphTitle("drag the lines: start and stop (blue) color the white-line map, split (black) divides it")
+        self.hist.setGraphTitle("start and stop (blue), split (black)")
         self._said_split()
 
     def _stays(self, name: str, x: float) -> float:
@@ -535,7 +536,7 @@ class ChemistryTab(Tab):
         below = float(np.interp(split, self.edges, cum)) / cum[-1]
         self.split.setText(
             f"{below:.0%} below {split:.1f} eV, {1 - below:.0%} above, "
-            f"of the mask's {cum[-1]} voxels with a white line"
+            f"of the mask's {cum[-1]} voxels with a white line\n{DRAG}"
         )
 
     # Running ---------------------------------------------------------------

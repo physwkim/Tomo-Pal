@@ -66,9 +66,22 @@ def _hold_plot(p: PlotWidget, e: DrawEvent) -> None:
     p.setMinimumHeight(p.height() - b.height() + math.ceil(text * ppi) + PLOT_LEAST)
 
 
-def _blank(p: PlotWidget, clear: Callable[[], None], empty: str) -> None:
+def _caption_plot(p: PlotWidget, e: DrawEvent) -> None:
+    """A graph's caption over its plot, as drawn. No layout's: one would
+    give the graph the caption's least size."""
+    if e.canvas.is_saving():
+        return
+    b = p.getBackend()
+    box, r = b.ax.bbox, b.device_pixel_ratio
+    y = b.fig.bbox.height - box.y1
+    p.caption.setGeometry(*(round(v / r) for v in (box.x0, y, box.width, box.height)))
+
+
+def _blank(p: PlotWidget, clear: Callable[[], None], name: str, empty: str) -> None:
     clear()
-    p.setGraphTitle(empty)
+    p.setGraphTitle(name)
+    p.caption.setText(empty)
+    p.caption.show()
     p.resetZoom()
 
 
@@ -209,8 +222,9 @@ class Tab(qt.QWidget):
         return v
 
     def graph(self, title: str, x: str, y: str, cls: type[PlotWidget] = Plot1D, empty: str = "") -> PlotWidget:
-        """A graph of this tab with axes `x` and `y`, named `title` to an agent,
-        and titled `empty`, what draws it, while cleared."""
+        """A graph of this tab with axes `x` and `y`, named `title` to an agent
+        and, while cleared, to the user: `empty`, what draws it, is then its
+        caption, in a label's type over the plot."""
         p = cls()
         p.getXAxis().setLabel(x)
         p.getYAxis().setLabel(y)
@@ -225,8 +239,12 @@ class Tab(qt.QWidget):
         b.ax.title.set_wrap(True)
         b.ax.title._get_wrap_line_width = partial(_wrap_width, b.ax.title)
         b.mpl_connect("draw_event", partial(_hold_plot, p))
+        p.caption = qt.QLabel(b, wordWrap=True, alignment=qt.Qt.AlignCenter)
+        p.caption.setAttribute(qt.Qt.WA_TransparentForMouseEvents)
+        b.mpl_connect("draw_event", partial(_caption_plot, p))
+        p.sigItemAdded.connect(lambda _: p.caption.hide())
         # silx's clear keeps the title and limits, of a result no longer shown.
-        p.clear = partial(_blank, p, p.clear, empty)
+        p.clear = partial(_blank, p, p.clear, title, empty)
         p.clear()
         self.graphs[title] = p
         return p

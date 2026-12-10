@@ -686,7 +686,8 @@ def test_chemistry_fits_a_series_and_shows_its_maps_a_clicked_spectrum_and_the_w
 
     def split(at):
         below = np.interp(at, edges, cum) / cum[-1]
-        return f"{below:.0%} below {at:.1f} eV, {1 - below:.0%} above, of the mask's {cum[-1]} voxels with a white line"
+        said = f"{below:.0%} below {at:.1f} eV, {1 - below:.0%} above, of the mask's {cum[-1]} voxels with a white line"
+        return f"{said}\nDrag the lines: start and stop color the white-line map, split divides it."
 
     assert ch.split.text() == split(mid) and ch.split.text().startswith("50% below")
     def drag(label, at):
@@ -726,6 +727,7 @@ def test_chemistry_fits_a_series_and_shows_its_maps_a_clicked_spectrum_and_the_w
     assert layers["e50"].visible and layers["e50"].contrast_limits == [8340.0, 8342.25]
     ch.z.setValue(z)
     # A click: the stack's spectrum about it, normalised by its own edge jump.
+    assert ch.spectrum.caption.text() == "A click on the map draws the spectrum there"
     ys, xs = np.nonzero(np.isfinite(wl))
     y, x = ys[len(ys) // 2], xs[len(xs) // 2]
 
@@ -947,9 +949,7 @@ def test_chemistry_shows_a_fits_box_in_3d_coloured_as_its_map(app, chem_win):
     drawn_as_the_marks()
     # Close together the lines' names would overlap on the plot: the title names them by color.
     assert [m.getText() for m in ch.hist.getItems() if isinstance(m, MarkerBase)] == [""] * 3
-    assert ch.hist.getGraphTitle() == (
-        "drag the lines: start and stop (blue) color the white-line map, split (black) divides it"
-    )
+    assert ch.hist.getGraphTitle() == "start and stop (blue), split (black)"
     # Start stays below stop, dragged past it or not, and stop above start: a range the other way is none.
     stop = ch.marks[2]
     start = next(m for m in ch.hist.getItems() if isinstance(m, MarkerBase) and m.getName() == "start")
@@ -1698,7 +1698,7 @@ def test_a_curve_s_peaks_and_ends_sit_inside_its_graph_s_frame(win):
 
 
 def test_a_graph_at_its_least_size_wraps_its_title_and_keeps_a_plot(app, win):
-    from tomo_pal.gui.tabs.align import PICKED, TILT_FOCUS
+    from tomo_pal.gui.tabs.align import PICKED
     from tomo_pal.gui.tabs.base import GRAPH_SIZE, PLOT_LEAST
     from tomo_pal.mcp import figures
 
@@ -1710,7 +1710,7 @@ def test_a_graph_at_its_least_size_wraps_its_title_and_keeps_a_plot(app, win):
     marks = "peak (gray line), first and last slice (blue lines, draggable)"
     window = "slices [372, 1089), every 8th: window [-0.00012, 0.00034] → 0–65535"
     b = p.getBackend()
-    for title in ("", f"{TILT_FOCUS}; {PICKED}", f"{key}\n{marks}", window, "a long failure " * 30):
+    for title in ("", f"each cycle's roll scan, the last black; the scan's roll (green); {PICKED}", f"{key}\n{marks}", window, "a long failure " * 30):
         p.setGraphTitle(title)
         # Drawn, its least height takes its title; drawn again at that size.
         for _ in range(2):
@@ -1733,7 +1733,7 @@ def _every_tab_shown(win) -> None:
 
 
 def test_a_graph_at_the_windows_least_size_draws_all_its_text_and_a_plot(app, win):
-    from tomo_pal.gui.tabs.align import PICKED, TILT_FOCUS
+    from tomo_pal.gui.tabs.align import PICKED
     from tomo_pal.ops.export import WindowResult
 
     rng = np.random.default_rng(0)
@@ -1741,7 +1741,7 @@ def test_a_graph_at_the_windows_least_size_draws_all_its_text_and_a_plot(app, wi
     at, _ = _ambiguous_sweep(app, win)
     # Values that take a ×10ⁿ offset, under the longest title.
     at.plot.addCurve([63, 64, 65, 66], [6.5e-8, 6.0e-8, 6.6e-8, 6.2e-8], legend="focus")
-    at.plot.setGraphTitle(f"{TILT_FOCUS}; {PICKED}")
+    at.plot.setGraphTitle(f"each cycle's roll scan, the last black; the scan's roll (green); {PICKED}")
     vt = win.tabs["Volume"]
     f = rng.random(1090) * 1e-7
     r = FocusResult(
@@ -1790,6 +1790,8 @@ def test_a_tilt_scan_shows_each_tilts_xz_plane_over_its_depth_under_its_slice(ap
     at.on_job(st)
     pump(app, 0.1)
     assert names(at.view) == ["tilts", "frames", "labels"]
+    # What its focus is worth is said in the verdict's type, the title left to the graph's marker.
+    assert at.plot.getGraphTitle() == "picked (blue)" and at.verdict.text().endswith("no basis to decide")
     # Slices in the top row, their xz planes under them.
     assert at._tiles == [(0, 0, 8, 8), (0, 12, 8, 8), (12, 0, 7, 8), (12, 12, 9, 8)]
     assert at._values == [19, 21, 19, 21]
@@ -2681,20 +2683,26 @@ def test_the_focus_curve_shades_the_band_air_and_z_wrap(app, win):
 
 def test_a_graph_shown_empty_names_the_button_that_draws_it(app, win):
     """Made, or cleared as a volume change clears Volume's and Export's, a
-    graph shown with nothing says what draws it: silx's clear keeps the last
-    result's title. Preview's FRC is hidden while empty."""
+    graph shown with nothing says what draws it, in a caption of a label's
+    type under its name alone for a title: silx's clear keeps the last
+    result's title. Drawn, it has no caption. Preview's FRC is hidden while
+    empty."""
     from tomo_pal.ops.export import WindowResult
 
     win._select("volume", "v.h5")
     r = FocusResult(shape=(150, 8, 8), step=1, peak_z=70, peak_focus=1.0, band=(70, 149), air=[(30, 69)], wrap=(0, 29))
     win.tabs["Volume"]._show_focus({"volume": win.volume}, r.with_arrays(focus=np.ones(150)))
     win.tabs["Export"]._show_window(WindowResult(z=(0, 8), window=(0.1, 0.9), span=(0.0, 1.0), hist=[1, 2, 3]))
+    drawn = (win.tabs["Volume"].plot, win.tabs["Export"].hist)
+    assert not any(p.caption.isVisibleTo(p) for p in drawn)
     win.set_context(volume=None)
     for tab in win.tabs.values():
         buttons = [b.text() for b in tab.controls.findChildren(qt.QPushButton)]
         for name, p in tab.graphs.items():
             if p.isVisibleTo(tab):
-                assert any(b in p.getGraphTitle() for b in buttons), (tab.NAME, name, p.getGraphTitle())
+                assert p.getGraphTitle() == name and p.caption.isVisibleTo(p), (tab.NAME, name)
+                assert p.caption.font() == tab.font() and p.caption.wordWrap(), (tab.NAME, name)
+                assert any(b in p.caption.text() for b in buttons), (tab.NAME, name, p.caption.text())
 
 
 def test_a_graph_cleared_shows_the_range_it_was_made_with(app, win):
