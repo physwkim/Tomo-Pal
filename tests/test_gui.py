@@ -245,6 +245,24 @@ def test_a_call_the_question_starts_does_not_ask(app, project, monkeypatch):
     assert asked == [name] and ran == [1, 3] and done == [3]
 
 
+def test_shutdown_cancels_the_call_running_and_nothing_is_told_after(app, project, monkeypatch):
+    started, gate, ran, tokens, done, failed, ended = threading.Event(), threading.Event(), [], [], [], [], []
+    monkeypatch.setattr(dispatch, "run", _blocking_run(started, gate, ran, tokens))
+    runner = Runner(project, lambda op: True)
+    runner.failed.connect(lambda op, text: failed.append(text))
+    runner.ended.connect(ended.append)
+    name = next(n for n, o in REGISTRY.items() if o.gpu and o.cost != "job")
+    runner.run(name, {"i": 1}, done.append, channel="c", failed=failed.append)
+    runner.run(name, {"i": 2}, done.append, channel="d")
+    assert started.wait(10)
+    runner.shutdown()
+    cancelled = tokens[0].is_cancelled()
+    gate.set()
+    pump(app, 0.5)
+    assert cancelled and runner.running() == []
+    assert (ran, done, failed, ended) == ([1], [], [], [])
+
+
 def test_a_decision_is_not_dropped_by_one_of_another_field_made_before_it_started(app, win, monkeypatch):
     gate, ran = threading.Event(), []
 

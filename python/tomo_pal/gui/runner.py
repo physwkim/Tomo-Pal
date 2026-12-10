@@ -63,6 +63,7 @@ class Runner(qt.QObject):
         self._lock = threading.Lock()
         self._gen: dict[str, int] = {}
         self._running: dict[str, tuple[str, _core.CancelToken]] = {}  # channel: op, its cancel
+        self._closed = False  # under the lock: no call starts or tells anything once set
 
     def running(self) -> list[str]:
         """The ops running now, one a channel."""
@@ -99,11 +100,11 @@ class Runner(qt.QObject):
 
         def current() -> bool:
             with self._lock:
-                return self._gen[ch] == gen
+                return not self._closed and self._gen[ch] == gen
 
         def work() -> None:
             with self._lock:
-                if self._gen[ch] != gen:
+                if self._closed or self._gen[ch] != gen:
                     return
                 self._running[ch] = (name, cancel)
             try:
@@ -112,12 +113,12 @@ class Runner(qt.QObject):
                     params,
                     project=self.project,
                     caller="gui",
-                    progress=lambda frac, msg: self.progressed.emit(ch, frac, msg),
+                    progress=lambda frac, msg: self._tell(self.progressed, ch, frac, msg),
                     cancel=cancel,
                 )
             except Exception as e:
                 if current():
-                    self.failed.emit(name, message(e))
+                    self._tell(self.failed, name, message(e))
                     if failed is not None:
                         submitToQtMainThread(failed, message(e))
                 return
@@ -125,11 +126,17 @@ class Runner(qt.QObject):
                 with self._lock:
                     if self._running.get(ch) == (name, cancel):
                         del self._running[ch]
-                self.ended.emit(ch)
+                self._tell(self.ended, ch)
             if current():
                 submitToQtMainThread(done, r)
 
         (self._gpu if REGISTRY[name].gpu else self._cpu).submit(work)
+
+    def _tell(self, signal: Any, *args: Any) -> None:
+        """Emit `signal` from a worker, unless shut down: the window is going."""
+        with self._lock:
+            if not self._closed:
+                signal.emit(*args)
 
     def supersede(self, channel: str) -> None:
         """Drop the result of the call on `channel` queued or running."""
@@ -148,5 +155,10 @@ class Runner(qt.QObject):
         return st
 
     def shutdown(self) -> None:
+        """Cancel every call running and drop the queued ones."""
+        with self._lock:
+            self._closed = True
+            for _, cancel in self._running.values():
+                cancel.cancel()
         for pool in (self._gpu, self._cpu):
             pool.shutdown(wait=False, cancel_futures=True)
