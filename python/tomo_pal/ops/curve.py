@@ -853,18 +853,14 @@ def _fit_files(ctx: Context, new_tag: str, rounds: int) -> list[Path]:
 def _whole(
     files: Callable[[Context, Any], Iterable[str | Path]],
     tags: Callable[[Any], list[str]] = lambda p: [p.new_tag],
-    fresh: bool = False,
 ) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
-    """An op that replaces scans `tags` and `files` over several commits,
-    whole (`Project.whole`): run with `overwrite` and failed or cancelled, it
-    leaves the scans and the files it found, which name one another. With
-    `fresh`, without `overwrite` too: none of what it began."""
+    """An op that writes scans `tags` and `files` over several commits, whole
+    (`Project.whole`): failed or cancelled, it leaves the scans and the
+    files it found, which name one another, or none where it found none."""
 
     def whole(fn: Callable[..., Any]) -> Callable[..., Any]:
         @wraps(fn)
         def run(ctx: Context, p: Any) -> Any:
-            if not (p.overwrite or fresh):
-                return fn(ctx, p)
             with ctx.project.whole(tags(p), [Path(f) for f in files(ctx, p)]):
                 return fn(ctx, p)
 
@@ -1274,10 +1270,9 @@ def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
     band, so a later band's pair is of the row that shows round 0's layer,
     moved back onto it: its meta names each band's `slice`, `shift_px`
     and `match`, the correlation the row was found by, low where it was
-    not. It is written again at every band, so a loop that stops early
-    leaves those of the rounds it began. Not so with `overwrite`: a loop
-    that fails or is cancelled then leaves `new_tag`, `volume_out` and the
-    rounds' files as it found them, an earlier loop's or none.
+    not. A loop that fails or is cancelled leaves `new_tag`, `volume_out`
+    and the rounds' files as it found them, an earlier loop's or none: a
+    run again of one that left none needs no `overwrite`.
     Every round measures one band, so their `cc_median` compare; read each
     as `align.curve_measure`'s. The band's focus stops rising rounds before
     the curve stops moving, so the rounds do not stop on it: on a half of
@@ -1946,8 +1941,8 @@ def curve_climb(ctx: Context, p: ClimbParams) -> ClimbResult:
     interpolation. The turn resamples every frame, and the scan is held in
     memory twice while it is made.
 
-    With `overwrite`, a climb that fails or is cancelled leaves `new_tag`,
-    `volume_out` and `curve_out` as it found them."""
+    A climb that fails or is cancelled leaves `new_tag`, `volume_out` and
+    `curve_out` as it found them, there or not."""
     if p.new_tag == p.tag:
         raise Refused(f"new_tag: scan {p.tag} keeps the original frames; name the moved ones")
     scan, path = scans.find(ctx.project, p.tag)
@@ -2167,7 +2162,7 @@ def _write_half(path: Path, dst: Path, frames: np.ndarray) -> None:
     gpu=True,
     prepare=_build_cli,
 )
-@_whole(_holdout_files, lambda p: [t + more for t in _halves(p) for more in ("", "_moved")], fresh=True)
+@_whole(_holdout_files, lambda p: [t + more for t in _halves(p) for more in ("", "_moved")])
 def curve_holdout(ctx: Context, p: HoldoutParams) -> HoldoutResult:
     """Whether an alignment of scan `tag` finds the stage's motion or fits
     the frames it was run on: the even and the odd frames are written as
@@ -2321,8 +2316,8 @@ def roll_apply(ctx: Context, p: RollApplyParams) -> RollApplyResult:
     scan `new_tag`, and reconstruct it at the curve's `next_center_px` and
     tilt into `volume_out`. The roll is the project's: another group's loop
     or climb takes it as its `roll_deg` and needs neither this nor a roll
-    scan of its own. With `overwrite`, failed or cancelled, it leaves
-    `new_tag` and `volume_out` as it found them."""
+    scan of its own. Failed or cancelled, it leaves `new_tag` and
+    `volume_out` as it found them, there or not."""
     meta, _ = load_h5(p.curve)
     center, tilt = meta["next_center_px"], meta["tilt_deg"]
     moved = {"tag": p.tag, "curve": p.curve, "new_tag": p.new_tag, "roll_deg": p.roll_deg, "out": p.out}

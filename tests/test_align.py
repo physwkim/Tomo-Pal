@@ -737,18 +737,10 @@ def test_curve_loop_rounds_until_the_curve_stops_moving(project, run_job):
         assert max(abs(dy), abs(dx)) < 0.75
     focus = _core.focus_by_z(planes["layer"])
     assert focus[-1] > focus[0]
-    # A loop stopped in a round leaves the bands of the rounds it began, here the same row of a narrower band,
-    # and they are not replaced without overwrite.
-    cancel = _core.CancelToken()
-    narrow = {"tag": "m", "volume": v, "new_tag": "m5", "z": (40, 100)}
-    stop = lambda _, m: cancel.cancel() if m.startswith("round 1: reconstructing") else None
-    with pytest.raises(dispatch.Cancelled):
-        run_job(project, "align.curve_loop", narrow, progress=stop, cancel=cancel)
-    meta, planes = load_h5(project.work_dir / "artifacts/m5_rounds.h5")
-    assert planes["layer"].shape[0] == 2 and planes["xz"].shape[1] == 60 and meta["slice"][0] == whole["slice"][0]
-    (project.work_dir / "artifacts/m5_curve0.h5").unlink()
+    # The rounds' files are not replaced without overwrite.
+    (project.work_dir / "artifacts/m5_rounds.h5").touch()
     with pytest.raises(Refused, match="m5_rounds.h5 exists; pass overwrite"):
-        run_job(project, "align.curve_loop", narrow)
+        run_job(project, "align.curve_loop", {"tag": "m", "volume": v, "new_tag": "m5", "z": (40, 100)})
     params = {"tag": "m", "volume": v, "new_tag": "m2", "max_rounds": 2, "max_change_px": 1e-3}
     with pytest.raises(Refused, match="out: .*m2_bin2.h5 exists"):
         run_job(project, "align.curve_loop", params)
@@ -844,6 +836,35 @@ def test_an_overwriting_curve_op_that_fails_or_is_cancelled_leaves_the_scan_and_
     run_job(project, "align.curve_loop", again[0][1] | {"overwrite": True})
     after = _state(project, "m2_")
     assert sorted(after) == sorted(set(before["m2"]) - {"artifacts/m2_curve2.h5"}) and after != before["m2"]
+
+
+@pytest.mark.gpu
+def test_a_curve_op_that_fails_or_is_cancelled_leaves_no_scan_or_file_where_it_found_none(project, run_job, monkeypatch):
+    _, c, _, tilt, _, _ = _curve_scan(project)
+    v = run_job(project, "recon.run", {"tag": "m", "center_px": c, "tilt_deg": tilt}).artifacts[0]
+    before = {tag: _state(project, f"{tag}_") for tag in ("m2", "m3")}
+    assert list(before["m2"]) == ["scans"]
+    loop = {"tag": "m", "volume": v, "new_tag": "m2", "max_rounds": 1}
+
+    def fails(name, params):
+        # Its frames moved and their scan committed, when its reconstruction fails.
+        with monkeypatch.context() as m:
+            _failing(m, "recon.run")
+            with pytest.raises(OSError, match="disk full"):
+                run_job(project, name, params)
+        assert _state(project, f"{params['new_tag']}_") == before[params["new_tag"]]
+
+    fails("align.curve_loop", loop)
+    fails("align.curve_climb", {"tag": "m", "volume": v, "new_tag": "m2"})
+    cancel = _core.CancelToken()
+    stop = lambda _, m: cancel.cancel() if m.startswith("round 1: reconstructing") else None
+    with pytest.raises(dispatch.Cancelled):
+        run_job(project, "align.curve_loop", loop, progress=stop, cancel=cancel)
+    assert _state(project, "m2_") == before["m2"]
+    # So the same call again is not refused.
+    r = run_job(project, "align.curve_loop", loop)
+    before["m3"] = _state(project, "m3_")
+    fails("align.roll_apply", {"tag": "m", "curve": r.curve, "new_tag": "m3", "roll_deg": 1.0})
 
 
 @pytest.mark.gpu
