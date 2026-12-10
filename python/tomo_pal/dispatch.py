@@ -5,6 +5,7 @@ The log entry is written here, in `finally`, so no op call escapes log.jsonl.
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import time
@@ -13,7 +14,7 @@ from functools import cache
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable, Iterator, Literal
+from typing import IO, Any, Callable, Iterator, Literal
 
 from pydantic import BaseModel, ValidationError
 
@@ -331,7 +332,20 @@ def process_gpu() -> int | None:
 
 
 def gpu_lock_path(n: int, slot: int = 0) -> Path:
-    return locks.runtime_dir() / (f"gpu{n}.lock" if slot == 0 else f"gpu{n}.{slot}.lock")
+    return locks.gpu_dir() / (f"gpu{n}.lock" if slot == 0 else f"gpu{n}.{slot}.lock")
+
+
+@contextmanager
+def _gpu_slot(n: int, slot: int) -> Iterator[IO | None]:
+    """Slot `slot` of GPU `n` held, or None with another holding it."""
+    path = gpu_lock_path(n, slot)
+    try:
+        with locks.locked(path, "a+", 0, opener=locks.shared) as f:
+            yield f
+    except OSError as e:
+        if e.errno != errno.ELOOP:
+            raise
+        raise TomoPalError(f"{path} is a link, not a lock: remove it") from e
 
 
 def gpu_slots(n: int) -> int:
@@ -340,7 +354,7 @@ def gpu_slots(n: int) -> int:
     reads, filters and measures on the CPU, so one at a time can leave a
     large card mostly idle; the file changes it for running processes too."""
     try:
-        return max(1, int((locks.runtime_dir() / f"gpu{n}.slots").read_text(encoding="utf-8").split()[0]))
+        return max(1, int((locks.gpu_dir() / f"gpu{n}.slots").read_text(encoding="utf-8").split()[0]))
     except (OSError, ValueError, IndexError):
         return 1
 
@@ -348,7 +362,7 @@ def gpu_slots(n: int) -> int:
 def gpu_busy(n: int) -> bool:
     """Whether every slot of GPU `n` is held now."""
     for s in range(gpu_slots(n)):
-        with locks.locked(gpu_lock_path(n, s), wait_s=0) as f:
+        with _gpu_slot(n, s) as f:
             if f is not None:
                 return False
     return True
@@ -362,7 +376,7 @@ def gpu_lock(n: int, wait_s: float | None) -> Iterator[int]:
     slots, read_at = gpu_slots(n), time.monotonic()
     while True:
         for s in range(slots):
-            with locks.locked(gpu_lock_path(n, s), "a+", 0) as f:
+            with _gpu_slot(n, s) as f:
                 if f is not None:
                     f.seek(0)
                     f.truncate()

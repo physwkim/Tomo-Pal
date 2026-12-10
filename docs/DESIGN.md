@@ -284,8 +284,9 @@ MCP 서버와 `tomo-pal run`의 interactive 호출은 도는 동안 `work_dir/ca
   전체 volume의 가운데 그만큼의 slice만 재구성한다(`--lamino_rh`): 이름은
   `_t<tilt>` 뒤에 `_d<depth>`가 붙고, provenance에 `z0`와 `whole_depth`를 적는다.
 
-**GPU.** GPU마다 `$XDG_RUNTIME_DIR/tomo-pal/gpu<N>.lock`을 exclusive flock으로
-잡는다. 기본값은 interactive = GPU 0, batch = GPU 1–3이고, 설정으로 바꾼다.
+**GPU.** GPU마다 `/var/lock/tomo-pal/gpu<N>.lock`을 exclusive flock으로
+잡는다(logout에도 남고 machine의 모든 사용자가 같이 쓴다; `/var/lock`이 없으면
+`$XDG_RUNTIME_DIR/tomo-pal`). 기본값은 interactive = GPU 0, batch = GPU 1–3이고, 설정으로 바꾼다.
 tomoxide는 CUDA 장치를 호출마다 `TOMOXIDE_CUDA_DEVICES`에서 읽으므로(없으면 GPU
 전부), 프로세스의 GPU는 띄우는 쪽이 이 env로 하나만 정하고 실행 중에는 바꾸지
 않는다. dispatcher는 그 GPU가 project의 interactive GPU일 때만 GPU op를 돌린다.

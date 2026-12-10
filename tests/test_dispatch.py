@@ -227,7 +227,7 @@ def test_gpu_lock_is_exclusive():
 
 
 def test_gpu_slots_let_that_many_hold_a_gpu():
-    slots = locks.runtime_dir() / "gpu3.slots"
+    slots = locks.gpu_dir() / "gpu3.slots"
     slots.write_text("2\n", encoding="utf-8")
     with dispatch.gpu_lock(3, 0.1), dispatch.gpu_lock(3, 0.1):
         assert dispatch.gpu_busy(3)
@@ -251,23 +251,41 @@ def test_the_runtime_dir_is_this_users_alone(project, tmp_path, monkeypatch):
     d.mkdir(mode=0o777)
     d.chmod(0o777)
     assert locks.runtime_dir() == d and d.stat().st_mode & 0o777 == 0o700
-    # Another user's, as in a shared /tmp: its gpu<n>.lock may be a link.
-    victim = tmp_path / "victim"
-    victim.write_text("kept")
-    (d / "gpu3.lock").symlink_to(victim)
+    # Another user's, as in a shared /tmp.
     with monkeypatch.context() as m:
         m.setattr(os, "getuid", lambda: d.stat().st_uid + 1)
         with pytest.raises(TomoPalError, match="tomo-pal is not a directory of this user's"):
-            with dispatch.gpu_lock(3, 0.1):
-                pass
+            locks.runtime_dir()
         remote.show(project, "x", {}, None)  # nothing shown, nothing raised
-    assert victim.read_text() == "kept"
-    (d / "gpu3.lock").unlink()
     d.rmdir()
     d.symlink_to(tmp_path / "elsewhere", target_is_directory=True)
     (tmp_path / "elsewhere").mkdir()
     with pytest.raises(TomoPalError, match="tomo-pal is not a directory of this user's"):
         locks.runtime_dir()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX modes and links")
+def test_the_gpu_locks_are_the_machines_and_follow_no_link(tmp_path, monkeypatch):
+    d = locks.gpu_dir()
+    # Not where a logout removes them under a detached job, nor one per session.
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    assert locks.gpu_dir() == d and d.stat().st_mode & 0o1777 == 0o1777
+    assert locks.GPU_DIR == "/var/lock/tomo-pal"
+    old = os.umask(0o077)
+    try:
+        with dispatch.gpu_lock(3, 0.1):
+            assert (d / "gpu3.lock").stat().st_mode & 0o777 == 0o666
+    finally:
+        os.umask(old)
+    # Every user writes in it: a lock may be a link another planted.
+    victim = tmp_path / "victim"
+    victim.write_text("kept")
+    (d / "gpu3.lock").unlink()
+    (d / "gpu3.lock").symlink_to(victim)
+    with pytest.raises(TomoPalError, match="gpu3.lock is a link, not a lock"):
+        with dispatch.gpu_lock(3, 0.1):
+            pass
+    assert victim.read_text() == "kept"
 
 
 def _gpu(ctx, p):

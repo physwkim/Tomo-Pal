@@ -10,7 +10,7 @@ import tempfile
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from typing import IO, Iterator
+from typing import IO, Callable, Iterator
 
 if os.name == "nt":
     import msvcrt
@@ -79,13 +79,68 @@ def runtime_dir() -> Path:
     return d
 
 
+# Outlives a logout, which removes XDG_RUNTIME_DIR under a detached job, and
+# is one place for every user and session of the machine.
+GPU_DIR = "/var/lock/tomo-pal"
+
+
+def gpu_dir() -> Path:
+    """Where the machine's processes keep the GPU locks: `GPU_DIR`, open to
+    every user as /tmp is, or `runtime_dir` where there is no /var/lock.
+    TOMO_PAL_GPU_LOCK_DIR names another, for the tests' own."""
+    from tomo_pal import TomoPalError
+
+    GPU_DIR = Path(os.environ.get("TOMO_PAL_GPU_LOCK_DIR") or globals()["GPU_DIR"])
+    if os.name == "nt" or not GPU_DIR.parent.is_dir():
+        return runtime_dir()
+    try:
+        os.mkdir(GPU_DIR)
+        os.chmod(GPU_DIR, 0o1777)
+    except FileExistsError:
+        pass
+    except OSError as e:
+        raise TomoPalError(f"{GPU_DIR} cannot be made ({e.strerror}): the GPU locks live there") from e
+    st = GPU_DIR.lstat()
+    if not stat.S_ISDIR(st.st_mode):
+        raise TomoPalError(f"{GPU_DIR} is not a directory: remove it")
+    if st.st_mode & 0o1777 != 0o1777:
+        if st.st_uid != os.getuid():
+            raise TomoPalError(f"{GPU_DIR} is not open to every user: its owner must chmod 1777 it")
+        os.chmod(GPU_DIR, 0o1777)
+    return GPU_DIR
+
+
+def shared(path: str, flags: int) -> int:
+    """An `open` opener for a file of a directory every user writes in: no
+    link is followed, and the file is every user's to open."""
+    flags = (flags & ~os.O_CREAT) | getattr(os, "O_NOFOLLOW", 0)
+    for _ in range(2):
+        try:
+            # Without O_CREAT: fs.protected_regular refuses it on another's file.
+            return os.open(path, flags)
+        except FileNotFoundError:
+            pass
+        try:
+            fd = os.open(path, flags | os.O_CREAT | os.O_EXCL, 0o666)
+        except FileExistsError:
+            continue
+        if os.name != "nt":
+            os.fchmod(fd, 0o666)
+        return fd
+    return os.open(path, flags)
+
+
 @contextmanager
 def locked(
-    path: str | os.PathLike[str], mode: str = "a", wait_s: float | None = None, encoding: str = "utf-8"
+    path: str | os.PathLike[str],
+    mode: str = "a",
+    wait_s: float | None = None,
+    encoding: str = "utf-8",
+    opener: Callable[[str, int], int] | None = None,
 ) -> Iterator[IO | None]:
     """`path` open in `mode` and locked: waited for for good with None, else
     None once `wait_s` passes with another holding it."""
-    with open(path, mode, encoding=encoding) as f:
+    with open(path, mode, encoding=encoding, opener=opener) as f:
         if wait_s is None:
             _wait(f)
         else:

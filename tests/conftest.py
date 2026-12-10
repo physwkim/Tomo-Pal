@@ -105,6 +105,7 @@ def gpu_lock_dir(monkeypatch):
     # Not under tmp_path: macOS's is too long for a Unix socket's path.
     d = tempfile.mkdtemp(prefix="run-")
     monkeypatch.setenv("XDG_RUNTIME_DIR", d)
+    monkeypatch.setenv("TOMO_PAL_GPU_LOCK_DIR", str(Path(d) / "gpu"))
     yield
     shutil.rmtree(d, ignore_errors=True)
 
