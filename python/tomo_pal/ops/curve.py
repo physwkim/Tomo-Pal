@@ -176,8 +176,10 @@ def _runs(low: np.ndarray, least: int, closed: bool = False) -> np.ndarray:
 def _closed(th: np.ndarray) -> bool:
     """Whether angles `th` go once round the turn and leave no gap: the last
     frame is then the first one's neighbour."""
+    if th.size < 3:
+        return False
     step = float(np.median(np.diff(th)))
-    return th.size > 2 and th[-1] - th[0] <= 360.0 + step / 2 and _gap(th) <= 2 * step
+    return th[-1] - th[0] <= 360.0 + step / 2 and _gap(th) <= 2 * step
 
 
 def _window(sigma: float) -> int:
@@ -185,11 +187,18 @@ def _window(sigma: float) -> int:
     return max(3, 2 * int(np.ceil(2 * sigma)) + 1)
 
 
-def _far(measured: np.ndarray, among: np.ndarray, w: int, far_px: float) -> np.ndarray:
+def _far(measured: np.ndarray, among: np.ndarray, w: int, far_px: float, closed: bool) -> np.ndarray:
     """Which frames' shifts `measured` are over `far_px`, in dy or dx, off
-    the median of the `w` frames of `among` about them."""
-    # Never every frame: "nearest" makes the first its own window's median.
-    return (np.abs(measured - ndimage.median_filter(among, size=(w, 1), mode="nearest")) > far_px).any(axis=1)
+    the median of the `w` frames of `among` about them: `closed`, round the
+    turn's end; else beyond an end the frames as far inside it, so that an
+    end frame is read against its neighbours and not against itself."""
+    about = ndimage.median_filter(among, size=(w, 1), mode="wrap" if closed else "mirror")
+    off = np.abs(measured - about).max(axis=1)
+    far = off > far_px
+    if far.all():
+        # Never every frame: the one least off its neighbours stays.
+        far[off.argmin()] = False
+    return far
 
 
 def _bridged(th: np.ndarray, measured: np.ndarray, keep: np.ndarray, closed: bool) -> np.ndarray:
@@ -239,7 +248,7 @@ def failed_runs(
         near = _beside(failed, w // 2, closed)
         if (failed | near).all():
             break
-        off = _far(measured, _bridged(th, measured, ~(failed | near), closed), w, far_px)
+        off = _far(measured, _bridged(th, measured, ~(failed | near), closed), w, far_px, closed)
         more = off & _beside(failed, 1, closed)
         if not more.any():
             break
@@ -268,13 +277,12 @@ def frame_shifts(
     which `far_px` then takes for the curve. The others are then read
     against their neighbours with those runs bridged. `known` is
     `failed_runs`'s."""
-    w = _window(sigma)
+    w, closed = _window(sigma), _closed(th)
     if cc is None or fail_cc is None:
-        failed, closed = None, False
-        far = _far(measured, measured, w, far_px)
+        far = _far(measured, measured, w, far_px, closed)
     else:
-        failed, closed = failed_runs(th, measured, sigma, far_px, cc, fail_cc, known), _closed(th)
-        far = failed | _far(measured, _bridged(th, measured, ~failed, closed), w, far_px)
+        failed = failed_runs(th, measured, sigma, far_px, cc, fail_cc, known)
+        far = failed | _far(measured, _bridged(th, measured, ~failed, closed), w, far_px, closed)
     keep = ~far
     mean = measured[keep].mean(axis=0)
     bridged = _bridged(th, measured, keep, closed) - mean

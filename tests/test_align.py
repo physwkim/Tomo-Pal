@@ -456,6 +456,26 @@ def test_frame_shifts_bridge_a_failed_frame_instead_of_smoothing_it_into_its_nei
     assert not far.any() and np.array_equal(own, smooth)
 
 
+def test_frame_shifts_read_a_scans_first_and_last_frame_against_their_neighbours():
+    th = np.arange(360.0)
+    slow = np.column_stack([6 * np.sin(np.radians(2 * th)), 8 * np.cos(np.radians(3 * th))])
+    # A whole turn, where the last frame is the first one's neighbour, and half of one, which ends.
+    for n in (360, 180):
+        clean = curve.frame_shifts(th[:n], slow[:n], 4.0, 10.0)[1]
+        assert curve._closed(th[:n]) == (n == 360)
+        for at in (0, 100, n - 1):
+            m = slow[:n].copy()
+            m[at, 1] += 300.0
+            own, smooth, far = curve.frame_shifts(th[:n], m, 4.0, 10.0)
+            assert np.flatnonzero(far).tolist() == [at]
+            assert np.abs(smooth - clean).max() < 0.5
+    # Never every frame: of frames that are all off their neighbours, one stays.
+    odd = np.zeros((360, 2))
+    odd[::2, 1] = 100.0
+    assert (~curve.frame_shifts(th, odd, 0.0, 5.0)[2]).sum() == 1
+    assert not curve.frame_shifts(th[:1], slow[:1], 4.0, 10.0)[2].any()
+
+
 def test_register_gives_a_blank_pair_no_correlation():
     blank = np.zeros((16, 16))
     shown = np.random.default_rng(0).normal(0, 1, (16, 16))
