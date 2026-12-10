@@ -13,7 +13,7 @@ import jobops
 import psutil
 import pytest
 
-from tomo_pal import Refused, TomoPalError, dispatch, jobs
+from tomo_pal import Refused, TomoPalError, artifacts, dispatch, jobs
 from tomo_pal.ops import REGISTRY
 from tomo_pal.ops.registry import OutPath, OutputParams, Result, build
 
@@ -470,6 +470,29 @@ def test_a_job_ended_by_another_host_while_it_ran_stops_and_stays_ended(project,
     assert jobs.get(project, st.id) == ended
     assert not (project.work_dir / "artifacts/steps100.txt").exists()
     assert "was ended as failed" in (d / "out.log").read_text()
+
+
+def test_a_job_ended_by_another_after_its_last_progress_puts_no_file(project, monkeypatch):
+    d = idle(project, monkeypatch, {"n": 1})
+    out = Path(jobs._read(d).params["out"])
+    update = jobs._update
+
+    def ended_after_the_last(d, **fields):
+        st = update(d, **fields)
+        if fields.get("message") == "step 1":
+            with jobs._lock(d):
+                jobs._write(d, st.model_copy(update={"status": "failed", "error": "no sign of the job", "finished": jobs._now()}))
+        return st
+
+    monkeypatch.setattr(jobs, "_update", ended_after_the_last)
+    assert jobs.run(d) == 1
+    st = jobs._read(d)
+    assert (st.status, st.error) == ("failed", "no sign of the job")
+    assert not out.exists() and not list(out.parent.glob(".*part*"))
+    # The gate was this job's: the process puts files again.
+    with artifacts.written(out) as part:
+        part.write_text("another's")
+    assert out.read_text() == "another's"
 
 
 def test_a_short_call_claims_its_files_while_it_runs_and_holds_no_submit_back(project, monkeypatch):

@@ -400,6 +400,7 @@ def run(d: Path) -> int:
             traceback.print_exc()
             end.update(status="failed", error=f"{type(e).__name__}: {e}")
 
+    artifacts.gate(lambda: _live(d))
     w = threading.Thread(target=work, name=f"job {st.id}")
     w.start()
     deadline, beaten = None, time.monotonic()
@@ -423,6 +424,7 @@ def run(d: Path) -> int:
     finally:
         # However the watch ended, the op runs on to its end, which is the job's.
         w.join()
+        artifacts.gate()
         # Into out.log before the end is told: a follower reads it to there.
         sys.stdout.flush()
         sys.stderr.flush()
@@ -431,6 +433,18 @@ def run(d: Path) -> int:
         print(f"job {d.name} was ended as {st.status} ({st.error}) while it ran: its end, {end['status']}, is not recorded")
         return 1
     return {"done": 0, "cancelled": 128 + signal.SIGTERM}.get(end["status"], 1)
+
+
+@contextmanager
+def _live(d: Path) -> Iterator[None]:
+    """Held across each file `d`'s job puts: under the state's lock, so one
+    that ends the job has it put no file from then on, and gives its files
+    to another."""
+    with _lock(d):
+        st = _read(d)
+        if not st.active:
+            raise Refused(f"job {d.name} was ended as {st.status}: its files are another's to write now, and it puts none")
+        yield
 
 
 def _start(d: Path) -> JobState | None:

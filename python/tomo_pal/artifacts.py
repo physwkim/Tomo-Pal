@@ -9,7 +9,7 @@ import shutil
 import sys
 import uuid
 from collections.abc import Callable, Iterable, Iterator
-from contextlib import ExitStack, contextmanager, suppress
+from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext, suppress
 from itertools import count
 from pathlib import Path
 from typing import IO, Any
@@ -50,6 +50,14 @@ _held: dict[Path, Callable[[Path, Path], None]] = {}
 # No pid: another host's processes write beside the same record.
 _me = uuid.uuid4().hex[:12]
 _kept = count()
+# Held across each `put`; it raises where this process may put no file.
+_gate: Callable[[], AbstractContextManager] = nullcontext
+
+
+def gate(held: Callable[[], AbstractContextManager] = nullcontext) -> None:
+    """Every `put` of this process is made inside `held()` from here on."""
+    global _gate
+    _gate = held
 
 
 def _keep(path: Path, old: Path) -> bool:
@@ -78,9 +86,10 @@ def put(part: str | os.PathLike[str], path: str | os.PathLike[str]) -> None:
     first which file it is, for `recover` to put back over it and over no
     file another put there since."""
     path = Path(os.path.abspath(path))
-    for mark in list(_held.values()):
-        mark(Path(part), path)
-    locks.replace(part, path)
+    with _gate():
+        for mark in list(_held.values()):
+            mark(Path(part), path)
+        locks.replace(part, path)
 
 
 def in_place(path: str | os.PathLike[str]) -> Path:
