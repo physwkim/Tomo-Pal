@@ -266,6 +266,51 @@ def test_a_failed_read_of_its_state_does_not_lose_a_jobs_result(project, monkeyp
     assert (st.status, st.result["n"], st.finished is not None) == ("done", 3, True)
 
 
+def test_a_submit_that_fails_after_starting_the_process_leaves_none_running(project, monkeypatch):
+    popen, write, started, writes = subprocess.Popen, jobs._write, [], []
+
+    def spy(*a, **kw):
+        started.append(popen(*a, **kw))
+        return started[-1]
+
+    def full(d, st):
+        # The queued state goes down; the pid's write finds the disk full.
+        writes.append(st)
+        if len(writes) == 2:
+            raise OSError(28, "No space left on device")
+        write(d, st)
+
+    monkeypatch.setattr(jobs.subprocess, "Popen", spy)
+    monkeypatch.setattr(jobs, "_write", full)
+    with pytest.raises(OSError, match="No space left"):
+        jobs.submit(project, "test.steps", {"n": 1, "dt": 60}, "cli")
+    assert started[0].wait(10) != 0
+    (st,) = jobs.list_(project)
+    assert (st.status, st.pid) == ("failed", None)
+    assert not (project.work_dir / "artifacts/.steps1.part.txt").exists()
+    # Its output is free again.
+    again = jobs.submit(project, "test.steps", {"n": 1}, "cli")
+    assert jobs.wait(project, again.id, 20).status == "done"
+
+
+def test_a_job_starts_under_its_own_pid_unless_it_was_ended_meanwhile(project, monkeypatch):
+    # As its submitter left it, killed before it wrote the pid.
+    d = idle(project, monkeypatch, {"n": 1})
+    queued = jobs._read(d).model_copy(update={"pid": None})
+    jobs._write(d, queued)
+    assert jobs.run(d) == 0
+    st = jobs._read(d)
+    assert (st.status, st.pid) == ("done", os.getpid())
+    # Taken for dead before it started, it runs nothing: the end stands.
+    out = Path(st.params["out"])
+    out.unlink()
+    jobs._write(d, queued)
+    ended = jobs.get(project, d.name)
+    assert ended.status == "failed"
+    assert jobs.run(d) == 1
+    assert jobs._read(d) == ended and not out.exists()
+
+
 def test_a_job_whose_submitter_died_before_starting_it_is_failed(project):
     st = jobs.wait(project, jobs.submit(project, "test.steps", {"n": 1}, "cli").id, 20)
     jobs._write(jobs.jobs_dir(project) / st.id, st.model_copy(update={"status": "queued", "pid": None}))

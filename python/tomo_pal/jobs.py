@@ -140,9 +140,14 @@ def submit(
         except OSError as e:
             _write(d, st.model_copy(update={"status": "failed", "error": f"could not start: {e}", "finished": _now()}))
             raise
-        threading.Thread(target=proc.wait, daemon=True).start()
-        st = st.model_copy(update={"pid": proc.pid})
-        _write(d, st)
+        try:
+            threading.Thread(target=proc.wait, daemon=True).start()
+            st = st.model_copy(update={"pid": proc.pid})
+            _write(d, st)
+        except BaseException:
+            # Refused here, it must not run: it waits for this lock still.
+            proc.kill()
+            raise
         entry.update(status="queued", job=st.id)
     return st
 
@@ -248,10 +253,13 @@ def cancel(project: Project, jid: str) -> JobState:
 
 def run(d: Path) -> int:
     """The job process: run the op `d`'s state names and record how it ended."""
-    st = _state(d)
-    project = Project(st.project)
     cancel_ = _core.CancelToken()
     signal.signal(signal.SIGTERM, lambda *_: cancel_.cancel())
+    st = _start(d)
+    if st is None:
+        print(f"job {d.name} was ended before it started: nothing run")
+        return 1
+    project = Project(st.project)
     eta = calls.Eta()
 
     def progress(frac: float, msg: str) -> None:
@@ -273,7 +281,6 @@ def run(d: Path) -> int:
             traceback.print_exc()
             end.update(status="failed", error=f"{type(e).__name__}: {e}")
 
-    _update(d, status="running")
     w = threading.Thread(target=work, name=f"job {st.id}")
     w.start()
     deadline = None
@@ -301,6 +308,19 @@ def run(d: Path) -> int:
     return {"done": 0, "cancelled": 128 + signal.SIGTERM}.get(end["status"], 1)
 
 
+def _start(d: Path) -> JobState | None:
+    """The state of `d`'s job marked running under this process's pid, the
+    one place a job starts; None for a job ended already (its submit failed,
+    or it was taken for dead), which must not run after all."""
+    with _lock(d):
+        st = _read(d)
+        if not st.active:
+            return None
+        st = st.model_copy(update={"status": "running", "pid": os.getpid()})
+        _write(d, st)
+        return st
+
+
 def _cancel_asked(d: Path) -> bool:
     """Whether `cancel` asked the job of `d` to stop. A read that fails (a
     stale handle, an I/O error) is no cancel: the next one asks again."""
@@ -316,7 +336,8 @@ def _settle(d: Path, st: JobState) -> JobState:
     if not st.active or st.host != HOST or _alive(st):
         return st
     if st.pid is None:
-        # `submit` holds the lock until the pid is written.
+        # `submit` holds the lock until the pid is written; a process it
+        # left behind finds this end in `_start` and runs nothing.
         end = {"status": "failed", "error": "the submitting process ended before starting the job"}
     elif st.status == "queued" and st.cancel_sent is not None:
         # The process records every end it lives through, but `cancel`
