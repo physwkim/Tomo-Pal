@@ -15,6 +15,7 @@ import pytest
 
 from tomo_pal import Refused, TomoPalError, dispatch, jobs
 from tomo_pal.ops import REGISTRY
+from tomo_pal.ops.registry import OutPath, OutputParams, Result, build
 
 
 @pytest.fixture(autouse=True)
@@ -118,6 +119,40 @@ def test_an_existing_or_queued_output_is_refused_at_submit(project):
         jobs.submit(project, "test.steps", {"n": 2}, "cli")
     st = jobs.wait(project, jobs.submit(project, "test.steps", {"n": 2, "overwrite": True}, "cli").id, 20)
     assert st.status == "done"
+
+
+def _touch(ctx, p):
+    """Write `out`."""
+    Path(p.out).write_text("touched")
+    return Result(artifacts=[p.out])
+
+
+def test_what_an_active_job_writes_or_reads_is_refused_to_the_other_calls(project, monkeypatch):
+    class TouchParams(OutputParams):
+        out: OutPath
+
+    o = build("test.touch", cost="instant", params=TouchParams, result=Result, fn=_touch)
+    monkeypatch.setitem(REGISTRY, o.name, o)
+    a, b = project.work_dir / "artifacts/steps2.txt", project.work_dir / "b.txt"
+    a.parent.mkdir()
+    a.write_text("old")
+    b.write_text("old")
+    job = jobs.submit(project, "test.steps", {"n": 2, "dt": 1.0, "overwrite": True, "src": "b.txt"}, "cli")
+    # A job reading what it writes would run on the old file or the new.
+    with pytest.raises(Refused, match=f"job {job.id} is writing .*steps2.txt"):
+        jobs.submit(project, "test.steps", {"n": 3, "src": str(a)}, "cli")
+    with pytest.raises(Refused, match=f"job {job.id} is reading .*b.txt"):
+        jobs.submit(project, "test.steps", {"n": 3, "out": "b.txt", "overwrite": True}, "cli")
+    # A call that is no job writes under the same rule.
+    for out, doing in [(a, "writing"), (b, "reading")]:
+        with pytest.raises(Refused, match=f"job {job.id} is {doing} "):
+            dispatch.run("test.touch", {"out": str(out), "overwrite": True}, project=project, caller="cli")
+        assert out.read_text() == "old"
+    assert jobs.list_(project) == [jobs.get(project, job.id)]
+    assert jobs.wait(project, job.id, 20).status == "done"
+    assert jobs.wait(project, jobs.submit(project, "test.steps", {"n": 3, "src": str(a)}, "cli").id, 20).status == "done"
+    dispatch.run("test.touch", {"out": "b.txt", "overwrite": True}, project=project, caller="cli")
+    assert b.read_text() == "touched"
 
 
 def test_a_done_job_answers_a_submit_of_its_params_until_what_it_read_changes(project):

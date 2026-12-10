@@ -100,11 +100,7 @@ def submit(
         with locks.locked(jobs_dir(project) / "submit.lock"):
             # Each job checks its outputs when it starts; two queued at once
             # would both pass and the second overwrite the first.
-            outs = {getattr(p, k) for k in op.path_fields(_Out)}
-            writing = writers(list_(project))
-            clash = outs & writing.keys()
-            if clash:
-                raise Refused(f"job {writing[min(clash)].id} is writing {min(clash)}")
+            refuse_busy(project, dispatch.reads(op, p, project), {getattr(p, k) for k in op.path_fields(_Out)})
             if not op.gpu:
                 gpu = None
             elif gpu is None:
@@ -180,10 +176,8 @@ def answering(project: Project, name: str, params: dict[str, Any]) -> JobState |
         return None
     if {**last.params, "overwrite": False} != p.model_dump(mode="json"):
         return None
-    reads = {str(project.path), *(getattr(p, k) for k in op.path_fields(_In) if getattr(p, k) is not None)}
+    reads = {str(project.path), *dispatch.reads(op, p, project)}
     reads |= {str(project.work_dir / s.h5) for s in project.reload().scan}
-    if op.reads is not None:
-        reads |= set(op.reads(p, project))
     # File times lag the clock by up to a kernel tick: a write in the second
     # the job was submitted in counts as after it.
     since = int(datetime.fromisoformat(last.created).timestamp())
@@ -198,9 +192,44 @@ def _outs(st: JobState) -> set[str]:
     return {st.params.get(k) for k in o.path_fields(_Out)} if o else set()
 
 
+def _ins(st: JobState, project: Project) -> set[str]:
+    """The files job `st` reads by their names, as `dispatch.reads`."""
+    o = REGISTRY.get(st.op)
+    if o is None:
+        return set()
+    try:
+        return dispatch.reads(o, o.params.model_validate(st.params), project)
+    except (TomoPalError, ValueError, OSError):
+        # Params of another version, or a `reads` that cannot tell now.
+        return {st.params.get(k) for k in o.path_fields(_In)} - {None}
+
+
+def refuse_busy(project: Project, reads: set[str], writes: set[str]) -> None:
+    """Refused when an active job writes one of the files `reads` or
+    `writes`, or reads one of `writes`: each would run on a file other than
+    the one it was checked against."""
+    for st in list_(project):
+        if not st.active:
+            continue
+        if hit := _outs(st) & (reads | writes):
+            raise Refused(f"job {st.id} is writing {min(hit)}")
+        if hit := _ins(st, project) & writes:
+            raise Refused(f"job {st.id} is reading {min(hit)}")
+
+
+@contextmanager
+def no_submit(project: Project, reads: set[str], writes: set[str]) -> Iterator[None]:
+    """For a call that is no job: `refuse_busy`, and no job submitted until
+    the block ends."""
+    jobs_dir(project).mkdir(parents=True, exist_ok=True)
+    with locks.locked(jobs_dir(project) / "submit.lock"):
+        refuse_busy(project, reads, writes)
+        yield
+
+
 def writers(states: list[JobState]) -> dict[str, JobState]:
     """Each path the active jobs of `states` write, to its job: a submit
-    writing one is refused."""
+    reading or writing one is refused (`refuse_busy`)."""
     return {o: st for st in states if st.active for o in _outs(st)}
 
 

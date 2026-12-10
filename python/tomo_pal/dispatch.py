@@ -109,6 +109,13 @@ def _run(
                 rec = calls.recording(project, name, caller, process_gpu() if op.gpu else None, cancel, progress)
                 progress = held.enter_context(rec)
             ctx = Context(project, caller, _heeding(cancel, progress), cancel)
+            outs = {getattr(p, k) for k in op.path_fields(_Out)}
+            if outs and not job:
+                # A job's submit checked it against the other jobs; a short
+                # call checks here and keeps them out until it ends.
+                from tomo_pal import jobs  # it imports this module
+
+                held.enter_context(jobs.no_submit(project, reads(op, p, project), outs))
             if op.prepare is not None:
                 op.prepare(ctx, p)
             if op.gpu:
@@ -253,6 +260,13 @@ def resolve(op: Op, params: dict[str, Any] | Params, project: Project) -> Params
     if op.bind is not None:
         p = op.bind(p, project)
     return _resolve_paths(op, p, project)
+
+
+def reads(op: Op, p: Params, project: Project) -> set[str]:
+    """The files a call of `op` on checked params `p` reads by their names:
+    its input paths and what its `reads` names."""
+    r = {getattr(p, k) for k in op.path_fields(_In) if getattr(p, k) is not None}
+    return r | set(op.reads(p, project)) if op.reads is not None else r
 
 
 def _resolve_paths(op: Op, p: Params, project: Project) -> Params:

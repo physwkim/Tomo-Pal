@@ -9,7 +9,7 @@ from pathlib import Path
 from pydantic import Field
 
 from tomo_pal.artifacts import written
-from tomo_pal.ops.registry import OptOutPath, OutputParams, Result, build
+from tomo_pal.ops.registry import OptInPath, OptOutPath, OutputParams, Result, build
 
 
 class StepsParams(OutputParams):
@@ -20,6 +20,7 @@ class StepsParams(OutputParams):
     child_step: bool = False  # first wait on SLEEP, failing if it fails; its pid in out.child
     reserved: float = 0.0  # a share reported at once before the steps, as recon ops reserve one
     say: str = ""  # printed to out.log first
+    src: OptInPath = None  # a file it is to read
     out: OptOutPath = None
 
 
