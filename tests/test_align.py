@@ -788,6 +788,44 @@ def test_curve_holdout_scores_each_halfs_curve_on_the_half_it_never_saw(project,
     assert len(project.reload().scan) == 5
 
 
+def test_a_climb_that_starts_at_the_top_is_settled_and_one_out_of_evaluations_is_not():
+    from tomo_pal.ops.curve import _climb, _settled
+
+    # A top to the focus's rounding: the gradient there points nowhere higher.
+    flat = lambda q: (1.0, np.array([1e-3, -1e-3]))
+    _, r = _climb(flat, np.zeros(2), np.ones(2), 40, lambda _: None)
+    assert not r.success and _settled(r)
+    hill = lambda q: (2.0 - float(np.sum((q - 0.3) ** 2)), -2 * (q - 0.3))
+    _, r = _climb(hill, np.zeros(2), np.ones(2), 40, lambda _: None)
+    assert r.success and _settled(r)
+    # A long valley: two evaluations do not reach its end.
+    far = lambda q: (2.0 - float((q[0] - 0.9) ** 2 + 1e-3 * (q[1] - 0.9) ** 2), np.array([-2 * (q[0] - 0.9), -2e-3 * (q[1] - 0.9)]))
+    _, r = _climb(far, np.zeros(2), np.ones(2), 2, lambda _: None)
+    assert not _settled(r)
+
+
+@pytest.mark.gpu
+def test_curve_holdout_in_a_tomo_project_keeps_half_turn_partners_in_one_half(project, run_job):
+    from tomo_pal.ops.curve import _half_turn
+
+    # 93 frames to the half turn: every other frame would part each frame
+    # from its partner.
+    _, c, _, _, _, _ = _curve_scan(project, n=186, tilt=0.0, harmonics=(3, 2))
+    run(project, "project.workflow", kind="tomo", xanes=False)
+    v = run_job(project, "recon.run", {"tag": "m", "center_px": c}).artifacts[0]
+    r = run_job(project, "align.curve_holdout", {"tag": "m", "volume": v, "new_tag": "h"})
+    with h5py.File(project.work_dir / "m.h5") as g:
+        theta = g["exchange/theta"][()]
+    for half, first in (("h_even", 0), ("h_odd", 1)):
+        with h5py.File(project.work_dir / f"h5/{half}_bin2.h5") as f:
+            mine = f["exchange/theta"][()]
+        np.testing.assert_array_equal(mine, np.r_[theta[first:93:2], theta[93 + first :: 2]])
+        assert _half_turn(mine) == mine.size // 2
+    for h in r.halves:
+        assert h.converged and h.center_px == pytest.approx(c, abs=0.5)
+        assert h.held_gain == pytest.approx(h.own_gain, rel=0.1) and h.held_gain > h.center_gain + 0.1
+
+
 def test_a_frames_own_shift_keeps_what_its_even_and_odd_frames_share():
     from tomo_pal.ops.curve import _agreed
 
