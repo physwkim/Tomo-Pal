@@ -119,7 +119,10 @@ class JobsWidget(qt.QWidget):
         self.polled.emit(states)
 
     def _cancel(self) -> None:
-        for idx in self.table.selectionModel().selectedRows():
+        rows = self.table.selectionModel().selectedRows()
+        if not rows:
+            self.window().statusBar().showMessage("Jobs: select a job to cancel", 10000)
+        for idx in rows:
             jid = self.table.item(idx.row(), 0).text()
             try:
                 if jid in self._calls:

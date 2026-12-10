@@ -136,11 +136,14 @@ class BatchTab(Tab):
         badge(self.gpus, "batch GPUs: " + (", ".join(held) or "none (gpu.batch is empty)"))
 
     def _selected(self) -> list[str]:
-        """The selected scans that bind; the others named on the status bar."""
+        """The selected scans that bind; the others, or that none is
+        selected, said on the status bar."""
         rows = sorted({i.row() for i in self.table.selectedIndexes()})
         tags = [self.table.item(r, 0).text() for r in rows]
         bad = [t for t in tags if t not in self._params]
-        if bad:
+        if not tags:
+            self.say("Batch: select scans")
+        elif bad:
             self.say(f"Batch: skipped {', '.join(bad)}: see the state column")
         return [t for t in tags if t in self._params]
 
@@ -158,6 +161,9 @@ class BatchTab(Tab):
 
     def copy(self) -> None:
         tags = self._selected()
-        if tags:
+        if tags and not self.gpu.currentText():
+            # Named empty, the variable still pins the run: to no GPU.
+            self.say("Batch: no batch GPU to copy commands for: gpu.batch is empty")
+        elif tags:
             qt.QApplication.clipboard().setText(self.commands(tags, self.gpu.currentText()))
             self.say(f"Batch: {len(tags)} commands for GPU {self.gpu.currentText()} copied", 10)

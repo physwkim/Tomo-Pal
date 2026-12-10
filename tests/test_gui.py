@@ -63,6 +63,7 @@ from tomo_pal.gui.tree import _key
 from tomo_pal.gui.viewer import Viewer
 from tomo_pal.gui.workflow import WORKFLOWS, NewProjectDialog, detect
 from tomo_pal.jobs import JobState
+from tomo_pal.launch import ENV
 from tomo_pal.ops import REGISTRY, volume
 from tomo_pal.ops.align import Rival, SweepResult, Verdict
 from tomo_pal.ops.raw import RangeResult, TiltFlowResult
@@ -1428,6 +1429,31 @@ def test_the_batch_state_column_still_fills_the_table_after_a_refresh(app, win):
     h = tab.table.horizontalHeader()
     state = h.count() - 1
     assert h.sectionViewportPosition(state) + h.sectionSize(state) == tab.table.viewport().width()
+
+
+def test_batch_says_when_no_scan_is_selected_and_copies_no_command_without_a_gpu(app, win):
+    win.set_context(tag="s")
+    win.show_tab("Batch")
+    tab, says, clip = win.tabs["Batch"], win.statusBar().currentMessage, qt.QApplication.clipboard()
+    pump(app, 0.1)
+    clip.setText("before")
+    for press in (tab.run_selected, tab.copy):
+        win.statusBar().clearMessage()
+        by_hand(press)
+        assert says() == "Batch: select scans"
+    win.jobs.table.clearSelection()
+    win.jobs.cancel.click()
+    assert says() == "Jobs: select a job to cancel"
+    tab.table.selectRow(0)
+    by_hand(tab.copy)
+    assert says() == "Batch: 1 commands for GPU 0 copied" and f" {ENV}=0 tomo-pal run " in clip.text()
+    # gpu.batch emptied: no GPU to name, and a command naming none would run on none.
+    win.project.commit(lambda f: setattr(f.gpu, "batch", []))
+    win.on_project()
+    clip.setText("before")
+    tab.table.selectRow(0)
+    by_hand(tab.copy)
+    assert says() == "Batch: no batch GPU to copy commands for: gpu.batch is empty" and clip.text() == "before"
 
 
 def selected(table: qt.QTableWidget) -> list[str]:
