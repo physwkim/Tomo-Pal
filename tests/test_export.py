@@ -9,7 +9,7 @@ from conftest import DATA, band_at
 from test_align import _group
 from test_recon import _scan, run
 
-from tomo_pal import Refused, artifacts
+from tomo_pal import Refused, artifacts, jobs
 from tomo_pal.dispatch import Cancelled
 from tomo_pal.ops import export
 from tomo_pal.project import ZBand
@@ -84,6 +84,14 @@ def test_z_defaults_to_the_group_band_of_the_volumes_scan(project, run_job):
         run_job(project, "export.mip", {"volume": bare})
     with pytest.raises(Refused, match=r"slices \[30, 40\) are outside the 37-slice volume"):
         run(project, "export.window", volume=bare, z=(30, 40))
+
+
+@pytest.mark.parametrize("name", ["export.tiff16", "export.mip"])
+def test_a_missing_volume_is_refused_before_its_output_is_named(project, run_job, name):
+    # No volume, no z_band to read: the default name has no slices to state.
+    with pytest.raises(Refused, match="volume: .*nope.h5 does not exist"):
+        run_job(project, name, {"volume": "nope.h5"})
+    assert jobs.answering(project, name, {"volume": "nope.h5"}) is None
 
 
 def test_bin_means_each_2x2x2_cube_and_drops_an_odd_edge(project, run_job, small_bands):

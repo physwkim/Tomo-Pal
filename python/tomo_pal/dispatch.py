@@ -295,10 +295,6 @@ def reads(op: Op, p: Params, project: Project) -> set[str]:
 
 def _resolve_paths(op: Op, p: Params, project: Project) -> Params:
     wd, raw = project.work_dir, project.raw_root
-    unset = [k for k in op.path_fields(_Out) if getattr(p, k) is None]
-    if unset:
-        names = op.default_out(p, project)
-        p = p.model_copy(update={k: names[k] for k in unset})
     upd: dict[str, str] = {}
     for k in op.path_fields(_In):
         if getattr(p, k) is None:
@@ -307,6 +303,11 @@ def _resolve_paths(op: Op, p: Params, project: Project) -> Params:
         if not path.exists():
             raise Refused(f"{k}: {path} does not exist")
         upd[k] = str(path)
+    # Past the inputs: a default name may be made of what `bind` read in one.
+    unset = [k for k in op.path_fields(_Out) if getattr(p, k) is None]
+    if unset:
+        names = op.default_out(p, project)
+        p = p.model_copy(update={k: names[k] for k in unset})
     for k in op.path_fields(_Out):
         path = (wd / getattr(p, k)).resolve()
         if not is_under(path, wd):
