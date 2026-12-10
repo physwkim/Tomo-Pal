@@ -243,6 +243,11 @@ def test_compare_keeps_each_variant_and_its_cnr(project, run_job):
         s, b = sl[20:30, 20:30], sl[34:44, 34:44]
         assert v.cnr == pytest.approx(abs(s.mean() - b.mean()) / b.std(), rel=1e-5)
     assert meta["variants"][1]["fields"] == {"filter_name": "shepp"}
+    # One pixel does not vary: no CNR over it, and the variants are kept.
+    params.update(background=(34, 35, 34, 35), overwrite=True)
+    r = run_job(project, "recon.compare", params)
+    assert [(v.background_std, v.cnr) for v in r.variants] == [(0.0, None)] * 2
+    assert load_h5(r.artifacts[0])[1]["slice"].shape == (2, 64, 64)
     with pytest.raises(Refused, match=r"rectangle \(0, 70, 0, 4\) leaves the 64 x 64 slice"):
         params.update(signal=(0, 70, 0, 4), overwrite=True)
         run_job(project, "recon.compare", params)

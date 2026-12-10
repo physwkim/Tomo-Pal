@@ -238,7 +238,8 @@ def compare(ctx: Context, p: RecipesParams) -> RecipesResult:
     by default the recipe itself, the shepp and ramp filters and vo-all
     stripe removal) and keep each
     one's slice at z and xz plane at y, to compare by eye. With a signal and
-    a background rectangle of the slice, each variant's CNR = |μs − μb| / σb.
+    a background rectangle of the slice, each variant's CNR = |μs − μb| / σb,
+    none over a background that does not vary.
     Arrays in `out`: `slice` [variant, y, x], `xz` [variant, z, x]."""
     scan, group, stack = _stack(ctx, p.tag)
     z, y, x = _at(stack, scan, group, p, p.z, p.y)
@@ -253,7 +254,8 @@ def compare(ctx: Context, p: RecipesParams) -> RecipesResult:
             stats.update(
                 signal_mean=float(s.mean()), background_mean=float(b.mean()), background_std=float(b.std())
             )
-            stats["cnr"] = abs(stats["signal_mean"] - stats["background_mean"]) / stats["background_std"]
+            if stats["background_std"]:
+                stats["cnr"] = abs(stats["signal_mean"] - stats["background_mean"]) / stats["background_std"]
         variants.append(Variant(label=_label(v), fields=v, window=window(sl), **stats))
         slices.append(sl)
         xzs.append(xz)
