@@ -34,6 +34,7 @@ SPACE = {"Gaussian, 3D": "gaussian", "Median, 3D": "median"}
 SPECTRUM = {"None": "none", "Savitzky–Golay": "savgol", "Median": "median"}
 METRIC = {"White line, quadratic": "quadratic", "White line, Gaussian kernel": "kernel"}
 MARKS = ("start", "split", "stop")
+GAP = 0.01  # eV start stays below stop by, at least
 CUBE = 1  # the spectrum at a click: the mean of the cube of this radius about it
 NECK = 3  # the neck a picked grain is cut at, where none is set
 
@@ -501,14 +502,22 @@ class ChemistryTab(Tab):
         self.hist.addHistogram(self.counts, self.edges, legend="voxels", color="gray")
         for name, x in zip(MARKS, self.marks):
             color = "black" if name == "split" else "blue"
-            self.hist.addXMarker(x, legend=name, text=name, color=color, draggable=True)
+            kept = lambda x, y, name=name: (self._kept(name, x), y)  # noqa: E731
+            self.hist.addXMarker(x, legend=name, text=name, color=color, draggable=True, constraint=kept)
         self.hist.setGraphTitle("drag the three lines: start and stop color the white-line map, split divides it")
         self._said_split()
+
+    def _kept(self, name: str, x: float) -> float:
+        """Where mark `name` dragged to `x` stays: start below stop, which
+        are the map's color range."""
+        if name == "start":
+            return min(x, self.marks[2] - GAP)
+        return max(x, self.marks[0] + GAP) if name == "stop" else x
 
     def _marker_moved(self, event: dict) -> None:
         if event.get("event") != "markerMoved" or event.get("label") not in MARKS:
             return
-        self.marks[MARKS.index(event["label"])] = float(event["x"])
+        self.marks[MARKS.index(event["label"])] = self._kept(event["label"], float(event["x"]))
         self._said_split()
         if self.path is not None and event["label"] != "split":
             self.view.model.layers["White-line energy"].contrast_limits = (self.marks[0], self.marks[2])

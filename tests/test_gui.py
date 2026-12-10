@@ -916,6 +916,18 @@ def test_chemistry_shows_a_fits_box_in_3d_coloured_as_its_map(app, chem_win):
     ch.hist.sigPlotSignal.emit(prepareMarkerSignal("markerMoved", "left", "start", "marker", True, False, (lo, 0)))
     assert (v.lo, v.hi) == (lo, ch.marks[2])
     drawn_as_the_marks()
+    # Start stays below stop, dragged past it or not, and stop above start: a range the other way is none.
+    stop = ch.marks[2]
+    start = next(m for m in ch.hist.getItems() if isinstance(m, MarkerBase) and m.getName() == "start")
+    assert start.getConstraint()(stop + 5, 0) == (pytest.approx(stop - 0.01), 0)
+    ch.hist.sigPlotSignal.emit(prepareMarkerSignal("markerMoved", "left", "start", "marker", True, False, (stop + 5, 0)))
+    assert ch.marks[0] == pytest.approx(stop - 0.01) and (v.lo, v.hi) == (ch.marks[0], stop)
+    ch.hist.sigPlotSignal.emit(prepareMarkerSignal("markerMoved", "left", "stop", "marker", True, False, (lo - 5, 0)))
+    assert ch.marks[2] == pytest.approx(ch.marks[0] + 0.01)
+    assert tuple(win.tabs["Chemistry"].view.model.layers["White-line energy"].contrast_limits) == (ch.marks[0], ch.marks[2])
+    for name, x in (("start", lo), ("stop", stop)):
+        ch.hist.sigPlotSignal.emit(prepareMarkerSignal("markerMoved", "left", name, "marker", True, False, (x, 0)))
+    drawn_as_the_marks()
     v.cut.setCurrentText("above a z slice")
     assert v.at.value() == 14 and v.volume.clipping_planes.tolist() == [[[0.0, 0.0, 6.0], [0.0, 0.0, 1.0]]]
     v.map.setCurrentText("e50")
