@@ -1,4 +1,5 @@
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -240,6 +241,33 @@ def test_gpu_slots_let_that_many_hold_a_gpu():
         with pytest.raises(Refused, match="GPU 3 is busy"):
             with dispatch.gpu_lock(3, 0.1):
                 pass
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX owners and modes")
+def test_the_runtime_dir_is_this_users_alone(project, tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    d = tmp_path / "tomo-pal"
+    # One made open by an older version is closed.
+    d.mkdir(mode=0o777)
+    d.chmod(0o777)
+    assert locks.runtime_dir() == d and d.stat().st_mode & 0o777 == 0o700
+    # Another user's, as in a shared /tmp: its gpu<n>.lock may be a link.
+    victim = tmp_path / "victim"
+    victim.write_text("kept")
+    (d / "gpu3.lock").symlink_to(victim)
+    with monkeypatch.context() as m:
+        m.setattr(os, "getuid", lambda: d.stat().st_uid + 1)
+        with pytest.raises(TomoPalError, match="tomo-pal is not a directory of this user's"):
+            with dispatch.gpu_lock(3, 0.1):
+                pass
+        remote.show(project, "x", {}, None)  # nothing shown, nothing raised
+    assert victim.read_text() == "kept"
+    (d / "gpu3.lock").unlink()
+    d.rmdir()
+    d.symlink_to(tmp_path / "elsewhere", target_is_directory=True)
+    (tmp_path / "elsewhere").mkdir()
+    with pytest.raises(TomoPalError, match="tomo-pal is not a directory of this user's"):
+        locks.runtime_dir()
 
 
 def _gpu(ctx, p):

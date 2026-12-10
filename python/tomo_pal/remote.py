@@ -136,7 +136,7 @@ def show(project: Project, op: str, params: dict[str, Any], r: Result) -> None:
     with none open, nothing. The call stands whether or not it is shown."""
     try:
         conn = _connect(project.path)
-    except NoGui:
+    except TomoPalError:  # NoGui, or no runtime directory to look in
         return
     path = calls_dir(project) / f".shown-{os.getpid()}-{secrets.token_hex(4)}.h5"
     with conn, artifacts.scratch(path):

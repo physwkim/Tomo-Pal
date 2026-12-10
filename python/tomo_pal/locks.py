@@ -5,6 +5,7 @@ one rename onto a file others read."""
 from __future__ import annotations
 
 import os
+import stat
 import tempfile
 import time
 from contextlib import contextmanager
@@ -62,9 +63,19 @@ else:
 
 
 def runtime_dir() -> Path:
-    """Where this user's processes keep the locks and sockets they share."""
+    """Where this user's processes keep the locks and sockets they share: a
+    directory of this user's alone, so no other plants a file or a link
+    there for them to open."""
+    from tomo_pal import TomoPalError
+
     d = Path(os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir()) / "tomo-pal"
-    d.mkdir(parents=True, exist_ok=True)
+    d.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if os.name != "nt":
+        st = d.lstat()
+        if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid():
+            raise TomoPalError(f"{d} is not a directory of this user's: remove it, or set XDG_RUNTIME_DIR")
+        if st.st_mode & 0o077:
+            d.chmod(0o700)
     return d
 
 
