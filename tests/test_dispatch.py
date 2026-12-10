@@ -200,6 +200,12 @@ def test_registration_refuses_scans_naming_no_params_field():
         build("test.bad", cost="instant", params=Params, result=Result, fn=_write, scans=("tag",))
 
 
+def test_registration_refuses_a_job_op_that_does_not_state_the_scans_it_reads():
+    with pytest.raises(TypeError, match="a job op states the scans it reads"):
+        build("test.bad", cost="job", params=Params, result=Result, fn=_write)
+    assert all(o.scans is not None for o in REGISTRY.values())
+
+
 def test_registration_refuses_a_path_marker_inside_a_union():
     class P(OutputParams):
         out: OutPath | None = None
@@ -408,7 +414,7 @@ def test_a_short_call_from_elsewhere_than_the_gui_is_shown_on_it(project, monkey
     shown = []
     monkeypatch.setattr(remote, "show", lambda project, op, params, r: shown.append((op, params)))
     for cost in ("instant", "interactive", "job"):
-        o = build(f"test.{cost}", cost=cost, params=Params, result=Result, fn=_nothing)
+        o = build(f"test.{cost}", cost=cost, params=Params, result=Result, fn=_nothing, scans=())
         monkeypatch.setitem(REGISTRY, o.name, o)
     for caller in ("gui", "mcp", "cli"):
         for cost in ("instant", "interactive"):

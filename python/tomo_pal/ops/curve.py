@@ -2156,7 +2156,7 @@ def _write_half(path: Path, dst: Path, frames: np.ndarray) -> None:
     result=HoldoutResult,
     gpu=True,
     prepare=_build_cli,
-    # No `scans`: it reads the halves it writes, which no field names.
+    scans=lambda p, _: [p.tag, *(h + moved for h in _halves(p) for moved in ("", "_moved"))],
 )
 @_whole(_half_files, _halves)
 def curve_holdout(ctx: Context, p: HoldoutParams) -> HoldoutResult:

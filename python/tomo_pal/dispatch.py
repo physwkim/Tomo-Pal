@@ -296,8 +296,8 @@ def reads(op: Op, p: Params, project: Project) -> set[str]:
         r |= set(op.reads(p, project))
     if op.scans:
         f = project.reload()
-        for k in op.scans:
-            v = getattr(p, k)
+        named = (getattr(p, k) for k in op.scans) if not callable(op.scans) else [list(op.scans(p, project))]
+        for v in named:
             for s in map(f.find_scan, [v] if isinstance(v, str) else v or []):
                 if s is not None:
                     r.add(str((project.work_dir / s.h5).resolve()))

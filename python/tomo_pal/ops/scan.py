@@ -338,9 +338,7 @@ def conform(ctx: Context, p: ConformParams) -> ConformResult:
         todo[ctx.project.work_dir / s.h5] = {k: v for k, v in known.items() if v is not None}
     stale = {str(path.resolve()) for path, known in todo.items() if not dxchange.conforms(path, known)}
     if stale:
-        with jobs.no_submit(ctx.project, set(), stale) as states:
-            if st := jobs.reads_any_scan(ctx.project, states):
-                raise Refused(f"job {st.id} ({st.op}) may read any scan: {min(stale)} is not rewritten under it")
+        with jobs.no_submit(ctx.project, set(), stale):
             for path, known in todo.items():
                 dxchange.conform(path, known)
     return ConformResult(files=[str(path) for path in todo])

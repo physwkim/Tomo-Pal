@@ -10,7 +10,7 @@ import importlib
 import pkgutil
 import re
 from dataclasses import dataclass
-from typing import Annotated, Any, Callable, Literal, get_args, get_origin
+from typing import Annotated, Any, Callable, Iterable, Literal, get_args, get_origin
 
 from pydantic import BaseModel, ConfigDict, PrivateAttr
 
@@ -100,9 +100,10 @@ class Op:
     # (params, project) -> the files the op reads beyond its input-path
     # params and the scan files: `jobs.answering` checks them as it does those.
     reads: Callable[[Any, Any], list[str]] | None = None
-    # The params fields (a tag, or a list of them) naming the scans whose
-    # files the op reads, and no other scan's; None: it does not say.
-    scans: tuple[str, ...] | None = None
+    # The scans whose files the op reads, and no other scan's: the params
+    # fields naming them (a tag, or a list of them), or (params, project) ->
+    # their tags where no field names them. A job op states it.
+    scans: tuple[str, ...] | Callable[[Any, Any], Iterable[str]] = ()
 
     def refusal(self, f: ProjectFile) -> str | None:
         """Why the dispatcher refuses this op in project file `f`; None if not."""
@@ -149,7 +150,7 @@ def build(
     kinds: Kinds = BOTH,
     xanes: bool = False,
     reads: Callable[[Any, Any], list[str]] | None = None,
-    scans: tuple[str, ...] | None = None,
+    scans: tuple[str, ...] | Callable[[Any, Any], Iterable[str]] | None = None,
 ) -> Op:
     if not _NAME.match(name):
         raise ValueError(f"op name {name!r} is not `area.verb`")
@@ -161,8 +162,12 @@ def build(
         for m in (_Out, _In):
             if m not in f.metadata and _buried(f.annotation, m):
                 raise TypeError(f"op {name}: {k} hides its path marker from the dispatcher")
+    if scans is None:
+        if cost == "job":
+            raise TypeError(f"op {name}: a job op states the scans it reads (scans)")
+        scans = ()
     o = Op(name, cost, params, result, fn, gpu, default_out, bind, prepare, writes_scan, kinds, xanes, reads, scans)
-    if unknown := set(scans or ()) - set(params.model_fields):
+    if unknown := set(() if callable(scans) else scans) - set(params.model_fields):
         raise TypeError(f"op {name}: scans names no params field {sorted(unknown)}")
     if o.path_fields(_Out) and not issubclass(params, OutputParams):
         raise TypeError(f"op {name} writes files; its params must derive OutputParams")
@@ -186,7 +191,7 @@ def op(
     kinds: Kinds = BOTH,
     xanes: bool = False,
     reads: Callable[[Any, Any], list[str]] | None = None,
-    scans: tuple[str, ...] | None = None,
+    scans: tuple[str, ...] | Callable[[Any, Any], Iterable[str]] | None = None,
 ) -> Callable[[Callable[..., Result]], Callable[..., Result]]:
     def register(fn: Callable[..., Result]) -> Callable[..., Result]:
         if name in REGISTRY:

@@ -215,23 +215,14 @@ def _reads(st: JobState, project: Project) -> set[str] | None:
 
 
 def _ins(st: JobState, project: Project) -> set[str]:
-    """The files job `st` reads by their names: `_reads`, else the input
-    paths its params hold."""
+    """The files job `st` reads by their names: `_reads`; where that cannot
+    tell, every scan's file, which it may read, and the input paths its
+    params hold."""
     r, o = _reads(st, project), REGISTRY.get(st.op)
-    if r is not None or o is None:
-        return r or set()
-    return {st.params.get(k) for k in o.path_fields(_In)} - {None}
-
-
-def reads_any_scan(project: Project, states: list[JobState]) -> JobState | None:
-    """The first active job of `states` that may read a scan's file `busy`
-    does not hold it to: its op does not say which scans it reads
-    (`Op.scans`), or what it reads cannot be told now."""
-    for st in states:
-        o = REGISTRY.get(st.op)
-        if st.active and (o is None or o.scans is None or _reads(st, project) is None):
-            return st
-    return None
+    if r is not None:
+        return r
+    r = {str((project.work_dir / s.h5).resolve()) for s in project.reload().scan}
+    return r | ({st.params.get(k) for k in o.path_fields(_In)} - {None} if o else set())
 
 
 class Busy(NamedTuple):

@@ -6,10 +6,10 @@ import numpy as np
 import pytest
 import tifffile
 
-from tomo_pal import Refused, TomoPalError, _core, dispatch, jobs
+from tomo_pal import Refused, TomoPalError, _core, dispatch, dxchange, jobs
 from tomo_pal import project as project_file
 from tomo_pal.ops import REGISTRY
-from tomo_pal.project import Project, Scan
+from tomo_pal.project import Energy, Project, Scan
 
 STEP = unicodedata.normalize("NFD", "360도 step")
 STEP_RAW = f"{STEP}/S_N4_proj"
@@ -173,7 +173,7 @@ def test_conform_brings_an_older_file_to_what_an_import_writes(project, raw, run
         dispatch.run("scan.conform", {"tags": ["none"]}, project=project, caller="cli")
 
 
-def test_conform_is_refused_under_a_job_that_reads_the_file_or_may_unless_it_writes_nothing(project, raw, run_job):
+def test_conform_is_refused_under_a_job_that_reads_the_file_or_may(project, raw, run_job):
     r = run_job(project, "scan.import", {"raw": FLY_RAW, "tag": "f"})
     path = project.work_dir / r.h5
     d = jobs.jobs_dir(project) / "20260101-000000-recon.run-abcd"
@@ -189,14 +189,10 @@ def test_conform_is_refused_under_a_job_that_reads_the_file_or_may_unless_it_wri
     with h5py.File(path, "r+") as f:
         del f["implements"]
     was = path.stat().st_mtime_ns
-    # The job reads this scan; it does not say which (an op that names none, params it cannot read).
-    for op, params, why in [
-        ("recon.run", {"tag": "f"}, f"job {d.name} is reading .*f_bin2.h5"),
-        ("energy.apply", {"tag": "g", "new_tag": "h"}, rf"job {d.name} \(energy.apply\) may read any scan: .*f_bin2.h5 is not"),
-        ("recon.run", {"scan": "g"}, rf"job {d.name} \(recon.run\) may read any scan"),
-    ]:
+    # The job reads this scan, or what it reads cannot be told (params it cannot read, an op unknown here).
+    for op, params in [("recon.run", {"tag": "f"}), ("recon.run", {"scan": "g"}), ("gone.op", {"tag": "g"})]:
         job(op, params)
-        with pytest.raises(Refused, match=why):
+        with pytest.raises(Refused, match=f"job {d.name} is reading .*f_bin2.h5"):
             dispatch.run("scan.conform", {}, project=project, caller="cli")
         assert path.stat().st_mtime_ns == was
     # A job on another scan, and one that reads none, leave this one's file free.
@@ -446,28 +442,55 @@ def test_assign_group_creates_moves_and_unassigns(project, raw, run_job):
     assert Project(project.path).data.find_scan("s").group is None
 
 
-def test_conform_is_refused_under_an_alignment_job_only_on_the_scan_it_reads(project, raw, run_job):
+def test_conform_is_refused_under_a_job_only_on_the_scans_it_reads(project, raw, run_job):
     r = run_job(project, "scan.import", {"raw": FLY_RAW, "tag": "f"})
     path = project.work_dir / r.h5
     d = jobs.jobs_dir(project) / "20260101-000000-align-abcd"
     d.mkdir(parents=True)
     at = {"project": str(project.path), "gpu": None, "created": "2026-01-01T00:00:00", "host": "elsewhere"}
     more = {"volume": "v.h5", "curve": "c.h5", "new_tag": "n", "centers_px": [1.0, 2.0]}
-    named = [name for name, o in REGISTRY.items() if name.startswith("align.") and o.cost == "job" and o.scans]
-    assert len(named) == 10
-    for name in [*named, "align.curve_holdout"]:
-        need = {k: more[k] for k, f in REGISTRY[name].params.model_fields.items() if f.is_required() and k != "tag"}
-        for tag in ("g", "f"):
-            st = jobs.JobState(id=d.name, op=name, params=need | {"tag": tag}, caller="cli", status="running", **at)
-            (d / "state.json").write_text(st.model_dump_json())
-            with h5py.File(path, "r+") as f:
-                f.pop("implements", None)
-            if name in named and tag == "g":
-                dispatch.run("scan.conform", {}, project=project, caller="cli")
-                with h5py.File(path) as f:
-                    assert "implements" in f
-                continue
-            # The holdout reads halves no field of its names.
-            why = "is reading .*f_bin2.h5" if name in named else "may read any scan"
+    other = project.work_dir / "h5/c_bin2.h5"
+    jobs_ = [name for name, o in REGISTRY.items() if name.startswith("align.") and o.cost == "job"]
+    assert len(jobs_) == 11
+
+    def under(name, params, why=None, stale=path):
+        need = {k: more[k] for k, f in REGISTRY[name].params.model_fields.items() if f.is_required() and k not in params}
+        st = jobs.JobState(id=d.name, op=name, params=need | params, caller="cli", status="running", **at)
+        (d / "state.json").write_text(st.model_dump_json())
+        with h5py.File(stale, "r+") as f:
+            f.pop("implements", None)
+        if why:
             with pytest.raises(Refused, match=why):
                 dispatch.run("scan.conform", {}, project=project, caller="cli")
+        else:
+            dispatch.run("scan.conform", {}, project=project, caller="cli")
+            with h5py.File(stale) as f:
+                assert "implements" in f
+
+    reading = f"job {d.name} is reading .*f_bin2.h5"
+    for name in jobs_:
+        under(name, {"tag": "g"})
+        under(name, {"tag": "f"}, reading)
+    # Scans no field names: the holdout's halves, the scan energy.apply's
+    # frames were moved from, a series' scans.
+    other.write_bytes(path.read_bytes())
+    with h5py.File(other, "r+") as f:
+        dxchange.record(f).attrs["curve"] = json.dumps({"source": "f"})
+
+    def more_scans(f):
+        f.energy = Energy()
+        f.find_scan("f").series = "ser"
+        f.find_scan("f").energy_ev = 8000.0
+        f.scan.append(Scan(tag="c", kind="fly", raw=FLY_RAW, h5="h5/c_bin2.h5", bin=2))
+
+    project.commit(more_scans)
+    under("align.curve_holdout", {"tag": "g", "new_tag": "n"}, stale=other)
+    under("energy.apply", {"tag": "g", "new_tag": "n"})
+    under("energy.apply", {"tag": "c", "new_tag": "n"}, reading)
+    for name in ("chem.texture", "chem.texture_spectrum"):
+        under(name, {"series": "none"})
+        under(name, {"series": "ser"}, reading)
+    project.commit(lambda f: setattr(f.find_scan("c"), "tag", "n_odd_moved"))
+    under("align.curve_holdout", {"tag": "g", "new_tag": "n"}, f"job {d.name} is reading .*c_bin2.h5", other)
+    project.commit(lambda f: f.scan.remove(f.find_scan("n_odd_moved")))
+    under("align.curve_holdout", {"tag": "g", "new_tag": "n"})

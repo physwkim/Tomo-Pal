@@ -8,7 +8,7 @@ import json
 import math
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import h5py
 import numpy as np
@@ -210,6 +210,12 @@ def _scale(f: ProjectFile, scan: Scan) -> float:
     return s[scan.tag]
 
 
+def _apply_scans(p: Any, project: Project) -> list[str]:
+    """`tag`, and the scan its frames were moved from: output o reads that one's."""
+    scan = project.reload().find_scan(p.tag)
+    return [p.tag] if scan is None else [p.tag, _moved_from(project.work_dir / scan.h5) or p.tag]
+
+
 @op(
     "energy.apply",
     cost="job",
@@ -219,6 +225,7 @@ def _scale(f: ProjectFile, scan: Scan) -> float:
     bind=_bind_roll,
     writes_scan="new_tag",
     xanes=True,
+    scans=_apply_scans,
 )
 def apply(ctx: Context, p: ApplyParams) -> ApplyResult:
     """Write series scan `tag`'s energy at the reference energy's

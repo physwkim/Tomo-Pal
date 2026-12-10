@@ -74,8 +74,8 @@ def _out(p, _):
 
 
 OPS = [
-    build("test.steps", cost="job", params=StepsParams, result=StepsResult, fn=_steps, default_out=_out),
-    build("test.held", cost="job", params=StepsParams, result=StepsResult, fn=_held, default_out=_out),
+    build("test.steps", cost="job", params=StepsParams, result=StepsResult, fn=_steps, default_out=_out, scans=()),
+    build("test.held", cost="job", params=StepsParams, result=StepsResult, fn=_held, default_out=_out, scans=()),
     build("test.gpu_steps", cost="job", params=StepsParams, result=StepsResult, fn=_steps, gpu=True,
-          default_out=_out),
+          default_out=_out, scans=()),
 ]

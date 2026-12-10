@@ -103,6 +103,11 @@ def _spectrum_out(p: Any, project: Project) -> dict[str, str]:
     return {"out": spectrum_path(project, p.series).relative_to(project.work_dir).as_posix()}
 
 
+def _series_scans(p: Any, project: Project) -> list[str]:
+    """The series' scans: its frames are read."""
+    return [s.tag for s in project.reload().scan if s.series == p.series]
+
+
 def _reference_reads(p: Any, project: Project) -> list[str]:
     try:
         return [str(_reference(project, p.series)[1])]
@@ -443,6 +448,7 @@ def _particles_reads(p: Any, project: Project) -> list[str]:
     default_out=_spectrum_out,
     xanes=True,
     reads=_particles_reads,
+    scans=_series_scans,
 )
 def spectrum(ctx: Context, p: SpectrumParams) -> SpectrumResult:
     """Read the dichroism's coefficient at each energy of series `series`
@@ -563,7 +569,15 @@ class TextureResult(Result):
     after_ev: list[float | None]  # and of the fit with the dichroism out
 
 
-@op("chem.texture", cost="job", params=TextureParams, result=TextureResult, gpu=True, xanes=True)
+@op(
+    "chem.texture",
+    cost="job",
+    params=TextureParams,
+    result=TextureResult,
+    gpu=True,
+    xanes=True,
+    scans=_series_scans,
+)
 def texture(ctx: Context, p: TextureParams) -> TextureResult:
     """Take the dichroism of radially textured particles out of series
     `series`' fit: chem.particles, then chem.texture_spectrum, then a
