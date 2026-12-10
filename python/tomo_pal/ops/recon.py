@@ -322,10 +322,11 @@ def frc(a: np.ndarray, b: np.ndarray, radius: float) -> tuple[np.ndarray, float]
 
 def closing_projection(path: Path) -> int | None:
     """The last projection of the scan at `path` where it is at first + 360,
-    as a step scan's is: it repeats the first's angle a turn later, and an
-    even half would hold both."""
+    as a step scan's is, and even as the first is: it repeats the first's
+    angle a turn later, and the even half would hold both. Odd, it is the
+    odd half's own, which holds no other at that angle."""
     t = scans.turn(path)
-    return t.turn_index if t.turn_index == t.nproj - 1 else None
+    return t.turn_index if t.turn_index == t.nproj - 1 and t.turn_index % 2 == 0 else None
 
 
 @op("recon.split", cost="job", params=SplitParams, result=SplitResult, gpu=True, default_out=_split_out, bind=_bind, scans=("tag",))
@@ -335,8 +336,8 @@ def split(ctx: Context, p: SplitParams) -> SplitResult:
     both halves show is the sample, what one shows is noise or artifact.
     Reports their Pearson correlation and Fourier ring correlation, with the
     resolution where it falls below 1/7. A step scan's closing projection at
-    first + 360 is left out (`left_out`): it repeats the first's angle a
-    turn later, and both would be even. Kept, it took the 261105 SOC20 step
+    first + 360 is left out (`left_out`) where it is even: it repeats the
+    first's angle a turn later, and both would be even. Kept, it took the 261105 SOC20 step
     scan's even/odd SNR from 124 to 108, with the same resolution against
     other scans of the region. Arrays in `out`: `slice` [half, y, x], `xz`
     [half, z, x], `frc` [ring], ring k at k/n cycles per pixel."""
@@ -439,9 +440,9 @@ def frame_subset(src: Path, dst: Path, frames: str, exclude_deg: list[tuple[floa
     """Copy of DXchange file `src` at `dst` with the projections `frames`
     keeps (all / even / odd) outside the `exclude_deg` windows (from, to:
     upward from the one to the other, through 0 when `to` is the lower), every other
-    dataset and attribute as it is. A half is without a step scan's closing
-    projection, as recon.split's is. Returns (kept, of)."""
-    closing = closing_projection(src) if frames != "all" else None
+    dataset and attribute as it is. The even half is without a step scan's
+    closing projection, as recon.split's is. Returns (kept, of)."""
+    closing = closing_projection(src) if frames == "even" else None
     with h5py.File(src, "r") as a:
         th = a["exchange/theta"][()]
         keep = np.ones(th.size, bool)

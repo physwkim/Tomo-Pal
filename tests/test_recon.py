@@ -283,6 +283,32 @@ def test_split_leaves_out_a_step_scans_closing_projection(project, run_job):
     assert r.nproj == (8, 8) and r.left_out == 16
 
 
+@pytest.mark.parametrize(
+    "theta, closing, even, odd",
+    [
+        # A step scan closing at first + 360: with the first in the even half, or the odd half's own.
+        (np.arange(17) * 22.5, 16, 8, 8),
+        (np.arange(18) * 360 / 17, None, 9, 9),
+        # A fly scan stops a step short of the turn.
+        (np.arange(16) * 22.5, None, 8, 8),
+        (np.arange(17) * 360 / 17, None, 9, 8),
+    ],
+)
+def test_only_the_half_holding_the_first_projection_is_without_the_closing_one(tmp_path, theta, closing, even, odd):
+    src = tmp_path / "s.h5"
+    with h5py.File(src, "w") as f:
+        f["exchange/data"] = np.zeros((theta.size, 2, 3), "u2")
+        f["exchange/theta"] = theta
+    assert recon.closing_projection(src) == closing
+    assert recon.frame_subset(src, tmp_path / "e.h5", "even", []) == (even, theta.size)
+    assert recon.frame_subset(src, tmp_path / "o.h5", "odd", []) == (odd, theta.size)
+    # No angle twice in a half.
+    for half in ("e", "o"):
+        with h5py.File(tmp_path / f"{half}.h5", "r") as f:
+            t = np.mod(f["exchange/theta"][()], 360).round(6)
+        assert np.unique(t).size == t.size
+
+
 def test_frc_is_one_for_the_same_image_and_none_for_independent_noise():
     rng = np.random.default_rng(1)
     n = 128
