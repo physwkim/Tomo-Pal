@@ -409,10 +409,14 @@ class VolumeTab(Tab):
     # Snapshot --------------------------------------------------------------
 
     def snapshot(self) -> None:
+        vol = self.need("volume")
+        if vol is None:
+            return
+        if self.path is None:
+            self.say(f"Volume: {vol} could not be read: there is no view to save")
+            return
         what = "3d" if self.pages.currentIndex() == 1 else f"z{self.at[0]}"
         v = self.view3d if what == "3d" else self.views["z"]
-        if self.path is None:
-            return
         img = v.qt_viewer.screenshot(flash=False)
         buf = io.BytesIO()
         Image.fromarray(img).save(buf, "PNG")

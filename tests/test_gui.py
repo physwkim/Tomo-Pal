@@ -2131,6 +2131,17 @@ def test_a_job_another_process_submits_shows_its_end_in_its_tab(app, win, projec
     assert len(ended) == 1
 
 
+def test_save_the_view_says_why_it_saves_nothing(win):
+    vt = win.tabs["Volume"]
+    vt.snapshot()
+    assert win.statusBar().currentMessage() == "Volume: pick a volume in the project tree"
+    (win.project.work_dir / "bad.h5").write_bytes(b"")
+    win.set_context(volume="bad.h5")
+    vt.snapshot()
+    assert win.statusBar().currentMessage() == "Volume: bad.h5 could not be read: there is no view to save"
+    assert not (win.project.work_dir / "artifacts" / "figures").exists()
+
+
 def test_the_volume_header_reads_its_provenance_in_units(win):
     win._select("volume", "v.h5")
     assert win.tabs["Volume"].info.text().endswith("; tag s, bin 2, center 64.50 px, tilt 20°")
