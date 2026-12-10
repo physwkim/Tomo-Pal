@@ -14,6 +14,7 @@ import json
 import os
 import re
 from collections import deque
+from contextlib import ExitStack
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from functools import wraps
@@ -861,9 +862,11 @@ def _whole(
     def whole(fn: Callable[..., Any]) -> Callable[..., Any]:
         @wraps(fn)
         def run(ctx: Context, p: Any) -> Any:
-            with ctx.project.whole(tags(p), [Path(f) for f in files(ctx, p)]):
+            with run.step(ctx, p):
                 return fn(ctx, p)
 
+        # For an op that runs this one as a part of its own step.
+        run.step = lambda ctx, p: ctx.project.whole(tags(p), [Path(f) for f in files(ctx, p)])
         return run
 
     return whole
@@ -2125,21 +2128,9 @@ def _halves(p: HoldoutParams) -> list[str]:
     return [f"{p.new_tag}_even", f"{p.new_tag}_odd"]
 
 
-def _holdout_files(ctx: Context, p: HoldoutParams) -> list[Path]:
-    """Each half's file and what its alignment writes by default
-    (`_loop_out`), at `align.curve_loop`'s default `max_rounds`."""
-    wd, b = ctx.project.work_dir, scans.find(ctx.project, p.tag)[0].bin
-    rounds = LoopParams.model_fields["max_rounds"].default
-    return [
-        f
-        for t in _halves(p)
-        for f in (
-            wd / f"h5/{t}_bin{b}.h5",
-            wd / f"h5/{t}_moved_bin{b}.h5",
-            wd / f"final_{t}_moved_bin{b}.h5",
-            *_fit_files(ctx, f"{t}_moved", rounds),
-        )
-    ]
+def _half_files(ctx: Context, p: HoldoutParams) -> list[Path]:
+    b = scans.find(ctx.project, p.tag)[0].bin
+    return [ctx.project.work_dir / f"h5/{t}_bin{b}.h5" for t in _halves(p)]
 
 
 def _write_half(path: Path, dst: Path, frames: np.ndarray) -> None:
@@ -2162,7 +2153,7 @@ def _write_half(path: Path, dst: Path, frames: np.ndarray) -> None:
     gpu=True,
     prepare=_build_cli,
 )
-@_whole(_holdout_files, lambda p: [t + more for t in _halves(p) for more in ("", "_moved")])
+@_whole(_half_files, _halves)
 def curve_holdout(ctx: Context, p: HoldoutParams) -> HoldoutResult:
     """Whether an alignment of scan `tag` finds the stage's motion or fits
     the frames it was run on: the even and the odd frames are written as
@@ -2203,8 +2194,7 @@ def curve_holdout(ctx: Context, p: HoldoutParams) -> HoldoutResult:
     recipe = json.loads(prov["recipe"]) if "recipe" in prov else _checked(dict(ctx.project.data.recon))
     theta = scans.theta_deg(path)
     frames = _half_frames(theta, _half_turn(theta) if ctx.project.data.geometry.kind == "tomo" else 0)
-    tags = _halves(p)
-    files = [ctx.project.work_dir / f"h5/{t}_bin{scan.bin}.h5" for t in tags]
+    tags, files = _halves(p), _half_files(ctx, p)
     if not p.overwrite:
         for t in (t + more for t in tags for more in ("", "_moved")):
             if ctx.project.reload().find_scan(t):
@@ -2224,49 +2214,53 @@ def curve_holdout(ctx: Context, p: HoldoutParams) -> HoldoutResult:
     name = {"climb": "align.curve_climb", "loop": "align.curve_loop"}[p.method]
     more = {"per_frame": p.per_frame} if p.method == "loop" else {}
     z, runs = p.z, []
-    for k, t in enumerate(tags):
-        own = {"tag": t, "volume": p.volume, "new_tag": f"{t}_moved", "z": z, "frames_on_gpu": p.frames_on_gpu}
-        r = _within(ctx, name, own | more | {"overwrite": p.overwrite}, (0.06 + 0.42 * k, 0.48 + 0.42 * k), t)
-        z = r.z
-        runs.append((r, *load_h5(r.curve)))
-    # Each half's band: unmoved, moved by its own curve, by the other's, and
-    # unmoved at the other's center.
-    focus: list[dict[str, float]] = []
-    for k, t in enumerate(tags):
-        ctx.progress(0.9 + 0.05 * k, f"scoring scan {t}")
-        stack = _core.Stack(files[k])
-        bf = stack.band_focus(json.dumps(recipe), tilt, (z[0], z[1] - 1), p.frames_on_gpu)
-        theta = scans.theta_deg(files[k])
+    with ExitStack() as held:
+        for k, t in enumerate(tags):
+            own = {"tag": t, "volume": p.volume, "new_tag": f"{t}_moved", "z": z, "frames_on_gpu": p.frames_on_gpu}
+            own |= more | {"overwrite": p.overwrite}
+            # The alignment's own step, by its own params, open to the holdout's end.
+            held.enter_context(REGISTRY[name].fn.step(ctx, validate(REGISTRY[name], own, ctx.project)))
+            r = _within(ctx, name, own, (0.06 + 0.42 * k, 0.48 + 0.42 * k), t)
+            z = r.z
+            runs.append((r, *load_h5(r.curve)))
+        # Each half's band: unmoved, moved by its own curve, by the other's, and
+        # unmoved at the other's center.
+        focus: list[dict[str, float]] = []
+        for k, t in enumerate(tags):
+            ctx.progress(0.9 + 0.05 * k, f"scoring scan {t}")
+            stack = _core.Stack(files[k])
+            bf = stack.band_focus(json.dumps(recipe), tilt, (z[0], z[1] - 1), p.frames_on_gpu)
+            theta = scans.theta_deg(files[k])
 
-        def at(c: float, by: dict[str, np.ndarray] | None = None) -> float:
-            """The band's focus at center `c`, the frames moved by curve `by`."""
-            dy, dx = (_turn(by["theta_deg"], by[a], theta) / scan.bin if by else np.zeros(theta.size) for a in ("dy_px", "dx_px"))
-            return float(np.mean(bf.profile(dy.tolist(), dx.tolist(), units.center_for_scan(scan, c))))
+            def at(c: float, by: dict[str, np.ndarray] | None = None) -> float:
+                """The band's focus at center `c`, the frames moved by curve `by`."""
+                dy, dx = (_turn(by["theta_deg"], by[a], theta) / scan.bin if by else np.zeros(theta.size) for a in ("dy_px", "dx_px"))
+                return float(np.mean(bf.profile(dy.tolist(), dx.tolist(), units.center_for_scan(scan, c))))
 
-        (_, mine, own), (_, others, other) = runs[k], runs[1 - k]
-        focus.append(
-            {
-                "start": at(center),
-                "own": at(mine["next_center_px"], own),
-                "held": at(others["next_center_px"], other),
-                "center": at(others["next_center_px"]),
-            }
-        )
-        del bf, stack
-    halves = [
-        HoldoutHalf(
-            tag=t,
-            held=tags[1 - k],
-            curve=r.curve,
-            center_px=meta["next_center_px"],
-            converged=r.converged,
-            own_gain=focus[k]["own"] / focus[k]["start"] - 1,
-            held_gain=focus[1 - k]["held"] / focus[1 - k]["start"] - 1,
-            center_gain=focus[1 - k]["center"] / focus[1 - k]["start"] - 1,
-        )
-        for k, (t, (r, meta, _)) in enumerate(zip(tags, runs))
-    ]
-    return HoldoutResult(method=p.method, z=z, halves=halves, artifacts=[h.curve for h in halves])
+            (_, mine, own), (_, others, other) = runs[k], runs[1 - k]
+            focus.append(
+                {
+                    "start": at(center),
+                    "own": at(mine["next_center_px"], own),
+                    "held": at(others["next_center_px"], other),
+                    "center": at(others["next_center_px"]),
+                }
+            )
+            del bf, stack
+        halves = [
+            HoldoutHalf(
+                tag=t,
+                held=tags[1 - k],
+                curve=r.curve,
+                center_px=meta["next_center_px"],
+                converged=r.converged,
+                own_gain=focus[k]["own"] / focus[k]["start"] - 1,
+                held_gain=focus[1 - k]["held"] / focus[1 - k]["start"] - 1,
+                center_gain=focus[1 - k]["center"] / focus[1 - k]["start"] - 1,
+            )
+            for k, (t, (r, meta, _)) in enumerate(zip(tags, runs))
+        ]
+        return HoldoutResult(method=p.method, z=z, halves=halves, artifacts=[h.curve for h in halves])
 
 
 class RollApplyParams(OutputParams):

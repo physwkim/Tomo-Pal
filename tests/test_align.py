@@ -1,5 +1,6 @@
 import json
 import re
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -930,6 +931,15 @@ def test_curve_holdout_scores_each_halfs_curve_on_the_half_it_never_saw(project,
         with pytest.raises(OSError, match="disk full"):
             run_job(project, "align.curve_holdout", {"tag": "m", "volume": v, "new_tag": "h"})
     assert _state(project, "h_") == before and list(before) == ["scans"]
+    # Whatever the alignment names its files: they are held by its own list of them.
+    with monkeypatch.context() as m:
+        name = "align.curve_climb"
+        out = lambda p, _: {"out": f"h5/x_{p.new_tag}.h5", "volume_out": f"x_{p.new_tag}.h5", "curve_out": f"x_{p.new_tag}_c.h5"}
+        m.setitem(REGISTRY, name, replace(REGISTRY[name], default_out=out))
+        _failing(m, "recon.run", 2)
+        with pytest.raises(OSError, match="disk full"):
+            run_job(project, "align.curve_holdout", {"tag": "m", "volume": v, "new_tag": "h"})
+    assert _state(project, "h_") == before
     r = run_job(project, "align.curve_holdout", {"tag": "m", "volume": v, "new_tag": "h"})
     assert [(h.tag, h.held) for h in r.halves] == [("h_even", "h_odd"), ("h_odd", "h_even")]
     assert [s.tag for s in project.reload().scan] == ["m", "h_even", "h_odd", "h_even_moved", "h_odd_moved"]
