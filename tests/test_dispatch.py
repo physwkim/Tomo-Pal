@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -408,6 +409,28 @@ def test_the_record_of_a_call_whose_process_is_gone_is_removed(project):
 def _nothing(ctx, p):
     """Nothing."""
     return Result()
+
+
+def test_reads_refuses_naming_the_file_its_op_could_not_tell_its_reads_from(project):
+    from tomo_pal.project import Scan
+
+    project.commit(lambda f: f.scan.append(Scan(tag="f", kind="fly", raw="fly/F", h5="h5/f_bin2.h5", bin=2)))
+    o = REGISTRY["energy.apply"]
+    p = o.params.model_construct(tag="f", new_tag="n")
+    # The scan's file is gone, then cut short.
+    path = project.work_dir / "h5/f_bin2.h5"
+    for make in (lambda: None, lambda: (path.parent.mkdir(), path.write_bytes(b"\x89HDF\r\n\x1a\n"))):
+        make()
+        with pytest.raises(Refused, match=rf"{re.escape(str(path))} is not a scan's h5 file \(.*Unable to"):
+            dispatch.reads(o, p, project)
+
+    def fn(p, project):
+        return {}["exchange/theta"]
+
+    for told in ({"reads": fn, "scans": ()}, {"scans": fn}):
+        o = build("test.reads", cost="job", params=Params, result=Result, fn=_nothing, **told)
+        with pytest.raises(Refused, match=r"test.reads: what it reads cannot be told \(KeyError: 'exchange/theta'\)"):
+            dispatch.reads(o, Params(), project)
 
 
 def test_a_short_call_from_elsewhere_than_the_gui_is_shown_on_it(project, monkeypatch, run_job):

@@ -292,11 +292,20 @@ def reads(op: Op, p: Params, project: Project) -> set[str]:
     its input paths, what its `reads` names and the files of the scans its
     `scans` names."""
     r = {getattr(p, k) for k in op.path_fields(_In) if getattr(p, k) is not None}
+
+    def told(by: Callable[[Any, Any], Iterable[str]]) -> list[str]:
+        # The op's functions read the files as they are; its own refusal of
+        # one missing or cut short comes only when it runs.
+        try:
+            return list(by(p, project))
+        except (OSError, KeyError) as e:
+            raise Refused(f"{op.name}: what it reads cannot be told ({type(e).__name__}: {e})") from e
+
     if op.reads is not None:
-        r |= set(op.reads(p, project))
+        r |= set(told(op.reads))
     if op.scans:
         f = project.reload()
-        named = (getattr(p, k) for k in op.scans) if not callable(op.scans) else [list(op.scans(p, project))]
+        named = (getattr(p, k) for k in op.scans) if not callable(op.scans) else [told(op.scans)]
         for v in named:
             for s in map(f.find_scan, [v] if isinstance(v, str) else v or []):
                 if s is not None:

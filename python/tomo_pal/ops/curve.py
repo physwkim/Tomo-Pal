@@ -106,8 +106,12 @@ def same_layer(ref: np.ndarray, slices: np.ndarray) -> tuple[int, int, int, floa
 def _moved_from(path: Path) -> str | None:
     """The scan whose frames scan file `path`'s were moved from, by a curve or
     to the reference magnification; None: they are the original frames."""
-    with h5py.File(path, "r") as f:
-        mark = dxchange.attrs(f).get(CORRECTED)
+    try:
+        with h5py.File(path, "r") as f:
+            mark = dxchange.attrs(f).get(CORRECTED)
+    except OSError as e:
+        # h5py's own names no file.
+        raise Refused(f"{path} is not a scan's h5 file ({e})") from e
     return None if mark is None else json.loads(mark)["source"]
 
 
