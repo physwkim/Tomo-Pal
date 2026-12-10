@@ -1870,6 +1870,20 @@ def test_more_fields_that_are_no_json_object_are_said_not_raised(win, text):
     assert win.statusBar().currentMessage() == "Preview: more fields: not a JSON object"
 
 
+def test_compare_is_not_submitted_on_an_roi_layer_short_of_its_two_rectangles(app, win, monkeypatch):
+    pt, submitted = win.tabs["Preview"], []
+    monkeypatch.setattr(pt, "submit", lambda op, p: submitted.append(p))
+    win.set_context(tag="s")
+    pt._roi_layer()
+    roi = pt.view.model.layers["ROI"]
+    for n in (0, 1):
+        pt.compare()
+        assert submitted == [] and f"the ROI layer has {n} of its two rectangles" in win.statusBar().currentMessage()
+        roi.add([[n, n], [n, n + 4], [n + 4, n + 4], [n + 4, n]], shape_type="rectangle")
+    pt.compare()
+    assert [(p["signal"], p["background"]) for p in submitted] == [((0, 4, 0, 4), (1, 5, 1, 5))]
+
+
 def test_a_compare_and_a_split_shown_take_the_others_layers_away(app, win):
     pt, wd, rng = win.tabs["Preview"], win.project.work_dir, np.random.default_rng(0)
     win.set_context(tag="s")

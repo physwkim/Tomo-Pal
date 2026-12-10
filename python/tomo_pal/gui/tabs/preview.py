@@ -274,8 +274,13 @@ class PreviewTab(Tab):
         if "ROI" in self.view.model.layers:
             roi = self.view.model.layers["ROI"]
             rects = [d for d, t in zip(roi.data, roi.shape_type) if t == "rectangle"]
-            if len(rects) >= 2:
-                p["signal"], p["background"] = _rect(rects[0]), _rect(rects[1])
+            if len(rects) < 2:
+                self.say(
+                    f"Preview: the ROI layer has {len(rects)} of its two rectangles: draw the signal and "
+                    "the background, or delete the layer to compare without a CNR"
+                )
+                return
+            p["signal"], p["background"] = _rect(rects[0]), _rect(rects[1])
         self.submit("recon.compare", p)
 
     def split(self) -> None:
