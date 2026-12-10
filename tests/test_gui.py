@@ -307,6 +307,21 @@ def test_a_calls_progress_line_stays_until_the_call_ends(app, win, monkeypatch):
     assert pump(app, 10, lambda: win.statusBar().currentMessage() == "")
 
 
+def test_what_a_tab_said_leaves_the_status_bar_with_the_tab(app, win):
+    bar = win.statusBar()
+    win.show_tab("Data")
+    win.tabs["Data"].say("Data: name the group")
+    win.show_tab("Align")
+    assert bar.currentMessage() == ""
+    # What is not the tab left's stays: the window's, or the tab's shown now.
+    for said in ("recon.run job j1 failed: no GPU", "Batch: skipped s: see the state column"):
+        bar.showMessage(said)
+        win.show_tab("Batch")
+        assert bar.currentMessage() == said
+        win.show_tab("Align")
+    assert bar.currentMessage() == ""
+
+
 def _elsewhere(app, fn):
     """`fn()` on a thread of its own, as another process calls, while the Qt
     thread runs: a call that reaches the GUI waits for it."""

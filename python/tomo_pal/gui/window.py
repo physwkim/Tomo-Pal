@@ -298,6 +298,10 @@ class MainWindow(qt.QMainWindow):
 
     def _tab_changed(self, i: int) -> None:
         self.stackParams.setCurrentIndex(i)
+        # What another tab said, each under its name, would read as this one's.
+        said = self.statusBar().currentMessage()
+        if any(said.startswith(f"{name}: ") for n, name in enumerate(self.tabs) if n != i):
+            self.statusBar().clearMessage()
         self._fit.start()
 
     def _fit_column(self) -> None:
