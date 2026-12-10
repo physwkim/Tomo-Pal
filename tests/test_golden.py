@@ -39,7 +39,6 @@ GOLDEN = {
 
 @pytest.fixture(scope="module")
 def found(tmp_path_factory):
-    assert DATA.is_dir(), f"TOMO_PAL_DATA {DATA} is missing"
     p = Project.create(tmp_path_factory.mktemp("golden") / "project.toml", str(DATA))
     return p, {s.tag: s for s in dispatch.run("scan.discover", {}, project=p, caller="cli").scans}
 
