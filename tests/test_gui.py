@@ -1861,6 +1861,24 @@ def test_apply_roll_moves_turns_and_reconstructs_the_loops_frames_in_one_job(win
     assert submitted[-1][1]["new_tag"] == "s_curve_roll2"
 
 
+def test_a_compare_and_a_split_shown_take_the_others_layers_away(app, win):
+    pt, wd, rng = win.tabs["Preview"], win.project.work_dir, np.random.default_rng(0)
+    win.set_context(tag="s")
+    save_h5(wd / "cmp.h5", {}, slice=rng.random((2, 8, 8), dtype="f4"), xz=rng.random((2, 4, 8), dtype="f4"))
+    save_h5(wd / "split.h5", {}, slice=rng.random((2, 8, 8), dtype="f4"), frc=np.linspace(1, 0, 16))
+    variant = {"label": "a", "signal_mean": None, "background_mean": None, "background_std": None, "cnr": None,
+               "window": [0.0, 1.0]}
+    compared = {"artifacts": [str(wd / "cmp.h5")], "variants": [variant, variant | {"label": "b"}], "at": [1, 2, 3]}
+    halved = {"artifacts": [str(wd / "split.h5")], "nproj": [8, 8], "at": [1, 2, 3], "correlation": 0.9,
+              "resolution_px": None}
+    pt.on_job(_job("recon.compare", {"tag": "s"}, compared))
+    assert names(pt.view) == ["variant slice", "variant xz"]
+    pt.on_job(_job("recon.split", {"tag": "s"}, halved))
+    assert names(pt.view) == ["half even", "half odd"]
+    pt.on_job(_job("recon.compare", {"tag": "s"}, compared))
+    assert names(pt.view) == ["variant slice", "variant xz"]
+
+
 @pytest.mark.gpu
 def test_a_preview_is_made_again_only_as_its_inputs_change_and_a_compare_shown_stays(app, win, monkeypatch):
     pt = win.tabs["Preview"]

@@ -200,8 +200,7 @@ class PreviewTab(Tab):
     def _show(self, r: Result) -> None:
         a = r.arrays
         self._result(None)
-        for name in [lay.name for lay in self.view.model.layers if lay.name.startswith(("v", "half"))]:
-            self.view.model.layers.remove(name)
+        self._drop_job_layers()
         planes(self.view, a["slice"], a["xz"], a["yz"], r.window)
         z, y, x = r.at
         self.z.blockSignals(True)
@@ -214,6 +213,11 @@ class PreviewTab(Tab):
         self.info.setText(
             f"center {r.center_px:.2f} px, {units.beam(r.tilt_deg)}, z {z} y {y} x {x} of depth {r.depth}; {fields}"
         )
+
+    def _drop_job_layers(self) -> None:
+        """The layers of the compare or split shown, which the next shown replaces."""
+        for name in [lay.name for lay in self.view.model.layers if lay.name.startswith(("variant ", "half "))]:
+            self.view.model.layers.remove(name)
 
     def show_result(self, op: str, params: dict, r: Result) -> None:
         super().show_result(op, params, r)
@@ -284,6 +288,7 @@ class PreviewTab(Tab):
         self._job = st
         self._arrays = a
         self._hold()
+        self._drop_job_layers()
         if st.op == "recon.compare":
             vs = r["variants"]
             self.cnr.setRowCount(len(vs))
