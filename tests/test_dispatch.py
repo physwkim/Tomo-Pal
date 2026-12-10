@@ -3,6 +3,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import threading
 
 import pytest
@@ -274,6 +275,22 @@ def test_the_runtime_dir_is_this_users_alone(project, tmp_path, monkeypatch):
     (tmp_path / "elsewhere").mkdir()
     with pytest.raises(TomoPalError, match="tomo-pal is not a directory of this user's"):
         locks.runtime_dir()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX owners")
+def test_the_runtime_dir_in_a_shared_tmp_is_each_users_own(tmp_path, monkeypatch):
+    monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    # The first user's.
+    mine = locks.runtime_dir()
+    assert mine.parent == tmp_path and mine.stat().st_mode & 0o777 == 0o700
+    # A second user is not sent to it: only a directory of their own name made by another is refused.
+    other = os.getuid() + 1
+    monkeypatch.setattr(os, "getuid", lambda: other)
+    (tmp_path / f"tomo-pal-{other}").mkdir()
+    with pytest.raises(TomoPalError, match=rf"tomo-pal-{other} is not a directory of this user's"):
+        locks.runtime_dir()
+    assert mine.name != f"tomo-pal-{other}"
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX modes and links")

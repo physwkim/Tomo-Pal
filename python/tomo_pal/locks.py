@@ -65,10 +65,15 @@ else:
 def runtime_dir() -> Path:
     """Where this user's processes keep the locks and sockets they share: a
     directory of this user's alone, so no other plants a file or a link
-    there for them to open."""
+    there for them to open. Without XDG_RUNTIME_DIR it is in the temporary
+    directory, which every user of the machine may share, under this user's
+    own name."""
     from tomo_pal import TomoPalError
 
-    d = Path(os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir()) / "tomo-pal"
+    if xdg := os.environ.get("XDG_RUNTIME_DIR"):
+        d = Path(xdg) / "tomo-pal"
+    else:
+        d = Path(tempfile.gettempdir()) / ("tomo-pal" if os.name == "nt" else f"tomo-pal-{os.getuid()}")
     d.mkdir(mode=0o700, parents=True, exist_ok=True)
     if os.name != "nt":
         st = d.lstat()
