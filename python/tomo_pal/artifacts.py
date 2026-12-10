@@ -82,7 +82,9 @@ def _journal(path: Path) -> Iterator[IO]:
 
 
 @contextmanager
-def restored(beside: Path, paths: Iterable[Path], back: Callable[[], None], note: Any = None) -> Iterator[None]:
+def restored(
+    beside: Path, paths: Iterable[Path], back: Callable[[], None], note: Any = None
+) -> Iterator[Callable[[Any], None]]:
     """Unless the block ends, each of `paths` is put back as the block found
     it, with the file it held or with none. A file some record names is
     replaced only in such a block, which ends once the record names the new
@@ -93,7 +95,8 @@ def restored(beside: Path, paths: Iterable[Path], back: Callable[[], None], note
     `note`, and keeps each file beside its own: `recover` under the record's
     lock puts back, which is what `back` does as the block leaves, and what
     the next taker of that lock does for a block that could not, its process
-    killed or its `back` failed."""
+    killed or its `back` failed. The block is given a function that adds a
+    note to the journal's."""
     n = next(_kept)
     journal = beside.with_name(f".{beside.name}.{_me}.{n:08d}.held")
     olds = {p: p.with_name(f".{p.name}.{_me}.{n}.kept") for p in dict.fromkeys(Path(os.path.abspath(p)) for p in paths)}
@@ -111,7 +114,7 @@ def restored(beside: Path, paths: Iterable[Path], back: Callable[[], None], note
                 # Only from here on is a file replaced: before it, the kept ones are all there is to remove.
                 _line(f, {"absent": absent})
                 _sync_dir(root)
-                yield
+                yield lambda more: _line(f, {"note": more})
                 _line(f, {"done": True})
             finally:
                 _held.discard(journal)

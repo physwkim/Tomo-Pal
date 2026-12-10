@@ -242,6 +242,22 @@ def test_a_step_whose_putting_back_fails_is_put_back_by_the_next_to_open_the_pro
     assert not [p.name for p in project.work_dir.iterdir() if p.suffix in (".kept", ".held")]
 
 
+def test_a_step_that_does_not_end_leaves_the_scans_another_wrote_since(project):
+    scan = lambda tag, bin: Scan(tag=tag, kind="fly", h5=f"{tag}.h5", bin=bin)
+    project.commit(lambda f: f.scan.extend([scan("a", 2), scan("b", 2)]))
+    other = Project(project.path)
+
+    def theirs(f):
+        f.scan[0] = scan("a", 8)
+        f.scan.append(scan("n", 8))
+
+    with pytest.raises(KeyError), project.whole(["a", "b", "n"], []):
+        project.commit(lambda f: f.scan.__setitem__(slice(None), [scan("a", 4), scan("b", 4)]))
+        other.commit(theirs)
+        raise KeyError
+    assert [(s.tag, s.bin) for s in project.reload().scan] == [("a", 8), ("b", 2), ("n", 8)]
+
+
 def test_invalid_mutation_is_rejected(project):
     def bad(f):
         f.group.append(Group(name="g"))

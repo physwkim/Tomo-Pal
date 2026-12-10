@@ -264,6 +264,8 @@ class Project:
         if not self.path.is_file():
             # Before its lock file is made beside it.
             raise FileNotFoundError(f"no project file {self.path}")
+        # The open `whole` blocks: each one's tags, its journal's note and the scans it last noted.
+        self._steps: list[list[Any]] = []
         self.reload()
 
     @classmethod
@@ -333,6 +335,11 @@ class Project:
                 held.enter_context(restored(self.path, files, self._recover, {"revision": new.project.revision}))
             for path, part in files.items():
                 locks.replace(part, path)
+            for step in self._steps:
+                # Before it is written: a step killed in between wrote it or not.
+                if (scans := _scans(new, step[0])) != step[2]:
+                    step[1]({"scans": scans})
+                    step[2] = scans
             _write(self.path, new)
         self.data = new
         return new
@@ -341,11 +348,17 @@ class Project:
     def whole(self, tags: Iterable[str], files: Iterable[Path]) -> Iterator[None]:
         """A step of several commits, done or not at all: unless the block
         ends, the scans `tags` are back as it found them, there or not, and
-        so is each of `files` (`artifacts.restored`)."""
-        cur = self.reload()
-        note = {"scans": {t: (s := cur.find_scan(t)) and s.model_dump(mode="json") for t in tags}}
-        with restored(self.path, files, self.reload, note):
-            yield
+        so is each of `files` (`artifacts.restored`). A scan another has
+        written since the step last did is left as that one wrote it."""
+        tags = list(tags)
+        found = _scans(self.reload(), tags)
+        with restored(self.path, files, self.reload, {"scans": found}) as note:
+            step = [tags, note, found]
+            self._steps.append(step)
+            try:
+                yield
+            finally:
+                self._steps.remove(step)
 
     def _recover(self) -> None:
         """Under the lock."""
@@ -357,21 +370,28 @@ class Project:
         return None if at is None else self._read().project.revision >= at
 
     def _undo(self, notes: list[dict[str, Any]]) -> None:
-        """Under the lock: the scans a `whole` that left `notes` found, back."""
-        before = {t: s and Scan.model_validate(s) for t, s in notes[0].get("scans", {}).items()}
+        """Under the lock: the scans a `whole` that left `notes` found, back,
+        where they are as it wrote them."""
+        if "scans" not in notes[0]:
+            return
+        now = self._read()
+        mine = {
+            t: old
+            for t, old in notes[0]["scans"].items()
+            if (cur := _scans(now, [t])[t]) != old and any(n["scans"][t] == cur for n in notes)
+        }
 
         def back(f: ProjectFile) -> None:
-            for t, old in before.items():
+            for t, old in mine.items():
                 cur = f.find_scan(t)
                 if old is None:
-                    f.scan = [s for s in f.scan if s is not cur]
+                    f.scan.remove(cur)
                 elif cur is None:
-                    f.scan.append(old)
+                    f.scan.append(Scan.model_validate(old))
                 else:
-                    f.scan[f.scan.index(cur)] = old
+                    f.scan[f.scan.index(cur)] = Scan.model_validate(old)
 
-        now = self._read()
-        if any(now.find_scan(t) != old for t, old in before.items()):
+        if mine:
             self._commit(back, {})
 
     def _read(self) -> ProjectFile:
@@ -385,6 +405,11 @@ class Project:
             # Every holder first: none reads or writes over what a killed one left half done.
             self._recover()
             yield
+
+
+def _scans(f: ProjectFile, tags: Iterable[str]) -> dict[str, dict[str, Any] | None]:
+    """Each of scans `tags` as a journal notes it, None for none."""
+    return {t: (s := f.find_scan(t)) and s.model_dump(mode="json") for t in tags}
 
 
 def _write(path: Path, data: ProjectFile) -> None:
