@@ -142,6 +142,7 @@ class Tab(qt.QWidget):
         self._ends: dict[str, Callable[[JobState], None]] = {}
         self._kept: dict[str, tuple[dict[str, Any], Any]] = {}  # what: its params, a result shown
         self._gates: list[tuple[Callable[[bool], None], Fits]] = []
+        self._steps: list[tuple[qt.QGroupBox, str]] = []
 
     def heightForWidth(self, w: int) -> int:
         # Read by the _Page scrolling the tab as its least height; a layout's
@@ -149,12 +150,16 @@ class Tab(qt.QWidget):
         # scroll at any window size.
         return self.layout().totalMinimumHeightForWidth(w)
 
-    def section(self, title: str, *ops: str) -> qt.QFormLayout:
+    def section(self, title: str, *ops: str, step: bool = False) -> qt.QFormLayout:
         """A titled form in the parameters panel; given the `ops` it runs, shown
-        only in a project that offers one of them."""
+        only in a project that offers one of them. A `step` is numbered among
+        the steps shown."""
         box = qt.QGroupBox(title)
         form = qt.QFormLayout(box)
         self.panel.addWidget(box)
+        if step:
+            self._steps.append((box, title))
+            box.setTitle(f"{len(self._steps)}. {title}")
         if ops:
             self.gate(box.setVisible, offers(*ops))
         return form
@@ -179,6 +184,9 @@ class Tab(qt.QWidget):
         """Show what project file `f` offers, and hide the rest."""
         for show, fits in self._gates:
             show(fits(f))
+        shown = [(box, title) for box, title in self._steps if not box.isHidden()]
+        for n, (box, title) in enumerate(shown, 1):
+            box.setTitle(f"{n}. {title}")
 
     def viewer(self, title: str, docked: bool = True) -> Viewer:
         """A viewer of this tab; a docked one's layer list and controls show

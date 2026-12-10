@@ -469,6 +469,16 @@ def test_a_tomo_project_hides_what_only_a_tilted_axis_has_and_empties_its_tilts(
     assert energy <= set(RunOpDialog(win, None)._names)
 
 
+def test_aligns_sections_are_numbered_in_the_order_shown(app, win):
+    align = win.tabs["Align"]
+    boxes = align.method.parentWidget().parentWidget().findChildren(qt.QGroupBox)
+    titles = lambda: [b.title() for b in boxes if not b.isHidden()]
+    assert titles() == ["1. Center estimate", "2. Center sweep", "3. Tilt", "4. Shift curve"]
+    dispatch.run("project.workflow", {"kind": "tomo", "xanes": False}, project=win.project, caller="gui")
+    win.on_project()
+    assert titles() == ["1. Center estimate", "2. Center sweep", "3. Shift curve"]
+
+
 def test_a_xanes_project_puts_scans_in_a_series_in_data_and_picks_the_reference_in_energy(app, win):
     tabs, data, energy = win.tabWidget, win.tabs["Data"], win.tabs["Energy"]
     page, col, box = tabs.indexOf(win.tabEnergy), DATA_COLUMNS.index("series"), data.series.parentWidget()

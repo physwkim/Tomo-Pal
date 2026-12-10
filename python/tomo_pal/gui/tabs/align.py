@@ -109,7 +109,8 @@ class AlignTab(Tab):
         self._tag: str | None = None
         self._turn: str | None = None  # the scan in view's, `raw.range_check`
 
-        self.estimates = self.section("1. Center estimate", "align.rings", "align.center_estimate", "align.center_halves")
+        estimate_ops = ("align.rings", "align.center_estimate", "align.center_halves")
+        self.estimates = self.section("Center estimate", *estimate_ops, step=True)
         self.estimator = qt.QComboBox()
         self.estimator.setToolTip(
             "Vo: the sinogram's Fourier symmetry; entropy: the slice's least entropy; phase correlation: the first"
@@ -128,7 +129,7 @@ class AlignTab(Tab):
         self.estimates.addRow(self.estimate_out)
         self.estimator.currentTextChanged.connect(self._estimator)
 
-        sweep = self.section("2. Center sweep")
+        sweep = self.section("Center sweep", step=True)
         self.center = qt.QLineEdit()
         self.half = dspin(0, 2000, 24, 1)
         self.cstep = dspin(0.05, 100, 1, 2, 0.5)
@@ -155,13 +156,13 @@ class AlignTab(Tab):
             button("Decide selected center", self.decide_center),
         )
 
-        tilt = self.section("3. Tilt", "align.tilt_scan")
+        tilt = self.section("Tilt", "align.tilt_scan", step=True)
         self.tilts = qt.QLineEdit("16 18 20 22 24")
         tilt.addRow("tilts °", self.tilts)
         tip = "each tilt's band-middle slice, by the scan's center (job)"
         tilt.addRow(button("Tilt scan", self.tilt_scan, tip), button("Decide selected tilt", self.decide_tilt))
 
-        curve = self.section("4. Shift curve", *CURVE_METHODS.values())
+        curve = self.section("Shift curve", *CURVE_METHODS.values(), step=True)
         self.new_tag = qt.QLineEdit(placeholderText="<scan>_curve, the first free")
         self.rounds = spin(1, 100, 12)
         self.rounds.setPrefix("at most ")
