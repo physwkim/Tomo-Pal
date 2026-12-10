@@ -14,6 +14,7 @@ from tomo_pal.ops.chem import (
     _spectra,
     _within,
     dichroic_part,
+    e50,
     fit_holds,
     fits,
     spectrum_path,
@@ -182,6 +183,14 @@ def test_the_fits_ranges_are_ordered_and_its_windows_odd():
     # A fit written when it smoothed one way.
     assert FitParams(**FIT, smooth="gaussian", sigma_vox=2.0) == FitParams(**FIT, sigma_vox=2.0)
     assert FitParams(**FIT, smooth="savgol", width=7) == FitParams(**FIT, sigma_vox=0.0, spectrum="savgol", width=7)
+
+
+def test_e50_is_none_where_under_two_energies_lie_above_the_pre_edge():
+    E = np.arange(8330.0, 8371.0, 5.0)
+    mun = np.linspace(0.0, 1.0, len(E), dtype="f4")[:, None]
+    assert e50(E, mun, 8334.0)[0] == pytest.approx(8350.0)
+    # pre_below_ev between the last two energies, and above the last.
+    assert np.isnan(e50(E, mun, 8367.0)).all() and np.isnan(e50(E, mun, 8380.0)).all()
 
 
 def test_a_quadratic_that_opens_upward_has_no_white_line():

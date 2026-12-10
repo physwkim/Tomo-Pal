@@ -145,15 +145,17 @@ def dichroic_part(E: np.ndarray, mean: np.ndarray, g: np.ndarray) -> np.ndarray:
 def e50(E: np.ndarray, mun: np.ndarray, pre_below: float) -> np.ndarray:
     """[nE, N] normalised spectra -> where each first rises through 0.5 above
     `pre_below`, linear between the bracketing energies; NaN for none."""
+    out = np.full(mun.shape[1], np.nan, np.float32)
     k0 = int(np.searchsorted(E, pre_below))
     above = mun[k0:] >= 0.5
+    if not len(above):
+        return out
     k = np.argmax(above, 0) + k0
-    ok = above.any(0) & (k > k0)
-    cols = np.arange(mun.shape[1])
-    kk = np.where(ok, k, k0 + 1)
+    cols = np.flatnonzero(above.any(0) & (k > k0))
+    kk = k[cols]
     a, b = mun[kk - 1, cols], mun[kk, cols]
-    out = E[kk - 1] + (0.5 - a) * (E[kk] - E[kk - 1]) / np.where(b > a, b - a, np.nan)
-    return np.where(ok, out, np.nan).astype(np.float32)
+    out[cols] = E[kk - 1] + (0.5 - a) * (E[kk] - E[kk - 1]) / np.where(b > a, b - a, np.nan)
+    return out
 
 
 def white_line_quadratic(E: np.ndarray, mu: np.ndarray, wl: tuple[float, float], points: int) -> np.ndarray:
