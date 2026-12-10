@@ -2696,6 +2696,12 @@ def test_the_right_columns_docks_show_their_contents_whole_and_the_layer_list_th
     assert qv.dockLayerList.height() > qv.dockLayerList.minimumSizeHint().height()
 
 
+def test_the_jobs_and_log_docks_stay_out_of_the_right_column_whose_docks_are_fitted(win):
+    # The column's fit asks each of its docks its contents' height, which only a dock made for it answers.
+    for dock in (win.dockJobs, win.dockLog):
+        assert dock.allowedAreas() == qt.Qt.BottomDockWidgetArea
+
+
 def test_a_viewer_makes_its_canvas_when_first_shown_and_shows_its_docks_while_it_is(app, win):
     at, vt = win.tabs["Align"], win.tabs["Volume"]
     assert not any(v._qt_viewer for t in win.tabs.values() for v in t.viewers)

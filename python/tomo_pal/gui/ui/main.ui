@@ -177,6 +177,9 @@
    <property name="windowTitle">
     <string>Jobs</string>
    </property>
+   <property name="allowedAreas">
+    <set>Qt::BottomDockWidgetArea</set>
+   </property>
    <attribute name="dockWidgetArea">
     <number>8</number>
    </attribute>
@@ -187,6 +190,9 @@
   <widget class="QDockWidget" name="dockLog">
    <property name="windowTitle">
     <string>Log</string>
+   </property>
+   <property name="allowedAreas">
+    <set>Qt::BottomDockWidgetArea</set>
    </property>
    <attribute name="dockWidgetArea">
     <number>8</number>
