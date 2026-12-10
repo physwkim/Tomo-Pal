@@ -120,6 +120,9 @@ class RunOpDialog(qt.QDialog):
     def __init__(self, win, op: str | None = None):
         super().__init__(win)
         self.win = win
+        # Else each one made stays the window's child, hearing every job's end.
+        self.setAttribute(qt.Qt.WA_DeleteOnClose)
+        self._gone = False  # closed: the call it waits on answers no one
         self.setWindowTitle("Run op")
         self.resize(900, 700)
         self.combo = qt.QComboBox()
@@ -190,10 +193,20 @@ class RunOpDialog(qt.QDialog):
             self._job = st.id
             self.text.setPlainText(f"job {st.id} submitted on GPU {st.gpu}" if st.gpu is not None else f"job {st.id}")
             return
-        fail = self.text.setPlainText
+
+        def fail(msg: str) -> None:
+            if not self._gone:
+                self.text.setPlainText(msg)
+
         self.win.runner.run(name, params, lambda r: self._show(name, r), channel="dialog", failed=fail)
 
+    def done(self, r: int) -> None:
+        self._gone = True
+        super().done(r)
+
     def _show(self, name: str, r: Result) -> None:
+        if self._gone:
+            return
         result = r.model_dump(mode="json")
         self.text.setPlainText(json.dumps(result, indent=1))
         self._figure(save_figure(self.win.project, name, result, r.arrays, figure_name(name)))

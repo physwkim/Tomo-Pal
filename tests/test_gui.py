@@ -1112,6 +1112,19 @@ def test_the_op_dialog_opens_on_its_first_op_when_the_project_refuses_the_one_as
     dialog.close()
 
 
+def test_an_op_dialog_closed_is_deleted_and_hears_no_more_jobs(app, win):
+    heard = lambda: win.jobs.receivers(qt.SIGNAL("ended(PyObject)"))  # noqa: E731
+    before = heard()
+    dialog = RunOpDialog(win, None)
+    dialog.show()
+    assert heard() == before + 1
+    dialog.close()
+    app.sendPostedEvents(None, qt.QEvent.Type.DeferredDelete)
+    assert not shiboken6.isValid(dialog) and heard() == before
+    # A call it left running answers no one.
+    dialog._show("volume.focus_by_z", FocusResult(shape=(1, 1, 1), step=1, peak_z=0, peak_focus=1.0, band=(0, 0), air=[], wrap=None))
+
+
 def test_the_jobs_dock_shows_an_mcp_call_while_it_runs_and_cancels_it(app, win, project, held):
     h = held(project, "mcp")
     t = win.jobs.table
