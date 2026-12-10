@@ -64,7 +64,9 @@ def discover(ctx: Context, p: DiscoverParams) -> DiscoverResult:
 
 
 def _put(f: ProjectFile, scan: Scan, overwrite: bool) -> None:
-    """Add `scan`, or replace the scan with its tag, keeping that one's group."""
+    """Add `scan`, or replace the scan with its tag, keeping what was said of
+    that tag: its group and, unless `scan` names its own, its energy series
+    and energy."""
     old = f.find_scan(scan.tag)
     if old is None:
         f.scan.append(scan)
@@ -72,6 +74,8 @@ def _put(f: ProjectFile, scan: Scan, overwrite: bool) -> None:
     if not overwrite:
         raise Refused(f"scan {scan.tag} exists; pass overwrite to replace it")
     scan.group = old.group
+    if scan.series is None:
+        scan.series, scan.energy_ev = old.series, old.energy_ev
     f.scan[f.scan.index(old)] = scan
 
 
