@@ -36,7 +36,7 @@ class EnergyTab(Tab):
         self.table.horizontalHeaderItem(COLUMNS.index("shift x, y, z (vox)")).setToolTip(tip)
         tip = "the magnification, turn (°) and longest deformation (vox) energy.register found from paired particles"
         self.table.horizontalHeaderItem(COLUMNS.index("fit")).setToolTip(tip)
-        tip = "RMS of the shifts object masks still find in the object's quarters once read through the fit"
+        tip = "RMS of the shifts left once read through the fit: in the blocks held out of it, or, of an object that cuts into no blocks, in the quarters of its outline"
         self.table.horizontalHeaderItem(COLUMNS.index("residual")).setToolTip(tip)
         top = qt.QHBoxLayout()
         top.addWidget(qt.QLabel("series"))
@@ -108,7 +108,7 @@ class EnergyTab(Tab):
             e = None if e is None or e.state == "reference" else e
             shift = "" if e is None else ", ".join(f"{v:+.2f}" for v in e.shift_vox)
             fit = "" if e is None else f"x{e.scale:.5f}, {e.turn_deg:.3f}°, {e.bend_vox:.2f}"
-            res = "" if e is None else "unmeasured" if e.residual_vox is None else f"{e.residual_vox:.2f}"
+            res = "" if e is None else "unmeasured" if e.residual_vox is None else f"{e.residual_vox:.2f} {e.residual_by or ''}".strip()
             marks = (
                 ("reference", s.energy_ev == ref),
                 ("corrected", moved),

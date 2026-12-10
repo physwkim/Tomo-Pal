@@ -492,7 +492,8 @@ def test_energy_registers_a_series_to_the_reference_and_shows_what_each_energy_m
     assert [float(v) for v in row[1][0].split(",")] == pytest.approx([-1.5, 2.0, 0.5], abs=0.05)
     scale, turn, bend = (float(v.strip("x°")) for v in row[1][1].split(", "))
     assert (scale, turn, bend) == pytest.approx((1.0, 0.0, 0.0), abs=0.1) and scale == pytest.approx(1.0, abs=2e-3)
-    assert float(row[1][2]) < 0.2 and row[1][3] == "registered"
+    residual, by = row[1][2].split()
+    assert float(residual) < 0.2 and (by, row[1][3]) == ("blocks", "registered")
     assert (status.status(p, g).next_tab, status.status(p, g).next_why) == ("Chemistry", "fit the spectra")
     # A final volume made again leaves its registration stale.
     _final(p, "t", _sample((0.5, 2.0, -1.5), seed=3))

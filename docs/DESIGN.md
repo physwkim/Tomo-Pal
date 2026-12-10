@@ -516,15 +516,19 @@ Chemistry의 피팅이 온다.
      block은 빼고) 맞춘다. 입자가 붙어 한 덩어리가 되어 짝을 못 찾는 시료에서
      E에 따라 변하는 배율이 여기서 잡힌다. 배율은 세 축 공통의 값 하나다: zone
      plate는 상을 고르게 키우고, 축마다 맞추면 block이 조금만 걸친 회전축
-     방향이 따로 놀았다(261209 NCM 8335 eV: 단면 +0.2 %, 회전축 −0.03 %). 그 변환으로 다시 읽어 block들의
-     남은 이동이 줄 때만 받아들이고 matrix·offset에 곱해 넣는다(네 구역의 mask는
-     판정하지 않는다: 1/5 cube 단위로 네 번 읽을 뿐이고, edge 아래에서는 윤곽이
-     기준과 달라, 261209 NCM의 8335~8346 eV에서 block의 남은 이동을 1.6에서
-     0.35 voxel로 줄이는 +0.1~0.2 % 배율을 버렸다). 결과는 E마다 matrix·offset과
+     방향이 따로 놀았다(261209 NCM 8335 eV: 단면 +0.2 %, 회전축 −0.03 %). block 셋 중
+     하나는 맞추는 데 쓰지 않고 따로 둔다. 그 변환으로 다시 읽어 따로 둔
+     block들의 남은 이동이 줄 때만 받아들이고 matrix·offset에 곱해 넣는다. 결과는 E마다 matrix·offset과
      변형 field다: 기준의
      voxel p가 그 볼륨의 matrix (p + field(p)) + offset에 있다. 찾은 변환으로
-     읽은 뒤에도 물체 mask가 물체 네 구역에서 찾는 남은 이동의 RMS가 residual
-     이고, limit을 넘거나 잴 수 없으면 check. 표에 shift x, y, z(band 가운데의
+     읽은 뒤에도 따로 둔 block들에 남은 이동의 RMS가 residual이고(residual_by
+     blocks), limit을 넘거나 잴 수 없으면 check. block이 12개 미만인 물체(떨어진
+     입자, 얇은 band)는 stretch 없이 물체 mask가 물체 네 구역에서 찾는 남은
+     이동의 RMS로 잰다(residual_by outline; 구역이 넷 미만이면 잴 수 없다).
+     block이 있는 물체를 윤곽으로 재지 않는 까닭: 1/5 cube 단위로 네 번 읽을
+     뿐이고, edge 아래에서는 윤곽이 기준과 달라, 261209 NCM의 8335 eV에서
+     block의 남은 이동을 1.6에서 0.35 voxel로 줄이는 배율을 버리고 residual을
+     1.0으로 읽었다. 표에 shift x, y, z(band 가운데의
      이동), fit(배율, 회전 °, 변형 최대 vox; tooltip에 stretch의 배율 %), residual을 보이고, 최종 볼륨이 다시
      만들어지거나 기준이 바뀌면 registration stale로 보인다.
    - 정합 stack(`energy.stack`): E마다 최종 볼륨을 정합 변환(이동, 회전, 배율,

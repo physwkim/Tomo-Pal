@@ -355,7 +355,10 @@ class Registered(BaseModel):
     stretch: Matrix = UNIT
     bend_vox: float  # the longest displacement of its field
     shift_vox: tuple[float, float, float]  # (x, y, z): what the middle of the registered band moves by
-    residual_vox: float | None  # RMS of the shifts left in the object's quarters; None: under four hold it
+    # RMS of the shifts left: in the blocks held out of the fit, or, of an object
+    # that cuts into none, in the quarters of its outline; None: under four.
+    residual_vox: float | None
+    residual_by: Literal["blocks", "outline"] | None = None
     state: Literal["reference", "registered", "check"]
 
 
@@ -513,17 +516,6 @@ class _Reference:
         # Cube c (z, y, x) is voxel first + f c.
         self.first = np.array([a for a, _ in self.box]) + (f - 1) / 2
         self.lattice = tuple((float(a), float(a + f * (k - 1))) for a, k in zip(self.first, n))
-        obj = np.argwhere(self.v > LEVEL * self.top)
-        lo, hi = obj.min(0), obj.max(0) + 1
-        cut = [[(lo[i], (lo[i] + hi[i]) // 2), ((lo[i] + hi[i]) // 2, hi[i])] for i in (1, 2)]
-        quarters = [(slice(lo[0], hi[0]), slice(*y), slice(*x)) for y in cut[0] for x in cut[1]]
-        # A quarter the object leaves almost empty has nothing to register.
-        self.quarters = [
-            (q, _taper(self.v[q].shape))
-            for q in quarters
-            if min(self.v[q].shape) >= 2 and (self.v[q] > LEVEL * self.top).mean() >= 0.02
-        ]
-        self.masks = [_mask(self.v[q], LEVEL * self.top, t) for q, t in self.quarters]
         self.side = side = tuple(min(BLOCK, k) for k in n)
         w = np.ix_(*(np.hanning(k) for k in side))
         self.window = (w[0] * w[1] * w[2]).astype(np.float32)
@@ -538,17 +530,36 @@ class _Reference:
         ]
         # A block under 16 cubes thick holds no shift to a fraction of one.
         at = at[:: -(-len(at) // BLOCKS)] if at and min(side) >= 16 else []
-        self.blocks = [(s, _white(self.v[self._cut(s)], self.window, self.low)) for s in at]
+        # Every third is held out of the fit: what those still find is the residual.
+        # Under 12, an object in particles apart or a thin band, leave under 4 to hold
+        # out or under 8 to fit: none are cut, and the object's outline is the residual.
+        blocks = [(s, _white(self.v[self._cut(s)], self.window, self.low)) for s in at] if len(at) >= 12 else []
+        self.checks, self.blocks = blocks[1::3], [b for i, b in enumerate(blocks) if i % 3 != 1]
+        self.quarters = [] if blocks else self._quarters()
+        self.masks = [_mask(self.v[q], LEVEL * self.top, t) for q, t in self.quarters]
+
+    def _quarters(self) -> list:
+        """The y, x quarters of the object, each with its taper."""
+        obj = np.argwhere(self.v > LEVEL * self.top)
+        lo, hi = obj.min(0), obj.max(0) + 1
+        cut = [[(lo[i], (lo[i] + hi[i]) // 2), ((lo[i] + hi[i]) // 2, hi[i])] for i in (1, 2)]
+        quarters = [(slice(lo[0], hi[0]), slice(*y), slice(*x)) for y in cut[0] for x in cut[1]]
+        # A quarter the object leaves almost empty has nothing to register.
+        return [
+            (q, _taper(self.v[q].shape))
+            for q in quarters
+            if min(self.v[q].shape) >= 2 and (self.v[q] > LEVEL * self.top).mean() >= 0.02
+        ]
 
     def _cut(self, s: tuple) -> tuple:
         return tuple(slice(a, a + m) for a, m in zip(s, self.side))
 
-    def _moved(self, seen: np.ndarray) -> np.ndarray:
-        """The shift, (z, y, x) in voxels, each of the reference's blocks
+    def _moved(self, blocks: list, seen: np.ndarray) -> np.ndarray:
+        """The shift, (z, y, x) in voxels, each of `blocks`, the reference's,
         still finds of `seen`, a volume's cubes read through its transform."""
         return self.f * np.array(
-            [_shift(w, _white(seen[self._cut(at)], self.window, self.low)) for at, w in self.blocks]
-        )
+            [_shift(w, _white(seen[self._cut(at)], self.window, self.low)) for at, w in blocks]
+        ).reshape(-1, 3)
 
     def _stretch(self, k: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """(S, s), (z, y, x) in voxels: one magnification, the same along
@@ -568,26 +579,23 @@ class _Reference:
         A = co[0] * np.eye(3) + np.cross(co[1:4], np.eye(3)).T
         return np.eye(3) + A, co[4:] - A @ c.mean(0)
 
-    def _left(self, e: Registered, field: np.ndarray, v: np.ndarray, top: float) -> tuple[np.ndarray, list]:
+    def _seen(self, e: Registered, field: np.ndarray, v: np.ndarray) -> np.ndarray:
         """`v`, a volume's cubes, read through `e`'s transform and `field`
-        at the reference's cubes, and the shift, in voxels, the object masks
-        still find in each quarter of the reference's object."""
+        at the reference's cubes."""
         f = self.f
         p = np.meshgrid(*(a + f * np.arange(k) for a, k in zip(self.first, v.shape)), indexing="ij")
         at = [(c - a) / f for c, a in zip(_carried(e, self.lattice, field, p), self.first)]
-        seen = ndimage.map_coordinates(v, at, order=3, mode="nearest")
-        return seen, [
-            _shift(mask, _mask(seen[w], LEVEL * top, t)) * f for mask, (w, t) in zip(self.masks, self.quarters)
-        ]
+        return ndimage.map_coordinates(v, at, order=3, mode="nearest")
 
     def register(self, d: h5py.Dataset, e: Registered, whose: str) -> tuple[Registered, np.ndarray]:
         """`e` with the transform that carries the reference's voxels onto
         `d`'s, and its field over the lattice: `_core.register_volume`'s, of
         cubes, in voxels, and on it the stretch its blocks' shifts fit,
-        kept where the blocks, read through it, find less left. Its residual is the
-        RMS of the shifts the object masks of the reference and of `d` read
-        through the transform still find in the quarters of the object,
-        None for under four."""
+        kept where the blocks held out of the fit, read through it, find less
+        left. Its residual is the RMS of the shifts those still find; of an
+        object that cuts into no blocks, of the shifts the object masks of
+        the reference and of `d` read through the transform still find in the
+        quarters of the object, None for under four."""
         f, v = self.f, _block(d, self.f, self.box)
         top = _top(v, whose)
         levels = (LEVEL * self.top, LEVEL * top)
@@ -605,11 +613,10 @@ class _Reference:
                 bend_vox=float(np.sqrt((field**2).sum(0)).max()),
             )
         )
-        seen, left = self._left(e, field, v, top)
-        # Under 8 blocks fit no affine map.
-        if left and len(self.blocks) >= 8:
-            was = self._moved(seen)
-            more = self._stretch(was)
+        seen = self._seen(e, field, v)
+        if self.checks:
+            left = self._moved(self.checks, seen)
+            more = self._stretch(self._moved(self.blocks, seen))
             # Read at S o + s, the transform's matrix and offset take both in; the field's
             # part moves by under a voxel of a field that bends over many.
             S, s = more[0][::-1, ::-1], more[1][::-1]
@@ -621,15 +628,22 @@ class _Reference:
                     stretch=tuple(tuple(float(k) for k in row) for row in S),
                 )
             )
-            # The blocks judge it, not the quarters: those read an outline four times, each to
-            # a fifth of a cube, and below an edge the outline is not the reference's.
-            again, after = self._left(stretched, field, v, top)
-            if np.sum(np.square(self._moved(again))) < np.sum(np.square(was)):
+            # Blocks of two phases that moved apart fit a map of neither: it leaves the
+            # blocks it was not fitted to no less.
+            after = self._moved(self.checks, self._seen(stretched, field, v))
+            if np.sum(np.square(after)) < np.sum(np.square(left)):
                 e, left = stretched, after
+        else:
+            left = [
+                f * _shift(mask, _mask(seen[w], LEVEL * top, t)) for mask, (w, t) in zip(self.masks, self.quarters)
+            ]
         mid = [np.array([(a + b) / 2]) for a, b in self.lattice]
         moved = (_carried(e, self.lattice, field, mid)[:, 0] - np.concatenate(mid))[::-1]
         res = None if len(left) < 4 else float(np.sqrt(np.mean(np.sum(np.square(left), 1))))
-        return e.model_copy(update=dict(shift_vox=tuple(float(k) for k in moved), residual_vox=res)), field
+        by = None if res is None else "blocks" if self.checks else "outline"
+        return e.model_copy(
+            update=dict(shift_vox=tuple(float(k) for k in moved), residual_vox=res, residual_by=by)
+        ), field
 
 
 @op(
@@ -654,14 +668,17 @@ def register(ctx: Context, p: RegisterParams) -> RegisterResult:
     Read through that, the shifts 32-cube blocks of the object still show
     against the reference's, by the phases of their values, fit `stretch`:
     the magnification an energy changes where the particles touch into one,
-    the same along every axis, and a turn; it is kept only where the blocks,
-    read through it, show less.
+    the same along every axis, and a turn. Every third block is held out of
+    that fit: it is kept only where those, read through it, show less.
     The volumes are read in cubes that keep 256 voxels a side.
     `scale`, `turn_deg` and `bend_vox`, the field's longest
     displacement, say what was found; `shift_vox` what the band's middle
-    moves by. `residual_vox`, the RMS of the shifts object masks still find
-    in the quarters of the reference's object once read through the
-    transform, checks it by other means: at most `residual_limit_vox` reads
+    moves by. `residual_vox`, the RMS of the shifts the held-out blocks
+    still find once read through the transform, checks it on what it was
+    not fitted to, `residual_by` blocks; an object that cuts into under 12
+    blocks, particles apart or a thin band, is fitted no `stretch` and
+    checked by the shifts object masks still find in the quarters of the
+    reference's object, `residual_by` outline: at most `residual_limit_vox` reads
     "registered", more or unmeasured "check"."""
     f = ctx.project.reload()
     members = sorted((s for s in f.scan if s.series == p.series), key=lambda s: s.energy_ev)

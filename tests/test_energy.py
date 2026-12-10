@@ -10,7 +10,6 @@ from scipy import ndimage
 
 from tomo_pal import Refused, _core, dispatch, jobs, scans
 from tomo_pal.artifacts import save_h5
-from tomo_pal.ops import energy
 from tomo_pal.ops.energy import registration, scales
 from tomo_pal.ops.registry import REGISTRY
 from tomo_pal.project import Scan, ZBand
@@ -329,7 +328,7 @@ def test_each_energys_final_volume_registers_to_the_references_moved_turned_and_
     )
     assert (hi.tag, hi.energy_ev, hi.state) == ("hi", 7000.0, "registered")
     assert hi.shift_vox == pytest.approx((4.18, -2.71, 1.33), abs=0.1)
-    assert hi.residual_vox < 0.2
+    assert (hi.residual_vox < 0.2, hi.residual_by) == (True, "blocks")
     # One object is no particle: only its shift is fitted.
     assert (hi.scale, hi.turn_deg, hi.bend_vox, hi.particles) == (1.0, 0.0, 0.0, 0)
     got, stale = registration(p, "s")
@@ -358,7 +357,8 @@ def test_each_energys_final_volume_registers_to_the_references_moved_turned_and_
     want = 1.03 * np.array([[np.cos(t), -np.sin(t), 0], [np.sin(t), np.cos(t), 0], [0, 0, 1]])
     np.testing.assert_allclose(m, want, atol=2e-3)
     np.testing.assert_allclose(m @ c + hi.offset, c + (4.18, -2.71, 1.33), atol=0.1)
-    assert (hi.residual_vox < 0.2, hi.state) == (True, "registered")
+    # Balls apart cut into no blocks: their outline checks it.
+    assert (hi.residual_vox < 0.2, hi.residual_by, hi.state) == (True, "outline", "registered")
     assert registration(p, "s")[1] == set()
     r = run_job(p, "energy.register", {"series": "s", "residual_limit_vox": 1e-6, "overwrite": True})
     assert r.scans[1].state == "check"
@@ -372,23 +372,22 @@ def test_each_energys_final_volume_registers_to_the_references_moved_turned_and_
     assert registration(p, "s")[1] == {"lo", "hi"}
 
 
-def test_a_stretch_is_kept_by_what_its_blocks_find_left_not_by_the_quarters(energies, run_job, monkeypatch):
+def test_an_object_that_cuts_into_blocks_is_checked_by_those_held_out_not_by_its_outline(energies, run_job):
     p = energies
     run(p, "energy.reference", ref_ev=6000.0)
     _decided(p)
+    # Below an edge the plate absorbs half and what it is mounted on shows:
+    # the outline is not the reference's, the plate's texture is.
+    pad = np.array([0, 16, 16])
+    z, _, x = np.indices(np.array(SHAPE) + 2 * pad)
+    glue = 0.4 / (1 + np.exp(27 - z)) / (1 + np.exp(z - 36)) / (1 + np.exp(x - 80.0))
+    plate = _sample(seed=1) - 0.05 * np.random.default_rng(1).standard_normal(SHAPE).astype("f4")
     _final(p, "lo", _sample(seed=1))
-    _final(p, "hi", _sample((1.33, -2.71, 4.18), scale=1.01, seed=2))
-    # Below an edge the object's outline is not the reference's: the quarters
-    # find more left through the stretch its blocks find less left through.
-    read, quarters = energy._Reference._left, iter([0.1, 1.0])
-
-    def left(self, e, field, v, top):
-        return read(self, e, field, v, top)[0], [np.full(3, next(quarters))] * 4
-
-    monkeypatch.setattr(energy._Reference, "_left", left)
+    _final(p, "hi", _seen(np.pad(0.5 * plate, [(k, k) for k in pad], mode="edge") + glue, pad, (1.33, -2.71, 4.18), 1.01, 2, SHAPE, 0.0))
     hi = run_job(p, "energy.register", {"series": "s"}).scans[1]
     assert np.array(hi.stretch) == pytest.approx(1.01 * np.eye(3), abs=2e-3)
-    assert (hi.residual_vox, hi.state) == (pytest.approx(3**0.5), "check")
+    assert (hi.residual_by, hi.state) == ("blocks", "registered")
+    assert hi.residual_vox < 0.2
 
 
 def test_a_registration_reads_the_groups_sample_band_once_decided_and_volumes_alike(energies, run_job):
