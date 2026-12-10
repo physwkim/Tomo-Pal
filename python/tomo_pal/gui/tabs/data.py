@@ -37,6 +37,8 @@ class DataTab(Tab):
         self.table.setSelectionMode(qt.QAbstractItemView.ExtendedSelection)
         self.table.setEditTriggers(qt.QAbstractItemView.DoubleClicked)
         self.table.setSortingEnabled(True)
+        self._refill = False  # a fill waits on the cell being edited
+        self.table.itemDelegate().closeEditor.connect(lambda *_: qt.QTimer.singleShot(0, self._edited))
         series = COLUMNS.index("series")
         self.gate(lambda on: self.table.setColumnHidden(series, not on), offers("energy.series"))
         self.skipped = qt.QLabel(wordWrap=True)
@@ -86,14 +88,26 @@ class DataTab(Tab):
             "" if not d["skipped"] else "skipped: " + "; ".join(f"{raw} ({why})" for raw, why in d["skipped"])
         )
 
+    def _edited(self) -> None:
+        if self._refill:
+            self._fill()
+
     def _fill(self) -> None:
+        t = self.table
+        if t.state() == qt.QAbstractItemView.EditingState:
+            self._refill = True  # filled now, the cell's editor would close
+            return
+        self._refill = False
+        # A tag typed for a folder stays its tag until the folder is imported.
+        cells = [(t.item(r, 0), t.item(r, 1)) for r in range(t.rowCount())]
+        typed = {raw.text(): tag.text() for raw, tag in cells if tag.flags() & qt.Qt.ItemIsEditable}
         groups = {s.tag: s.group for s in self.project.data.scan}
         series = {s.tag: s.series for s in self.project.data.scan}
         rows = []
         for f in self._found:
             cells = (
                 f["raw"],
-                f["imported"][0] if f["imported"] else f["tag"],
+                f["imported"][0] if f["imported"] else typed.get(f["raw"], f["tag"]),
                 f["kind"],
                 str(f["n"]) if f["frames_per_angle"] == 1 else f"{f['n']} ×{f['frames_per_angle']}",
                 str(f["n_flat"]),

@@ -1444,6 +1444,40 @@ def test_assign_selected_without_a_group_named_asks_its_name_and_ungroups_nothin
     assert ran == [("scan.assign_group", {"tags": ["s"], "group": g}) for g in ("m2", None)]
 
 
+def test_a_tag_typed_for_a_folder_stays_as_the_data_table_is_filled_again(app, win):
+    import PySide6.QtTest
+
+    tab = win.tabs["Data"]
+    win.show_tab("Data")
+    pump(app, 0.5)
+
+    def tags():
+        return {tab.table.item(r, 0).text(): tab.table.item(r, 1).text() for r in range(tab.table.rowCount())}
+
+    def cell(raw):
+        return next(tab.table.item(r, 1) for r in range(tab.table.rowCount()) if tab.table.item(r, 0).text() == raw)
+
+    tab._found = [_found("a", "a"), _found("b", "b", ["s"])]
+    tab._fill()
+    cell("a").setText("mine")
+    # The project changes, or another folder's import ends and the folders are listed again.
+    tab.on_project()
+    tab._found = [_found("a", "a"), _found("b", "b", ["s"]), _found("c", "c")]
+    tab._fill()
+    assert tags() == {"a": "mine", "b": "s", "c": "c"}
+    # A cell being edited keeps its editor: the table is filled once it closes.
+    tab.table.editItem(cell("c"))
+    editor = tab.table.viewport().findChild(qt.QLineEdit)
+    editor.setText("typing")
+    tab._found = [_found("a", "a", ["other"]), _found("b", "b", ["s"]), _found("c", "c")]
+    tab.on_project()
+    assert shiboken6.isValid(editor) and editor.isVisible() and tags()["a"] == "mine"
+    PySide6.QtTest.QTest.keyClick(editor, qt.Qt.Key_Return)
+    pump(app, 0.1)
+    # Imported, a folder shows the tag it was imported under.
+    assert tags() == {"a": "other", "b": "s", "c": "typing"}
+
+
 def _sweep_result():
     """A sweep of four 8×8 candidates, 65 best and 63 its rival."""
     rival = Rival(index=0, center_px=63.0, prominence=1.0, deficit=0.01)
