@@ -17,7 +17,7 @@ from scipy import fft as sfft
 from scipy import ndimage
 
 from tomo_pal import Refused, TomoPalError, _core, dispatch, dxchange, scans, units
-from tomo_pal.artifacts import load_h5, save_h5, written
+from tomo_pal.artifacts import load_h5, save_h5, staged, written
 from tomo_pal.dispatch import Context, refuse_scan_file
 from tomo_pal.ops.curve import CORRECTED, _apply_out, _centered, _moved_from, _refuse_corrected, _shifts, _write_moved
 from tomo_pal.ops.registry import REGISTRY, OptInPath, OptOutPath, OutputParams, Params, Result, op
@@ -281,12 +281,24 @@ def apply(ctx: Context, p: ApplyParams) -> ApplyResult:
         fr = fr if still else _core.warp_frames(fr, np.repeat(a, j - i, 0), np.repeat(t, j - i, 0))
         return _core.move_frames(fr, (d[i:j, 0] / s).tolist(), (d[i:j, 1] / s).tolist(), 0.0)
 
+    def place(f: ProjectFile) -> Scan:
+        """`tag`'s entry, whose place in the series `new_tag` may take."""
+        cur = f.find_scan(p.tag)
+        if cur is None or (cur.series, cur.energy_ev) != (scan.series, scan.energy_ev):
+            raise Refused(f"scan {p.tag} left series {scan.series} at {scan.energy_ev:g} eV while it was moved")
+        old = f.find_scan(p.new_tag)
+        if old is not None and old is not cur and old.series is not None:
+            raise Refused(f"new_tag: scan {p.new_tag} is series {old.series}'s at {old.energy_ev:g} eV")
+        return cur
+
     out = Path(p.out)
     with _import_lock(ctx, p.new_tag):
         # Rechecked under the lock; the dispatcher checked the tag before it.
         if ctx.project.reload().find_scan(p.new_tag) and not p.overwrite:
             raise Refused(f"scan {p.new_tag} exists; pass overwrite to replace it")
         refuse_scan_file(ctx.project, "out", out, p.new_tag)
+        # Before a frame is written; the commit checks it again.
+        place(ctx.project.data)
         mark = {
             "source": source,
             "curve": None if p.curve is None else _relative(ctx, p.curve),
@@ -295,7 +307,7 @@ def apply(ctx: Context, p: ApplyParams) -> ApplyResult:
             "scale": s,
             "optical_axis_px": xy,
         }
-        with written(out) as part:
+        with staged(out) as part:
             shape = _write_moved(
                 opath,
                 part,
@@ -303,31 +315,26 @@ def apply(ctx: Context, p: ApplyParams) -> ApplyResult:
                 mark,
                 lambda e, n: ctx.progress(e / n, f"{e}/{n} frames"),
             )
-        h5 = _relative(ctx, p.out)
-        entry = Scan(
-            tag=p.new_tag,
-            kind=orig.kind,
-            raw=orig.raw,
-            h5=h5,
-            bin=orig.bin,
-            group=scan.group,
-            series=scan.series,
-            energy_ev=scan.energy_ev,
-            **center,
-        )
+            h5 = _relative(ctx, p.out)
+            entry = Scan(
+                tag=p.new_tag,
+                kind=orig.kind,
+                raw=orig.raw,
+                h5=h5,
+                bin=orig.bin,
+                group=scan.group,
+                series=scan.series,
+                energy_ev=scan.energy_ev,
+                **center,
+            )
 
-        def mutate(f: ProjectFile) -> None:
-            # Rechecked under the lock: the series could have changed while the frames were written.
-            cur = f.find_scan(p.tag)
-            if cur is None or (cur.series, cur.energy_ev) != (scan.series, scan.energy_ev):
-                raise Refused(f"scan {p.tag} left series {scan.series} at {scan.energy_ev:g} eV while it was moved")
-            old = f.find_scan(p.new_tag)
-            if old is not None and old is not cur and old.series is not None:
-                raise Refused(f"new_tag: scan {p.new_tag} is series {old.series}'s at {old.energy_ev:g} eV")
-            cur.series = cur.energy_ev = None
-            _put(f, entry, p.overwrite)
+            def mutate(f: ProjectFile) -> None:
+                # Rechecked under the lock: the series could have changed while the frames were written.
+                cur = place(f)
+                cur.series = cur.energy_ev = None
+                _put(f, entry, p.overwrite)
 
-        ctx.project.commit(mutate)
+            ctx.project.commit(mutate, {out: part})
     return ApplyResult(
         tag=p.new_tag,
         h5=h5,

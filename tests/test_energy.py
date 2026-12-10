@@ -227,8 +227,14 @@ def test_an_energy_is_written_at_the_references_magnification_about_the_optical_
     run(p, "energy.optics", magnification=25.0, optical_axis_px=(70.5, 30.5))
     with pytest.raises(Refused, match="new_tag: scan hi keeps the original frames"):
         run_job(p, "energy.apply", {"tag": "hi_m", "new_tag": "hi", "overwrite": True})
-    with pytest.raises(Refused, match="new_tag: scan lo is series s's at 6000 eV"):
-        run_job(p, "energy.apply", {"tag": "hi_m", "new_tag": "lo", "overwrite": True})
+    # Refused before a frame of lo's is replaced, wherever the new ones were to go.
+    theirs = scans.find(p, "lo")[1]
+    frames, record = theirs.read_bytes(), p.path.read_bytes()
+    for out in ({}, {"out": str(theirs)}):
+        with pytest.raises(Refused, match="new_tag: scan lo is series s's at 6000 eV"):
+            run_job(p, "energy.apply", {"tag": "hi_m", "new_tag": "lo", "overwrite": True} | out)
+        assert theirs.read_bytes() == frames and p.path.read_bytes() == record
+        assert not (p.work_dir / "h5/lo_bin2.h5").exists()
     with pytest.raises(Refused, match="scan hi_m is already moved: use the scan it was made from, hi"):
         curve = _curve(p, "hi_m", 60.5, *[np.zeros(4)] * 2)
         run_job(p, "align.curve_apply", {"tag": "hi_m", "curve": curve, "new_tag": "x"})
