@@ -582,8 +582,11 @@ class AlignTab(Tab):
         self.submit("align.tilt_scan", {"tag": tag, "tilts_deg": tilts})
 
     def _show_scan(self, st: JobState) -> None:
+        got = self.load(st.result["artifacts"][0])
+        if got is None:
+            return
         self.keep("job", st.params, st)
-        _, arrays = load_h5(st.result["artifacts"][0])
+        arrays = got[1]
         layer = arrays["layer"]
         if st.op == "align.tilt_scan":
             self._show_mode("tilts")
@@ -660,8 +663,9 @@ class AlignTab(Tab):
         self.plot.getXAxis().setLabel("round")
         # The bands' layers in one row, their xz planes in the row below, if the loop kept them and the file is there.
         planes = st.result.get("planes")
-        if planes and Path(planes).exists():
-            _, arrays = load_h5(planes)
+        got = planes and self.load(planes)
+        if got:
+            arrays = got[1]
             self._montage(
                 [
                     [(a, k, f"round {k}") for k, a in enumerate(arrays["layer"])],
@@ -722,13 +726,16 @@ class AlignTab(Tab):
     def _show_geometry(self, st: JobState) -> None:
         """The last cycle's roll scan as a roll scan shows, every cycle's on
         the plot: the loop is the curve to keep and the roll to decide."""
-        self._loop = st
-        self.keep("job", st.params, st)
-        self._show_mode("geometry")
         r = st.result
         cycles = r["cycles"]
         last = cycles[-1]["roll"]
-        _, arrays = load_h5(last["artifact"])
+        got = self.load(last["artifact"])
+        if got is None:
+            return
+        arrays = got[1]
+        self._loop = st
+        self.keep("job", st.params, st)
+        self._show_mode("geometry")
         self._roll_tiles(last["values_deg"], arrays)
         for i, c in enumerate(cycles):
             # The last cycle black, the ones before it lighter.
@@ -865,9 +872,12 @@ class AlignTab(Tab):
         self.submit("align.roll_scan", {"tag": st.params["tag"], "curve": st.result["curve"], "rolls_deg": rolls})
 
     def _show_rolls(self, st: JobState) -> None:
-        self.keep("job", st.params, st)
         r = st.result
-        _, arrays = load_h5(r["artifacts"][0])
+        got = self.load(r["artifacts"][0])
+        if got is None:
+            return
+        arrays = got[1]
+        self.keep("job", st.params, st)
         self._show_mode("rolls")
         rolls = r["rolls"]
         self._roll_tiles([x["roll_deg"] for x in rolls], arrays)
@@ -926,7 +936,10 @@ class AlignTab(Tab):
             return
         new = self.free_tag(f"{st.params['new_tag']}_roll")
         params = {"tag": st.params["tag"], "curve": st.result["curve"], "new_tag": new}
-        prov = provenance(st.params["volume_out"])
+        # Its recipe is the loop's volume's: without the file, the project's would be taken for it.
+        prov = self.load(st.params["volume_out"], provenance)
+        if prov is None:
+            return
         if "recipe" in prov:
             params["recipe"] = json.loads(prov["recipe"])
         self.submit("align.roll_apply", params)

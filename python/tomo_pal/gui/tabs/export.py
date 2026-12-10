@@ -10,7 +10,6 @@ from silx.gui.colors import Colormap
 from silx.gui.plot import Plot2D
 
 from tomo_pal import TomoPalError, dispatch
-from tomo_pal.artifacts import load_h5
 from tomo_pal.gui.runner import message
 from tomo_pal.gui.tabs.base import Tab, button, spin
 from tomo_pal.jobs import JobState
@@ -138,7 +137,10 @@ class ExportTab(Tab):
         r = st.result
         out = r["artifacts"][0]
         if st.op == "export.mip":
-            _, a = load_h5(out)
+            got = self.load(out)
+            if got is None:
+                return
+            a = got[1]
             for k, title in MIPS:
                 p = self.mips[k]
                 lo, hi = window(a[k])

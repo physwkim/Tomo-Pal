@@ -7,6 +7,7 @@ from __future__ import annotations
 import itertools
 import math
 from functools import partial
+from pathlib import Path
 from typing import Any, Callable
 
 from matplotlib import rcParams
@@ -16,6 +17,7 @@ from silx import config
 from silx.gui import qt
 from silx.gui.plot import Plot1D, PlotWidget
 
+from tomo_pal.artifacts import load_h5
 from tomo_pal.gui import prompts
 from tomo_pal.gui.actions import figure_name, job_figure, save_figure
 from tomo_pal.gui.runner import by_hand
@@ -257,6 +259,16 @@ class Tab(qt.QWidget):
             named, root = self.win.volume, self.project.work_dir
             return named is not None and under(params["volume"], root) == under(named, root)
         return True
+
+    def load(self, path: str | Path, read: Callable[[Any], Any] = load_h5) -> Any:
+        """`read(path)` of a file a result or the view names; None, the user
+        told, when it is gone or cannot be read."""
+        try:
+            return read(path)
+        except OSError as e:
+            name = under(path, self.project.work_dir)
+            self.say(f"{self.NAME}: {name} " + ("is gone" if not Path(path).exists() else f"cannot be read: {e}"))
+            return None
 
     def volume_file(self) -> tuple | None:
         """The file of the volume in view, as `ops.volume.data` keys it: one

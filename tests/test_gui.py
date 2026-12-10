@@ -1829,6 +1829,44 @@ def test_a_geometry_loop_shows_its_last_roll_scan_and_gives_the_roll_and_the_cur
     assert len(ran) == n and "keep a converged loop's curve only" in win.statusBar().currentMessage()
 
 
+def test_a_result_whose_file_is_gone_is_said_not_raised(app, win, monkeypatch):
+    at, pt, ex, vt = (win.tabs[n] for n in ("Align", "Preview", "Export", "Volume"))
+    wd, submitted = win.project.work_dir, []
+    gone = str(wd / "artifacts" / "gone.h5")
+    said = win.statusBar().currentMessage
+    win.set_context(tag="s")
+    win.set_context(volume="v.h5")
+    for tab, op, result in (
+        (at, "align.tilt_scan", {"artifacts": [gone]}),
+        (at, "align.roll_scan", {"artifacts": [gone]}),
+        (at, "align.geometry_loop", {"cycles": [{"roll": {"artifact": gone}}]}),
+        (pt, "recon.compare", {"artifacts": [gone]}),
+        (pt, "recon.split", {"artifacts": [gone]}),
+        (ex, "export.mip", {"artifacts": [gone], "z": [0, 4]}),
+    ):
+        win.statusBar().clearMessage()
+        tab.on_job(_job(op, {"volume": "v.h5"} if tab is ex else {"tag": "s"}, result))
+        assert said() == f"{tab.NAME}: artifacts/gone.h5 is gone", op
+    assert at.kept("job") is None and at._loop is None and ex.exported.text() == ""
+    # The loop's rounds are shown without the planes it kept.
+    rnd = {"center_px": 64.0, "band_focus": 1.0, "gain": None, "cc_median": 0.9, "mean_dx_px": 0.0,
+           "next_center_px": 64.0, "change_px": 0.1, "curve": "c.h5"}
+    loop = {"tag": "s", "new_tag": "s_curve", "volume_out": str(wd / "v.h5"), "max_rounds": 12}
+    at.on_job(_job("align.curve_loop", loop, {"rounds": [rnd], "converged": True, "curve": "c.h5", "planes": gone}))
+    assert at.mode == "loop" and at._loop is not None
+    # The volume in view deleted under the tabs.
+    r = FocusResult(shape=vt.shape, step=1, peak_z=1, peak_focus=1.0, band=None, air=[], wrap=None)
+    vt._show_focus({"volume": "v.h5"}, r.with_arrays(focus=np.ones(vt.shape[0])))
+    os.remove(wd / "v.h5")
+    monkeypatch.setattr(at, "submit", lambda op, p: submitted.append(op))
+    win.project.commit(lambda f: setattr(f.geometry, "roll_deg", 0.1))
+    for tab, press in ((vt, vt.decide_band), (vt, vt._load3d), (at, at.apply_roll)):
+        win.statusBar().clearMessage()
+        press()
+        assert said() == f"{tab.NAME}: v.h5 is gone", press
+    assert submitted == []
+
+
 def test_apply_roll_moves_turns_and_reconstructs_the_loops_frames_in_one_job(win, monkeypatch):
     win.set_context(tag="s")
     at, submitted = win.tabs["Align"], []

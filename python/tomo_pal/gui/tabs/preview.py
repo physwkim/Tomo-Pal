@@ -9,7 +9,6 @@ import numpy as np
 from silx.gui import qt
 
 from tomo_pal import _core, units
-from tomo_pal.artifacts import load_h5
 from tomo_pal.gui.tabs.base import Tab, button, spin
 from tomo_pal.jobs import JobState
 from tomo_pal.ops.registry import Result
@@ -298,8 +297,10 @@ class PreviewTab(Tab):
             self.submit("recon.split", p)
 
     def _show_job(self, st: JobState) -> None:
-        _, a = load_h5(st.result["artifacts"][0])
-        r = st.result
+        got = self.load(st.result["artifacts"][0])
+        if got is None:
+            return
+        a, r = got[1], st.result
         self._job = st
         self._arrays = a
         self._hold()

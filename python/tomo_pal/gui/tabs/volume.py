@@ -338,7 +338,9 @@ class VolumeTab(Tab):
         if r is None or self.path is None:
             self.say("Volume: run Focus by z first")
             return
-        prov = provenance(self.path)
+        prov = self.load(self.path, provenance)
+        if prov is None:
+            return
         unknown = "Volume: this volume has no provenance: its bin and tilt are unknown"
         try:
             tilt = tilt_of(prov, unknown)
@@ -368,11 +370,15 @@ class VolumeTab(Tab):
     def _load3d(self) -> None:
         if self.path is None or "3D" in self.view3d.model.layers:
             return
+        if self.load(self.path, provenance) is None:
+            return
         b = binned(self.path)
         if b is None:
             self.say("Volume: no binned volume yet: Bin 2×2×2 for 3D", 30)
             return
-        d = np.asarray(data(b), dtype=np.float32)
+        d = self.load(b, lambda p: np.asarray(data(p), dtype=np.float32))
+        if d is None:
+            return
         k = 1 if b == self.path else 2
         self.view3d.model.add_image(
             d,
