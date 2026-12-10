@@ -215,13 +215,18 @@ def particles(ctx: Context, p: ParticlesParams) -> ParticlesResult:
 
 def _found(project: Project, series: str) -> tuple[Path, Scan, Path] | None:
     """Series `series`' particles file, its reference scan and that one's
-    final volume; None while there are no particles of that volume as it stands."""
+    final volume; None while there are no particles of that volume as it
+    stands. Refused where the file is another op's: particles.table's
+    default out had this name."""
     path = _left(project, series, "particles")
     ref, vol = _reference(project, series)
     if not path.is_file():
         return None
     with h5py.File(path, "r") as f:
-        meta = ParticlesResult.model_validate_json(f.attrs["meta"])
+        held = json.loads(f.attrs.get("meta", "{}"))
+        if not {"reference", "volume", "floor"} <= held.keys() or "center" not in f:
+            raise Refused(f"{path.name} is not chem.particles' file: move it away, then find the particles")
+        meta = ParticlesResult.model_validate(held)
     return (path, ref, vol) if meta.volume == _stamp(vol) and meta.reference == ref.tag else None
 
 

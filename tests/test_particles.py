@@ -147,10 +147,17 @@ def test_the_ops_follow_the_particles_of_a_series_into_itself(stacked, run_job):
     assert seg.particles == 2 and seg.hollow == 1
     tab = run_job(p, "particles.table", {"series": "s", "segmentation": seg.artifacts[0], "voxel_um": VX, "bg_um": 3.0})
     assert tab.particles == 2 and tab.overlap > 0.8
+    # Not s_particles.h5, which is chem.particles'.
+    assert tab.artifacts == [str(p.work_dir / "artifacts/s_particle_table.h5")]
+    with pytest.raises(Refused, match="structure_particles.h5 is not a table of particles.table"):
+        run_job(p, "particles.pair", {"table": seg.artifacts[0], "series_b": "s"})
     with h5py.File(tab.artifacts[0], "r") as f:
         assert f["labels"].shape == f["ncm"].shape and set(np.unique(f["labels"][()])) == {0, 1, 2}
     pr = run_job(p, "particles.pair", {"table": tab.artifacts[0], "series_b": "s", "turn_max_deg": 0.5})
-    assert pr.same_region and pr.particles == tab.ncm
+    assert pr.same_region and pr.particles == tab.ncm and pr.artifacts == [str(p.work_dir / "artifacts/s_s_pair.h5")]
+    old = p.work_dir / "artifacts/s_particles.h5"
+    shutil.copy(tab.artifacts[0], old)
+    assert P._pair_out(P.PairParams(table=str(old), series_b="s"), p) == {"out": "artifacts/s_s_pair.h5"}
     assert abs(pr.d_index_median) < 1e-3
     if pr.motion_median_um is not None:
         assert pr.motion_median_um < 0.02

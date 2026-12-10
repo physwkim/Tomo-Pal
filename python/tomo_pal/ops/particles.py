@@ -481,7 +481,7 @@ class TableParams(OutputParams):
     bg_um: float = Field(6.5, gt=0)  # local background: gaussian of the space outside the particles
     turn_max_deg: float = Field(1.5, ge=0)  # searched turn between the segmentation and the stack
     jump_rel_min: float = Field(0.4, ge=0)  # below: little Ni, not an active particle
-    out: OptOutPath = None  # default artifacts/<series>_particles.h5
+    out: OptOutPath = None  # default artifacts/<series>_particle_table.h5
 
 
 class TableResult(Result):
@@ -497,7 +497,8 @@ class TableResult(Result):
 
 
 def _table_out(p: TableParams, _: Project) -> dict[str, str]:
-    return {"out": f"artifacts/{p.series}_particles.h5"}
+    # Not <series>_particles.h5: that is chem.particles' file, of another layout.
+    return {"out": f"artifacts/{p.series}_particle_table.h5"}
 
 
 def _table_reads(p: TableParams, project: Project) -> list[str]:
@@ -592,15 +593,26 @@ class PairResult(Result):
 
 
 def _pair_out(p: PairParams, _: Project) -> dict[str, str]:
-    a = Path(p.table).stem.replace("_particles", "")
+    # _particles: the table's default name before it was chem.particles' alone.
+    a = Path(p.table).stem.replace("_particle_table", "").replace("_particles", "")
     return {"out": f"artifacts/{a}_{p.series_b}_pair.h5"}
+
+
+def _table(path: Path) -> tuple[dict, dict[str, np.ndarray]]:
+    """particles.table's file `path`; refused where it is another op's
+    (chem.particles' and particles.segment's end in _particles.h5 too)."""
+    with h5py.File(path, "r") as f:
+        held = json.loads(f.attrs.get("meta", "{}"))
+        if not {"series", "stack", "energies"} <= held.keys() or "ok" not in f:
+            raise Refused(f"{Path(path).name} is not a table of particles.table")
+    return load_h5(path)
 
 
 def _pair_reads(p: PairParams, project: Project) -> list[str]:
     """Both states' stacks: B's, and A's the table was read from."""
     series = [p.series_b]
     if Path(p.table).is_file():
-        series.append(load_h5(p.table)[0]["series"])
+        series.append(_table(p.table)[0]["series"])
     reads: list[str] = []
     for s in (StackParams(series=t) for t in series):
         reads += [*_stack_reads(s, project), str(project.work_dir / _stack_out(s, project)["out"])]
@@ -625,7 +637,7 @@ def pair(ctx: Context, p: PairParams) -> PairResult:
     difference of the two reconstructions, not motion. The measurement
     floor is the same pairing of two independent halves of one state
     (recon.run frames even / odd)."""
-    meta_a, A = load_h5(p.table)
+    meta_a, A = _table(p.table)
     ctx.project.reload()
     _, path_a = stacked(ctx.project, meta_a["series"])
     if list(_stamp(path_a)) != list(meta_a["stack"]):

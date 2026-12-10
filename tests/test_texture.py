@@ -153,6 +153,14 @@ def test_a_particle_with_a_voxel_off_what_every_projection_saw_is_left_out():
 def test_the_particles_are_those_of_the_references_volume_as_it_stands(fitted, run_job):
     p = fitted
     assert T.grains(p, "s") is None
+    # A table particles.table left at this name by default, as it did.
+    table = p.work_dir / "artifacts/s_particles.h5"
+    save_h5(table, {"series": "s", "stack": [1, 2], "energies": EV}, ok=np.ones(2, bool), labels=np.zeros(SHAPE, "i4"))
+    with pytest.raises(Refused, match="s_particles.h5 is not chem.particles' file: move it away"):
+        T.grains(p, "s")
+    with pytest.raises(Refused, match="s_particles.h5 is not chem.particles' file"):
+        T._parts(p, "s")
+    table.unlink()
     r = run_job(p, "chem.particles", {"series": "s"})
     assert (r.reference, r.bin, r.z, r.particles) == ("e9", 2, (0, SHAPE[0]), 1)
     assert r.artifacts == [str(p.work_dir / "artifacts/s_particles.h5")]
