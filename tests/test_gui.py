@@ -279,8 +279,10 @@ def test_a_decision_is_not_dropped_by_one_of_another_field_made_before_it_starte
     at.decide("tilt_deg", 20.0, ["fig.png"], "eye")
     at.decide("roll_deg", 0.1, ["fig.png"], "eye")
     gate.set()
-    assert pump(app, 10, lambda: len(ran) == 4)
-    assert ran[2:] == [("geometry.decide", "tilt_deg"), ("geometry.decide", "roll_deg")]
+    # The two run on two workers, in either order, among what else the window runs.
+    fields = lambda: sorted(f for n, f in ran if n == "geometry.decide")
+    assert pump(app, 10, lambda: len(fields()) == 2)
+    assert fields() == ["roll_deg", "tilt_deg"]
 
 
 def test_a_calls_progress_line_stays_until_the_call_ends(app, win, monkeypatch):
