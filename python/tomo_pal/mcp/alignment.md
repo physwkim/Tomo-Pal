@@ -168,8 +168,9 @@ at, and `xz`, the band's rows through the middle row, the last of each from
 the band `band_focus` is of. A later band's pair is of the row that shows
 round 0's layer, moved back onto it (meta `slice`, `shift_px`, `match`): a
 low `match` is a layer not found, not a round that blurred. They are the bands' back-projections, not
-slices of `volume_out`, and a loop that stops early leaves those of the
-rounds it began. `job_result` of the loop shows the first, the last and
+slices of `volume_out`. A loop that fails or is cancelled leaves none of
+them: `new_tag`, `volume_out` and the rounds' files are as it found them,
+and the same call again needs no `overwrite`. `job_result` of the loop shows the first, the last and
 three between.
 With `roll_deg` the loop turns the frames by it about their middle before
 round 0, as `align_curve_apply` turns them: every round's band is of the
