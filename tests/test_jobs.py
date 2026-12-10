@@ -237,6 +237,35 @@ def test_a_cancel_while_the_job_process_starts_waits_for_its_pid(project, monkey
     assert jobs.wait(project, st.id, 20).status == "cancelled"
 
 
+def idle(project, monkeypatch, params):
+    """The directory of a queued job of test.steps whose process ran nothing,
+    for `jobs.run` to run here."""
+    with monkeypatch.context() as m:
+        m.setattr(jobs, "COMMAND", [sys.executable, "-c", "pass"])
+        st = jobs.submit(project, "test.steps", params, "cli")
+    until(lambda: gone(st.pid))
+    monkeypatch.setattr(jobs.signal, "signal", lambda *a: None)
+    return jobs.jobs_dir(project) / st.id
+
+
+def test_a_failed_read_of_its_state_does_not_lose_a_jobs_result(project, monkeypatch):
+    d = idle(project, monkeypatch, {"n": 3, "dt": 0.2})
+    state, polls = jobs._state, []
+
+    def stale(d):
+        # The job's first read is its params; the rest ask for a cancel.
+        polls.append(d)
+        if len(polls) > 1:
+            raise OSError(116, "Stale file handle")
+        return state(d)
+
+    monkeypatch.setattr(jobs, "_state", stale)
+    assert jobs.run(d) == 0
+    assert len(polls) > 2
+    st = jobs._read(d)
+    assert (st.status, st.result["n"], st.finished is not None) == ("done", 3, True)
+
+
 def test_a_job_whose_submitter_died_before_starting_it_is_failed(project):
     st = jobs.wait(project, jobs.submit(project, "test.steps", {"n": 1}, "cli").id, 20)
     jobs._write(jobs.jobs_dir(project) / st.id, st.model_copy(update={"status": "queued", "pid": None}))

@@ -277,24 +277,37 @@ def run(d: Path) -> int:
     w = threading.Thread(target=work, name=f"job {st.id}")
     w.start()
     deadline = None
-    while w.is_alive():
-        w.join(0.2)
-        if deadline is None and (cancel_.is_cancelled() or _state(d).cancel_sent is not None):
-            # The token first: an op whose child dies under it is cancelled.
-            cancel_.cancel()
-            _stop_children()
-            deadline = time.monotonic() + CANCEL_GRACE_S
-        if deadline is not None and w.is_alive() and time.monotonic() >= deadline:
-            dispatch.abandon("cancelled", "stopped inside a call")
-            artifacts.discard()
-            _update(d, status="cancelled", message="stopped inside a call", finished=_now())
-            sys.stdout.flush()
-            os._exit(128 + signal.SIGTERM)
-    # Into out.log before the end is told: a follower reads it to there.
-    sys.stdout.flush()
-    sys.stderr.flush()
-    _update(d, **end, finished=_now())
+    try:
+        while w.is_alive():
+            w.join(0.2)
+            if deadline is None and (cancel_.is_cancelled() or _cancel_asked(d)):
+                # The token first: an op whose child dies under it is cancelled.
+                cancel_.cancel()
+                _stop_children()
+                deadline = time.monotonic() + CANCEL_GRACE_S
+            if deadline is not None and w.is_alive() and time.monotonic() >= deadline:
+                dispatch.abandon("cancelled", "stopped inside a call")
+                artifacts.discard()
+                _update(d, status="cancelled", message="stopped inside a call", finished=_now())
+                sys.stdout.flush()
+                os._exit(128 + signal.SIGTERM)
+    finally:
+        # However the watch ended, the op runs on to its end, which is the job's.
+        w.join()
+        # Into out.log before the end is told: a follower reads it to there.
+        sys.stdout.flush()
+        sys.stderr.flush()
+        _update(d, **end, finished=_now())
     return {"done": 0, "cancelled": 128 + signal.SIGTERM}.get(end["status"], 1)
+
+
+def _cancel_asked(d: Path) -> bool:
+    """Whether `cancel` asked the job of `d` to stop. A read that fails (a
+    stale handle, an I/O error) is no cancel: the next one asks again."""
+    try:
+        return _state(d).cancel_sent is not None
+    except (OSError, ValueError):
+        return False
 
 
 def _settle(d: Path, st: JobState) -> JobState:
