@@ -117,6 +117,40 @@ def test_files_are_put_back_as_the_innermost_block_that_did_not_end_found_them(t
     assert sorted(p.name for p in tmp_path.iterdir()) == ["a", "b"]
 
 
+def test_a_step_that_does_not_end_leaves_a_file_another_made_under_its_own_files_number(project, capfd, monkeypatch):
+    a, n = project.work_dir / "a.h5", project.work_dir / "n.h5"
+    a.write_bytes(b"old")
+    stat, freed = os.stat, {}
+
+    def reusing(path, *args, **kw):
+        # A filesystem that gives a new file the number of the one removed
+        # before it, as ext4 does, once that one has no name left.
+        st = stat(path, *args, **kw)
+        was = freed.get(str(path))
+        if was is None or any(stat(x).st_ino == was for x in project.work_dir.iterdir()):
+            return st
+        return os.stat_result((st.st_mode, was, *st[2:]))
+
+    monkeypatch.setattr(artifacts.os, "stat", reusing)
+
+    def other(path):
+        freed[str(path)] = stat(path).st_ino
+        path.unlink()
+        path.write_bytes(b"theirs")
+
+    with pytest.raises(KeyError), project.whole([], [a, n]):
+        for path in (a, n):
+            _put(path, b"first")
+            _put(path, b"new")
+        other(a)
+        other(n)
+        raise KeyError
+    assert [x.read_bytes() for x in (a, n)] == [b"theirs", b"theirs"]
+    err = capfd.readouterr().err
+    assert [f"{x} was replaced since" in err for x in (a, n)] == [True, True]
+    assert sorted(x.name for x in project.work_dir.iterdir() if x.name.startswith(".") and "lock" not in x.name) == []
+
+
 def test_a_step_that_ends_on_a_missing_file_raises_that_and_puts_its_files_back(tmp_path):
     record, a = tmp_path / "record.toml", tmp_path / "a.h5"
     record.write_text("")

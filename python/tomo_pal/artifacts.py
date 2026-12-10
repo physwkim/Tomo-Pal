@@ -46,7 +46,7 @@ def discard() -> None:
 
 # The journals of this process's open `restored` blocks, each with what
 # journals a file `put` at a path it holds.
-_held: dict[Path, Callable[[Path, Path], None]] = {}
+_held: dict[Path, Callable[[Path, Path], Callable[[], None] | None]] = {}
 # No pid: another host's processes write beside the same record.
 _me = uuid.uuid4().hex[:12]
 _kept = count()
@@ -72,12 +72,15 @@ def _keep(path: Path, old: Path) -> bool:
     return True
 
 
-def _file(path: Path) -> int | None:
-    """What tells `path`'s file from another put at the name; None with none."""
+def _file(path: Path) -> list[int] | None:
+    """What tells `path`'s file from another put at the name, for as long
+    as the file has a name: a number freed is the next file's. None with
+    none."""
     try:
-        return os.stat(path).st_ino
+        st = os.stat(path)
     except FileNotFoundError:
         return None
+    return [st.st_dev, st.st_ino]
 
 
 def put(part: str | os.PathLike[str], path: str | os.PathLike[str]) -> None:
@@ -87,9 +90,11 @@ def put(part: str | os.PathLike[str], path: str | os.PathLike[str]) -> None:
     file another put there since."""
     path = Path(os.path.abspath(path))
     with _gate():
-        for mark in list(_held.values()):
-            mark(Path(part), path)
+        landed = [mark(Path(part), path) for mark in list(_held.values())]
         locks.replace(part, path)
+        for tell in landed:
+            if tell is not None:
+                tell()
 
 
 def in_place(path: str | os.PathLike[str]) -> Path:
@@ -160,9 +165,32 @@ def restored(
     try:
         with _journal(journal) as f:
 
-            def mark(part: Path, p: Path) -> None:
-                if p in olds:
-                    _line(f, {"put": {name(p): _file(part)}})
+            pins = count()
+            # Each path's files put that may have a name yet, by the name this block gave each.
+            put_: dict[Path, list[tuple[Path, list[int] | None]]] = {p: [] for p in olds}
+
+            def mark(part: Path, p: Path) -> Callable[[], None] | None:
+                if p not in olds:
+                    return None
+                # Another name of the file put: while it has one, a file
+                # another puts at `p` after removing it has another number.
+                pin, file = p.with_name(f".{p.name}.{_me}.{n}.{next(pins)}.put"), _file(part)
+                _line(f, {"put": {name(p): file}, "pin": pin.name})
+                with suppress(OSError):  # a filesystem without hard links: the number alone
+                    os.link(part, pin)
+
+                def landed() -> None:
+                    for was in list(put_[p]):
+                        with suppress(FileNotFoundError):
+                            # At no name but this one, it comes back at none: its
+                            # number is let go, and told as put no longer.
+                            if os.stat(was[0]).st_nlink == 1:
+                                _line(f, {"gone": {name(p): was[1]}})
+                                was[0].unlink()
+                                put_[p].remove(was)
+                    put_[p].append((pin, file))
+
+                return landed
 
             _held[journal] = mark
             try:
@@ -241,15 +269,22 @@ def recover(
                             # Put back already, by a recovery that did not end.
                             continue
                         # The block's own: what it found there, and what it put there.
-                        own = {found[p]} | {x["put"][p] for x in lines if p in x.get("put", {})}
-                        if now is not None and now not in own:
+                        own = [found[p]]
+                        for x in lines:
+                            if p in x.get("put", {}):
+                                own.append(x["put"][p])
+                            if p in x.get("gone", {}):
+                                own.remove(x["gone"][p])
+                        # A number alone: a journal of before the device was noted.
+                        if now is not None and not any(o in (now, now[1]) for o in own):
                             print(f"{root / p} was replaced since a stopped step wrote it: left as it is", file=sys.stderr)
                         elif p in absent:
                             (root / p).unlink(missing_ok=True)
                         else:
                             locks.replace(old, root / p)
                     undo([x["note"] for x in lines if "note" in x])
-                for old in files.values():
+                pins = [(root / p).with_name(x["pin"]) for x in lines if "pin" in x for p in x["put"]]
+                for old in [*files.values(), *pins]:
                     old.unlink(missing_ok=True)
             lock.close()
             # Windows removes no file its maker has open: an empty one's lives.
