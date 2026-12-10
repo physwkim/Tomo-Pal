@@ -6,6 +6,8 @@ The job process runs its op through `dispatch.run_job`, pinned to the batch
 GPU picked here: CUDA's device is fixed by TOMOXIDE_CUDA_DEVICES in the
 environment it starts with. A job's pid and GPU are its host's: a work
 directory shared between hosts holds jobs another host checks and runs.
+Its own host ends a job whose process is gone; any other host, one whose
+state went `SILENT_S` without the beat a live job renews every `BEAT_S`.
 """
 
 from __future__ import annotations
@@ -44,6 +46,11 @@ COMMAND = [sys.executable, "-m", "tomo_pal.cli", "job"]
 # cancel only when the call returns.
 CANCEL_GRACE_S = 10.0
 HOST = socket.gethostname()
+# How often a running job renews `beat`, and how long without one another
+# host takes it for gone: long enough for the hosts' clocks to disagree and a
+# file server to stall.
+BEAT_S = 30.0
+SILENT_S = 600.0
 
 
 class JobState(BaseModel):
@@ -64,6 +71,7 @@ class JobState(BaseModel):
     result: dict[str, Any] | None = None
     error: str | None = None
     cancel_sent: str | None = None  # when `cancel` asked the job to stop
+    beat: str | None = None  # its last sign of life; None from a version that gave none
 
     @property
     def active(self) -> bool:
@@ -116,6 +124,7 @@ def submit(
                 gpu=gpu,
                 # To the microsecond, taken under the lock: jobs sort by it.
                 created=now.isoformat(timespec="microseconds"),
+                beat=_now(),
             )
             # Held from the queued state to the pid: whoever reads an active
             # job under it finds its pid.
@@ -283,10 +292,13 @@ def run(d: Path) -> int:
 
     w = threading.Thread(target=work, name=f"job {st.id}")
     w.start()
-    deadline = None
+    deadline, beaten = None, time.monotonic()
     try:
         while w.is_alive():
             w.join(0.2)
+            if time.monotonic() - beaten >= BEAT_S:
+                _beat(d)
+                beaten = time.monotonic()
             if deadline is None and (cancel_.is_cancelled() or _cancel_asked(d)):
                 # The token first: an op whose child dies under it is cancelled.
                 cancel_.cancel()
@@ -316,9 +328,18 @@ def _start(d: Path) -> JobState | None:
         st = _read(d)
         if not st.active:
             return None
-        st = st.model_copy(update={"status": "running", "pid": os.getpid()})
+        st = st.model_copy(update={"status": "running", "pid": os.getpid(), "beat": _now()})
         _write(d, st)
         return st
+
+
+def _beat(d: Path) -> None:
+    """Renew the sign of life of `d`'s job; a write that fails is left to
+    the next."""
+    try:
+        _update(d, beat=_now())
+    except (OSError, ValueError):
+        pass
 
 
 def _cancel_asked(d: Path) -> bool:
@@ -332,10 +353,20 @@ def _cancel_asked(d: Path) -> bool:
 
 def _settle(d: Path, st: JobState) -> JobState:
     """`st`, read under `d`'s lock, ended if its process is gone. Only its
-    own host can tell."""
-    if not st.active or st.host != HOST or _alive(st):
+    own host can tell that; another ends it once it gave no sign of life
+    for `SILENT_S`: a host that died or changed its name ends none."""
+    if not st.active:
         return st
-    if st.pid is None:
+    if st.host != HOST:
+        if st.beat is None:
+            return st
+        silent = time.time() - datetime.fromisoformat(st.beat).timestamp()
+        if silent < SILENT_S:
+            return st
+        end = {"status": "failed", "error": f"no sign of the job from host {st.host} for {silent:.0f} s"}
+    elif _alive(st):
+        return st
+    elif st.pid is None:
         # `submit` holds the lock until the pid is written; a process it
         # left behind finds this end in `_start` and runs nothing.
         end = {"status": "failed", "error": "the submitting process ended before starting the job"}

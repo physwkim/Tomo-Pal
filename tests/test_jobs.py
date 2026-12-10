@@ -6,6 +6,7 @@ import subprocess
 import sys
 import threading
 import time
+from datetime import datetime
 from pathlib import Path
 
 import jobops
@@ -338,6 +339,37 @@ def test_a_job_of_another_host_is_left_to_that_host(project, sleeper):
     assert jobs.cancel(project, st.id).cancel_sent is not None
     assert sleeper.poll() is None
     assert jobs._pick_gpu(project) == 2
+
+
+def test_a_job_of_a_host_gone_silent_is_ended_and_frees_its_output(project, sleeper):
+    st = jobs.wait(project, jobs.submit(project, "test.steps", {"n": 1}, "cli").id, 20)
+    d = jobs.jobs_dir(project) / st.id
+    at = lambda ago: datetime.fromtimestamp(time.time() - ago).astimezone().isoformat(timespec="seconds")  # noqa: E731
+    there = st.model_copy(update={"status": "running", "host": "elsewhere", "pid": sleeper.pid})
+    jobs._write(d, there.model_copy(update={"beat": at(jobs.SILENT_S - 60)}))
+    assert jobs.get(project, st.id).status == "running"
+    with pytest.raises(Refused, match=f"job {st.id} is writing"):
+        jobs.submit(project, "test.steps", {"n": 1, "overwrite": True}, "cli")
+    # A job of a version that gave no sign of life is not judged by one.
+    jobs._write(d, there.model_copy(update={"beat": None}))
+    assert jobs.get(project, st.id).status == "running"
+    jobs._write(d, there.model_copy(update={"beat": at(jobs.SILENT_S + 60)}))
+    st = jobs.get(project, st.id)
+    assert st.status == "failed" and re.match(r"no sign of the job from host elsewhere for \d+ s", st.error)
+    assert sleeper.poll() is None
+    again = jobs.submit(project, "test.steps", {"n": 1, "overwrite": True}, "cli")
+    assert jobs.wait(project, again.id, 20).status == "done"
+
+
+def test_a_running_job_renews_its_sign_of_life(project, monkeypatch):
+    d = idle(project, monkeypatch, {"n": 3, "dt": 0.3})
+    assert jobs._read(d).beat is not None
+    monkeypatch.setattr(jobs, "BEAT_S", 0.0)
+    beats, now = [], iter(f"2030-01-01T00:00:{i:02d}+00:00" for i in range(60))
+    monkeypatch.setattr(jobs, "_now", lambda: next(now))
+    monkeypatch.setattr(jobs, "_beat", lambda d, beat=jobs._beat: (beat(d), beats.append(jobs._read(d).beat)))
+    assert jobs.run(d) == 0
+    assert len(beats) > 1 and beats == sorted(set(beats))
 
 
 @pytest.mark.gpu
