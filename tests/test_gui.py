@@ -3038,6 +3038,33 @@ def test_a_tab_scrolls_only_when_shorter_than_its_least_height(app, win):
     assert vt.height() == vt.layout().totalMinimumHeightForWidth(vt.width()) > vt.parentWidget().height()
 
 
+def test_a_right_column_too_short_for_its_docks_scrolls_each_to_its_last_control(app, win):
+    """Align's parameters and a layer's controls ask more than a laptop's
+    height: each dock scrolls over all of its widget, the Shift curve
+    section's last row too."""
+    win._select("scan", "s")
+    at, _ = _ambiguous_sweep(app, win)
+    for size in ((1100, 700), (1, 1)):
+        win.resize(*size)
+        fitted(app, win)
+        docks = [
+            d for d in win.findChildren(qt.QDockWidget)
+            if d.isVisible() and win.dockWidgetArea(d) == qt.Qt.RightDockWidgetArea
+        ]
+        assert len(docks) == 3
+        for d in docks:
+            scroll = win.stackParams.currentWidget() if d is win.dockParams else d.widget()
+            bar, inner = scroll.verticalScrollBar(), scroll.widget()
+            assert inner.height() >= inner.minimumSizeHint().height(), (size, d.windowTitle())
+            assert scroll.viewport().height() + bar.maximum() == inner.height(), (size, d.windowTitle())
+        scroll = win.stackParams.currentWidget()
+        assert scroll.widget() is at.controls and scroll.verticalScrollBar().maximum() > 0, size
+        (last,) = [b for b in at.controls.findChildren(qt.QPushButton) if b.text() == "Apply roll"]
+        scroll.ensureWidgetVisible(last, 0, 0)
+        pump(app, 0.1)
+        assert scroll.viewport().rect().contains(qt.QRect(last.mapTo(scroll.viewport(), qt.QPoint(0, 0)), last.size()))
+
+
 def test_a_preview_result_and_the_focus_plot_leave_the_views_their_height(app, win):
     win.resize(1600, 1000)
     pt, vt = win.tabs["Preview"], win.tabs["Volume"]
