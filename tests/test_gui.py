@@ -930,6 +930,20 @@ def test_a_closed_window_is_deleted_as_app_exec_returns(app, scene):
     assert not shiboken6.isValid(w)
 
 
+def test_a_project_that_does_not_load_is_said_in_a_dialog_and_the_window_stays(app, win, monkeypatch, tmp_path):
+    from tomo_pal.gui import prompts, window
+
+    bad = tmp_path / "bad" / "project.toml"
+    bad.parent.mkdir()
+    bad.write_text("[project\n")
+    said, again = [], []
+    monkeypatch.setattr(prompts, "open_file", lambda *a: str(bad))
+    monkeypatch.setattr(qt.QMessageBox, "warning", lambda parent, title, text: said.append(text))
+    monkeypatch.setattr(window, "_relaunch", again.append)
+    win._open()
+    assert len(said) == 1 and said[0].startswith(f"{bad}: ") and not again and win.isVisible()
+
+
 def test_an_agent_shows_a_tab_and_zooms_a_viewer_and_a_graph(app, win):
     st = _remote(app, win, "state")
     assert st["tab"] == win.current_tab().NAME

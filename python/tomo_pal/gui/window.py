@@ -449,9 +449,15 @@ class MainWindow(qt.QMainWindow):
 
     def _open(self) -> None:
         path = prompts.open_file(self, "Open project", str(self.project.work_dir), "project.toml")
-        if path:
-            self.close()
-            _relaunch(Path(path))
+        if not path:
+            return
+        try:
+            Project(path)
+        except (OSError, ValueError) as e:  # read here: the window is gone once it runs again
+            qt.QMessageBox.warning(self, "Open project", f"{path}: {message(e)}")
+            return
+        self.close()
+        _relaunch(Path(path))
 
     def closeEvent(self, event: qt.QCloseEvent) -> None:
         if self.remote is not None:
