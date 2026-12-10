@@ -1238,6 +1238,7 @@ def _recorded(volume: str | Path) -> dict[str, Any] | None:
     prepare=_build_cli,
     writes_scan="new_tag",
 )
+@_whole(lambda ctx, p: [p.out, p.volume_out, *_fit_files(ctx, p.new_tag, p.max_rounds)])
 def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
     """The shift curve's rounds in one job, the frames held on the GPU or,
     without `frames_on_gpu`, in host memory: each round back-projects one band of scan `tag`'s frames moved by the newest
@@ -1274,7 +1275,9 @@ def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
     moved back onto it: its meta names each band's `slice`, `shift_px`
     and `match`, the correlation the row was found by, low where it was
     not. It is written again at every band, so a loop that stops early
-    leaves those of the rounds it began.
+    leaves those of the rounds it began. Not so with `overwrite`: a loop
+    that fails or is cancelled then leaves `new_tag`, `volume_out` and the
+    rounds' files as it found them, an earlier loop's or none.
     Every round measures one band, so their `cc_median` compare; read each
     as `align.curve_measure`'s. The band's focus stops rising rounds before
     the curve stops moving, so the rounds do not stop on it: on a half of
@@ -1889,6 +1892,7 @@ def _settled(r: Any) -> bool:
     prepare=_build_cli,
     writes_scan="new_tag",
 )
+@_whole(lambda ctx, p: [p.out, p.volume_out, p.curve_out])
 def curve_climb(ctx: Context, p: ClimbParams) -> ClimbResult:
     """The shift curve and the center in one job, climbed on the focus of one
     band: from `volume`'s center, the per-frame shift curve of scan `tag`
@@ -1940,7 +1944,10 @@ def curve_climb(ctx: Context, p: ClimbParams) -> ClimbResult:
     `align.curve_apply` turns them, before the climb, and `new_tag` is the
     original frames turned and moved by the climbed curve in one
     interpolation. The turn resamples every frame, and the scan is held in
-    memory twice while it is made."""
+    memory twice while it is made.
+
+    With `overwrite`, a climb that fails or is cancelled leaves `new_tag`,
+    `volume_out` and `curve_out` as it found them."""
     if p.new_tag == p.tag:
         raise Refused(f"new_tag: scan {p.tag} keeps the original frames; name the moved ones")
     scan, path = scans.find(ctx.project, p.tag)
@@ -2307,13 +2314,15 @@ def _bind_roll(p: RollApplyParams, project: Project) -> RollApplyParams:
     writes_scan="new_tag",
     kinds=LAMINO,
 )
+@_whole(lambda ctx, p: [p.out, p.volume_out])
 def roll_apply(ctx: Context, p: RollApplyParams) -> RollApplyResult:
     """A curve loop's next round with the detector's roll, in one job: write
     the frames of scan `tag` moved by `curve` and turned by `roll_deg` as new
     scan `new_tag`, and reconstruct it at the curve's `next_center_px` and
     tilt into `volume_out`. The roll is the project's: another group's loop
     or climb takes it as its `roll_deg` and needs neither this nor a roll
-    scan of its own."""
+    scan of its own. With `overwrite`, failed or cancelled, it leaves
+    `new_tag` and `volume_out` as it found them."""
     meta, _ = load_h5(p.curve)
     center, tilt = meta["next_center_px"], meta["tilt_deg"]
     moved = {"tag": p.tag, "curve": p.curve, "new_tag": p.new_tag, "roll_deg": p.roll_deg, "out": p.out}
@@ -2699,7 +2708,7 @@ def geometry_loop(ctx: Context, p: GeometryParams) -> GeometryResult:
     removed once cycle 1's curve is found, all but `seed`: a call that
     curve's op refuses, or a loop cancelled before then, removes none. A
     cancelled loop leaves those of the steps it finished, and `new_tag`
-    and `volume_out` each as the last step that wrote it left it: a cycle's
+    and `volume_out` as the last step that ended left them: a cycle's
     curve, or the move to the next cycle's tilt and roll. After
     `max_cycles` without converging, `new_tag` and `volume_out` are the
     last cycle's, at its `tilt_deg` and `roll_deg`, and its
@@ -2850,12 +2859,14 @@ def geometry_loop(ctx: Context, p: GeometryParams) -> GeometryResult:
         lo, hi = _core.band_at((z[0], z[1] - 1), depth, tilt, next_tilt, next_depth)
         z = (lo, hi + 1)
         moved = {"tag": p.tag, "curve": curve, "new_tag": p.new_tag, "roll_deg": roll, "out": p.out}
-        _within(ctx, "align.curve_apply", moved | {"overwrite": True}, span(0.9, 0.93), what)
-        # new_tag names this cycle's curve now, and the next cycle's rounds may be fewer.
-        for f in inner:
-            os.unlink(f)
-        run = {"tag": p.new_tag, "center_px": center, "tilt_deg": next_tilt, "recipe": recipe, "out": p.volume_out}
-        _within(ctx, "recon.run", run | {"overwrite": True}, span(0.93, 1.0), what)
+        # The move to the next cycle's tilt and roll, done or not: volume_out's record names new_tag's curve.
+        with ctx.project.whole([p.new_tag], [Path(f) for f in (p.out, p.volume_out, *inner)]):
+            _within(ctx, "align.curve_apply", moved | {"overwrite": True}, span(0.9, 0.93), what)
+            # new_tag names this cycle's curve now, and the next cycle's rounds may be fewer.
+            for f in inner:
+                os.unlink(f)
+            run = {"tag": p.new_tag, "center_px": center, "tilt_deg": next_tilt, "recipe": recipe, "out": p.volume_out}
+            _within(ctx, "recon.run", run | {"overwrite": True}, span(0.93, 1.0), what)
         volume = p.volume_out
     last = cycles[-1]
     return GeometryResult(

@@ -812,6 +812,41 @@ def test_curve_climb_climbs_the_curve_the_frames_were_moved_by(project, run_job)
 
 
 @pytest.mark.gpu
+def test_an_overwriting_curve_op_that_fails_or_is_cancelled_leaves_the_scan_and_files_it_found(project, run_job, monkeypatch):
+    _, c, _, tilt, _, _ = _curve_scan(project)
+    v = run_job(project, "recon.run", {"tag": "m", "center_px": c, "tilt_deg": tilt}).artifacts[0]
+    loop = {"tag": "m", "volume": v, "new_tag": "m2", "max_rounds": 2}
+    r = run_job(project, "align.curve_loop", loop)
+    run_job(project, "align.curve_climb", {"tag": "m", "volume": v, "new_tag": "m3"})
+    run_job(project, "align.roll_apply", {"tag": "m", "curve": r.curve, "new_tag": "m4", "roll_deg": 0.0})
+    before = {tag: _state(project, f"{tag}_") for tag in ("m2", "m3", "m4")}
+    report = run(project, "align.loop_report", volumes=[r.artifacts[1]])
+    # Each has moved its frames, another way, when its reconstruction fails.
+    again = [
+        ("align.curve_loop", loop | {"max_rounds": 1, "roll_deg": 1.0}),
+        ("align.curve_climb", {"tag": "m", "volume": v, "new_tag": "m3", "roll_deg": 1.0}),
+        ("align.roll_apply", {"tag": "m", "curve": r.curve, "new_tag": "m4", "roll_deg": 1.0}),
+    ]
+    for name, params in again:
+        with monkeypatch.context() as m:
+            _failing(m, "recon.run")
+            with pytest.raises(OSError, match="disk full"):
+                run_job(project, name, params | {"overwrite": True})
+        assert _state(project, f"{params['new_tag']}_") == before[params["new_tag"]]
+    # A loop stopped in a round has written that round's curve and bands over the first loop's.
+    cancel = _core.CancelToken()
+    stop = lambda _, m: cancel.cancel() if m.startswith("round 1: reconstructing") else None
+    with pytest.raises(dispatch.Cancelled):
+        run_job(project, "align.curve_loop", again[0][1] | {"overwrite": True}, progress=stop, cancel=cancel)
+    assert _state(project, "m2_") == before["m2"]
+    assert run(project, "align.loop_report", volumes=[r.artifacts[1]]) == report
+    # Not so a loop that ends.
+    run_job(project, "align.curve_loop", again[0][1] | {"overwrite": True})
+    after = _state(project, "m2_")
+    assert sorted(after) == sorted(set(before["m2"]) - {"artifacts/m2_curve2.h5"}) and after != before["m2"]
+
+
+@pytest.mark.gpu
 def test_curve_climb_in_a_tomo_project_climbs_in_parallel_beam(project, run_job):
     # In parallel beam a curve the frames half a turn apart share blurs
     # these blobs little: one they disagree on.
@@ -1564,7 +1599,7 @@ def test_a_geometry_scan_railed_at_the_middle_of_its_range_moves_no_further():
 
 
 @pytest.mark.gpu
-def test_a_geometry_loop_out_of_cycles_out_of_range_or_cancelled_leaves_its_last_steps_scan(project, run_job):
+def test_a_geometry_loop_out_of_cycles_out_of_range_or_cancelled_leaves_its_last_steps_scan(project, run_job, monkeypatch):
     _, c, _, tilt, _, _ = _curve_scan(project, roll=2.0)
     v = run_job(project, "recon.run", {"tag": "m", "center_px": c, "tilt_deg": tilt}).artifacts[0]
     # No group band: the scans score the band the curves sharpen.
@@ -1600,6 +1635,13 @@ def test_a_geometry_loop_out_of_cycles_out_of_range_or_cancelled_leaves_its_last
         found = load_h5(project.work_dir / f"artifacts/{new}_cycle1_rolls.h5")[0]["roll_deg"]
         meta, _ = load_h5(project.work_dir / f"artifacts/{new}_cycle{last}_curve.h5")
         assert found == pytest.approx(-2.0, abs=0.15) and left(new) == (found, meta["next_center_px"], tilt)
+    # A move to cycle 1's roll that fails once the frames are turned leaves them and the volume as cycle 1's curve did.
+    with monkeypatch.context() as m:
+        _failing(m, "recon.run", 2)
+        with pytest.raises(OSError, match="disk full"):
+            run_job(project, "align.geometry_loop", params | {"new_tag": "m7"})
+    meta, _ = load_h5(project.work_dir / "artifacts/m7_cycle1_curve.h5")
+    assert left("m7") == (0.0, meta["next_center_px"], tilt) and not list(project.work_dir.rglob(".*.kept"))
     # A cycle's kept files are not replaced without overwrite.
     (project.work_dir / "artifacts/m5_cycle3_rolls.h5").touch()
     with pytest.raises(Refused, match="m5_cycle3_rolls.h5 exists; pass overwrite"):
