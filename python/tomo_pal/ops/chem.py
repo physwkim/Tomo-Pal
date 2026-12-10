@@ -159,9 +159,10 @@ def e50(E: np.ndarray, mun: np.ndarray, pre_below: float) -> np.ndarray:
 def white_line_quadratic(E: np.ndarray, mu: np.ndarray, wl: tuple[float, float], points: int) -> np.ndarray:
     """Vertex of the least-squares quadratic through each spectrum's maximum
     in `wl` and `points` // 2 energies each side, the window cut at the first
-    energy and before the last (xanes_tools quadfit_mc_3d); NaN outside `wl`
-    and where the quadratic has no maximum. Energies are taken from the
-    maximum's, which keeps the system well conditioned."""
+    energy and before the last (xanes_tools quadfit_mc_3d); NaN outside `wl`,
+    where the quadratic has no maximum and where the cut window holds under
+    three energies. Energies are taken from the maximum's, which keeps the
+    system well conditioned."""
     i0, i1 = np.searchsorted(E, wl)
     h = points // 2
     k = i0 + np.argmax(mu[i0:i1], 0)
@@ -169,6 +170,8 @@ def white_line_quadratic(E: np.ndarray, mu: np.ndarray, wl: tuple[float, float],
     for kk in np.unique(k):
         sel = k == kk
         w = slice(max(kk - h, 0), min(kk + h + 1, len(E) - 1))
+        if w.stop - w.start < 3:
+            continue  # two energies fit any vertex
         x = E[w] - E[kk]
         a, b, _ = np.linalg.pinv(np.c_[x * x, x, np.ones_like(x)]) @ mu[w][:, sel].astype(np.float64)
         # Opening upward, its vertex is a minimum: no white line.

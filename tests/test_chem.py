@@ -191,6 +191,17 @@ def test_a_quadratic_that_opens_upward_has_no_white_line():
     assert np.isnan(got[0]) and got[1] == pytest.approx(8346.0)
 
 
+def test_a_window_cut_to_under_three_energies_has_no_white_line():
+    E = np.arange(8330.0, 8371.0, 5.0)
+    rise = np.linspace(0.0, 1.0, len(E))
+    # The largest sample is the series' last, or its first: the window is one energy, or two.
+    got = white_line_quadratic(E, np.stack([rise, rise[::-1]], 1), (8329.0, 8371.0), 3)
+    assert np.isnan(got).all()
+    # One energy in from the first, two from the last, the window holds three.
+    bump = np.stack([np.exp(-(((E - at) / 6.0) ** 2)) for at in (8336.0, 8359.0)], 1)
+    np.testing.assert_allclose(white_line_quadratic(E, bump, (8329.0, 8371.0), 3), [8336.0, 8359.0], atol=0.5)
+
+
 def test_a_box_fits_one_grain_cut_from_those_it_touches_on_the_stacks_voxels(stacked, run_job):
     p, box = stacked
     dist, bead, *_ = (v[tuple(slice(a, b) for a, b in box)] for v in _model())
