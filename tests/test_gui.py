@@ -897,6 +897,26 @@ def test_a_fits_box_thinner_than_its_3d_views_cubes_is_drawn_whole(app, tmp_path
     v.close_canvas()
 
 
+def test_the_3d_views_screenshot_is_a_png_whatever_its_name_and_a_failed_save_is_said(app, tmp_path, monkeypatch):
+    from tomo_pal.gui import prompts
+    from tomo_pal.gui.charge3d import Charge3D
+
+    v = Charge3D(_fit_of(tmp_path / "fit.h5", ((0, 2), (0, 2), (0, 2)), (2, 2, 2)), 8340.0, 8360.0)
+    v.show()
+    pump(app, 0.2)
+    for name in ("shot", "shot.v2"):
+        monkeypatch.setattr(prompts, "save_file", lambda *a, name=name: str(tmp_path / name))
+        v._save()
+        assert (tmp_path / f"{name}.png").read_bytes()[:4] == b"\x89PNG" and v.said.text() == f"Saved {tmp_path / name}.png."
+    monkeypatch.setattr(prompts, "save_file", lambda *a: str(tmp_path / "none" / "shot.png"))
+    v._save()
+    assert v.said.text() == f"Not saved: {tmp_path / 'none' / 'shot.png'} could not be written."
+    # The next draw says the view again.
+    v.map.setCurrentText("e50")
+    assert v.said.text().startswith("e50, ")
+    v.close_canvas()
+
+
 def test_the_center_estimate_offers_the_kinds_methods_and_its_center_starts_the_sweep(app, win):
     align = win.tabs["Align"]
 

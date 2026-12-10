@@ -155,8 +155,14 @@ class Charge3D(qt.QWidget):
 
     def _save(self) -> None:
         dest = prompts.save_file(self, "Save screenshot", "charge3d.png", "PNG (*.png)")
-        if dest:
-            self.grab().save(dest)
+        if not dest:
+            return
+        if not dest.lower().endswith(".png"):
+            dest += ".png"  # Qt takes the format from the name, and knows none without
+        if self.grab().save(dest, "PNG"):
+            self.said.setText(f"Saved {dest}.")
+        else:
+            self.said.setText(f"Not saved: {dest} could not be written.")
 
     def close_canvas(self) -> None:
         self.canvas.close()
