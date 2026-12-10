@@ -639,6 +639,32 @@ def chem_win(app, stacked):
     pump(app, 0.2)
 
 
+def test_chemistry_save_puts_a_new_file_and_leaves_the_one_there_as_its_other_name_keeps_it(
+    app, win, monkeypatch, tmp_path
+):
+    from tomo_pal.gui import prompts
+
+    ch = win.tabs["Chemistry"]
+    fit, dest, kept = tmp_path / "fit" / "fit.h5", tmp_path / "saved" / "fit.h5", tmp_path / "kept.h5"
+    fit.parent.mkdir()
+    dest.parent.mkdir()
+    with h5py.File(fit, "w") as h:
+        h.attrs["input_file"] = "stack.h5"
+    with h5py.File(dest, "w") as h:
+        h.attrs["input_file"] = "the one before"
+    os.link(dest, kept)
+    ch.path, ch.attrs = fit, {"input_file": "stack.h5"}
+    monkeypatch.setattr(prompts, "save_file", lambda *a: str(dest))
+    ch.save()
+    ch.path = None
+    assert win.statusBar().currentMessage() == f"Chemistry: saved {dest}"
+    with h5py.File(dest, "r") as h:
+        assert h.attrs["input_file"] == os.path.join("..", "fit", "stack.h5")
+    with h5py.File(kept, "r") as h:
+        assert h.attrs["input_file"] == "the one before"
+    assert os.listdir(dest.parent) == ["fit.h5"]
+
+
 def test_chemistry_fits_a_series_and_shows_its_maps_a_clicked_spectrum_and_the_white_line_split(
     app, chem_win, monkeypatch, tmp_path
 ):

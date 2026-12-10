@@ -13,7 +13,7 @@ import numpy as np
 from napari.layers import Points
 from silx.gui import qt
 
-from tomo_pal import Refused
+from tomo_pal import Refused, artifacts
 from tomo_pal.gui import prompts
 from tomo_pal.gui.charge3d import Charge3D
 from tomo_pal.gui.filled import Filled
@@ -675,15 +675,17 @@ class ChemistryTab(Tab):
         if not dest:
             return
         try:
-            shutil.copyfile(self.path, dest)
-            # Where the stack is, from the copy's place.
-            stack = (self.path.parent / self.attrs["input_file"]).resolve()
-            try:
-                where = os.path.relpath(stack, Path(dest).resolve().parent)
-            except ValueError:  # on another drive
-                where = str(stack)
-            with h5py.File(dest, "r+") as h:
-                h.attrs["input_file"] = where
+            # A new file put at `dest`: one there may be kept by another name.
+            with artifacts.written(dest) as part:
+                shutil.copyfile(self.path, part)
+                # Where the stack is, from the copy's place.
+                stack = (self.path.parent / self.attrs["input_file"]).resolve()
+                try:
+                    where = os.path.relpath(stack, Path(dest).resolve().parent)
+                except ValueError:  # on another drive
+                    where = str(stack)
+                with h5py.File(part, "r+") as h:
+                    h.attrs["input_file"] = where
         except OSError as e:
             self.say(f"Chemistry: {e}")
             return
