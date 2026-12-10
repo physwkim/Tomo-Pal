@@ -21,7 +21,7 @@ from tomo_pal.gui.tabs.base import GOOD, WARN, Tab, badge, button, dspin, floats
 from tomo_pal.gui.viewer import clicked
 from tomo_pal.jobs import JobState
 from tomo_pal.ops.chem import FitParams, FitResult, fit_holds, fit_params, fits
-from tomo_pal.ops.energy import _stamp, stacked
+from tomo_pal.ops.energy import _stamp, stack_keys, stacked
 from tomo_pal.ops.texture import grains
 from tomo_pal.render import window
 
@@ -280,6 +280,7 @@ class ChemistryTab(Tab):
         self.spectrum.setGraphTitle("A click on the map draws the spectrum there")
         self.meta, self.attrs, self.shape, self.counts, self.edges, self.mean = meta, attrs, shape, counts, edges, mean
         self.E = np.array(self.meta.energies_ev)
+        self.keys = stack_keys(self.meta.energies_ev, path.name)  # each energy's volume in the stack
         self._fill(p)
         lo, hi = p.wl_range_ev
         if p.wl == "quadratic":
@@ -297,7 +298,7 @@ class ChemistryTab(Tab):
         self._badge()
         self.energy.blockSignals(True)
         self.energy.clear()
-        self.energy.addItems([f"{e:.2f}" for e in self.E])
+        self.energy.addItems(self.keys)
         self.energy.blockSignals(False)
         self.z.blockSignals(True)
         self.z.setRange(0, self.shape[0] - 1)
@@ -475,7 +476,7 @@ class ChemistryTab(Tab):
         z, (y, x) = self.z.value(), self.at
         cube = tuple(slice(max(0, c - CUBE), c + CUBE + 1) for c in (z, y, x))
         with h5py.File(stack, "r") as h:
-            s = np.array([h[f"reconstructions/{e:.2f}"][cube].mean(dtype=np.float64) for e in self.E])
+            s = np.array([h[f"reconstructions/{k}"][cube].mean(dtype=np.float64) for k in self.keys])
         with h5py.File(self.path, "r") as h:
             wl, e50, inside = h["peak_energies"][z, y, x], h["e50"][z, y, x], h["mask"][z, y, x]
         pre, post = self.E < self.attrs["pre_max"], self.E > self.attrs["post_min"]
