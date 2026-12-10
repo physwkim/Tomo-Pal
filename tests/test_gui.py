@@ -304,8 +304,8 @@ def test_another_processs_short_call_shows_in_its_tab_as_the_guis_own_does(app, 
     r = _mcp(app, win, "volume.focus_by_z", volume="v.h5")
     vt = win.tabs["Volume"]
     assert win.current_tab() is vt and win.volume == "v.h5"
-    assert vt._focus.model_dump() == r.model_dump()
-    np.testing.assert_array_equal(vt._focus.arrays["focus"], r.arrays["focus"])
+    assert vt.kept("focus").model_dump() == r.model_dump()
+    np.testing.assert_array_equal(vt.kept("focus").arrays["focus"], r.arrays["focus"])
     # An op no tab shows leaves the window as it is.
     _mcp(app, win, "log.tail")
     assert win.current_tab() is vt and win.show_call("log.tail", {}, r) is False
@@ -335,6 +335,51 @@ def test_another_processs_result_drops_the_tabs_own_call_on_its_channel(app, win
     assert pump(app, 10, own_ended)
     pump(app, 0.3)
     np.testing.assert_array_equal(raw.view.model.layers["mean"].data, r.arrays["mean"])
+
+
+def test_a_result_is_shown_and_kept_only_while_its_scan_or_volume_is_in_view(app, win, monkeypatch):
+    at, ex, vt = (win.tabs[n] for n in ("Align", "Export", "Volume"))
+    _scan(win.project, "t", shape=(32, 64))
+    calls, submitted = [], []
+    monkeypatch.setattr(
+        win.runner, "run", lambda op, p, done, channel=None, failed=None: calls.append((op, done, failed))
+    )
+    monkeypatch.setattr(at, "submit", lambda op, p: submitted.append((op, p)))
+    win.show_tab("Align")
+    win.set_context(tag="s")
+    at.sweep()
+    op, done, failed = calls[-1]
+    assert op == "align.center_sweep"
+    r = _sweep_result()
+    # Its call ends, and another process's and a job's arrive, with another scan in view.
+    win.set_context(tag="t")
+    done(r)
+    failed("refused")
+    at.show_result("align.center_sweep", {"tag": "s"}, r)
+    at.on_job(_job("align.tilt_scan", {"tag": "s"}, {"artifacts": ["gone.h5"]}, "j1"))
+    assert at.mode is None and at.verdict.text() == "" and at.kept("sweep") is None
+    assert "align.tilt_scan job j1 is scan s's, not in view" in win.statusBar().currentMessage()
+    win.set_context(tag="s")
+    done(r)
+    assert at.mode == "sweep"
+    at.compare()
+    assert submitted == [("align.center_compare", {"tag": "s", "centers_px": [65.0, 63.0], "tilt_deg": 20.0})]
+    # Scan s's sweep is not compared, widened or decided by on t, nor on s once it left the view.
+    for tag in ("t", "s"):
+        win.set_context(tag=tag)
+        at.compare()
+        at._widen()
+        at.decide_center()
+        assert len(submitted) == 1
+        assert [c[0] for c in calls if c[0] in ("align.center_sweep", "scan.decide")] == ["align.center_sweep"]
+    win.set_context(volume="v.h5")
+    focus = FocusResult(shape=(150, 8, 8), step=1, peak_z=70, peak_focus=1.0, band=(70, 149), air=[], wrap=None)
+    focus = focus.with_arrays(focus=np.ones(150))
+    vt.show_result("volume.focus_by_z", {"volume": "w.h5"}, focus)
+    ex.on_job(_job("export.tiff16", {"volume": "w.h5"}, {"artifacts": ["w.tif"], "window": [0, 1], "shape": [1, 1, 1]}))
+    assert vt.kept("focus") is None and ex.exported.text() == ""
+    vt.show_result("volume.focus_by_z", {"volume": "v.h5"}, focus)
+    assert vt.kept("focus") is focus
 
 
 def test_each_tab_shows_ops_whose_action_is_on_it(win):
@@ -1132,10 +1177,10 @@ def test_the_data_table_keeps_its_selected_folder_as_it_is_filled_again_sorted(a
     assert [r[0] for r in tab._rows()] == ["b"]
 
 
-def _ambiguous_sweep(app, win):
-    """Align showing a sweep of four 8×8 candidates, 65 best and 63 its rival."""
+def _sweep_result():
+    """A sweep of four 8×8 candidates, 65 best and 63 its rival."""
     rival = Rival(index=0, center_px=63.0, prominence=1.0, deficit=0.01)
-    r = SweepResult(
+    return SweepResult(
         center_from="params",
         tilt_deg=20.0,
         slice=3,
@@ -1145,9 +1190,14 @@ def _ambiguous_sweep(app, win):
         focus=[1.0, 0.5, 1.01, 0.9],
         verdict=Verdict(kind="ambiguous", index=2, center_px=65.0, rivals=[rival]),
     ).with_arrays(frames=np.random.default_rng(0).random((4, 8, 8), dtype="f4"))
+
+
+def _ambiguous_sweep(app, win):
+    """Align showing `_sweep_result`, of the scan in view."""
+    r = _sweep_result()
     win.show_tab("Align")
     at = win.tabs["Align"]
-    at._show_sweep(r)
+    at._show_sweep({"tag": win.tag}, r)
     pump(app, 0.1)
     return at, r.arrays["frames"]
 
@@ -1196,7 +1246,7 @@ def test_a_graphs_markers_are_named_in_its_title_not_on_the_plot_where_close_one
     at, _ = _ambiguous_sweep(app, win)
     vt = win.tabs["Volume"]
     r = FocusResult(shape=(150, 8, 8), step=1, peak_z=70, peak_focus=1.0, band=(70, 149), air=[], wrap=None)
-    vt._show_focus(r.with_arrays(focus=np.ones(150)))
+    vt._show_focus({"volume": win.volume}, r.with_arrays(focus=np.ones(150)))
     # best and picked both at 65, the peak and z0 both at 70.
     texts = {p: [m.getText() for m in p.getItems() if isinstance(m, MarkerBase)] for p in (at.plot, vt.plot)}
     assert texts == {at.plot: [""] * 3, vt.plot: [""] * 3}
@@ -1274,7 +1324,7 @@ def test_a_graph_at_the_windows_least_size_draws_all_its_text_and_a_plot(app, wi
     r = FocusResult(
         shape=(1090, 8, 8), step=1, peak_z=397, peak_focus=1.0, band=(372, 1089), air=[(116, 371)], wrap=(0, 115)
     )
-    vt._show_focus(r.with_arrays(focus=f))
+    vt._show_focus({"volume": win.volume}, r.with_arrays(focus=f))
     et = win.tabs["Export"]
     hist = list((1e5 * np.exp(-np.linspace(-3, 3, 256) ** 2)).astype(int))
     et._show_window(WindowResult(z=(372, 1089), window=(-1.2e-4, 3.4e-4), span=(-3.5e-4, 5.7e-4), hist=hist))
@@ -1382,6 +1432,7 @@ def test_auto_curve_submits_the_picked_method_on_the_volume_in_view_under_a_free
 
 
 def test_a_loop_that_ended_another_way_than_its_change_rule_says_which(app, win):
+    win.set_context(tag="s")
     at = win.tabs["Align"]
     win.show_tab("Align")
     rounds = [{"center_px": 64.0, "band_focus": 1.0, "gain": g, "cc_median": 0.9, "mean_dx_px": 0.0,
@@ -1409,6 +1460,7 @@ def test_a_loop_that_ended_another_way_than_its_change_rule_says_which(app, win)
 
 
 def test_a_stage_curve_is_picked_shown_and_made_of_curves_kept_on_the_shelf(app, win, monkeypatch, shelf_dir):
+    win.set_context(tag="s")
     at, wd = win.tabs["Align"], win.project.work_dir
     win.show_tab("Align")
     t = np.radians(np.arange(600) * 0.6)
@@ -1526,6 +1578,7 @@ def _climbed(curve, converged=True, railed=(), message="CONVERGENCE: REL_REDUCTI
 
 
 def test_a_curve_climb_shows_each_levels_focus_and_its_curve_feeds_the_roll_scan(app, win, monkeypatch):
+    win.set_context(tag="s")
     at, submitted = win.tabs["Align"], []
     monkeypatch.setattr(win.runner, "submit", lambda op, p: submitted.append((op, p)))
     at.roll_scan()
@@ -1572,6 +1625,7 @@ def test_a_curve_climb_shows_each_levels_focus_and_its_curve_feeds_the_roll_scan
 
 
 def test_a_curve_loop_shows_each_rounds_focus_and_its_last_curve_feeds_the_roll_scan(app, win, monkeypatch):
+    win.set_context(tag="s")
     at, submitted = win.tabs["Align"], []
     monkeypatch.setattr(win.runner, "submit", lambda op, p: submitted.append((op, p)))
     at.roll_scan()
@@ -1676,6 +1730,7 @@ def test_decide_roll_takes_the_picked_tile_else_the_found_one(app, win, monkeypa
 
 
 def test_a_geometry_loop_shows_its_last_roll_scan_and_gives_the_roll_and_the_curve(app, win, monkeypatch):
+    win.set_context(tag="s")
     at, ran, submitted = win.tabs["Align"], [], []
     monkeypatch.setattr(win.runner, "run", lambda op, p, done, channel=None, failed=None: ran.append((op, p)))
     monkeypatch.setattr(win.runner, "submit", lambda op, p: submitted.append((op, p)))
@@ -1727,6 +1782,7 @@ def test_a_geometry_loop_shows_its_last_roll_scan_and_gives_the_roll_and_the_cur
 
 
 def test_apply_roll_moves_turns_and_reconstructs_the_loops_frames_in_one_job(win, monkeypatch):
+    win.set_context(tag="s")
     at, submitted = win.tabs["Align"], []
 
     def submit(op, p):
@@ -1960,6 +2016,7 @@ def test_a_job_another_process_submits_shows_its_end_in_its_tab(app, win, projec
     ex = win.tabs["Export"]
     ended = []
     win.jobs.ended.connect(ended.append)
+    win._select("volume", "v.h5")
     # Ended before a poll sees it running: told all the same.
     st = jobs.wait(project, jobs.submit(project, "export.mip", {"volume": "v.h5", "z": [0, 4]}, "mcp").id, 60)
     assert st.status == "done"
@@ -2001,7 +2058,7 @@ def test_the_focus_curve_shades_the_band_air_and_z_wrap(app, win):
     f = [0.3] * 30 + [0.01] * 40 + [1.0] * 80
     r = FocusResult(shape=(150, 8, 8), step=1, peak_z=70, peak_focus=1.0, band=(70, 149), air=[(30, 69)], wrap=(0, 29))
     r.with_arrays(focus=np.array(f))
-    vt._show_focus(r)
+    vt._show_focus({"volume": win.volume}, r)
     x = {s.getName(): s.getPoints()[:, 0] for s in vt.plot.getItems() if isinstance(s, Shape)}
     shapes = {k: (v.min(), v.max()) for k, v in x.items()}
     assert shapes == {"suggested band 0": (70, 149), "air 0": (30, 69), "z wrap 0": (0, 29)}
@@ -2018,7 +2075,7 @@ def test_a_graph_shown_empty_names_the_button_that_draws_it(app, win):
 
     win._select("volume", "v.h5")
     r = FocusResult(shape=(150, 8, 8), step=1, peak_z=70, peak_focus=1.0, band=(70, 149), air=[(30, 69)], wrap=(0, 29))
-    win.tabs["Volume"]._show_focus(r.with_arrays(focus=np.ones(150)))
+    win.tabs["Volume"]._show_focus({"volume": win.volume}, r.with_arrays(focus=np.ones(150)))
     win.tabs["Export"]._show_window(WindowResult(z=(0, 8), window=(0.1, 0.9), span=(0.0, 1.0), hist=[1, 2, 3]))
     win.set_context(volume=None)
     for tab in win.tabs.values():
@@ -2039,7 +2096,7 @@ def test_a_graph_cleared_shows_the_range_it_was_made_with(app, win):
     made = limits()
     win._select("volume", "v.h5")
     r = FocusResult(shape=(150, 8, 8), step=1, peak_z=70, peak_focus=1.0, band=(70, 149), air=[(30, 69)], wrap=(0, 29))
-    win.tabs["Volume"]._show_focus(r.with_arrays(focus=np.full(150, 1e-7)))
+    win.tabs["Volume"]._show_focus({"volume": win.volume}, r.with_arrays(focus=np.full(150, 1e-7)))
     win.tabs["Export"]._show_window(WindowResult(z=(0, 8), window=(0.1, 0.9), span=(0.0, 1.0), hist=[1, 2, 3]))
     assert limits() != made
     win.set_context(volume=None)
@@ -2584,7 +2641,7 @@ def test_an_agent_works_a_viewer_and_a_graph_with_its_users_mouse(app, win):
     _remote(app, win, "set", scope="Volume", control="pages", value="Slices")
     # A draggable marker is dragged; another is not.
     r = FocusResult(shape=(150, 8, 8), step=1, peak_z=70, peak_focus=1.0, band=(70, 149), air=[], wrap=None)
-    vt._show_focus(r.with_arrays(focus=np.ones(150)))
+    vt._show_focus({"volume": win.volume}, r.with_arrays(focus=np.ones(150)))
     (focus,) = [n for n, g in vt.graphs.items() if g is vt.plot]
     marks = _remote(app, win, "graph_marker", tab="Volume", graph=focus, marker="z0", x=5)["markers"]
     assert vt.z0.value() == 5 and {"name": "z0", "x": 5.0, "draggable": True} in marks

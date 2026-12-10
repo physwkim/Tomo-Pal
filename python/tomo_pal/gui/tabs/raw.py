@@ -62,6 +62,7 @@ class RawTab(Tab):
         self._tag: str | None = None
 
     def on_context(self) -> None:
+        super().on_context()
         if self.win.tag == self._tag:
             return
         self._tag = self.win.tag
@@ -73,8 +74,6 @@ class RawTab(Tab):
         self.run("raw.frame", {"tag": self._tag})
 
     def _stack(self, tag: str, r: Result) -> None:
-        if tag != self._tag:
-            return
         _, path = scans.find(self.project, tag)
         self.theta = scans.theta_deg(path)
         stack = projections(str(path), len(self.theta), tuple(r.shape))

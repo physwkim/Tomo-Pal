@@ -139,6 +139,8 @@ class Tab(qt.QWidget):
         self.viewers: list[Viewer] = []
         self.graphs: dict[str, PlotWidget] = {}
         self._shows: dict[str, tuple[Callable[[dict[str, Any], Result], None], str]] = {}
+        self._ends: dict[str, Callable[[JobState], None]] = {}
+        self._kept: dict[str, tuple[dict[str, Any], Any]] = {}  # what: its params, a result shown
         self._gates: list[tuple[Callable[[bool], None], Fits]] = []
 
     def heightForWidth(self, w: int) -> int:
@@ -238,10 +240,34 @@ class Tab(qt.QWidget):
             self.say(f"{self.NAME}: pick {noun} in the project tree")
         return v
 
+    def in_view(self, params: dict[str, Any]) -> bool:
+        """Whether `params` are of the scan in view or, naming no scan, of the
+        volume in view; they are when they name neither."""
+        if params.get("tag") is not None:
+            return params["tag"] == self.win.tag
+        if params.get("volume") is not None:
+            named, root = self.win.volume, self.project.work_dir
+            return named is not None and under(params["volume"], root) == under(named, root)
+        return True
+
     def on_result(self, op: str, show: Callable[[dict[str, Any], Result], None], channel: str | None = None) -> None:
         """`show(params, r)` shows op `op`'s result `r` on `params`, of this
-        tab's calls on `channel` (default: the op) and another process's."""
+        tab's calls on `channel` (default: the op) and another process's, while
+        `params` are in view."""
         self._shows[op] = (show, channel or op)
+
+    def on_done(self, op: str, show: Callable[[JobState], None]) -> None:
+        """`show(st)` shows job op `op`'s done job `st`, while its params are in view."""
+        self._ends[op] = show
+
+    def keep(self, what: str, params: dict[str, Any], value: Any) -> None:
+        """`value`, shown of `params`, kept as `what` for a later press to act on."""
+        self._kept[what] = (params, value)
+
+    def kept(self, what: str) -> Any:
+        """What was kept as `what`; None once its params left the view."""
+        params, value = self._kept.get(what, ({}, None))
+        return value if self.in_view(params) else None
 
     def shows(self, op: str) -> bool:
         return op in self._shows
@@ -250,8 +276,9 @@ class Tab(qt.QWidget):
         """Another process's result `r` of op `op` on `params` shown, and the
         call of this tab's on its channel dropped: it would replace it."""
         show, channel = self._shows[op]
-        self.runner.supersede(channel)
-        show(params, r)
+        if self.in_view(params):
+            self.runner.supersede(channel)
+            show(params, r)
 
     def run(
         self,
@@ -262,11 +289,16 @@ class Tab(qt.QWidget):
         failed: Callable[[str], None] | None = None,
     ) -> None:
         """Run op `op`, its result to `done` on `channel`; without `done`, to
-        its `on_result` show, on that one's channel."""
+        its `on_result` show, on that one's channel, and its failure to
+        `failed`, while `params` are in view."""
         if done is None:
             show, channel = self._shows[op]
-            done = partial(show, params)
+            done = self._while_in_view(params, partial(show, params))
+            failed = failed and self._while_in_view(params, failed)
         self.runner.run(op, params, done, channel=channel, failed=failed)
+
+    def _while_in_view(self, params: dict[str, Any], tell: Callable[[Any], None]) -> Callable[[Any], None]:
+        return lambda x: tell(x) if self.in_view(params) else None
 
     def submit(self, op: str, params: dict[str, Any]) -> JobState | None:
         st = self.runner.submit(op, params)
@@ -308,7 +340,9 @@ class Tab(qt.QWidget):
         self.run(op, params, lambda r: self.say(f"{whose}: {field} decided ({method})", 10))
 
     def on_context(self) -> None:
-        """The group, scan or volume in view changed."""
+        """The group, scan or volume in view changed: what was kept of
+        another is dropped."""
+        self._kept = {k: v for k, v in self._kept.items() if self.in_view(v[0])}
 
     def on_turn(self, r: Result) -> None:
         """What the scan in view's angles cover, `raw.range_check`'s, is known."""
@@ -318,4 +352,14 @@ class Tab(qt.QWidget):
 
     def on_job(self, st: JobState) -> None:
         """A job ended, or the artifact of one of this tab's jobs was picked:
-        every tab hears every job, and acts on the ops it shows."""
+        every tab hears every job, and shows a done one of an `on_done` op
+        whose params are in view."""
+        show = self._ends.get(st.op)
+        if show is None or st.status != "done":
+            return
+        if self.in_view(st.params):
+            show(st)
+            return
+        tag, vol = st.params.get("tag"), st.params.get("volume")
+        whose = f"volume {vol}" if tag is None else f"scan {tag}"
+        self.say(f"{self.NAME}: {st.op} job {st.id} is {whose}'s, not in view: pick that, then the job's artifact")

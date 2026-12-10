@@ -28,6 +28,8 @@ class ExportTab(Tab):
     def __init__(self, win):
         super().__init__(win)
         self.on_result("export.window", lambda p, r: self._show_window(r), channel="export-window")
+        for op in ("export.mip", "export.tiff16"):
+            self.on_done(op, self._show_job)
         self.info = qt.QLabel(wordWrap=True)
         # What the last export job wrote; the line above is the volume's alone.
         self.exported = qt.QLabel(wordWrap=True)
@@ -63,6 +65,7 @@ class ExportTab(Tab):
         self.panel.addStretch(1)
 
     def on_context(self) -> None:
+        super().on_context()
         if self.win.volume != self._vol:
             self._vol = self.win.volume
             self._z = None
@@ -130,9 +133,7 @@ class ExportTab(Tab):
         if p is not None:
             self.submit(op, p)
 
-    def on_job(self, st: JobState) -> None:
-        if st.status != "done" or st.op not in ("export.mip", "export.tiff16"):
-            return
+    def _show_job(self, st: JobState) -> None:
         r = st.result
         out = r["artifacts"][0]
         if st.op == "export.mip":

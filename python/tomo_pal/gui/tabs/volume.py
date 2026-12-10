@@ -71,7 +71,8 @@ class VolumeTab(Tab):
     def __init__(self, win):
         super().__init__(win)
         self.on_result("volume.valid_fov", lambda p, r: self._show_fov(r), channel="volume-fov")
-        self.on_result("volume.focus_by_z", lambda p, r: self._show_focus(r), channel="volume-focus")
+        self.on_result("volume.focus_by_z", self._show_focus, channel="volume-focus")
+        self.on_done("export.bin", self._binned)
         self.views = {
             "z": self.viewer("z slice"),
             "y": self.viewer("xz", docked=False),
@@ -108,8 +109,7 @@ class VolumeTab(Tab):
         self.path: Path | None = None
         self.shape: tuple[int, int, int] | None = None
         self.at = [0, 0, 0]  # (z, y, x) the three planes cross at
-        self._focus: Result | None = None
-        self._fov: Result | None = None
+        self._fov: Result | None = None  # kept: "focus", the focus by z drawn
         self._syncing = False
         for axis, v in self.views.items():
             v.model.dims.events.current_step.connect(lambda e, axis=axis: self._stepped(axis))
@@ -143,13 +143,14 @@ class VolumeTab(Tab):
     # Volume ----------------------------------------------------------------
 
     def on_context(self) -> None:
+        super().on_context()
         vol = self.win.volume
         path = None if vol is None else self.project.work_dir / vol
         if path == self.path:
             return
         self.path = path
         self.shape = None  # no plane follows the sliders until the layers exist
-        self._focus = self._fov = None
+        self._fov = None
         self.plot.clear()
         self.fov.clear()
         for v in (*self.views.values(), self.view3d):
@@ -280,8 +281,8 @@ class VolumeTab(Tab):
             self.plot.setGraphTitle("focus by z …")
             self.run("volume.focus_by_z", {"volume": vol, "step": self.step.value()}, failed=self.plot.setGraphTitle)
 
-    def _show_focus(self, r: Result) -> None:
-        self._focus = r
+    def _show_focus(self, p: dict, r: Result) -> None:
+        self.keep("focus", p, r)
         self.plot.clear()
         spans = figures.shaded(r.band, r.air, r.wrap)
         # The markers named here: silx writes a marker's text at the plot's
@@ -304,7 +305,7 @@ class VolumeTab(Tab):
         self._band_edited()
 
     def _band_edited(self) -> None:
-        if self._focus is None:
+        if self.kept("focus") is None:
             return
         for name, s in (("z0", self.z0), ("z1", self.z1)):
             self.plot.addXMarker(s.value(), legend=name, color="blue", draggable=True)
@@ -317,7 +318,7 @@ class VolumeTab(Tab):
             s.blockSignals(False)
 
     def decide_band(self) -> None:
-        r = self._focus
+        r = self.kept("focus")
         if r is None or self.path is None:
             self.say("Volume: run Focus by z first")
             return
@@ -379,8 +380,8 @@ class VolumeTab(Tab):
         if vol:
             self.submit("export.bin", {"volume": vol})
 
-    def on_job(self, st: JobState) -> None:
-        if st.op == "export.bin" and st.status == "done" and self.pages.currentIndex() == 1:
+    def _binned(self, st: JobState) -> None:
+        if self.pages.currentIndex() == 1:
             self._load3d()
 
     # Snapshot --------------------------------------------------------------

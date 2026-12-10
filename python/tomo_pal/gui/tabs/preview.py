@@ -49,6 +49,8 @@ class PreviewTab(Tab):
     def __init__(self, win):
         super().__init__(win)
         self.on_result("recon.preview", lambda p, r: self._show(r), channel="preview")
+        for op in ("recon.compare", "recon.split"):
+            self.on_done(op, self._show_job)
         self.view = self.viewer("preview")
         self.info = qt.QLabel(wordWrap=True)
         self.cnr = qt.QTableWidget(0, 6)
@@ -224,6 +226,7 @@ class PreviewTab(Tab):
         self._filled = None if p is None else self._inputs(p)
 
     def on_context(self) -> None:
+        super().on_context()
         self._z_set = False
         self.on_project()
 
@@ -275,9 +278,7 @@ class PreviewTab(Tab):
             p.update(self._where())
             self.submit("recon.split", p)
 
-    def on_job(self, st: JobState) -> None:
-        if st.status != "done" or st.op not in ("recon.compare", "recon.split"):
-            return
+    def _show_job(self, st: JobState) -> None:
         _, a = load_h5(st.result["artifacts"][0])
         r = st.result
         self._job = st
