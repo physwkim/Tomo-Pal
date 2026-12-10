@@ -209,14 +209,16 @@ def _scale(f: ProjectFile, scan: Scan) -> float:
 def apply(ctx: Context, p: ApplyParams) -> ApplyResult:
     """Write series scan `tag`'s energy at the reference energy's
     magnification as new scan `new_tag`, which takes `tag`'s place in the
-    series. The original frames, `tag`'s or those it was moved from, are
-    resampled once: output o reads M (c + s (o - c) + d - m) + m, with s
-    the energy's scale, c the optical axis, M the roll `roll_deg` about the
-    frame middle m as `align.curve_apply` turns frames, and d each frame's
-    shift by `curve`, 0 without one. The scaling carries an axis at column
-    a to c + (a - c) / s: that is the new scan's own center, from the
-    curve's `next_center_px` with one, else from the center decided for the
-    scan the frames are read from, undecided while that one's is."""
+    series. Output o reads the original frames, `tag`'s or those it was
+    moved from, at M (c + s (o - c) + d - m) + m, with s the energy's scale,
+    c the optical axis, M the roll `roll_deg` about the frame middle m as
+    `align.curve_apply` turns frames, and d each frame's shift by `curve`,
+    0 without one. The scale and the roll are one spline resampling; the
+    shift is `align.curve_apply`'s, which blurs nothing, by d / s after it.
+    The scaling carries an axis at column a to c + (a - c) / s: that is the
+    new scan's own center, from the curve's `next_center_px` with one, else
+    from the center decided for the scan the frames are read from, undecided
+    while that one's is."""
     f = ctx.project.reload()
     scan, path = scans.find(ctx.project, p.tag)
     s = _scale(f, scan)
@@ -257,8 +259,14 @@ def apply(ctx: Context, p: ApplyParams) -> ApplyResult:
                 for x in last
             ],
         }
-    a = s * M
-    t = ((1 - s) * c + d - mid) @ M.T + mid
+    a = (s * M)[None]
+    t = (((1 - s) * c - mid) @ M.T + mid)[None]
+    still = s == 1 and not p.roll_deg
+
+    def move(fr: np.ndarray, i: int, j: int) -> np.ndarray:
+        fr = fr if still else _core.warp_frames(fr, np.repeat(a, j - i, 0), np.repeat(t, j - i, 0))
+        return _core.move_frames(fr, (d[i:j, 0] / s).tolist(), (d[i:j, 1] / s).tolist(), 0.0)
+
     out = Path(p.out)
     with _import_lock(ctx, p.new_tag):
         # Rechecked under the lock; the dispatcher checked the tag before it.
@@ -277,7 +285,7 @@ def apply(ctx: Context, p: ApplyParams) -> ApplyResult:
             shape = _write_moved(
                 opath,
                 part,
-                lambda fr, i, j: _core.warp_frames(fr, np.repeat(a[None], j - i, 0), t[i:j]),
+                move,
                 mark,
                 lambda e, n: ctx.progress(e / n, f"{e}/{n} frames"),
             )

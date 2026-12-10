@@ -49,7 +49,7 @@ tomoxide `docs/LAMINOGRAPHY_ALIGNMENT.md`.
 | XANES 에너지별 scan 묶기 | `energy.series` | instant | Python |
 | 기준 에너지(REF) 결정 | `energy.reference` | instant | Python |
 | zone plate 배율, 광축 | `energy.optics` | instant | Python |
-| E별 frame을 기준 E 배율로 | `energy.apply` | job | tomoxide `warp_frames` |
+| E별 frame을 기준 E 배율로 | `energy.apply` | job | tomoxide `warp_frames`, `move_frames` |
 | E별 최종 볼륨을 기준 E 볼륨에 3D 정합 | `energy.register` | job | sitk-rs (`register_volume`) |
 | 정합된 E별 볼륨 stack(`final_recon.py` 출력) | `energy.stack` | job | Python |
 | voxel별 edge jump, e50, white line, 농도(`xanes_fit.py`) | `chem.fit` | job | Python |
