@@ -185,10 +185,14 @@ class MainWindow(qt.QMainWindow):
         return [s.tag for s in self.project.data.scan if self.group and s.group == self.group]
 
     def set_context(self, **kw: Any) -> None:
-        """Set any of group, tag and volume; a scan brings its group along."""
-        if "tag" in kw and "group" not in kw and kw["tag"] is not None:
+        """Set any of group, tag and volume; a scan brings its group along,
+        and a tag the project has no scan of is left out."""
+        if kw.get("tag") is not None:
             s = self.project.data.find_scan(kw["tag"])
-            kw["group"] = s.group if s else None
+            if s is None:
+                del kw["tag"]
+            elif "group" not in kw:
+                kw["group"] = s.group
         tag, changed = self.tag, False
         for k, v in kw.items():
             if getattr(self, k) != v:
@@ -234,10 +238,7 @@ class MainWindow(qt.QMainWindow):
         except OSError as e:
             self.statusBar().showMessage(f"{value}: {e}", 20000)
             return False
-        if tag is not None and self.project.data.find_scan(tag) is not None:
-            self.set_context(tag=tag, volume=value)
-        else:
-            self.set_context(volume=value)
+        self.set_context(volume=value, **({} if tag is None else {"tag": tag}))
         return True
 
     def show_call(self, op: str, params: dict[str, Any], r: Result) -> bool:
@@ -364,10 +365,13 @@ class MainWindow(qt.QMainWindow):
         except Exception as e:  # a hand edit that does not parse
             self.statusBar().showMessage(f"project.toml: {message(e)}", 30000)
             return
+        gone = {}
         if self.group is not None and self.find_group() is None:
-            self.group = None
+            gone["group"] = None
         if self.tag is not None and self.project.data.find_scan(self.tag) is None:
-            self.tag = None
+            gone["tag"] = None
+        if gone:
+            self.set_context(**gone)
         self.tree.refresh()
         self.workflow_bar.sync()
         self._status()

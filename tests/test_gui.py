@@ -1057,6 +1057,22 @@ def test_the_scan_in_view_has_its_range_checked_once_for_every_tab(app, win, mon
     assert ran.count("raw.range_check") == 1 and f"{align._turn} turn: " in raw.range.text()
 
 
+def test_a_scan_gone_from_the_project_leaves_the_view_as_every_tab_is_told(app, win, monkeypatch):
+    win.set_context(tag="s")
+    heard, dropped = [], []
+    for tab in win.tabs.values():
+        monkeypatch.setattr(tab, "on_context", lambda tab=tab: heard.append((tab.NAME, win.tag)))
+    monkeypatch.setattr(win.runner, "supersede", dropped.append)
+    # A result or an artifact of a scan the project has no more leaves the scan in view.
+    win.set_context(tag="gone")
+    assert (win.group, win.tag) == ("m", "s") and not heard
+    win.project.commit(lambda f: f.scan.clear())
+    win.on_project()
+    assert (win.group, win.tag) == ("m", None)
+    # Each once as the view changes; Batch's again as the project does.
+    assert heard[: len(win.tabs)] == [(name, None) for name in win.tabs] and "raw-range" in dropped
+
+
 def test_a_measured_angle_that_rounds_to_zero_reads_unsigned(win):
     tab = win.tabs["Raw"]
     turn = dict(nproj=801, last_deg=360.0, step_deg=0.45, step_spread_deg=0.0, kind="full", turn_index=800)
