@@ -16,7 +16,7 @@ import tomli_w
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from tomo_pal import Refused, locks
-from tomo_pal.artifacts import recover, restored
+from tomo_pal.artifacts import put, recover, restored
 
 
 class _Model(BaseModel):
@@ -334,7 +334,7 @@ class Project:
             if files:
                 held.enter_context(restored(self.path, files, self._recover, {"revision": new.project.revision}))
             for path, part in files.items():
-                locks.replace(part, path)
+                put(part, path)
             for step in self._steps:
                 # Before it is written: a step killed in between wrote it or not.
                 if (scans := _scans(new, step[0])) != step[2]:

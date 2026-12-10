@@ -1,5 +1,6 @@
 import json
 import multiprocessing as mp
+import os
 import subprocess
 import sys
 import tomllib
@@ -91,6 +92,12 @@ def test_a_job_stopped_inside_a_commit_leaves_the_files_to_its_record(project, m
     assert (old.read_bytes(), project.reload().project.revision) == (b"new", 1)
 
 
+def _put(path, data):
+    """As an op writes a file: beside it, then renamed to it."""
+    with artifacts.written(path) as part:
+        part.write_bytes(data)
+
+
 def test_files_are_put_back_as_the_innermost_block_that_did_not_end_found_them(tmp_path):
     a, b, record = tmp_path / "a", tmp_path / "b", tmp_path / "record"
     a.write_bytes(b"0")
@@ -102,12 +109,37 @@ def test_files_are_put_back_as_the_innermost_block_that_did_not_end_found_them(t
         with pytest.raises(KeyError), artifacts.restored(record, [a, b], back, "inner"):
             with artifacts.written(a) as part:
                 part.write_bytes(b"2")
-            b.write_bytes(b"2")
+            _put(b, b"2")
             raise KeyError
         assert (a.read_bytes(), b.exists(), undone) == (b"1", False, ["inner"])
         b.write_bytes(b"1")
     assert (a.read_bytes(), b.read_bytes(), undone) == (b"1", b"1", ["inner"])
     assert sorted(p.name for p in tmp_path.iterdir()) == ["a", "b"]
+
+
+def test_a_step_that_does_not_end_leaves_a_file_another_replaced_since_it_wrote_it(project, capfd):
+    a, b, n, m = (project.work_dir / f"{x}.h5" for x in "abnm")
+    a.write_bytes(b"old")
+    b.write_bytes(b"old")
+
+    def other(path):
+        # Another process's: not through this one's `put`.
+        part = path.with_name("theirs")
+        part.write_bytes(b"theirs")
+        os.replace(part, path)
+
+    with pytest.raises(KeyError), project.whole([], [a, b, n, m]):
+        for path in (a, b, n):
+            _put(path, b"new")
+        other(a)
+        other(n)
+        other(m)
+        raise KeyError
+    # Its own are back as it found them; theirs are left, and said to be.
+    assert [x.read_bytes() if x.exists() else None for x in (a, b, n, m)] == [b"theirs", b"old", b"theirs", b"theirs"]
+    err = capfd.readouterr().err
+    assert [f"{x} was replaced since" in err for x in (a, b, n, m)] == [True, False, True, True]
+    assert sorted(x.name for x in project.work_dir.iterdir() if x.name.endswith((".kept", ".held"))) == []
 
 
 def test_a_whole_step_that_does_not_end_leaves_the_scans_and_files_it_found(project):
@@ -119,7 +151,7 @@ def test_a_whole_step_that_does_not_end_leaves_the_scans_and_files_it_found(proj
     def step():
         with project.whole(["a", "n"], [a, n]):
             a.unlink()
-            n.write_bytes(b"new")
+            _put(n, b"new")
             project.commit(lambda f: f.scan.__setitem__(0, scan("a", 4)))
             project.commit(lambda f: f.scan.extend([scan("n", 2), scan("c", 2)]))
             raise KeyError
@@ -230,7 +262,7 @@ def test_a_step_whose_putting_back_fails_is_put_back_by_the_next_to_open_the_pro
 
     with pytest.raises(OSError, match="disk full"), project.whole(["a", "n"], [a, n]):
         a.unlink()
-        n.write_bytes(b"new")
+        _put(n, b"new")
         project.commit(lambda f: f.scan.__setitem__(0, scan("a", 4)))
         project.commit(lambda f: f.scan.append(scan("n", 2)))
         # The files go back and the scans cannot.

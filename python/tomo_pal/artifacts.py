@@ -6,6 +6,7 @@ import glob
 import json
 import os
 import shutil
+import sys
 import uuid
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import ExitStack, contextmanager, suppress
@@ -43,8 +44,9 @@ def discard() -> None:
         path.unlink(missing_ok=True)
 
 
-# The journals of this process's open `restored` blocks.
-_held: set[Path] = set()
+# The journals of this process's open `restored` blocks, each with what
+# journals a file `put` at a path it holds.
+_held: dict[Path, Callable[[Path, Path], None]] = {}
 # No pid: another host's processes write beside the same record.
 _me = uuid.uuid4().hex[:12]
 _kept = count()
@@ -60,6 +62,25 @@ def _keep(path: Path, old: Path) -> bool:
         # A filesystem without hard links.
         shutil.copy2(path, old)
     return True
+
+
+def _file(path: Path) -> int | None:
+    """What tells `path`'s file from another put at the name; None with none."""
+    try:
+        return os.stat(path).st_ino
+    except FileNotFoundError:
+        return None
+
+
+def put(part: str | os.PathLike[str], path: str | os.PathLike[str]) -> None:
+    """`part` renamed to `path`, the one way a file a record names is
+    replaced: this process's `restored` blocks that hold `path` journal
+    first which file it is, for `recover` to put back over it and over no
+    file another put there since."""
+    path = Path(os.path.abspath(path))
+    for mark in list(_held.values()):
+        mark(Path(part), path)
+    locks.replace(part, path)
 
 
 def _line(f: IO, d: dict[str, Any]) -> None:
@@ -88,8 +109,9 @@ def restored(
     """Unless the block ends, each of `paths` is put back as the block found
     it, with the file it held or with none. A file some record names is
     replaced only in such a block, which ends once the record names the new
-    content. The block replaces a file by a rename onto it, as `written`
-    does: one written in place is not put back.
+    content. The block replaces a file by `put`, as `written` does: one
+    written in place is not put back, and one that holds a file another put
+    there since is left, and said to be.
 
     The block only journals beside the record `beside` what it holds, with
     `note`, and keeps each file beside its own: `recover` under the record's
@@ -107,17 +129,22 @@ def restored(
 
     try:
         with _journal(journal) as f:
-            _held.add(journal)
+
+            def mark(part: Path, p: Path) -> None:
+                if p in olds:
+                    _line(f, {"put": {name(p): _file(part)}})
+
+            _held[journal] = mark
             try:
                 _line(f, {"files": {name(p): old.name for p, old in olds.items()}, "note": note})
                 absent = [name(p) for p, old in olds.items() if not _keep(p, old)]
                 # Only from here on is a file replaced: before it, the kept ones are all there is to remove.
-                _line(f, {"absent": absent})
+                _line(f, {"absent": absent, "found": {name(p): _file(p) for p in olds}})
                 _sync_dir(root)
                 yield lambda more: _line(f, {"note": more})
                 _line(f, {"done": True})
             finally:
-                _held.discard(journal)
+                del _held[journal]
     finally:
         # The journal's lock is free: it tells `recover` whether the block ended.
         back()
@@ -176,14 +203,21 @@ def recover(
         for journal, lock, lines, did in sorted(dead, key=lambda d: d[3] is None):
             if lines:
                 files = {root / p: (root / p).with_name(old) for p, old in lines[0]["files"].items()}
-                absent = next((x["absent"] for x in lines if "absent" in x), None)
+                absent, found = next(((x["absent"], x["found"]) for x in lines if "absent" in x), (None, {}))
                 if absent is not None and not did and not any("done" in x for x in lines):
-                    for p, old in lines[0]["files"].items():
-                        if p in absent:
+                    for p in lines[0]["files"]:
+                        old, now = files[root / p], _file(root / p)
+                        if p not in absent and not old.exists():
+                            # Put back already, by a recovery that did not end.
+                            continue
+                        # The block's own: what it found there, and what it put there.
+                        own = {found[p]} | {x["put"][p] for x in lines if p in x.get("put", {})}
+                        if now is not None and now not in own:
+                            print(f"{root / p} was replaced since a stopped step wrote it: left as it is", file=sys.stderr)
+                        elif p in absent:
                             (root / p).unlink(missing_ok=True)
-                        # Else put back already, by a recovery that did not end.
-                        elif files[root / p].exists():
-                            locks.replace(files[root / p], root / p)
+                        else:
+                            locks.replace(old, root / p)
                     undo([x["note"] for x in lines if "note" in x])
                 for old in files.values():
                     old.unlink(missing_ok=True)
@@ -214,7 +248,7 @@ def written(path: str | os.PathLike[str]) -> Iterator[Path]:
     stopped job leaves no half file."""
     with staged(path) as part:
         yield part
-        locks.replace(part, path)
+        put(part, path)
 
 
 def save_h5(path: str | os.PathLike[str], meta: dict[str, Any], **arrays: np.ndarray) -> None:
