@@ -1861,6 +1861,22 @@ def test_apply_roll_moves_turns_and_reconstructs_the_loops_frames_in_one_job(win
     assert submitted[-1][1]["new_tag"] == "s_curve_roll2"
 
 
+def test_the_recipe_rows_are_named_plainly_and_set_tomoxides_fields(win):
+    pt = win.tabs["Preview"]
+    win.set_context(tag="s")
+    form = pt.extra.parentWidget().layout()
+    rows = {form.labelForField(c).text(): k for k, c in pt.combos.items()}
+    assert rows == {"algorithm": "algorithm", "filter": "filter_name", "stripe removal": "remove_stripe_method",
+                    "phase retrieval": "retrieve_phase_method"}
+    assert pt.combos["filter_name"].toolTip() == "recipe field filter_name"
+    for k, value in (("filter_name", "shepp"), ("remove_stripe_method", "fw"), ("retrieve_phase_method", "paganin")):
+        pt.combos[k].setCurrentText(value)
+    recipe = pt.setup()["recipe"]
+    assert (recipe["filter_name"], recipe["remove_stripe_method"], recipe["retrieve_phase_method"]) == (
+        "shepp", "fw", "paganin",
+    )
+
+
 @pytest.mark.parametrize("text", ["10", "[1]", "null", '[["num_iter", 10]]'])
 def test_more_fields_that_are_no_json_object_are_said_not_raised(win, text):
     pt = win.tabs["Preview"]

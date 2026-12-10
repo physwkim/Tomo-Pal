@@ -23,6 +23,13 @@ CHOICES = {
     ),
     "retrieve_phase_method": ("none", "paganin", "Gpaganin", "farago"),
 }
+# The recipe rows' labels; the fields set are tomoxide's.
+LABELS = {
+    "algorithm": "algorithm",
+    "filter_name": "filter",
+    "remove_stripe_method": "stripe removal",
+    "retrieve_phase_method": "phase retrieval",
+}
 GAP = 8  # px between the planes
 ROI_HELP = "ROI layer: draw the signal rectangle first, the background second"
 
@@ -75,7 +82,8 @@ class PreviewTab(Tab):
             c = qt.QComboBox()
             c.addItems(["", *items])
             c.currentIndexChanged.connect(lambda _: self.preview())
-            rec.addRow(k, c)
+            c.setToolTip(f"recipe field {k}")  # the name a variant or "more fields" sets it by
+            rec.addRow(LABELS[k], c)
             self.combos[k] = c
         self.extra = qt.QLineEdit(placeholderText='{"num_iter": 10}')
         self.extra.editingFinished.connect(self.preview)
