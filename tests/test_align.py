@@ -998,6 +998,14 @@ def test_kept_curves_make_a_stage_curve_in_another_project(project, shelf_dir, t
     for i, name in enumerate(("b.h5", "a.h5")):
         part = curve._stage_part(*load_h5(project.work_dir / name), grid)
         assert all(np.array_equal(r.arrays[k][i], part[k]) for k in ("dy_px", "dx_px"))
+    assert r.left_out == []
+    # A file put on the shelf that is no whole turn's curve, or no h5, is left out and named; the others are listed.
+    (shelf_dir / "half.h5").write_bytes((project.work_dir / "half.h5").read_bytes())
+    (shelf_dir / "junk.h5").write_bytes(b"junk")
+    with_more = run(project, "align.stage_shelf")
+    assert with_more.curves == r.curves and with_more.arrays["dx_px"].shape == (2, 720)
+    half, junk = with_more.left_out
+    assert half.startswith("half.h5: leaves 180.6° of the turn unmeasured") and junk.startswith("junk.h5: ")
     # Another beamtime's project makes its stage curve of them where they are.
     raw = tmp_path / "raw2"
     raw.mkdir()

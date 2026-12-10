@@ -3072,6 +3072,7 @@ class ShelfCurve(BaseModel):
 class ShelfResult(Result):
     shelf: str
     curves: list[ShelfCurve]  # oldest first
+    left_out: list[str] = []  # the shelf's files that are no whole turn's curve, each with why
 
 
 @op("align.stage_shelf", cost="instant", params=ShelfParams, result=ShelfResult)
@@ -3080,10 +3081,18 @@ def stage_shelf(ctx: Context, p: ShelfParams) -> ShelfResult:
     choose those of `align.stage_curve` from. Arrays: `theta_deg`, the stage
     curve's angles, and `dy_px`, `dx_px` [curve, angle], each curve as
     `align.stage_curve` averages it: its smooth part less its object's move,
-    mean removed."""
+    mean removed. A file on the shelf that `align.stage_curve` would refuse
+    is not listed: `left_out` names it."""
     grid = np.arange(0.0, 360.0, STAGE_STEP_DEG)
+    loaded, left_out = [], []
     # A scratch name of a keep still writing starts with a dot.
-    loaded = [(path, *_whole_turn(path, path.name)) for path in shelf().glob("[!.]*.h5")]
+    for path in shelf().glob("[!.]*.h5"):
+        try:
+            loaded.append((path, *_whole_turn(path, path.name)))
+        except Refused as e:
+            left_out.append(str(e))
+        except OSError as e:
+            left_out.append(f"{path.name}: {e}")
     # By the moment kept, not its text: a text's offset is its machine's.
     loaded.sort(key=lambda x: (datetime.fromisoformat(x[1].get("kept_at", "0001-01-01T00:00+00:00")), x[0].name))
     curves = [
@@ -3100,4 +3109,4 @@ def stage_shelf(ctx: Context, p: ShelfParams) -> ShelfResult:
     ]
     parts = [_stage_part(meta, a, grid) for _, meta, a in loaded]
     arrays = {k: np.array([u[k] for u in parts]).reshape(len(parts), grid.size) for k in ("dy_px", "dx_px")}
-    return ShelfResult(shelf=str(shelf()), curves=curves).with_arrays(theta_deg=grid, **arrays)
+    return ShelfResult(shelf=str(shelf()), curves=curves, left_out=sorted(left_out)).with_arrays(theta_deg=grid, **arrays)
