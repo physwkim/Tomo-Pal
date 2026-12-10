@@ -245,16 +245,37 @@ def test_a_curves_axis_is_the_new_scans_center_and_at_the_reference_it_is_curve_
     for t in _transmission(p, "hi_m"):
         assert _centroid(t) == pytest.approx((15 + (24 - 15) / s, at), abs=0.02)
 
-    # At the reference, s is 1: with a roll, the center is the one
-    # align.curve_apply writes. The frames are its to within the spline of
-    # this op's one resampling, which curve_apply's shift does not use.
+    # A curve's shift, in full-resolution pixels, two of the scan's, moves
+    # each frame's blob by -d / s with it.
     dy, dx = np.array([0.6, -0.4, 1.2, 0.0]), np.array([-1.0, 0.8, 0.3, -0.2])
+    run_job(p, "energy.apply", {"tag": "hi_m", "new_tag": "hi_d", "curve": _curve(p, "hi", 60.5, dy, dx)})
+    for t, y, x in zip(_transmission(p, "hi_d"), dy, dx):
+        assert _centroid(t) == pytest.approx((15 + (24 - 15 - y / 2) / s, 35 + (30 - 35 - x / 2) / s), abs=0.02)
+
+    # At the reference, s is 1: with a roll, the frames and the center are
+    # those align.curve_apply writes.
     curve = _curve(p, "lo", 54.5, dy, dx)
     r = run_job(p, "energy.apply", {"tag": "lo", "new_tag": "lo_m", "curve": curve, "roll_deg": 2.0})
     assert (r.scale, r.center_px, r.roll_deg) == (1.0, pytest.approx(54.5, abs=1e-9), 2.0)
     run_job(p, "align.curve_apply", {"tag": "lo", "curve": curve, "new_tag": "lo_c", "roll_deg": 2.0})
     assert p.reload().find_scan("lo_c").center_px == 54.5
-    assert np.abs(_transmission(p, "lo_m") - _transmission(p, "lo_c")).max() <= 3 / SPAN
+    assert np.abs(_transmission(p, "lo_m") - _transmission(p, "lo_c")).max() <= 1 / SPAN
+
+
+def test_a_series_member_written_again_stays_in_its_series(project, run_job):
+    run(project, "project.workflow", kind="lamino", xanes=True)
+    for tag in ("lo", "hi"):
+        _frames(project, tag, np.stack([_blob((24, 20))] * 4))
+        curve = _curve(project, tag, 54.5, np.zeros(4), np.zeros(4))
+        run_job(project, "align.curve_apply", {"tag": tag, "curve": curve, "new_tag": f"{tag}_c"})
+    run(project, "energy.series", tags=["lo_c", "hi_c"], series="s", energies_ev=[6000.0, 7000.0])
+    run(project, "energy.reference", ref_ev=6000.0)
+    # The reference too, which the project would not load without.
+    for tag in ("lo", "hi"):
+        again = {"tag": tag, "curve": f"{tag}_c.h5", "new_tag": f"{tag}_c", "overwrite": True}
+        run_job(project, "align.curve_apply", again)
+    at = {s.tag: (s.series, s.energy_ev) for s in project.reload().scan}
+    assert (at["lo_c"], at["hi_c"]) == (("s", 6000.0), ("s", 7000.0))
 
 
 SHAPE = (40, 128, 128)
