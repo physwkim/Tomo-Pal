@@ -112,6 +112,16 @@ def test_even_odd_and_excluded_frames(tmp_path):
     with h5py.File(tmp_path / "e.h5", "r") as f:
         assert f["exchange/theta"][1] == 1.0 and f["exchange/data"][1, 0, 0] == 2 and f["exchange/data_white"].shape == (1, 2, 3)
         assert f["tomo_pal"].attrs["binning"] == 4
+    # A step scan closes at first + 360: that projection is in neither half, as recon.split has it.
+    step = tmp_path / "step.h5"
+    with h5py.File(step, "w") as f:
+        f["exchange/data"] = np.zeros((17, 2, 3), "u2")
+        f["exchange/theta"] = np.arange(17) * 22.5
+    assert frame_subset(step, tmp_path / "se.h5", "even", []) == (8, 17)
+    assert frame_subset(step, tmp_path / "so.h5", "odd", []) == (8, 17)
+    assert frame_subset(step, tmp_path / "sa.h5", "all", []) == (17, 17)
+    with h5py.File(tmp_path / "se.h5", "r") as f:
+        assert f["exchange/theta"][-1] == 315.0
     kept, _ = frame_subset(src, tmp_path / "x.h5", "all", [(54.0, 68.0), (150.0, 163.0)])
     with h5py.File(tmp_path / "x.h5", "r") as f:
         t = f["exchange/theta"][()]

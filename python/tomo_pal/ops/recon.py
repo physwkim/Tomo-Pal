@@ -319,6 +319,14 @@ def frc(a: np.ndarray, b: np.ndarray, radius: float) -> tuple[np.ndarray, float]
     return num / np.where(den > 0, den, 1), pearson
 
 
+def closing_projection(path: Path) -> int | None:
+    """The last projection of the scan at `path` where it is at first + 360,
+    as a step scan's is: it repeats the first's angle a turn later, and an
+    even half would hold both."""
+    t = scans.turn(path)
+    return t.turn_index if t.turn_index == t.nproj - 1 else None
+
+
 @op("recon.split", cost="job", params=SplitParams, result=SplitResult, gpu=True, default_out=_split_out, bind=_bind)
 def split(ctx: Context, p: SplitParams) -> SplitResult:
     """Reconstruct scan `tag` from its even and from its odd projections and
@@ -333,8 +341,8 @@ def split(ctx: Context, p: SplitParams) -> SplitResult:
     [half, z, x], `frc` [ring], ring k at k/n cycles per pixel."""
     scan, group, stack = _stack(ctx, p.tag)
     nproj, nz, n = stack.shape
-    closing = scans.turn(ctx.project.work_dir / scan.h5).turn_index == nproj - 1
-    used = nproj - 1 if closing else nproj
+    closing = closing_projection(ctx.project.work_dir / scan.h5)
+    used = nproj if closing is None else closing
     z, y, x = _at(stack, scan, group, p, p.z, p.y)
     fov = json.loads(_core.valid_fov(n, nz, units.center_for_scan(scan, p.center_px), p.tilt_deg))
     if z >= fov["depth"]:
@@ -359,7 +367,7 @@ def split(ctx: Context, p: SplitParams) -> SplitResult:
         recipe=p.recipe,
         at=(z, y),
         nproj=tuple(counts),
-        left_out=nproj - 1 if closing else None,
+        left_out=closing,
         radius_px=radius,
         correlation=pearson,
         resolution_px=n / (below[0] + 1) if below.size else None,
@@ -430,7 +438,9 @@ def frame_subset(src: Path, dst: Path, frames: str, exclude_deg: list[tuple[floa
     """Copy of DXchange file `src` at `dst` with the projections `frames`
     keeps (all / even / odd) outside the `exclude_deg` windows (from, to:
     upward from the one to the other, through 0 when `to` is the lower), every other
-    dataset and attribute as it is. Returns (kept, of)."""
+    dataset and attribute as it is. A half is without a step scan's closing
+    projection, as recon.split's is. Returns (kept, of)."""
+    closing = closing_projection(src) if frames != "all" else None
     with h5py.File(src, "r") as a:
         th = a["exchange/theta"][()]
         keep = np.ones(th.size, bool)
@@ -438,6 +448,8 @@ def frame_subset(src: Path, dst: Path, frames: str, exclude_deg: list[tuple[floa
             keep[1::2] = False
         elif frames == "odd":
             keep[0::2] = False
+        if closing is not None:
+            keep[closing] = False
         deg = np.mod(th.astype(np.float64), 360.0)
         for lo, hi in exclude_deg:
             # From `lo` upward to `hi`: one rule for a window through 0 too.
