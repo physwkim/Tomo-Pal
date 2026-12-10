@@ -337,7 +337,9 @@ class Tab(qt.QWidget):
         if not params["evidence"]:
             self.say(f"{field}: no figure to cite; run the op that shows it first")
             return
-        self.run(op, params, lambda r: self.say(f"{whose}: {field} decided ({method})", 10))
+        # A channel a field of an owner: latest-wins must not drop another's decision.
+        said = f"{whose}: {field} decided ({method})"
+        self.run(op, params, lambda r: self.say(said, 10), channel=f"decide-{whose}-{field}")
 
     def on_context(self) -> None:
         """The group, scan or volume in view changed: what was kept of

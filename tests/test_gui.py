@@ -245,6 +245,26 @@ def test_a_call_the_question_starts_does_not_ask(app, project, monkeypatch):
     assert asked == [name] and ran == [1, 3] and done == [3]
 
 
+def test_a_decision_is_not_dropped_by_one_of_another_field_made_before_it_started(app, win, monkeypatch):
+    gate, ran = threading.Event(), []
+
+    def run(name, params, **kw):
+        gate.wait(10)
+        ran.append((name, params.get("field")))
+
+    pump(app, 0.5)
+    monkeypatch.setattr(dispatch, "run", run)
+    cpu = next(n for n, o in REGISTRY.items() if not o.gpu and o.cost != "job")
+    for ch in ("a", "b"):  # every worker busy: the decisions queue
+        win.runner.run(cpu, {}, lambda r: None, channel=ch)
+    at = win.tabs["Align"]
+    at.decide("tilt_deg", 20.0, ["fig.png"], "eye")
+    at.decide("roll_deg", 0.1, ["fig.png"], "eye")
+    gate.set()
+    assert pump(app, 10, lambda: len(ran) == 4)
+    assert ran[2:] == [("geometry.decide", "tilt_deg"), ("geometry.decide", "roll_deg")]
+
+
 def test_a_calls_progress_line_stays_until_the_call_ends(app, win, monkeypatch):
     started, gate = threading.Event(), threading.Event()
 
