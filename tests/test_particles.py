@@ -92,6 +92,16 @@ def test_the_common_deformation_is_taken_out_and_a_lone_mover_stays():
     assert np.median(own[ok]) < 0.05 and own[7] > 0.4
 
 
+def test_a_segmentation_is_read_where_the_stacks_box_lies_in_its_volume():
+    # Balls of the volume's far corner, where the stack's box is; others fill the corner at its origin.
+    far, near = [(12, 62, 60), (12, 80, 84), (12, 64, 82)], [(12, 14, 30), (12, 34, 12), (12, 30, 36)]
+    lab = ndimage.label(_balls((24, 96, 96), far + near, [7, 6, 5, 6, 7, 5]))[0].astype(np.int32)
+    box = (slice(None), slice(48, 96), slice(48, 96))
+    got, solid, reg = P.labels_on({}, {"labels": lab, "solid": lab > 0}, lab[box] > 0, (48, 48), 1, 0.2, None)
+    assert reg["overlap"][1] > 0.95 and (got == lab[box]).mean() > 0.99
+    np.testing.assert_array_equal(solid, got > 0)
+
+
 def test_the_jump_is_judged_against_particles_of_the_same_size():
     d = np.r_[np.full(20, 5.0), np.full(20, 10.0)]
     jump = np.r_[np.full(19, 1.0), 0.2, np.full(20, 8.0)]

@@ -506,18 +506,21 @@ def _table_reads(p: TableParams, project: Project) -> list[str]:
     return [*_stack_reads(s, project), str(project.work_dir / _stack_out(s, project)["out"])]
 
 
-def labels_on(seg: dict, arrays: dict, target: np.ndarray, ratio: int, turn_max: float, ctx: Context | None) -> tuple[np.ndarray, np.ndarray, dict]:
+def labels_on(
+    seg: dict, arrays: dict, target: np.ndarray, at: tuple[int, int], ratio: int, turn_max: float, ctx: Context | None
+) -> tuple[np.ndarray, np.ndarray, dict]:
     """A segmentation's labels and solid mask sampled on the grid of mask
-    `target`, `ratio` segmentation voxels per target voxel."""
+    `target`, `ratio` segmentation voxels per target voxel; `at` is the
+    (y, x) of the target's first voxel in the volume it was cut from."""
     lab, sol = arrays["labels"], arrays["solid"].astype(np.float32)
     r = ratio
     nz2 = lab.shape[0] // r * r
     ny2, nx2 = lab.shape[1] // r * r, lab.shape[2] // r * r
     occ = (lab[:nz2, :ny2, :nx2] > 0).reshape(nz2 // r, r, ny2 // r, r, nx2 // r, r).mean((1, 3, 5)).astype(np.float32)
-    occ = _pad(occ, (occ.shape[0], *target.shape[1:]))
+    occ = _pad(occ[:, at[0] :, at[1] :], (occ.shape[0], *target.shape[1:]))
     reg = register_masks(target.astype(np.float32), occ, turn_max, ctx)
     cc = reg["coords"]
-    q = [c * r + (r - 1) / 2 for c in cc]
+    q = [(c + o) * r + (r - 1) / 2 for c, o in zip(cc, (0, *at))]
     inside = (q[0] >= 0) & (q[0] <= lab.shape[0] - 1)
     q[0] = np.clip(q[0], 0, lab.shape[0] - 1)
     lab_t = np.where(inside, ndimage.map_coordinates(lab, q, order=0, cval=0), 0).astype(np.int32)
@@ -539,7 +542,7 @@ def table(ctx: Context, p: TableParams) -> TableResult:
     `turn_max_deg`, shift, planes). Writes the table, the labels and solid
     mask on the stack grid and the stack's particle mask."""
     ctx.project.reload()
-    _, path = stacked(ctx.project, p.series)
+    stack, path = stacked(ctx.project, p.series)
     stamp = _stamp(path)
     meta, arr = load_h5(p.segmentation)
     ratio = int(round(p.voxel_um / meta["voxel_um"]))
@@ -548,7 +551,7 @@ def table(ctx: Context, p: TableParams) -> TableResult:
     ctx.progress(0.05, "stack")
     E, C, ncm, valid = corrected_stack(path, p.median_px, p.bg_um, p.voxel_um)
     ctx.progress(0.3, "registering the segmentation")
-    lab, sol, reg = labels_on(meta, arr, ncm, ratio, p.turn_max_deg, ctx)
+    lab, sol, reg = labels_on(meta, arr, ncm, (stack.box[1][0], stack.box[2][0]), ratio, p.turn_max_deg, ctx)
     labs = np.unique(lab)
     labs = labs[labs > 0]
     if labs.size == 0:
