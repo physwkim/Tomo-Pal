@@ -127,6 +127,15 @@ def floats(text: str) -> list[float]:
     return [float(x) for x in text.replace(",", " ").split()]
 
 
+def owner(params: dict[str, Any]) -> tuple[str, str] | None:
+    """Whose `params` are: ("tag", its scan) or, naming no scan, ("volume",
+    its volume); None when they name neither."""
+    for what in ("tag", "volume"):
+        if params.get(what) is not None:
+            return what, params[what]
+    return None
+
+
 class Tab(qt.QWidget):
     NAME = ""
     default_op: str | None = None
@@ -253,11 +262,12 @@ class Tab(qt.QWidget):
     def in_view(self, params: dict[str, Any]) -> bool:
         """Whether `params` are of the scan in view or, naming no scan, of the
         volume in view; they are when they name neither."""
-        if params.get("tag") is not None:
-            return params["tag"] == self.win.tag
-        if params.get("volume") is not None:
-            named, root = self.win.volume, self.project.work_dir
-            return named is not None and under(params["volume"], root) == under(named, root)
+        match owner(params):
+            case ("tag", tag):
+                return tag == self.win.tag
+            case ("volume", vol):
+                named, root = self.win.volume, self.project.work_dir
+                return named is not None and under(vol, root) == under(named, root)
         return True
 
     def load(self, path: str | Path, read: Callable[[Any], Any] = load_h5) -> Any:
@@ -397,6 +407,6 @@ class Tab(qt.QWidget):
         if self.in_view(st.params):
             show(st)
             return
-        tag, vol = st.params.get("tag"), st.params.get("volume")
-        whose = f"volume {vol}" if tag is None else f"scan {tag}"
+        what, name = owner(st.params)
+        whose = f"{'scan' if what == 'tag' else what} {name}"
         self.say(f"{self.NAME}: {st.op} job {st.id} is {whose}'s, not in view: pick that, then the job's artifact")

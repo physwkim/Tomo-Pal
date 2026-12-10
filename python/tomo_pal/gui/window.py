@@ -23,7 +23,7 @@ from tomo_pal.gui.docks import JobsWidget, LogWidget
 from tomo_pal.gui.remote import serve
 from tomo_pal.gui.runner import Runner, by_hand, message
 from tomo_pal.gui.tabs import TABS
-from tomo_pal.gui.tabs.base import offers
+from tomo_pal.gui.tabs.base import offers, owner
 from tomo_pal.gui.tree import ProjectTree
 from tomo_pal.gui.workflow import WorkflowBar
 
@@ -249,16 +249,21 @@ class MainWindow(qt.QMainWindow):
         self.set_context(volume=value, **({} if tag is None else {"tag": tag}))
         return True
 
+    def _view(self, params: dict[str, Any]) -> None:
+        """The scan or volume `params` are of in view: what a tab shows them by."""
+        match owner(params):
+            case ("tag", tag):
+                self.set_context(tag=tag)
+            case ("volume", vol):
+                self._volume(under(vol, self.project.work_dir))
+
     def show_call(self, op: str, params: dict[str, Any], r: Result) -> bool:
         """Another process's result `r` of op `op` on `params` shown in its tab,
         on the volume or scan it was made from; False when no tab shows `op`."""
         tab = self.tabs.get(ACTIONS[op])  # log.tail's place is the dialog only
         if tab is None or not (tab.shows(op) and self.shown(tab.NAME)):
             return False
-        if params.get("volume") is not None:
-            self._volume(under(params["volume"], self.project.work_dir))
-        elif params.get("tag") is not None:
-            self.set_context(tag=params["tag"])
+        self._view(params)
         self.show_tab(tab.NAME)
         tab.show_result(op, params, r)
         return True
@@ -273,7 +278,7 @@ class MainWindow(qt.QMainWindow):
                     why = f"tab {tab.NAME} is hidden: the project offers none of its ops"
                     self.statusBar().showMessage(f"{rel}: {why}", 20000)
                     return
-                self.set_context(tag=st.params.get("tag", self.tag))
+                self._view(st.params)
                 self.show_tab(tab.NAME)
                 # Asked for: a tab may show it as it does not a job's end.
                 self._tell(tab, "on_pick" if hasattr(tab, "on_pick") else "on_job", st)

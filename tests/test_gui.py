@@ -2531,6 +2531,17 @@ def test_a_job_another_process_submits_shows_its_end_in_its_tab(app, win, projec
     assert len(ended) == 1
 
 
+def test_a_volumes_jobs_artifact_picked_shows_with_its_volume_brought_into_view(app, win, project):
+    ex = win.tabs["Export"]
+    st = jobs.wait(project, jobs.submit(project, "export.mip", {"volume": "v.h5", "z": [0, 4]}, "mcp").id, 60)
+    assert st.status == "done"
+    pump(app, 1.5)
+    assert win.volume is None and ex.exported.text() == ""
+    win._select("artifact", "artifacts/" + os.path.basename(st.result["artifacts"][0]))
+    assert win.current_tab() is ex and (win.volume, win.tag) == ("v.h5", "s")
+    assert ex.exported.text().startswith(f"job {st.id}: MIPs of slices [0, 4)")
+
+
 def test_save_the_view_says_why_it_saves_nothing(win):
     vt = win.tabs["Volume"]
     vt.snapshot()
