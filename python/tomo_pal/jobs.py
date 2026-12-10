@@ -415,7 +415,10 @@ def run(d: Path) -> int:
         # Into out.log before the end is told: a follower reads it to there.
         sys.stdout.flush()
         sys.stderr.flush()
-        _update(d, **end, finished=_now())
+        st = _update(d, **end, finished=_now())
+    if st.status != end["status"]:
+        print(f"job {d.name} was ended as {st.status} ({st.error}) while it ran: its end, {end['status']}, is not recorded")
+        return 1
     return {"done": 0, "cancelled": 128 + signal.SIGTERM}.get(end["status"], 1)
 
 
@@ -442,10 +445,12 @@ def _beat(d: Path) -> None:
 
 
 def _cancel_asked(d: Path) -> bool:
-    """Whether `cancel` asked the job of `d` to stop. A read that fails (a
+    """Whether the job of `d` is to stop: `cancel` asked it to, or another
+    ended it, and its files are no longer kept for it. A read that fails (a
     stale handle, an I/O error) is no cancel: the next one asks again."""
     try:
-        return _state(d).cancel_sent is not None
+        st = _state(d)
+        return st.cancel_sent is not None or not st.active
     except (OSError, ValueError):
         return False
 
@@ -572,7 +577,12 @@ def _write(d: Path, st: JobState) -> None:
 
 
 def _update(d: Path, **fields: Any) -> JobState:
+    """The job's own write of its state `d`, `fields` changed; an ended
+    state is final, and returned as it is: another ended the job (`_settle`,
+    which took it for gone)."""
     with _lock(d):
-        st = _read(d).model_copy(update=fields)
-        _write(d, st)
+        st = _read(d)
+        if st.active:
+            st = st.model_copy(update=fields)
+            _write(d, st)
         return st

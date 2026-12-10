@@ -455,6 +455,23 @@ def test_a_job_of_another_host_is_left_to_that_host(project, sleeper):
     assert jobs._pick_gpu(project) == 2
 
 
+def test_a_job_ended_by_another_host_while_it_ran_stops_and_stays_ended(project, monkeypatch):
+    st = jobs.submit(project, "test.steps", {"n": 100, "dt": 0.05}, "cli")
+    d = jobs.jobs_dir(project) / st.id
+    until(lambda: jobs.get(project, st.id).progress > 0)
+    # It stalled, as another host sees it.
+    monkeypatch.setattr(jobs, "HOST", "another")
+    with jobs._lock(d):
+        long_ago = datetime.fromtimestamp(time.time() - jobs.SILENT_S - 60).astimezone().isoformat(timespec="seconds")
+        jobs._write(d, jobs._read(d).model_copy(update={"beat": long_ago}))
+        ended = jobs._settle(d, jobs._read(d))
+    assert ended.status == "failed" and "no sign of the job" in ended.error
+    until(lambda: gone(st.pid))
+    assert jobs.get(project, st.id) == ended
+    assert not (project.work_dir / "artifacts/steps100.txt").exists()
+    assert "was ended as failed" in (d / "out.log").read_text()
+
+
 def test_a_short_call_claims_its_files_while_it_runs_and_holds_no_submit_back(project, monkeypatch):
     go, started = threading.Event(), threading.Event()
 
