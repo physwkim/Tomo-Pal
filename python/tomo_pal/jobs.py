@@ -192,16 +192,34 @@ def _outs(st: JobState) -> set[str]:
     return {st.params.get(k) for k in o.path_fields(_Out)} if o else set()
 
 
-def _ins(st: JobState, project: Project) -> set[str]:
-    """The files job `st` reads by their names, as `dispatch.reads`."""
+def _reads(st: JobState, project: Project) -> set[str] | None:
+    """`dispatch.reads` of job `st`; None when it cannot tell now: an op or
+    params of another version, a `reads` that fails."""
     o = REGISTRY.get(st.op)
-    if o is None:
-        return set()
     try:
-        return dispatch.reads(o, o.params.model_validate(st.params), project)
+        return None if o is None else dispatch.reads(o, o.params.model_validate(st.params), project)
     except (TomoPalError, ValueError, OSError):
-        # Params of another version, or a `reads` that cannot tell now.
-        return {st.params.get(k) for k in o.path_fields(_In)} - {None}
+        return None
+
+
+def _ins(st: JobState, project: Project) -> set[str]:
+    """The files job `st` reads by their names: `_reads`, else the input
+    paths its params hold."""
+    r, o = _reads(st, project), REGISTRY.get(st.op)
+    if r is not None or o is None:
+        return r or set()
+    return {st.params.get(k) for k in o.path_fields(_In)} - {None}
+
+
+def reads_any_scan(project: Project, states: list[JobState]) -> JobState | None:
+    """The first active job of `states` that may read a scan's file `busy`
+    does not hold it to: its op does not say which scans it reads
+    (`Op.scans`), or what it reads cannot be told now."""
+    for st in states:
+        o = REGISTRY.get(st.op)
+        if st.active and (o is None or o.scans is None or _reads(st, project) is None):
+            return st
+    return None
 
 
 class Busy(NamedTuple):
@@ -226,18 +244,23 @@ def busy(project: Project, states: list[JobState], reads: set[str], writes: set[
 
 def refuse_busy(project: Project, reads: set[str], writes: set[str]) -> None:
     """Refused when a job is `busy` on `reads` or `writes` now."""
-    if b := busy(project, list_(project), reads, writes):
+    _refuse_busy(project, list_(project), reads, writes)
+
+
+def _refuse_busy(project: Project, states: list[JobState], reads: set[str], writes: set[str]) -> None:
+    if b := busy(project, states, reads, writes):
         raise Refused(f"job {b.job.id} is {b.doing} {b.path}")
 
 
 @contextmanager
-def no_submit(project: Project, reads: set[str], writes: set[str]) -> Iterator[None]:
+def no_submit(project: Project, reads: set[str], writes: set[str]) -> Iterator[list[JobState]]:
     """For a call that is no job: `refuse_busy`, and no job submitted until
-    the block ends."""
+    the block ends. Yields the jobs it was checked against."""
     jobs_dir(project).mkdir(parents=True, exist_ok=True)
     with locks.locked(jobs_dir(project) / "submit.lock"):
-        refuse_busy(project, reads, writes)
-        yield
+        states = list_(project)
+        _refuse_busy(project, states, reads, writes)
+        yield states
 
 
 def _dir(project: Project, jid: str) -> Path:

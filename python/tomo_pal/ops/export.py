@@ -119,7 +119,7 @@ def _tiff_out(p: TiffParams, _: Project) -> dict[str, str]:
     return {"out": f"{Path(p.volume).stem}_z{p.z[0]}-{p.z[1]}_16bit.tif"}
 
 
-@op("export.tiff16", cost="job", params=TiffParams, result=TiffResult, default_out=_tiff_out, bind=_bind_z)
+@op("export.tiff16", cost="job", params=TiffParams, result=TiffResult, default_out=_tiff_out, bind=_bind_z, scans=())
 def tiff16(ctx: Context, p: TiffParams) -> TiffResult:
     """Slices [z0, z1) of volume `volume` as one 16-bit BigTIFF stack `out`,
     the window (`export.window`) mapped to 0–65535 and clipped, as
@@ -185,7 +185,7 @@ def _binned(
         ctx.progress(b / nz, f"slice {b}/{nz}")
 
 
-@op("export.bin", cost="job", params=BinParams, result=BinResult, default_out=_bin_out)
+@op("export.bin", cost="job", params=BinParams, result=BinResult, default_out=_bin_out, scans=())
 def bin_(ctx: Context, p: BinParams) -> BinResult:
     """Volume `volume` 2×2×2 mean binned, an odd extent's last slice, row or
     column dropped, into `out`. Of an h5 volume, a float32 h5 volume: the
@@ -233,7 +233,7 @@ def _mip_out(p: MipParams, _: Project) -> dict[str, str]:
     return {"out": f"artifacts/{Path(p.volume).stem}_z{p.z[0]}-{p.z[1]}_mip.h5"}
 
 
-@op("export.mip", cost="job", params=MipParams, result=MipResult, default_out=_mip_out, bind=_bind_z)
+@op("export.mip", cost="job", params=MipParams, result=MipResult, default_out=_mip_out, bind=_bind_z, scans=())
 def mip(ctx: Context, p: MipParams) -> MipResult:
     """The maximum intensity projection of slices [z0, z1) of volume `volume`
     along each axis, saved to h5 `out`. Arrays: `z` [y, x] down the stack,

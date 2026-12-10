@@ -338,6 +338,7 @@ def _spread(v: np.ndarray) -> tuple[float, float, float] | None:
     default_out=_fit_out,
     xanes=True,
     reads=_fit_reads,
+    scans=(),
 )
 def fit(ctx: Context, p: FitParams) -> FitResult:
     """Per voxel of series `series`' stack: the edge jump J (post-edge mean

@@ -683,6 +683,7 @@ class _Reference:
     default_out=_register_out,
     xanes=True,
     reads=_register_reads,
+    scans=(),
 )
 def register(ctx: Context, p: RegisterParams) -> RegisterResult:
     """Register every energy of series `series` to the reference energy in
@@ -888,6 +889,7 @@ def _stack_reads(p: StackParams, project: Project) -> list[str]:
     default_out=_stack_out,
     xanes=True,
     reads=_stack_reads,
+    scans=(),
 )
 def stack(ctx: Context, p: StackParams) -> StackResult:
     """Every energy of series `series` read at where its registration

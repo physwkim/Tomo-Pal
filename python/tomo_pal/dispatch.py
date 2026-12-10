@@ -289,9 +289,19 @@ def resolve(op: Op, params: dict[str, Any] | Params, project: Project) -> Params
 
 def reads(op: Op, p: Params, project: Project) -> set[str]:
     """The files a call of `op` on checked params `p` reads by their names:
-    its input paths and what its `reads` names."""
+    its input paths, what its `reads` names and the files of the scans its
+    `scans` names."""
     r = {getattr(p, k) for k in op.path_fields(_In) if getattr(p, k) is not None}
-    return r | set(op.reads(p, project)) if op.reads is not None else r
+    if op.reads is not None:
+        r |= set(op.reads(p, project))
+    if op.scans:
+        f = project.reload()
+        for k in op.scans:
+            v = getattr(p, k)
+            for s in map(f.find_scan, [v] if isinstance(v, str) else v or []):
+                if s is not None:
+                    r.add(str((project.work_dir / s.h5).resolve()))
+    return r
 
 
 def _resolve_paths(op: Op, p: Params, project: Project) -> Params:

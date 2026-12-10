@@ -173,25 +173,56 @@ def test_conform_brings_an_older_file_to_what_an_import_writes(project, raw, run
         dispatch.run("scan.conform", {"tags": ["none"]}, project=project, caller="cli")
 
 
-def test_conform_is_refused_under_an_active_job_unless_it_writes_nothing(project, raw, run_job):
+def test_conform_is_refused_under_a_job_that_reads_the_file_or_may_unless_it_writes_nothing(project, raw, run_job):
     r = run_job(project, "scan.import", {"raw": FLY_RAW, "tag": "f"})
     path = project.work_dir / r.h5
-    d = jobs.jobs_dir(project) / "20260101-000000-scan.import-abcd"
+    d = jobs.jobs_dir(project) / "20260101-000000-recon.run-abcd"
     d.mkdir(parents=True)
     at = {"project": str(project.path), "gpu": None, "created": "2026-01-01T00:00:00", "host": "elsewhere"}
-    st = jobs.JobState(id=d.name, op="scan.import", params={}, caller="cli", status="running", **at)
-    (d / "state.json").write_text(st.model_dump_json())
+
+    def job(op, params, status="running"):
+        st = jobs.JobState(id=d.name, op=op, params=params, caller="cli", status=status, **at)
+        (d / "state.json").write_text(st.model_dump_json())
+
+    job("recon.run", {"tag": "f"})
     assert dispatch.run("scan.conform", {}, project=project, caller="cli").files == [str(path)]
     with h5py.File(path, "r+") as f:
         del f["implements"]
     was = path.stat().st_mtime_ns
-    with pytest.raises(Refused, match=f"job {d.name} is active: .*f_bin2.h5 is not rewritten under it"):
-        dispatch.run("scan.conform", {}, project=project, caller="cli")
-    assert path.stat().st_mtime_ns == was
-    (d / "state.json").write_text(st.model_copy(update={"status": "done"}).model_dump_json())
+    # The job reads this scan; it does not say which (an op that names none, params it cannot read).
+    for op, params, why in [
+        ("recon.run", {"tag": "f"}, f"job {d.name} is reading .*f_bin2.h5"),
+        ("energy.apply", {"tag": "g", "new_tag": "h"}, rf"job {d.name} \(energy.apply\) may read any scan: .*f_bin2.h5 is not"),
+        ("recon.run", {"scan": "g"}, rf"job {d.name} \(recon.run\) may read any scan"),
+    ]:
+        job(op, params)
+        with pytest.raises(Refused, match=why):
+            dispatch.run("scan.conform", {}, project=project, caller="cli")
+        assert path.stat().st_mtime_ns == was
+    # A job on another scan, and one that reads none, leave this one's file free.
+    job("recon.run", {"tag": "g"})
     dispatch.run("scan.conform", {}, project=project, caller="cli")
     with h5py.File(path) as f:
         assert "implements" in f
+    with h5py.File(path, "r+") as f:
+        del f["implements"]
+    job("export.bin", {"volume": "v.h5"})
+    dispatch.run("scan.conform", {}, project=project, caller="cli")
+    with h5py.File(path) as f:
+        assert "implements" in f
+
+
+def test_a_submit_reading_a_scan_is_refused_while_a_job_writes_its_file(project, raw, run_job):
+    r = run_job(project, "scan.import", {"raw": FLY_RAW, "tag": "f"})
+    path = str((project.work_dir / r.h5).resolve())
+    op = REGISTRY["recon.run"]
+    assert dispatch.reads(op, op.params(tag="f"), project) == {path}
+    assert dispatch.reads(op, op.params(tag="none"), project) == set()
+    at = {"project": str(project.path), "gpu": None, "created": "", "caller": "cli", "status": "running"}
+    writer = jobs.JobState(id="w", op="scan.import", params={"raw": FLY_RAW, "tag": "f", "out": path}, **at)
+    reader = jobs.JobState(id="r", op="recon.run", params={"tag": "f"}, **at)
+    assert jobs.busy(project, [writer], dispatch.reads(op, op.params(tag="f"), project), set()) == (writer, "writing", path)
+    assert jobs.busy(project, [reader], set(), {path}) == (reader, "reading", path)
 
 
 def test_import_averages_a_step_scans_frames_at_each_angle(project, run_job):

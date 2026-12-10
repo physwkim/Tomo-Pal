@@ -440,7 +440,7 @@ def layer_rows(path: Path, margin: int) -> tuple[int, int]:
     return max(0, int(r.min()) - margin), min(len(t), int(r.max()) + 1 + margin)
 
 
-@op("particles.segment", cost="job", params=SegmentParams, result=SegmentResult, default_out=_segment_out)
+@op("particles.segment", cost="job", params=SegmentParams, result=SegmentResult, default_out=_segment_out, scans=())
 def segment(ctx: Context, p: SegmentParams) -> SegmentResult:
     """Particles of reconstruction `volume`, taken below the absorption edge
     where they are the brightest phase: x = (v - local background) /
@@ -530,7 +530,7 @@ def labels_on(
     return lab_t, sol_t, reg
 
 
-@op("particles.table", cost="job", params=TableParams, result=TableResult, default_out=_table_out, xanes=True, reads=_table_reads)
+@op("particles.table", cost="job", params=TableParams, result=TableResult, default_out=_table_out, xanes=True, reads=_table_reads, scans=())
 def table(ctx: Context, p: TableParams) -> TableResult:
     """Per particle of `segmentation`, from series `series`' stack: every
     energy after a `median_px` square median and less its local background,
@@ -623,7 +623,7 @@ def _pair_reads(p: PairParams, project: Project) -> list[str]:
     return reads
 
 
-@op("particles.pair", cost="job", params=PairParams, result=PairResult, default_out=_pair_out, xanes=True, reads=_pair_reads)
+@op("particles.pair", cost="job", params=PairParams, result=PairResult, default_out=_pair_out, xanes=True, reads=_pair_reads, scans=())
 def pair(ctx: Context, p: PairParams) -> PairResult:
     """State B (series `series_b`) read on the particles of state A's
     `table`: B's stack is corrected as A's was (the table's voxel_um,

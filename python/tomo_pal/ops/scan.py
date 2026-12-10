@@ -118,6 +118,7 @@ class ImportResult(Result):
     result=ImportResult,
     default_out=lambda p, _: {"out": f"h5/{p.tag}_bin{p.bin}.h5"},
     writes_scan="tag",
+    scans=(),
 )
 def import_(ctx: Context, p: ImportParams) -> ImportResult:
     """Import raw scan folder `raw` as DXchange h5 `out`, bin×bin mean binned,
@@ -220,6 +221,7 @@ class ImportFromResult(Result):
     result=ImportFromResult,
     default_out=lambda p, _: {"out": f"h5/{p.tag}_bin{p.bin}.h5"},
     writes_scan="tag",
+    scans=(),
 )
 def import_from(ctx: Context, p: ImportFromParams) -> ImportFromResult:
     """Import another beamline's scan at `path`, laid out as dxchange's
@@ -311,7 +313,8 @@ def conform(ctx: Context, p: ConformParams) -> ConformResult:
     a file's /tomo_pal does not record is taken from the project's entry
     and, when the raw root is there, from the scan folder's own header. A
     file that states it all already is left as it is; one that does not is
-    refused while a job is active, which may be reading it."""
+    refused while a job reads or writes it, or may: one whose op does not
+    say which scans it reads."""
     from tomo_pal import jobs
 
     f = ctx.project.reload()
@@ -333,12 +336,11 @@ def conform(ctx: Context, p: ConformParams) -> ConformResult:
             "speed_dps": raw.get("speed_dps"),
         }
         todo[ctx.project.work_dir / s.h5] = {k: v for k, v in known.items() if v is not None}
-    stale = {str(path) for path, known in todo.items() if not dxchange.conforms(path, known)}
+    stale = {str(path.resolve()) for path, known in todo.items() if not dxchange.conforms(path, known)}
     if stale:
-        # Scans are read by tag, which no job declares: any active one may.
-        with jobs.no_submit(ctx.project, set(), stale):
-            if busy := [st.id for st in jobs.list_(ctx.project) if st.active]:
-                raise Refused(f"job {busy[0]} is active: {min(stale)} is not rewritten under it")
+        with jobs.no_submit(ctx.project, set(), stale) as states:
+            if st := jobs.reads_any_scan(ctx.project, states):
+                raise Refused(f"job {st.id} ({st.op}) may read any scan: {min(stale)} is not rewritten under it")
             for path, known in todo.items():
                 dxchange.conform(path, known)
     return ConformResult(files=[str(path) for path in todo])

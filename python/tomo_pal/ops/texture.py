@@ -151,6 +151,7 @@ def _density(volume: Path, z: tuple[int, int], floor: float) -> np.ndarray:
     default_out=_particles_out,
     xanes=True,
     reads=_reference_reads,
+    scans=(),
 )
 def particles(ctx: Context, p: ParticlesParams) -> ParticlesResult:
     """Cut the reference energy's final volume of series `series`, over

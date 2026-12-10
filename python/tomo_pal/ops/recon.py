@@ -232,6 +232,7 @@ def _roi(a: np.ndarray, r: Rect) -> np.ndarray:
     gpu=True,
     default_out=_recipes_out,
     bind=_bind_recipes,
+    scans=("tag",),
 )
 def compare(ctx: Context, p: RecipesParams) -> RecipesResult:
     """Reconstruct scan `tag` once per variant (fields laid over the recipe:
@@ -327,7 +328,7 @@ def closing_projection(path: Path) -> int | None:
     return t.turn_index if t.turn_index == t.nproj - 1 else None
 
 
-@op("recon.split", cost="job", params=SplitParams, result=SplitResult, gpu=True, default_out=_split_out, bind=_bind)
+@op("recon.split", cost="job", params=SplitParams, result=SplitResult, gpu=True, default_out=_split_out, bind=_bind, scans=("tag",))
 def split(ctx: Context, p: SplitParams) -> SplitResult:
     """Reconstruct scan `tag` from its even and from its odd projections and
     compare the two slices at z inside the disk every projection saw: what
@@ -547,6 +548,7 @@ def _build_cli(ctx: Context, _: RunParams) -> None:
     default_out=_final_out,
     bind=_bind_run,
     prepare=_build_cli,
+    scans=("tag",),
 )
 def run(ctx: Context, p: RunParams) -> RunResult:
     """Reconstruct scan `tag` whole with `tomoxide recon` (the CLI built from

@@ -195,6 +195,11 @@ def test_registration_requires_default_out_for_an_optional_output():
         build("test.bad", cost="instant", params=NamedParams, result=Result, fn=_write)
 
 
+def test_registration_refuses_scans_naming_no_params_field():
+    with pytest.raises(TypeError, match=r"scans names no params field \['tag'\]"):
+        build("test.bad", cost="instant", params=Params, result=Result, fn=_write, scans=("tag",))
+
+
 def test_registration_refuses_a_path_marker_inside_a_union():
     class P(OutputParams):
         out: OutPath | None = None
