@@ -848,6 +848,37 @@ def test_an_artifact_that_does_not_read_is_said_by_its_tab_and_the_rest_are_told
     assert heard[2:] == list(told) and says() == "Raw: KeyError: 'on_turn'"
 
 
+def test_a_parameter_edited_since_it_was_filled_keeps_the_edit_as_the_tab_fills_again(app, chem_win):
+    win = chem_win
+    ch, energy = win.tabs["Chemistry"], win.tabs["Energy"]
+    win.on_project()
+    p = REGISTRY["chem.fit"].params(series="s", pre_below_ev=8334, post_above_ev=8370, wl_range_ev=(8344, 8356))
+    ch._fill(p)
+    assert (ch.pre.text(), ch.points.value(), ch.cap.isChecked()) == ("8334", p.points, p.cap)
+    # Another fit shown, or this one again: what the user changed since stays, the rest follow.
+    ch.pre.setText("8330")
+    ch.points.setValue(p.points + 2)
+    ch.cap.setChecked(not p.cap)
+    ch.smooth.setCurrentText("Median")
+    ch._fill(p.model_copy(update={"post_above_ev": 8372.0, "pre_below_ev": 8336.0}))
+    assert (ch.pre.text(), ch.post.text(), ch.points.value(), ch.cap.isChecked(), ch.smooth.currentText()) == (
+        "8330", "8372", p.points + 2, not p.cap, "Median",
+    )
+    # Run with, they are the fit's, and the next one shown fills them.
+    ch._filled.settle()
+    ch._fill(p)
+    assert (ch.pre.text(), ch.points.value(), ch.smooth.currentText()) == ("8334", p.points, "None")
+    # The optics typed and not yet stated outlast another change of the project.
+    energy.magnification.setText("26")
+    win.on_project()
+    assert energy.magnification.text() == "26"
+    by_hand(energy.state_optics)
+    assert pump(app, 10, lambda: win.statusBar().currentMessage() == "Energy: optics stated")
+    dispatch.run("energy.optics", {"magnification": 30.0, "optical_axis_px": None}, project=win.project, caller="cli")
+    win.on_project()
+    assert energy.magnification.text() == "30"
+
+
 def test_chemistry_shows_a_fits_box_in_3d_coloured_as_its_map(app, chem_win):
     win = chem_win
     ch, says = win.tabs["Chemistry"], win.statusBar().currentMessage

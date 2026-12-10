@@ -16,6 +16,7 @@ from silx.gui import qt
 from tomo_pal import Refused
 from tomo_pal.gui import prompts
 from tomo_pal.gui.charge3d import Charge3D
+from tomo_pal.gui.filled import Filled
 from tomo_pal.gui.tabs.base import GOOD, WARN, Tab, badge, button, dspin, floats, refill, spin
 from tomo_pal.gui.viewer import clicked
 from tomo_pal.jobs import JobState
@@ -213,6 +214,11 @@ class ChemistryTab(Tab):
         tex.addRow(self.other)
         self.panel.addStretch(1)
         self._rows()
+        self._filled = Filled(
+            self.pre, self.post, self.wl_range, self.fraction, self.largest, self.box, self.neck, self.space,
+            self.sigma, self.size, self.smooth, self.span, self.median, self.map_sigma, self.cap, self.voxel,
+            self.wl_method, self.points, self.kernel,
+        )
 
         self.path: Path | None = None  # the fit shown
         self.meta: FitResult | None = None
@@ -302,27 +308,29 @@ class ChemistryTab(Tab):
         self._draw_hist()
 
     def _fill(self, p: FitParams) -> None:
-        """The parameters as fit `p` was run with."""
-        self.pre.setText(f"{p.pre_below_ev:g}")
-        self.post.setText(f"{p.post_above_ev:g}")
-        self.wl_range.setText(f"{p.wl_range_ev[0]:g}, {p.wl_range_ev[1]:g}")
-        self.fraction.setValue(p.mask_fraction)
-        self.largest.setChecked(p.largest)
-        self.box.setText("" if p.box is None else _said(p.box))
-        self.neck.setValue(p.neck_vox)
-        self.space.setCurrentText(next(k for k, v in SPACE.items() if v == p.space))
-        self.sigma.setValue(p.sigma_vox)
-        self.size.setValue(p.size)
-        self.smooth.setCurrentText(next(k for k, v in SPECTRUM.items() if v == p.spectrum))
-        self.span.setValue(p.width)
-        self.median.setValue(p.median_px)
-        self.map_sigma.setValue(p.map_sigma_vox)
-        self.cap.setChecked(p.cap)
+        """The parameters as fit `p` was run with, but those edited since
+        they were last filled."""
+        put = self._filled.put
+        put(self.pre, f"{p.pre_below_ev:g}")
+        put(self.post, f"{p.post_above_ev:g}")
+        put(self.wl_range, f"{p.wl_range_ev[0]:g}, {p.wl_range_ev[1]:g}")
+        put(self.fraction, p.mask_fraction)
+        put(self.largest, p.largest)
+        put(self.box, "" if p.box is None else _said(p.box))
+        put(self.neck, p.neck_vox)
+        put(self.space, next(k for k, v in SPACE.items() if v == p.space))
+        put(self.sigma, p.sigma_vox)
+        put(self.size, p.size)
+        put(self.smooth, next(k for k, v in SPECTRUM.items() if v == p.spectrum))
+        put(self.span, p.width)
+        put(self.median, p.median_px)
+        put(self.map_sigma, p.map_sigma_vox)
+        put(self.cap, p.cap)
         if p.voxel_um is not None:
-            self.voxel.setValue(p.voxel_um)
-        self.wl_method.setCurrentText(next(k for k, v in METRIC.items() if v == p.wl))
-        self.points.setValue(p.points)
-        self.kernel.setValue(p.kernel_sigma_ev)
+            put(self.voxel, p.voxel_um)
+        put(self.wl_method, next(k for k, v in METRIC.items() if v == p.wl))
+        put(self.points, p.points)
+        put(self.kernel, p.kernel_sigma_ev)
 
     def _badge(self) -> None:
         if fit_holds(self.project, self.path):
@@ -567,6 +575,7 @@ class ChemistryTab(Tab):
         p = self._params()
         if p is None:
             return
+        self._filled.settle()
         try:
             stacked(self.project, p["series"])
         except Refused:
@@ -627,6 +636,7 @@ class ChemistryTab(Tab):
         if not found:
             self.say(f"Chemistry: series {series} has no texture correction: Run texture correction first")
             return
+        self._filled.settle()
         self._show(found[0])
 
     def view3d(self) -> None:
@@ -700,6 +710,11 @@ class ChemistryTab(Tab):
         self._show(Path(r["artifacts"][0]))
         wl = "none" if r["white_line_ev"] is None else f"median {r['white_line_ev'][1]:.1f} eV"
         self.say(f"Chemistry: job {st.id} fit {r['voxels']} voxels; white line {wl}", 10)
+
+    def on_pick(self, st: JobState) -> None:
+        """A fit picked in the tree shows with all it ran with, edits or not."""
+        self._filled.settle()
+        self.on_job(st)
 
     def on_project(self) -> None:
         refill(self.series, sorted({s.series for s in self.project.data.scan if s.series is not None}))
