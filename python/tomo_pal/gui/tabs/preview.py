@@ -125,8 +125,10 @@ class PreviewTab(Tab):
         recipe = dict(self.project.data.recon)
         recipe.update({k: c.currentText() for k, c in self.combos.items() if c.currentText()})
         try:
-            if self.extra.text().strip():
-                recipe.update(json.loads(self.extra.text()))
+            more = json.loads(self.extra.text()) if self.extra.text().strip() else {}
+            if not isinstance(more, dict):
+                raise ValueError("more fields: not a JSON object")
+            recipe.update(more)
             c, t = self.center.text().strip(), self.tilt.text().strip()
             return {
                 "tag": tag,

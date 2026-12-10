@@ -1861,6 +1861,15 @@ def test_apply_roll_moves_turns_and_reconstructs_the_loops_frames_in_one_job(win
     assert submitted[-1][1]["new_tag"] == "s_curve_roll2"
 
 
+@pytest.mark.parametrize("text", ["10", "[1]", "null", '[["num_iter", 10]]'])
+def test_more_fields_that_are_no_json_object_are_said_not_raised(win, text):
+    pt = win.tabs["Preview"]
+    win.set_context(tag="s")
+    pt.extra.setText(text)
+    assert pt.setup() is None
+    assert win.statusBar().currentMessage() == "Preview: more fields: not a JSON object"
+
+
 def test_a_compare_and_a_split_shown_take_the_others_layers_away(app, win):
     pt, wd, rng = win.tabs["Preview"], win.project.work_dir, np.random.default_rng(0)
     win.set_context(tag="s")
