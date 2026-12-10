@@ -1454,6 +1454,23 @@ class _CountedCore:
 
 
 @pytest.mark.gpu
+@pytest.mark.parametrize("overwrite", [False, True])
+def test_a_geometry_loops_later_cycle_leaves_the_seed_named_as_a_round_of_its_curve_loop(project, run_job, overwrite):
+    _, c, _, tilt, _, _ = _curve_scan(project, roll=2.0)
+    _group(project, ["m"], z_band=ZBand(z=(40, 99), bin=2, tilt_deg=tilt, depth=138))
+    v = run_job(project, "recon.run", {"tag": "m", "center_px": c, "tilt_deg": tilt}).artifacts[0]
+    t = np.arange(720) * 0.5
+    _turn_curve(project.work_dir / "other.h5", "other", t, 6 * np.sin(np.radians(2 * t)), 8 * np.cos(np.radians(3 * t)))
+    stage = run(project, "align.stage_curve", curves=["other.h5"]).artifacts[0]
+    # An earlier loop's round, of more rounds than any cycle here runs.
+    seed = project.work_dir / "artifacts/m2_curve9.h5"
+    save_h5(seed, *load_h5(stage)[:1], **load_h5(stage)[1])
+    params = {"tag": "m", "volume": v, "new_tag": "m2", "method": "rounds", "roll_step_deg": 0.5, "max_rounds": 3}
+    r = run_job(project, "align.geometry_loop", params | {"seed": str(seed), "overwrite": overwrite})
+    assert len(r.cycles) > 1 and seed.exists()
+
+
+@pytest.mark.gpu
 @pytest.mark.parametrize("method", ["climb", "rounds"])
 def test_geometry_loop_finds_the_roll_and_its_curve_again_at_it(project, run_job, monkeypatch, method):
     _, c, _, tilt, _, _ = _curve_scan(project, roll=2.0)

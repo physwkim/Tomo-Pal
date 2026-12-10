@@ -840,13 +840,14 @@ def _loop_out(p: LoopParams | ClimbParams | RollApplyParams | GeometryParams, pr
     return {"out": f"h5/{p.new_tag}_bin{s.bin}.h5", "volume_out": f"final_{p.new_tag}_bin{s.bin}.h5"}
 
 
-def _within(ctx: Context, name: str, params: dict[str, Any], span: tuple[float, float], what: str) -> Result:
+def _within(ctx: Context, name: str, params: dict[str, Any], span: tuple[float, float], what: str, **part: Any) -> Result:
     """Op `name` run in this job on the GPU it holds, its params checked as a
-    call of its own would be, reporting progress over `span` of this op's."""
+    call of its own would be, reporting progress over `span` of this op's.
+    `part` is what it takes only as a part of another op."""
     o = REGISTRY[name]
     lo, hi = span
     sub = replace(ctx, progress=lambda f, m: ctx.progress(lo + (hi - lo) * f, f"{what}, {name}: {m}"))
-    return o.fn(sub, validate(o, params, ctx.project))
+    return o.fn(sub, validate(o, params, ctx.project), **part)
 
 
 def _fit_files(ctx: Context, new_tag: str, rounds: int) -> list[Path]:
@@ -867,9 +868,9 @@ def _whole(
 
     def whole(fn: Callable[..., Any]) -> Callable[..., Any]:
         @wraps(fn)
-        def run(ctx: Context, p: Any) -> Any:
+        def run(ctx: Context, p: Any, **part: Any) -> Any:
             with run.step(ctx, p):
-                return fn(ctx, p)
+                return fn(ctx, p, **part)
 
         # For an op that runs this one as a part of its own step.
         run.step = lambda ctx, p: ctx.project.whole(tags(p), [Path(f) for f in files(ctx, p)])
@@ -1245,7 +1246,7 @@ def _recorded(volume: str | Path) -> dict[str, Any] | None:
     scans=("tag", "new_tag"),
 )
 @_whole(lambda ctx, p: [p.out, p.volume_out, *_fit_files(ctx, p.new_tag, p.max_rounds)])
-def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
+def curve_loop(ctx: Context, p: LoopParams, given: tuple[str | None, ...] = ()) -> LoopResult:
     """The shift curve's rounds in one job, the frames held on the GPU or,
     without `frames_on_gpu`, in host memory: each round back-projects one band of scan `tag`'s frames moved by the newest
     curve, at that curve's `next_center_px`, and measures `tag`'s frames
@@ -1545,8 +1546,9 @@ def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
         arrays = {"theta_deg": s.theta, "dy_px": dy, "dx_px": dx, "dy_smooth": smooth[:, 0], "dx_smooth": smooth[:, 1]}
         save_h5(applied, meta, **arrays, **({} if failed is None else {"failed": failed}))
         moved_by = applied
-    elif p.overwrite and not (p.seed and Path(p.seed).resolve() == Path(applied)):
-        # An earlier loop's, which would name frames this one replaced; not the curve this loop was seeded with.
+    elif p.overwrite and Path(applied) not in {Path(q).resolve() for q in (p.seed, *given) if q}:
+        # An earlier loop's, which would name frames this one replaced; not the curve this loop was seeded with,
+        # nor a file of `given`, the seed of the op this loop is a part of.
         Path(applied).unlink(missing_ok=True)
     last = {"tag": p.tag, "curve": moved_by, "new_tag": p.new_tag, "roll_deg": p.roll_deg, "out": p.out}
     _within(ctx, "align.curve_apply", last | {"overwrite": p.overwrite}, (0.7, 0.85), "moving the frames")
@@ -1559,7 +1561,7 @@ def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
     _record(p.volume_out, made | record)
     if p.overwrite:
         # Not the curve this loop was seeded with.
-        _clear_left(ctx, p.new_tag, r"curve\d+", (*curves, p.seed))
+        _clear_left(ctx, p.new_tag, r"curve\d+", (*curves, p.seed, *given))
     return LoopResult(
         rounds=rounds,
         converged=record["converged"],
@@ -2761,7 +2763,8 @@ def geometry_loop(ctx: Context, p: GeometryParams) -> GeometryResult:
             sharp, planes, inner = r.end_focus, None, []
         else:
             rounds = {"max_rounds": p.max_rounds, "max_change_px": p.max_change_px, "per_frame": p.per_frame}
-            r = _within(ctx, "align.curve_loop", fit | rounds, span(0.0, 0.6), what)
+            # A later cycle's loop overwrites, seeded with the cycle's before: this one's seed is not its to remove.
+            r = _within(ctx, "align.curve_loop", fit | rounds, span(0.0, 0.6), what, given=(p.seed,))
             sharp, planes, inner = r.band_focus, kept(c + 1, "rounds"), [r.planes, *(x.curve for x in r.rounds)]
             for src, dst in ((r.curve, curve), (r.planes, planes)):
                 meta, arrays = load_h5(src)
