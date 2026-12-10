@@ -16,7 +16,7 @@ from tomo_pal.gui.table import fill
 from tomo_pal.gui.tabs.base import BAD, GOOD, Tab, badge, button, tilted
 from tomo_pal.jobs import JobState
 from tomo_pal.launch import ENV
-from tomo_pal.ops.registry import REGISTRY, Op, Params
+from tomo_pal.ops.registry import REGISTRY
 
 COLUMNS = ("scan", "center px", "tilt °", "algorithm", "filter", "output", "state")
 
@@ -80,7 +80,7 @@ class BatchTab(Tab):
         active = [st for st in states if st.active]
         if [(st.id, st.status) for st in active] != [(st.id, st.status) for st in self._active]:
             self._active = active
-            self.on_context()
+            self.win._tell(self, "on_context")
 
     def refresh(self) -> None:
         g = self.win.find_group()
@@ -99,6 +99,8 @@ class BatchTab(Tab):
         fields = ", ".join(f"{k} = {v!r}" for k, v in recipe.items()) or "tomoxide's defaults"
         self.head.setText(f"group <b>{g.name}</b>: recipe [recon] {fields}")
         op = REGISTRY["recon.run"]
+        # The project's file and the jobs' files read once for every row.
+        f, held = jobs.held(self.project, self._active)
         rows = []
         for tag in tags:
             params = {"tag": tag, "overwrite": self.overwrite.isChecked()}
@@ -118,7 +120,7 @@ class BatchTab(Tab):
                     c["algorithm"],
                     c["filter_name"],
                     out.name,
-                    self._busy(op, p) or ("exists" if out.exists() else "to make"),
+                    self._busy(held, dispatch.reads(op, p, self.project, f), p.out) or ("exists" if out.exists() else "to make"),
                 ]
                 color = GOOD if cells[-1] == "exists" else None
             items = []
@@ -131,13 +133,14 @@ class BatchTab(Tab):
             rows.append(items)
         fill(self.table, rows)
 
-    def _busy(self, op: Op, p: Params) -> str | None:
-        """What a submit of the row would be refused for (`jobs.busy`): the
-        status of the job writing its volume, else that job and what it does."""
-        b = jobs.busy(self.project, self._active, dispatch.reads(op, p, self.project), {p.out})
+    def _busy(self, held: list, reads: set[str], out: str) -> str | None:
+        """What a submit of the row reading `reads` into `out` would be
+        refused for among the jobs `held` (`jobs.clash`): the status of the
+        job writing its volume, else that job and what it does."""
+        b = jobs.clash(held, reads, {out})
         if b is None:
             return None
-        if (b.doing, b.path) == ("writing", p.out):
+        if (b.doing, b.path) == ("writing", out):
             return b.job.status
         return f"job {b.job.id} is {b.doing} {Path(b.path).name}"
 

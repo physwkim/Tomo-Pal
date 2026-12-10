@@ -1473,6 +1473,32 @@ def test_a_batch_row_a_submit_would_be_refused_for_names_the_job_reading_its_fin
     assert tab.table.item(0, 6).text() == "to make"
 
 
+def test_a_batch_refresh_reads_the_project_once_and_says_what_it_could_not_read(app, win, monkeypatch):
+    win.set_context(tag="s")
+    win.show_tab("Batch")
+    tab = win.tabs["Batch"]
+    pump(app, 0.1)
+    out = dispatch.resolve(REGISTRY["recon.run"], {"tag": "s"}, win.project).out
+    at = {"project": str(win.project.path), "caller": "mcp", "gpu": None, "created": ""}
+    # Jobs whose reads are told from the project's file: its scan's.
+    readers = [
+        JobState(id=f"j{i}", op="recon.run", params={"tag": "s", "out": f"{out}.{i}.h5"}, status="queued", **at)
+        for i in range(3)
+    ]
+    reload, n = type(win.project).reload, []
+    monkeypatch.setattr(type(win.project), "reload", lambda self: n.append(1) or reload(self))
+    tab.refresh()
+    none = len(n)
+    del n[:]
+    tab._jobs(readers)
+    # No more reads of it for the jobs or the row's clash with them.
+    assert len(n) == none and tab.table.item(0, 6).text() == "to make"
+    # A refresh the jobs' poll asked for says what it could not read, as any.
+    monkeypatch.setattr(jobs, "held", lambda *_: (_ for _ in ()).throw(OSError("Stale file handle")))
+    tab._jobs([])
+    assert win.statusBar().currentMessage() == "Batch: OSError: Stale file handle"
+
+
 def test_the_batch_state_column_still_fills_the_table_after_a_refresh(app, win):
     win.set_context(tag="s")
     win.show_tab("Batch")

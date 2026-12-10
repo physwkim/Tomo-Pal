@@ -20,7 +20,7 @@ from pydantic import BaseModel, ValidationError
 
 from tomo_pal import Refused, TomoPalError, _core, calls, locks, remote
 from tomo_pal.ops.registry import REGISTRY, Op, Params, Result, _In, _Out
-from tomo_pal.project import Project, is_under
+from tomo_pal.project import Project, ProjectFile, is_under
 
 Caller = Literal["gui", "mcp", "cli"]
 Progress = Callable[[float, str], None]
@@ -287,10 +287,11 @@ def resolve(op: Op, params: dict[str, Any] | Params, project: Project) -> Params
     return _resolve_paths(op, p, project)
 
 
-def reads(op: Op, p: Params, project: Project) -> set[str]:
+def reads(op: Op, p: Params, project: Project, f: ProjectFile | None = None) -> set[str]:
     """The files a call of `op` on checked params `p` reads by their names:
     its input paths, what its `reads` names and the files of the scans its
-    `scans` names."""
+    `scans` names, found in the project's file as it is now, or in `f`
+    where the caller read it for several."""
     r = {getattr(p, k) for k in op.path_fields(_In) if getattr(p, k) is not None}
 
     def told(by: Callable[[Any, Any], Iterable[str]]) -> list[str]:
@@ -304,7 +305,7 @@ def reads(op: Op, p: Params, project: Project) -> set[str]:
     if op.reads is not None:
         r |= set(told(op.reads))
     if op.scans:
-        f = project.reload()
+        f = f or project.reload()
         named = (getattr(p, k) for k in op.scans) if not callable(op.scans) else [told(op.scans)]
         for v in named:
             for s in map(f.find_scan, [v] if isinstance(v, str) else v or []):

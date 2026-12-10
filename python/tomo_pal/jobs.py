@@ -34,7 +34,7 @@ from pydantic import BaseModel, ValidationError
 from tomo_pal import Refused, TomoPalError, _core, artifacts, calls, dispatch, locks
 from tomo_pal.dispatch import Caller
 from tomo_pal.ops.registry import REGISTRY, _In, _Out
-from tomo_pal.project import Project
+from tomo_pal.project import Project, ProjectFile
 
 Status = Literal["queued", "running", "done", "failed", "cancelled"]
 ACTIVE = ("queued", "running")
@@ -204,25 +204,45 @@ def _outs(st: JobState) -> set[str]:
     return {st.params.get(k) for k in o.path_fields(_Out)} if o else set()
 
 
-def _reads(st: JobState, project: Project) -> set[str] | None:
+def _reads(st: JobState, project: Project, f: ProjectFile) -> set[str] | None:
     """`dispatch.reads` of job `st`; None when it cannot tell now: an op or
     params of another version, a `reads` that fails."""
     o = REGISTRY.get(st.op)
     try:
-        return None if o is None else dispatch.reads(o, o.params.model_validate(st.params), project)
+        return None if o is None else dispatch.reads(o, o.params.model_validate(st.params), project, f)
     except (TomoPalError, ValueError, OSError):
         return None
 
 
-def _ins(st: JobState, project: Project) -> set[str]:
+def _ins(st: JobState, project: Project, f: ProjectFile) -> set[str]:
     """The files job `st` reads by their names: `_reads`; where that cannot
     tell, every scan's file, which it may read, and the input paths its
     params hold."""
-    r, o = _reads(st, project), REGISTRY.get(st.op)
+    r, o = _reads(st, project, f), REGISTRY.get(st.op)
     if r is not None:
         return r
-    r = {str((project.work_dir / s.h5).resolve()) for s in project.reload().scan}
+    r = {str((project.work_dir / s.h5).resolve()) for s in f.scan}
     return r | ({st.params.get(k) for k in o.path_fields(_In)} - {None} if o else set())
+
+
+def held(project: Project, states: list[JobState]) -> tuple[ProjectFile, list[tuple[JobState, set[str], set[str]]]]:
+    """The project's file as it is now, and each active job of `states`
+    with the files it writes and those it reads, told from that file: read
+    once for every call `clash` is asked about."""
+    f = project.reload()
+    return f, [(st, _outs(st), _ins(st, project, f)) for st in states if st.active]
+
+
+def clash(jobs: list[tuple[JobState, set[str], set[str]]], reads: set[str], writes: set[str]) -> Busy | None:
+    """The first of `jobs`, as `held` gives them, that writes one of the
+    files `reads` or `writes`, or reads one of `writes`: a call on them
+    would run on a file other than the one it was checked against."""
+    for st, outs, ins in jobs:
+        if hit := outs & (reads | writes):
+            return Busy(st, "writing", min(hit))
+        if hit := ins & writes:
+            return Busy(st, "reading", min(hit))
+    return None
 
 
 class Busy(NamedTuple):
@@ -232,17 +252,8 @@ class Busy(NamedTuple):
 
 
 def busy(project: Project, states: list[JobState], reads: set[str], writes: set[str]) -> Busy | None:
-    """The first active job of `states` that writes one of the files `reads`
-    or `writes`, or reads one of `writes`: a call on them would run on a file
-    other than the one it was checked against."""
-    for st in states:
-        if not st.active:
-            continue
-        if hit := _outs(st) & (reads | writes):
-            return Busy(st, "writing", min(hit))
-        if hit := _ins(st, project) & writes:
-            return Busy(st, "reading", min(hit))
-    return None
+    """`clash` of `reads` and `writes` with the active jobs of `states`."""
+    return clash(held(project, states)[1], reads, writes)
 
 
 def refuse_busy(project: Project, reads: set[str], writes: set[str]) -> None:
