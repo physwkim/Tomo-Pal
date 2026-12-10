@@ -19,9 +19,14 @@ tomoxide `docs/LAMINOGRAPHY_ALIGNMENT.md`.
 - **일반 알고리즘은 tomoxide, BL7C 형식은 `tomo_pal_core`, 표시(window,
   montage, PNG)는 Python.** tomoxide CLI·tomoxide-gui와 공유할 수 있는 커널은
   앱에 두지 않는다.
-- **결정은 project 파일 한 곳.** center/z-band는 mount group의 속성이고, tilt와
-  roll은 stage와 detector의 것이라 프로젝트에 하나(`[geometry]`)다(261031: tilt는
-  Quartz, Tape 모두 20°, center는 1047.00과 1047.93 px). GUI·MCP·job 모두 같은
+- **결정은 project 파일 한 곳.** center는 scan의 속성이다: scan마다 자기
+  frame에서 읽고, 다른 scan의 것을 물려받지 않는다(261209 NCM needle: 한 mount의
+  17개 에너지가 817.0–821.5 px로 갈렸고, 기준 에너지의 822로 모두 재구성하자
+  자기 center가 821.5인 에너지는 0.10 voxel, 817–818.5인 에너지는 0.57–1.53
+  voxel로 정합됐다). shift curve도 잰 scan의 것만 그 scan에 쓴다. z-band는 mount
+  group의 속성이고, tilt와 roll은 stage와 detector의 것이라 프로젝트에
+  하나(`[geometry]`)다(261031: tilt는 Quartz, Tape 모두 20°, center는 1047.00과
+  1047.93 px). GUI·MCP·job 모두 같은
   `project.toml`을 읽고 쓴다.
 - **단위는 하나.** center는 항상 full-res(bin 1) detector column `center_px`로
   저장한다. bin b 파일용 값 `c_b = (c_full − (b−1)/2)/b`는
@@ -77,7 +82,7 @@ tomoxide `docs/LAMINOGRAPHY_ALIGNMENT.md`.
 | `export_bin.py` | `export.bin` | job | numpy, h5 → h5 float32, 16-bit TIFF → 16-bit TIFF |
 | `view3d.py` MIP | `export.mip` + GUI 3D 탭 | job | numpy |
 | PROCESSING.log 수기 기록 | dispatcher 자동 기록, `log.tail` | instant | Python |
-| 결정 기록 | `group.decide`, `geometry.decide` | instant | Python |
+| 결정 기록 | `scan.decide`, `group.decide`, `geometry.decide` | instant | Python |
 
 op 비용 등급: **instant**(<0.2 s, 호출 스레드), **interactive**(수 초, 프로세스
 안 GPU; 취소는 다음 progress 호출에서 듣고, tomoxide 호출 안에서는 `CancelToken`을
@@ -195,11 +200,10 @@ tilt_deg = 20.0
 roll_deg = -0.23                # align.roll_apply의 기본 roll
 decisions = [ { field = "tilt_deg", value = 20.0, by = "user", evidence = ["artifacts/…png"], method = "eye" } ]
 
-[[group]]                       # mount = center와 sample band를 공유하는 scan 집합
+[[group]]                       # mount = sample band를 공유하는 scan 집합
 name = "mountA"                 # step1000, step800, f180 *
-center_px = 1008.5              # full-res
 z_band = { z = [390, 1089], bin = 2, tilt_deg = 20.0, depth = 1090 }   # 읽은 볼륨의 rows
-decisions = [ { field = "center_px", value = 1008.5, by = "user", evidence = ["artifacts/…png"], method = "rings", note = "…" } ]
+decisions = [ { field = "z_band", value = { … }, by = "user", evidence = ["artifacts/…png"], method = "eye" } ]
 
 [[scan]]
 tag = "step1000"
@@ -208,6 +212,8 @@ raw = "360도 step/Step_N1000_0p18s_proj"   # 실제 NFD 이름을 그대로 저
 h5 = "h5/step1000_bin2.h5"
 bin = 2
 group = "mountA"
+center_px = 1008.5              # full-res, 이 scan의 것
+decisions = [ { field = "center_px", value = 1008.5, by = "user", evidence = ["artifacts/…png"], method = "rings", note = "…" } ]
 
 [recon]                         # tomoxide Config 필드 그대로; job이 top-level TOML로 떼어 CLI --config로 넘김
 algorithm = "fourierrec"
@@ -226,7 +232,8 @@ fbp다). scan, geometry,
 쓰기는 `Project.commit(mutation)` 하나다: flock → 다시 읽기 → 적용 → revision
 증가 → atomic rename. GUI는 `QFileSystemWatcher`로 다시 읽으므로 MCP 쪽 결정이
 즉시 보인다. 예전 파일의 group별 tilt는 읽을 때 `[geometry]`로 옮긴다(group마다
-다르면 거부한다). `group.decide`와 `geometry.decide`에는 evidence artifact가
+다르면 거부한다). 예전 파일의 group center와 그 결정은 읽을 때 버린다: scan마다
+다시 정한다. `scan.decide`, `group.decide`와 `geometry.decide`에는 evidence artifact가
 필수이고, 값을 읽은 방법은
 `method`(rings/sweep/eye/focus)에 따로 적는다(note는 사람이 읽는 글이다).
 `by = "agent"` 결정은 GUI에서 따로 표시되어 사람 확인을 받는다.
@@ -367,7 +374,8 @@ viewer에서는 `gui_click`이 data pixel에 클릭·더블클릭·drag를 canva
 workflow 중 하나로 만든다. raw root scan의 energy가 여럿이면 XANES를 제안하고,
 tilt는 metadata에 없어 geometry는 제안하지 않는다.
 
-그 아래 bar는 선택한 group 상태를 보여준다: center ✓(rings/sweep/eye/agent),
+그 아래 bar는 선택한 group 상태를 보여준다: 보고 있는 scan의 center
+✓(rings/halves/sweep/eye/curve/agent), scan을 고르지 않았으면 center가 정해진 scan 수 n/m,
 tilt ✓, z-band ✓, 재구성 n/m. 상태는 project에서 계산하고 따로 저장하지 않는다.
 다음 단계 버튼이 강조된다. XANES는 재구성 뒤 Export 전에 Energy의 정합과
 Chemistry의 피팅이 온다.
@@ -391,7 +399,7 @@ Chemistry의 피팅이 온다.
      선과 band별 marker를 그린다. prominence 배지는 ≥ 8이면 녹색, 미만이면
      황색이다. R = 180 scan은 비활성화하고 "open arcs —
      the rings center is invalid (README: 462–467, 40 px off)"를 표시한 뒤
-     같은 group의 center를 쓰자고 제안한다.
+     그 scan의 center를 다른 방법으로 어림하라고 알린다.
    - **Center.** sweep 결과의 score curve(silx)와 verdict 배지를 보여준다.
      candidate slice는 한 layer의 stack으로, 한 장씩 원래 크기로 slider(←/→)로
      넘기며 본다: 49장을 나란히 놓으면 작아서 분간되지 않는다. 모두 best의
@@ -482,15 +490,16 @@ Chemistry의 피팅이 온다.
      cycle의 tilt scan artifact를 눈으로 보고 정한다.
 4. **Energy** (XANES)
    - series 선택 → 그 scan들을 E 순으로: E, tag, kind, bin, group, 기준 표시.
-   - 선택한 E를 기준 에너지로(`energy.reference`), 또는 미정으로. center와 sample
-     band는 기준 에너지에서 정하고 다른 E는 그것에 맞춘다.
+   - 선택한 E를 기준 에너지로(`energy.reference`), 또는 미정으로. sample
+     band는 기준 에너지에서 정한다. center는 E마다 그 scan에서 따로 정한다.
    - zone plate 광학(`energy.optics`): 공칭 배율(series의 최저 E 기준)과 광축의
      detector (x, y). 초점거리가 E에 비례하므로 E마다 배율이 다르다; 표의 scale은
      기준 E 배율로 맞추는 값(tomoxide 보정계수의 비, 광축 기준).
    - 배율 보정(`energy.apply`): 선택한 E의 원본 frame을 광축 기준 scale로 한 번
      resample해 새 scan(`<scan>_m`)으로 쓰고, 그 scan이 series에서 그 E 자리를
-     넘겨받는다(원본은 series에서 빠진다). shift curve를 주면 frame마다 옮기고
-     curve의 축을 group center에 맞춘다. 표의 state에 corrected로 보인다.
+     넘겨받는다(원본은 series에서 빠진다). shift curve를 주면 frame마다
+     옮긴다. 새 scan의 center는 원본 scan의 것(curve가 있으면 curve의 next
+     center)을 scale이 옮긴 자리로 기록한다. 표의 state에 corrected로 보인다.
    - 3D 정합(`energy.register`): E마다 최종 볼륨을 기준 E 볼륨에 sitk-rs로
      맞춘다(group sample band가 정해졌으면 그 band에서). 두 볼륨을 한 변이 256
      voxel 이하가 되는 cube 평균으로 읽고, 평행이동을 correlation으로 찾는다.
@@ -503,15 +512,24 @@ Chemistry의 피팅이 온다.
      patch 하나는 평균 8개 이상의 짝을 가진다. 그 위에 stretch를 얹는다: 그
      변환으로 읽은 볼륨과 기준의 물체를 한 변 32 cube의 block(절반씩 겹침,
      물체가 15 %를 넘는 것, 최대 256개)으로 나누어, 값의 phase만으로 block마다
-     남은 이동을 재고, 그 이동들에 affine 하나를 최소제곱으로(가장 벗어난
+     남은 이동을 재고, 그 이동들에 배율 하나와 작은 회전·이동을 최소제곱으로(가장 벗어난
      block은 빼고) 맞춘다. 입자가 붙어 한 덩어리가 되어 짝을 못 찾는 시료에서
-     E에 따라 변하는 배율(축마다)이 여기서 잡힌다. 네 구역의 남은 이동이 줄
-     때만 받아들이고 matrix·offset에 곱해 넣는다. 결과는 E마다 matrix·offset과
+     E에 따라 변하는 배율이 여기서 잡힌다. 배율은 세 축 공통의 값 하나다: zone
+     plate는 상을 고르게 키우고, 축마다 맞추면 block이 조금만 걸친 회전축
+     방향이 따로 놀았다(261209 NCM 8335 eV: 단면 +0.2 %, 회전축 −0.03 %). block 셋 중
+     하나는 맞추는 데 쓰지 않고 따로 둔다. 그 변환으로 다시 읽어 따로 둔
+     block들의 남은 이동이 줄 때만 받아들이고 matrix·offset에 곱해 넣는다. 결과는 E마다 matrix·offset과
      변형 field다: 기준의
      voxel p가 그 볼륨의 matrix (p + field(p)) + offset에 있다. 찾은 변환으로
-     읽은 뒤에도 물체 mask가 물체 네 구역에서 찾는 남은 이동의 RMS가 residual
-     이고, limit을 넘거나 잴 수 없으면 check. 표에 shift x, y, z(band 가운데의
-     이동), fit(배율, 회전 °, 변형 최대 vox; tooltip에 stretch의 축별 %), residual을 보이고, 최종 볼륨이 다시
+     읽은 뒤에도 따로 둔 block들에 남은 이동의 RMS가 residual이고(residual_by
+     blocks), limit을 넘거나 잴 수 없으면 check. block이 12개 미만인 물체(떨어진
+     입자, 얇은 band)는 stretch 없이 물체 mask가 물체 네 구역에서 찾는 남은
+     이동의 RMS로 잰다(residual_by outline; 구역이 넷 미만이면 잴 수 없다).
+     block이 있는 물체를 윤곽으로 재지 않는 까닭: 1/5 cube 단위로 네 번 읽을
+     뿐이고, edge 아래에서는 윤곽이 기준과 달라, 261209 NCM의 8335 eV에서
+     block의 남은 이동을 1.6에서 0.35 voxel로 줄이는 배율을 버리고 residual을
+     1.0으로 읽었다. 표에 shift x, y, z(band 가운데의
+     이동), fit(배율, 회전 °, 변형 최대 vox; tooltip에 stretch의 배율 %), residual을 보이고, 최종 볼륨이 다시
      만들어지거나 기준이 바뀌면 registration stale로 보인다.
    - 정합 stack(`energy.stack`): E마다 최종 볼륨을 정합 변환(이동, 회전, 배율,
      변형)이 가리키는 자리에서 cubic spline으로 한 번 읽어 기준 E의 voxel에
@@ -626,7 +644,7 @@ Chemistry의 피팅이 온다.
 - 이 데이터에서 검증된 값이 기본이다: 정렬은 bin 2, fourierrec + parzen,
   tilt 시작값 20°.
 - center 단위 환산은 자동이다.
-- 결정 하나로 group 안의 scan 전부를 batch에 넣는다.
+- center가 정해진 scan만 batch에 들어간다: scan마다 자기 center로 재구성한다.
 - 각 결정에는 근거 이미지가 붙어 남는다.
 
 ## 7. MCP 서버
@@ -663,7 +681,7 @@ log에 `invalid`로 남는다. 고정 tool로 `project_open`, `project_info`,
   tilt_scan은 compare_tilts.py처럼 같은 비율로 줄인 xz plane을 셋째 줄에 둔다
   (261003에서 xz로도 20°가 가장 깨끗했다).
 - 이미지는 `artifacts/figures/`에도 저장되고, 구조화 결과의 `figure`가 그
-  경로와 캡션을 담아 `group_decide` 근거로 인용하게 한다(클라이언트가 구조화
+  경로와 캡션을 담아 `scan_decide`·`group_decide` 근거로 인용하게 한다(클라이언트가 구조화
   결과만 보여도 남는다). job op의 이미지는 `job_result`가
   artifact에서 그린다.
 

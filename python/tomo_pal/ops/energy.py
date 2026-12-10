@@ -19,7 +19,7 @@ from scipy import ndimage
 from tomo_pal import Refused, TomoPalError, _core, dispatch, dxchange, scans, units
 from tomo_pal.artifacts import load_h5, save_h5, written
 from tomo_pal.dispatch import Context, refuse_scan_file
-from tomo_pal.ops.curve import _apply_out, _moved_from, _refuse_corrected, _shifts, _write_moved
+from tomo_pal.ops.curve import _apply_out, _centered, _moved_from, _refuse_corrected, _shifts, _write_moved
 from tomo_pal.ops.registry import REGISTRY, OptInPath, OptOutPath, OutputParams, Params, Result, op
 from tomo_pal.ops.scan import _import_lock, _put, _relative
 from tomo_pal.ops.volume import provenance, tilt_of
@@ -94,8 +94,8 @@ class ReferenceResult(Result):
 @op("energy.reference", cost="instant", params=ReferenceParams, result=ReferenceResult, xanes=True)
 def reference(ctx: Context, p: ReferenceParams) -> ReferenceResult:
     """Make `ref_ev`, an energy a series holds, the reference energy: where
-    the center and sample band are decided, and what every other energy is
-    registered to. None leaves it undecided."""
+    the sample band is decided, and what every other energy is registered
+    to. None leaves it undecided. Every energy's scan has its own center."""
     previous = None
 
     def mutate(f: ProjectFile) -> None:
@@ -161,7 +161,7 @@ def optics(ctx: Context, p: OpticsParams) -> OpticsResult:
 class ApplyParams(OutputParams):
     tag: str  # a series' scan at one energy
     new_tag: Tag  # its frames at the reference's magnification: it takes the energy's place in the series
-    curve: OptInPath = None  # an `align.curve_measure` of the original frames: each moved too, its axis to the center
+    curve: OptInPath = None  # an `align.curve_measure` of the original frames: each moved too
     roll_deg: float | None = None  # default: the project's decided roll, else 0
     out: OptOutPath = None  # default h5/<new_tag>_bin<bin>.h5
 
@@ -173,7 +173,7 @@ class ApplyResult(Result):
     source: str  # the scan whose original frames were read
     scale: float
     roll_deg: float
-    shift_px: float  # full-resolution columns: what put the curve's axis on the group's center; 0 without a curve
+    center_px: float | None  # the new scan's: its source's, the curve's with one, where the scaling puts it; None: undecided
 
 
 def _bind_roll(p: ApplyParams, project: Project) -> ApplyParams:
@@ -210,11 +210,13 @@ def apply(ctx: Context, p: ApplyParams) -> ApplyResult:
     """Write series scan `tag`'s energy at the reference energy's
     magnification as new scan `new_tag`, which takes `tag`'s place in the
     series. The original frames, `tag`'s or those it was moved from, are
-    resampled once: output o reads M (c + s (o + e - c) + d - m) + m, with s
+    resampled once: output o reads M (c + s (o - c) + d - m) + m, with s
     the energy's scale, c the optical axis, M the roll `roll_deg` about the
-    frame middle m as `align.curve_apply` turns frames. With `curve`, d is
-    each frame's shift and e puts the curve's axis, scaled, on the group's
-    center; without, both are 0 and the axis stays where the reference's is."""
+    frame middle m as `align.curve_apply` turns frames, and d each frame's
+    shift by `curve`, 0 without one. The scaling carries an axis at column
+    a to c + (a - c) / s: that is the new scan's own center, from the
+    curve's `next_center_px` with one, else from the center decided for the
+    scan the frames are read from, undecided while that one's is."""
     f = ctx.project.reload()
     scan, path = scans.find(ctx.project, p.tag)
     s = _scale(f, scan)
@@ -231,17 +233,32 @@ def apply(ctx: Context, p: ApplyParams) -> ApplyResult:
     xy = f.energy.optical_axis_px
     axis = mid if xy is None else np.array([units.center_for_scan(orig, xy[1]), units.center_for_scan(orig, xy[0])])
     c = (axis - mid) @ M + mid  # the optical axis in the turned frame
-    d, ex = np.zeros((n, 2)), 0.0
+    d = np.zeros((n, 2))
     if p.curve is not None:
         meta, dy, dx = _shifts(orig, opath, p.curve)
-        g = scans.group_of(ctx.project, scan)
-        if g is None or g.center_px is None:
-            raise Refused(f"scan {p.tag}'s group has no center for the curve's axis: decide it at the reference energy")
         d = np.stack([dy, dx], 1)
-        c_e, c_ref = units.center_for_scan(orig, meta["next_center_px"]), units.center_for_scan(orig, g.center_px)
-        ex = c[1] + (c_e - c[1]) / s - c_ref
+        was = float(meta["next_center_px"])
+    else:
+        was = orig.center_px
+
+    def carried(full: float) -> float:
+        return units.center_full(orig, c[1] + (units.center_for_scan(orig, full) - c[1]) / s)
+
+    if was is None:
+        center = {}
+    elif p.curve is not None:
+        center = _centered(ctx, carried(was), p.curve)
+    else:
+        last = orig.decisions[-1:]
+        center = {
+            "center_px": carried(was),
+            "decisions": [
+                x.model_copy(update={"value": carried(was), "note": f"scan {source}'s {was:g} px at scale {s:.6g}"})
+                for x in last
+            ],
+        }
     a = s * M
-    t = ((1 - s) * c + s * np.array([0.0, ex]) + d - mid) @ M.T + mid
+    t = ((1 - s) * c + d - mid) @ M.T + mid
     out = Path(p.out)
     with _import_lock(ctx, p.new_tag):
         # Rechecked under the lock; the dispatcher checked the tag before it.
@@ -255,7 +272,6 @@ def apply(ctx: Context, p: ApplyParams) -> ApplyResult:
             "energy_ev": scan.energy_ev,
             "scale": s,
             "optical_axis_px": xy,
-            "shift_px": ex * orig.bin,
         }
         with written(out) as part:
             shape = _write_moved(
@@ -275,6 +291,7 @@ def apply(ctx: Context, p: ApplyParams) -> ApplyResult:
             group=scan.group,
             series=scan.series,
             energy_ev=scan.energy_ev,
+            **center,
         )
 
         def mutate(f: ProjectFile) -> None:
@@ -296,7 +313,7 @@ def apply(ctx: Context, p: ApplyParams) -> ApplyResult:
         source=source,
         scale=s,
         roll_deg=p.roll_deg,
-        shift_px=ex * orig.bin,
+        center_px=center.get("center_px"),
         artifacts=[p.out],
     )
 
@@ -338,7 +355,10 @@ class Registered(BaseModel):
     stretch: Matrix = UNIT
     bend_vox: float  # the longest displacement of its field
     shift_vox: tuple[float, float, float]  # (x, y, z): what the middle of the registered band moves by
-    residual_vox: float | None  # RMS of the shifts left in the object's quarters; None: under four hold it
+    # RMS of the shifts left: in the blocks held out of the fit, or, of an object
+    # that cuts into none, in the quarters of its outline; None: under four.
+    residual_vox: float | None
+    residual_by: Literal["blocks", "outline"] | None = None
     state: Literal["reference", "registered", "check"]
 
 
@@ -496,17 +516,6 @@ class _Reference:
         # Cube c (z, y, x) is voxel first + f c.
         self.first = np.array([a for a, _ in self.box]) + (f - 1) / 2
         self.lattice = tuple((float(a), float(a + f * (k - 1))) for a, k in zip(self.first, n))
-        obj = np.argwhere(self.v > LEVEL * self.top)
-        lo, hi = obj.min(0), obj.max(0) + 1
-        cut = [[(lo[i], (lo[i] + hi[i]) // 2), ((lo[i] + hi[i]) // 2, hi[i])] for i in (1, 2)]
-        quarters = [(slice(lo[0], hi[0]), slice(*y), slice(*x)) for y in cut[0] for x in cut[1]]
-        # A quarter the object leaves almost empty has nothing to register.
-        self.quarters = [
-            (q, _taper(self.v[q].shape))
-            for q in quarters
-            if min(self.v[q].shape) >= 2 and (self.v[q] > LEVEL * self.top).mean() >= 0.02
-        ]
-        self.masks = [_mask(self.v[q], LEVEL * self.top, t) for q, t in self.quarters]
         self.side = side = tuple(min(BLOCK, k) for k in n)
         w = np.ix_(*(np.hanning(k) for k in side))
         self.window = (w[0] * w[1] * w[2]).astype(np.float32)
@@ -521,49 +530,72 @@ class _Reference:
         ]
         # A block under 16 cubes thick holds no shift to a fraction of one.
         at = at[:: -(-len(at) // BLOCKS)] if at and min(side) >= 16 else []
-        self.blocks = [(s, _white(self.v[self._cut(s)], self.window, self.low)) for s in at]
+        # Every third is held out of the fit: what those still find is the residual.
+        # Under 12, an object in particles apart or a thin band, leave under 4 to hold
+        # out or under 8 to fit: none are cut, and the object's outline is the residual.
+        blocks = [(s, _white(self.v[self._cut(s)], self.window, self.low)) for s in at] if len(at) >= 12 else []
+        self.checks, self.blocks = blocks[1::3], [b for i, b in enumerate(blocks) if i % 3 != 1]
+        self.quarters = [] if blocks else self._quarters()
+        self.masks = [_mask(self.v[q], LEVEL * self.top, t) for q, t in self.quarters]
+
+    def _quarters(self) -> list:
+        """The y, x quarters of the object, each with its taper."""
+        obj = np.argwhere(self.v > LEVEL * self.top)
+        lo, hi = obj.min(0), obj.max(0) + 1
+        cut = [[(lo[i], (lo[i] + hi[i]) // 2), ((lo[i] + hi[i]) // 2, hi[i])] for i in (1, 2)]
+        quarters = [(slice(lo[0], hi[0]), slice(*y), slice(*x)) for y in cut[0] for x in cut[1]]
+        # A quarter the object leaves almost empty has nothing to register.
+        return [
+            (q, _taper(self.v[q].shape))
+            for q in quarters
+            if min(self.v[q].shape) >= 2 and (self.v[q] > LEVEL * self.top).mean() >= 0.02
+        ]
 
     def _cut(self, s: tuple) -> tuple:
         return tuple(slice(a, a + m) for a, m in zip(s, self.side))
 
-    def _stretch(self, seen: np.ndarray) -> tuple[np.ndarray, np.ndarray] | None:
-        """What the reference's blocks still find of `seen`, a volume's cubes
-        read through its transform: (S, s), (z, y, x) in voxels, the affine
-        map their shifts fit by least squares, the blocks farthest from it
-        left out; the reference's voxel o is like `seen` at S o + s. None for
-        under 8 blocks. An axis the blocks do not spread along keeps its scale."""
-        if len(self.blocks) < 8:
-            return None
-        k = self.f * np.array([_shift(w, _white(seen[self._cut(at)], self.window, self.low)) for at, w in self.blocks])
+    def _moved(self, blocks: list, seen: np.ndarray) -> np.ndarray:
+        """The shift, (z, y, x) in voxels, each of `blocks`, the reference's,
+        still finds of `seen`, a volume's cubes read through its transform."""
+        return self.f * np.array(
+            [_shift(w, _white(seen[self._cut(at)], self.window, self.low)) for at, w in blocks]
+        ).reshape(-1, 3)
+
+    def _stretch(self, k: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """(S, s), (z, y, x) in voxels: one magnification, the same along
+        every axis as the optics', with a small turn and a shift, that the
+        blocks' shifts `k` fit by least squares, the blocks farthest from it
+        left out; the reference's voxel o is like the volume read at S o + s."""
         c = self.first + self.f * (np.array([at for at, _ in self.blocks]) + (np.array(self.side) - 1) / 2)
-        X = np.c_[c - c.mean(0), np.ones(len(c))]
+        d = c - c.mean(0)
+        # A block at d moved by a d + w x d + t: the columns are a, w and t.
+        turn = np.cross(np.eye(3)[:, None], d)  # [i, block] = e_i x d
+        X = np.concatenate([d[None], turn, np.broadcast_to(np.eye(3)[:, None], (3, *d.shape))]).transpose(1, 2, 0)
         ok = np.ones(len(c), bool)
         for _ in range(3):
-            co = np.linalg.lstsq(X[ok], k[ok], rcond=None)[0]
+            co = np.linalg.lstsq(X[ok].reshape(-1, 7), k[ok].ravel(), rcond=None)[0]
             r = np.linalg.norm(k - X @ co, axis=1)
             ok = r <= max(3 * np.median(r), 0.3)
-        return np.eye(3) + co[:3].T, co[3] - co[:3].T @ c.mean(0)
+        A = co[0] * np.eye(3) + np.cross(co[1:4], np.eye(3)).T
+        return np.eye(3) + A, co[4:] - A @ c.mean(0)
 
-    def _left(self, e: Registered, field: np.ndarray, v: np.ndarray, top: float) -> tuple[np.ndarray, list]:
+    def _seen(self, e: Registered, field: np.ndarray, v: np.ndarray) -> np.ndarray:
         """`v`, a volume's cubes, read through `e`'s transform and `field`
-        at the reference's cubes, and the shift, in voxels, the object masks
-        still find in each quarter of the reference's object."""
+        at the reference's cubes."""
         f = self.f
         p = np.meshgrid(*(a + f * np.arange(k) for a, k in zip(self.first, v.shape)), indexing="ij")
         at = [(c - a) / f for c, a in zip(_carried(e, self.lattice, field, p), self.first)]
-        seen = ndimage.map_coordinates(v, at, order=3, mode="nearest")
-        return seen, [
-            _shift(mask, _mask(seen[w], LEVEL * top, t)) * f for mask, (w, t) in zip(self.masks, self.quarters)
-        ]
+        return ndimage.map_coordinates(v, at, order=3, mode="nearest")
 
     def register(self, d: h5py.Dataset, e: Registered, whose: str) -> tuple[Registered, np.ndarray]:
         """`e` with the transform that carries the reference's voxels onto
         `d`'s, and its field over the lattice: `_core.register_volume`'s, of
         cubes, in voxels, and on it the stretch its blocks' shifts fit,
-        kept where the quarters agree with it better. Its residual is the
-        RMS of the shifts the object masks of the reference and of `d` read
-        through the transform still find in the quarters of the object,
-        None for under four."""
+        kept where the blocks held out of the fit, read through it, find less
+        left. Its residual is the RMS of the shifts those still find; of an
+        object that cuts into no blocks, of the shifts the object masks of
+        the reference and of `d` read through the transform still find in the
+        quarters of the object, None for under four."""
         f, v = self.f, _block(d, self.f, self.box)
         top = _top(v, whose)
         levels = (LEVEL * self.top, LEVEL * top)
@@ -581,9 +613,10 @@ class _Reference:
                 bend_vox=float(np.sqrt((field**2).sum(0)).max()),
             )
         )
-        seen, left = self._left(e, field, v, top)
-        more = self._stretch(seen) if left else None
-        if more is not None:
+        seen = self._seen(e, field, v)
+        if self.checks:
+            left = self._moved(self.checks, seen)
+            more = self._stretch(self._moved(self.blocks, seen))
             # Read at S o + s, the transform's matrix and offset take both in; the field's
             # part moves by under a voxel of a field that bends over many.
             S, s = more[0][::-1, ::-1], more[1][::-1]
@@ -595,14 +628,22 @@ class _Reference:
                     stretch=tuple(tuple(float(k) for k in row) for row in S),
                 )
             )
-            # Blocks of two phases that moved apart fit a map of neither: the quarters judge it too.
-            after = self._left(stretched, field, v, top)[1]
+            # Blocks of two phases that moved apart fit a map of neither: it leaves the
+            # blocks it was not fitted to no less.
+            after = self._moved(self.checks, self._seen(stretched, field, v))
             if np.sum(np.square(after)) < np.sum(np.square(left)):
                 e, left = stretched, after
+        else:
+            left = [
+                f * _shift(mask, _mask(seen[w], LEVEL * top, t)) for mask, (w, t) in zip(self.masks, self.quarters)
+            ]
         mid = [np.array([(a + b) / 2]) for a, b in self.lattice]
         moved = (_carried(e, self.lattice, field, mid)[:, 0] - np.concatenate(mid))[::-1]
         res = None if len(left) < 4 else float(np.sqrt(np.mean(np.sum(np.square(left), 1))))
-        return e.model_copy(update=dict(shift_vox=tuple(float(k) for k in moved), residual_vox=res)), field
+        by = None if res is None else "blocks" if self.checks else "outline"
+        return e.model_copy(
+            update=dict(shift_vox=tuple(float(k) for k in moved), residual_vox=res, residual_by=by)
+        ), field
 
 
 @op(
@@ -627,13 +668,17 @@ def register(ctx: Context, p: RegisterParams) -> RegisterResult:
     Read through that, the shifts 32-cube blocks of the object still show
     against the reference's, by the phases of their values, fit `stretch`:
     the magnification an energy changes where the particles touch into one,
-    by axis, and a turn; it is kept only where the residual falls by it.
+    the same along every axis, and a turn. Every third block is held out of
+    that fit: it is kept only where those, read through it, show less.
     The volumes are read in cubes that keep 256 voxels a side.
     `scale`, `turn_deg` and `bend_vox`, the field's longest
     displacement, say what was found; `shift_vox` what the band's middle
-    moves by. `residual_vox`, the RMS of the shifts object masks still find
-    in the quarters of the reference's object once read through the
-    transform, checks it by other means: at most `residual_limit_vox` reads
+    moves by. `residual_vox`, the RMS of the shifts the held-out blocks
+    still find once read through the transform, checks it on what it was
+    not fitted to, `residual_by` blocks; an object that cuts into under 12
+    blocks, particles apart or a thin band, is fitted no `stretch` and
+    checked by the shifts object masks still find in the quarters of the
+    reference's object, `residual_by` outline: at most `residual_limit_vox` reads
     "registered", more or unmeasured "check"."""
     f = ctx.project.reload()
     members = sorted((s for s in f.scan if s.series == p.series), key=lambda s: s.energy_ev)

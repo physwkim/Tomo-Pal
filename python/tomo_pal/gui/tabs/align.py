@@ -150,7 +150,7 @@ class AlignTab(Tab):
         tilt = self.section("3. Tilt", "align.tilt_scan")
         self.tilts = qt.QLineEdit("16 18 20 22 24")
         tilt.addRow("tilts °", self.tilts)
-        tip = "each tilt's band-middle slice, by the group's center (job)"
+        tip = "each tilt's band-middle slice, by the scan's center (job)"
         tilt.addRow(button("Tilt scan", self.tilt_scan, tip), button("Decide selected tilt", self.decide_tilt))
 
         curve = self.section("4. Shift curve", *CURVE_METHODS.values())
@@ -256,7 +256,7 @@ class AlignTab(Tab):
             self.estimator.addItems(names)
         # A choice of one is not offered: the panel fits a 1000 px window.
         self.estimates.setRowVisible(self.estimator, len(names) > 1)
-        self.center.setPlaceholderText(f"group's, else {names[0]}")
+        self.center.setPlaceholderText(f"scan's, else {names[0]}")
 
     def on_context(self) -> None:
         if self.win.tag == self._tag:
@@ -289,13 +289,7 @@ class AlignTab(Tab):
             self.estimate_button.setEnabled(True)
             return
         self.estimate_button.setEnabled(False)
-        g = self.win.find_group()
-        hint = (
-            f"use group {g.name}'s center {g.center_px:.2f} px"
-            if g is not None and g.center_px is not None
-            else "use the center of a full-turn scan of this mount"
-        )
-        badge(self.estimate_out, f"{self._turn} turn: {OPEN_ARC}; {hint}", BAD)
+        badge(self.estimate_out, f"{self._turn} turn: {OPEN_ARC}; estimate this scan's center another way", BAD)
 
     def _show_mode(self, mode: str | None) -> None:
         self.mode = mode
@@ -556,12 +550,8 @@ class AlignTab(Tab):
             c = self._picked("center_px")
             if c is not None:
                 self.decide("center_px", c, [self.job_figure(self._job)], "eye")
-        elif self.mode == "loop" and self._loop is not None and "levels" in self._loop.result:
-            # A climb's center is the one its moved frames were reconstructed at.
-            r = self._loop.result
-            self.decide("center_px", round(r["center_px"], 2), [r["curve"]], "focus")
         else:
-            self.say("Align: sweep or compare first, then pick a center; or run a focus climb")
+            self.say("Align: sweep or compare first, then pick a center")
 
     def _candidate(self, c: float) -> str:
         """The picked candidate alone, as shown, saved to cite."""
@@ -724,7 +714,7 @@ class AlignTab(Tab):
         self.plot.getXAxis().setLabel("evaluation")
         head = (
             f"job {st.id}: center {r['center_px']:.2f} px, focus {r['end_focus'] / r['start_focus'] - 1:+.0%}; "
-            + ("Roll scan and Apply roll apply its curve" if tilted(self.project.data) else "Decide selected center decides it")
+            + ("Roll scan and Apply roll apply its curve" if tilted(self.project.data) else f"it is scan {st.params['new_tag']}'s")
         )
         if r.get("seed_gain") is not None:
             head += f"; the stage curve gave the band focus {r['seed_gain']:+.0%}"

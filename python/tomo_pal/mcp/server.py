@@ -182,7 +182,7 @@ def op_tool(session: Session, op: Op) -> Tool:
     if figures.has(op.name):
         doc += (
             "\n\nReturns an image of the result as well; `figure` gives its caption and its path under the "
-            "work directory, to cite as group_decide evidence."
+            "work directory, to cite as scan_decide or group_decide evidence."
         )
     return Tool(
         fn=call,
@@ -237,7 +237,7 @@ def build(project: Project | None) -> MCPServer:
     def project_info() -> dict[str, Any]:
         """The open project as it is on disk now: its path, work directory,
         GPUs, the tilt and roll with their decisions (geometry), groups with
-        theirs, scans and reconstruction recipe, and the GPU this server's
+        their sample band's, scans with their center's, the reconstruction recipe, and the GPU this server's
         CUDA runs on (process_gpu)."""
         with _errors():
             return _info(session.need())
@@ -518,8 +518,8 @@ def build(project: Project | None) -> MCPServer:
 
     @server.prompt()
     def align_mount(group: str) -> str:
-        """Find mount group `group`'s center and sample band, and the project's
-        tilt if it is undecided."""
+        """Find the center of each of mount group `group`'s scans and the
+        group's sample band, and the project's tilt if it is undecided."""
         return f"""\
 Align mount group {group} of the open project. Read lamino://guide/alignment
 first and do not retry the methods it lists as failed validation.
@@ -533,7 +533,10 @@ first and do not retry the methods it lists as failed validation.
    flat: the slices hold no sample, fix the band; ambiguous: run
    align_center_compare on the winner and rivals and judge by eye (round
    particles, not dashes in a swirl).
-4. group_decide center_px, citing the figure it was read from.
+4. scan_decide center_px for that scan, citing the figure it was read from.
+   Every other scan of the group has its own center, found on its own
+   frames the same way (a full turn without rings: align_center_halves): one
+   mount's scans do not share one, the energies of a series least of all.
 5. If the project's tilt is undecided: align_tilt_scan at that center;
    geometry_decide tilt_deg by eye on the slices, not by the focus values.
 6. Read the band (recon_preview, or volume_focus_by_z on a volume) and
@@ -548,8 +551,8 @@ confirm."""
         return f"""\
 Reconstruct every scan of mount group {group} of the open project.
 
-1. project_info: the group needs center_px and z_band decided, and the
-   project tilt_deg; if one is missing, align it first (prompt align_mount).
+1. project_info: each scan needs its own center_px decided, the group its
+   z_band, and the project tilt_deg; if one is missing, align it first (prompt align_mount).
 2. recon_preview of one scan: check the slice and planes before the runs.
 3. recon_run for each scan; follow each job with job_wait and job_result.
 4. For each final volume: export_window, export_tiff16 of the band,

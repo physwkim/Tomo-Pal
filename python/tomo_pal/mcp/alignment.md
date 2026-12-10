@@ -3,19 +3,23 @@
 A laminography reconstruction needs two numbers the data does not carry: the
 rotation center (the detector column of the axis, `center_px`, full-resolution
 columns) and the tilt (`tilt_deg`). The tilt is the stage's, one for every
-mount group of the project; the center goes with the sample (261031: Quartz
-1047.00 px, Tape 1047.93), so a group's scans share it and a sample band
-`z_band` (the slices that hold the sample). This is tomoxide's
+mount group of the project. The center is each scan's own, read off its own
+frames: one mount's scans do not share one (261209 NCM needle: 17 energies of
+one mount at 817.0-821.5 px; all reconstructed at the reference energy's 822,
+those 3.5-5 px off registered 0.57-1.53 voxel out, those 0.5 px off 0.10). A
+group's scans share only a sample band `z_band` (the slices that hold the
+sample). This is tomoxide's
 `docs/LAMINOGRAPHY_ALIGNMENT.md` as Tomo-Pal ops, in the order to run them.
 Its numbers come from one instrument and one sample class: the procedure
 transfers, the values do not.
 
-Every decision goes through `group_decide` (center_px, z_band) or
-`geometry_decide` (tilt_deg, roll_deg) with evidence: a file under the work
+Every decision goes through `scan_decide` (center_px), `group_decide`
+(z_band) or `geometry_decide` (tilt_deg, roll_deg) with evidence: a file under the work
 directory the decision was read from. Each image a tool returns is also
 saved under `artifacts/figures/`, and the result's `figure.path` names the
 file; cite that.
-Pass `method` for how the value was read: rings, sweep, eye or focus.
+Pass `method` for how the value was read: rings, vo, pc, halves, sweep, eye,
+focus or curve.
 Decisions made here are recorded as the agent's, for a person to confirm.
 
 ## 0. The scan
@@ -319,9 +323,9 @@ project with `geometry_decide`, and a railed one means moving the range.
 that roll, in one job: the moved and turned frames as `new_tag`, reconstructed
 at the curve's `next_center_px` and tilt. Another group needs no roll scan:
 run its loop or climb with `roll_deg` the project's roll, which measures and
-writes the frames turned by it and finds the center at that roll. Decide the
-group's center only for scans the curve
-moved: original frames keep focusing at their old peak.
+writes the frames turned by it and finds the center at that roll. That
+center is recorded as the moved scan's own: original frames keep focusing at
+their old peak.
 That one pass keeps a center found at the wrong roll: the center follows the
 roll its curve was measured at. `align_geometry_loop(tag, volume, new_tag)`
 repeats the curve and the roll scan in one job until the roll stops moving:

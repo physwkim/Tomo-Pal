@@ -2,7 +2,7 @@
 rings estimate, center sweep, tilt scan by eye.
 
 Centers in params and results are full-resolution detector columns, as a
-group stores them; slices and z rows are the scan's own reconstruction rows.
+scan stores them; slices and z rows are the scan's own reconstruction rows.
 """
 
 from __future__ import annotations
@@ -319,7 +319,7 @@ def center_halves(ctx: Context, p: HalvesParams) -> HalvesResult:
 
 class SweepParams(Params):
     tag: str
-    center_px: float | None = None  # default: the group's, else the rings (lamino) or vo (tomo) estimate
+    center_px: float | None = None  # default: the scan's own, else the rings (lamino) or vo (tomo) estimate
     half_width_px: float = Field(24.0, ge=0)
     step_px: float = Field(1.0, gt=0)
     tilt_deg: float | None = None  # default: the project's, else 20; none in tomo
@@ -341,7 +341,7 @@ class Verdict(BaseModel):
 
 
 class SweepResult(Result):
-    center_from: Literal["params", "group", "rings", "vo"]
+    center_from: Literal["params", "scan", "rings", "vo"]
     tilt_deg: float | None  # None: in parallel beam
     slice: int  # the slice of `frames`
     scored: tuple[int, int]  # the slices `focus` is the mean over, inclusive
@@ -374,14 +374,14 @@ def center_sweep(ctx: Context, p: SweepParams) -> SweepResult:
     z band). A band takes minutes: one back-projection of it per candidate.
     Centers are full-resolution columns; the grid is cut in the scan's own
     pixels. A tomo project sweeps in parallel beam about Vo's estimate
-    without a group center. Array: `frames`, slice `slice` per candidate."""
+    on a scan without a center. Array: `frames`, slice `slice` per candidate."""
     scan, path = scans.find(ctx.project, p.tag)
     group = scans.group_of(ctx.project, scan)
     tilt = _tilt(ctx.project, p.tilt_deg)
     if p.center_px is not None:
         c, src = p.center_px, "params"
-    elif group is not None and group.center_px is not None:
-        c, src = group.center_px, "group"
+    elif scan.center_px is not None:
+        c, src = scan.center_px, "scan"
     elif tilt is None:
         c, src = center_estimate(ctx, EstimateParams(tag=p.tag)).center_px, "vo"
     else:
@@ -414,12 +414,12 @@ def center_sweep(ctx: Context, p: SweepParams) -> SweepResult:
     ).with_arrays(frames=frames)
 
 
-def _decided_center(scan: Scan, group: Group | None, center_px: float | None) -> float:
+def _decided_center(scan: Scan, center_px: float | None) -> float:
     if center_px is not None:
         return center_px
-    if group is None or group.center_px is None:
-        raise Refused(f"scan {scan.tag} has no decided center: pass center_px")
-    return group.center_px
+    if scan.center_px is None:
+        raise Refused(f"scan {scan.tag} has no decided center: decide it with scan.decide, or pass center_px")
+    return scan.center_px
 
 
 def _stem(x: float) -> str:
@@ -438,7 +438,7 @@ def _digest(p: OutputParams, unless_none: tuple[str, ...] = ()) -> str:
 
 class TiltScanParams(OutputParams):
     tag: str
-    center_px: float | None = None  # default: the group's decided center
+    center_px: float | None = None  # default: the scan's decided center
     tilts_deg: list[float] = Field(default_factory=lambda: [16.0, 18.0, 20.0, 22.0, 24.0], min_length=1)
     out: OptOutPath = None  # default artifacts/<tag>_tilts_c<center>_t<lo>-<hi>_<digest>.h5
 
@@ -458,7 +458,7 @@ class TiltScanResult(Result):
 
 
 def _tilt_scan_out(p: TiltScanParams, _: Project) -> dict[str, str]:
-    c = "group" if p.center_px is None else _stem(p.center_px)
+    c = "scan" if p.center_px is None else _stem(p.center_px)
     t = p.tilts_deg
     return {"out": f"artifacts/{p.tag}_tilts_c{c}_t{_stem(min(t))}-{_stem(max(t))}_{_digest(p)}.h5"}
 
@@ -484,7 +484,7 @@ def tilt_scan(ctx: Context, p: TiltScanParams) -> TiltScanResult:
     rows and NaN below them."""
     scan, path = scans.find(ctx.project, p.tag)
     group = scans.group_of(ctx.project, scan)
-    c = _decided_center(scan, group, p.center_px)
+    c = _decided_center(scan, p.center_px)
     ctx.progress(0.0, "loading the stack")
     stack = scans.stack(path)
     band = _band_as_read(stack, scan, group)

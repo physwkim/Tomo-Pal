@@ -36,7 +36,7 @@ class EnergyTab(Tab):
         self.table.horizontalHeaderItem(COLUMNS.index("shift x, y, z (vox)")).setToolTip(tip)
         tip = "the magnification, turn (°) and longest deformation (vox) energy.register found from paired particles"
         self.table.horizontalHeaderItem(COLUMNS.index("fit")).setToolTip(tip)
-        tip = "RMS of the shifts object masks still find in the object's quarters once read through the fit"
+        tip = "RMS of the shifts left once read through the fit: in the blocks held out of it, or, of an object that cuts into no blocks, in the quarters of its outline"
         self.table.horizontalHeaderItem(COLUMNS.index("residual")).setToolTip(tip)
         top = qt.QHBoxLayout()
         top.addWidget(qt.QLabel("series"))
@@ -67,7 +67,7 @@ class EnergyTab(Tab):
         self.new_tag.setToolTip("the corrected frames take the energy's place in the series; the original leaves it")
         mag.addRow("new tag", self.new_tag)
         self.curve = qt.QLineEdit(placeholderText="none: no shift curve")
-        tip = "an align.curve_measure of the original frames: each frame moved too, its axis to the group's center"
+        tip = "an align.curve_measure of the original frames: each frame moved too; its center becomes the new scan's"
         self.curve.setToolTip(tip)
         pick = button("…", self._pick_curve, "pick the scan's shift curve")
         pick.setMaximumWidth(32)
@@ -108,7 +108,7 @@ class EnergyTab(Tab):
             e = None if e is None or e.state == "reference" else e
             shift = "" if e is None else ", ".join(f"{v:+.2f}" for v in e.shift_vox)
             fit = "" if e is None else f"x{e.scale:.5f}, {e.turn_deg:.3f}°, {e.bend_vox:.2f}"
-            res = "" if e is None else "unmeasured" if e.residual_vox is None else f"{e.residual_vox:.2f}"
+            res = "" if e is None else "unmeasured" if e.residual_vox is None else f"{e.residual_vox:.2f} {e.residual_by or ''}".strip()
             marks = (
                 ("reference", s.energy_ev == ref),
                 ("corrected", moved),
@@ -119,8 +119,8 @@ class EnergyTab(Tab):
             cells = (f"{s.energy_ev:.2f}", s.tag, s.kind, str(s.bin), s.group or "", sc, shift, fit, res, state)
             items = [qt.QTableWidgetItem(text) for text in cells]
             if e is not None:
-                more = ", ".join(f"{k} {100 * (e.stretch[i][i] - 1):+.2f} %" for i, k in enumerate("xyz"))
-                items[cells.index(fit)].setToolTip(f"stretched on top by its blocks' shifts: {more}")
+                more = 100 * (e.stretch[0][0] - 1)
+                items[cells.index(fit)].setToolTip(f"magnified on top by its blocks' shifts: {more:+.2f} %")
             if s.tag in stale or (e is not None and e.state == "check"):
                 items[-1].setForeground(qt.QColor(WARN))
             elif s.energy_ev == ref:
@@ -192,7 +192,8 @@ class EnergyTab(Tab):
     def on_job(self, st: JobState) -> None:
         if st.status == "done" and st.op == "energy.apply":
             r = st.result
-            said = f"{r['source']} as {r['tag']}, scale {r['scale']:.5f}, shifted {r['shift_px']:+.2f} px"
+            c = "undecided" if r["center_px"] is None else f"{r['center_px']:.2f} px"
+            said = f"{r['source']} as {r['tag']}, scale {r['scale']:.5f}, center {c}"
             self.say(f"Energy: job {st.id} corrected {said}", 10)
         if st.status == "done" and st.op == "energy.register":
             others = [e for e in st.result["scans"] if e["state"] != "reference"]

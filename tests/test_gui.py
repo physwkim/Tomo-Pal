@@ -103,7 +103,7 @@ def scene(project):
 
     def decide(f):
         f.gpu.batch = [0]
-        f.group[0].center_px, f.geometry.tilt_deg = 64.5, 20.0
+        f.find_scan("s").center_px, f.geometry.tilt_deg = 64.5, 20.0
 
     project.commit(decide)
     depth = _core.lamino_depth(32, 20.0)
@@ -445,7 +445,7 @@ def test_a_xanes_project_puts_scans_in_a_series_in_data_and_picks_the_reference_
     by_hand(energy.correct)
     assert pump(app, 60, lambda: ended) and ended[0].status == "done", ended and ended[0].error
     assert (ended[0].params["new_tag"], ended[0].params["curve"]) == ("s_m", None)
-    said = f"Energy: job {ended[0].id} corrected s as s_m, scale 1.00000, shifted +0.00 px"
+    said = f"Energy: job {ended[0].id} corrected s as s_m, scale 1.00000, center 64.50 px"
     assert pump(app, 5, lambda: win.statusBar().currentMessage() == said)
     assert pump(app, 10, lambda: win.project.reload().find_scan("s").series is None)
     win.on_project()
@@ -460,7 +460,12 @@ def test_energy_registers_a_series_to_the_reference_and_shows_what_each_energy_m
     dispatch.run("energy.series", {"tags": ["s", "t"], "series": "x", "energies_ev": [8333.0, 8350.0]}, project=p,
                  caller="gui")
     dispatch.run("energy.reference", {"ref_ev": 8333.0}, project=p, caller="gui")
-    p.commit(lambda f: setattr(f.group[0], "z_band", ZBand(z=(10, 29), bin=2, tilt_deg=20.0, depth=40)))
+
+    def decide(f):
+        f.find_scan("t").center_px = 64.5
+        f.group[0].z_band = ZBand(z=(10, 29), bin=2, tilt_deg=20.0, depth=40)
+
+    p.commit(decide)
     _final(p, "s", _sample(seed=1))
     _final(p, "t", _sample((0.5, 2.0, -1.5), seed=2))
     win.on_project()
@@ -487,7 +492,8 @@ def test_energy_registers_a_series_to_the_reference_and_shows_what_each_energy_m
     assert [float(v) for v in row[1][0].split(",")] == pytest.approx([-1.5, 2.0, 0.5], abs=0.05)
     scale, turn, bend = (float(v.strip("x°")) for v in row[1][1].split(", "))
     assert (scale, turn, bend) == pytest.approx((1.0, 0.0, 0.0), abs=0.1) and scale == pytest.approx(1.0, abs=2e-3)
-    assert float(row[1][2]) < 0.2 and row[1][3] == "registered"
+    residual, by = row[1][2].split()
+    assert float(residual) < 0.2 and (by, row[1][3]) == ("blocks", "registered")
     assert (status.status(p, g).next_tab, status.status(p, g).next_why) == ("Chemistry", "fit the spectra")
     # A final volume made again leaves its registration stale.
     _final(p, "t", _sample((0.5, 2.0, -1.5), seed=3))
@@ -772,7 +778,7 @@ def test_the_center_estimate_offers_the_kinds_methods_and_its_center_starts_the_
         return [align.estimator.itemText(i) for i in range(align.estimator.count())]
 
     win.set_context(tag="s")
-    assert methods() == ["Rings"] and align.center.placeholderText() == "group's, else Rings"
+    assert methods() == ["Rings"] and align.center.placeholderText() == "scan's, else Rings"
     assert not align.estimates.isRowVisible(align.estimator)
     assert align.estimates.isRowVisible(align.ring_step) and not align.decide_rings_button.isHidden()
     # Rings is not offered on a scan short of a full turn; another method is.
@@ -781,7 +787,7 @@ def test_the_center_estimate_offers_the_kinds_methods_and_its_center_starts_the_
     workflow = {"kind": "tomo", "xanes": False}
     dispatch.run("project.workflow", workflow, project=win.project, caller="gui")
     win.on_project()
-    assert methods() == ["Vo", "Entropy", "Phase correlation", "Half turns"] and align.center.placeholderText() == "group's, else Vo"
+    assert methods() == ["Vo", "Entropy", "Phase correlation", "Half turns"] and align.center.placeholderText() == "scan's, else Vo"
     assert align.estimates.isRowVisible(align.estimator)
     assert not align.estimates.isRowVisible(align.ring_step) and align.decide_rings_button.isHidden()
     assert align.estimate_button.isEnabled() and align.estimate_out.text() == ""
@@ -903,7 +909,8 @@ def test_status_names_how_each_field_was_decided_and_the_next_tab_and_why(scene)
     st = status.status(scene, None)
     assert (st.next_tab, st.next_why) == ("Data", "pick or make a group")
     st = status.status(scene, g)
-    assert status.source(g, "center_px") == "file" and (st.next_tab, st.next_why) == ("Batch", "reconstruct a volume")
+    assert status.source(scene.data.find_scan("s"), "center_px") == "file" and st.centers == (1, 1)
+    assert (st.next_tab, st.next_why) == ("Batch", "reconstruct a volume")
     (scene.work_dir / "fig.png").write_bytes(b"")
     assert status.status(scene, g).roll is None
     decide = {"field": "roll_deg", "value": -0.2, "evidence": ["fig.png"], "method": "focus"}
@@ -921,11 +928,12 @@ def test_status_names_how_each_field_was_decided_and_the_next_tab_and_why(scene)
     assert status.status(scene, scene.data.group[0]).next_tab == "Batch"
     scene.commit(lambda f: setattr(f.geometry, "kind", "lamino"))
     scene.commit(lambda f: setattr(f.geometry, "tilt_deg", 20.0))
-    scene.commit(lambda f: setattr(f.group[0], "center_px", None))
-    assert status.status(scene, scene.data.group[0]).next_why == "decide center"
+    scene.commit(lambda f: setattr(f.find_scan("s"), "center_px", None))
+    st = status.status(scene, scene.data.group[0])
+    assert (st.next_why, st.centers) == ("decide scan s's center", (0, 1))
     scene.commit(lambda f: setattr(f.geometry, "tilt_deg", None))
     st = status.status(scene, scene.data.group[0])
-    assert (st.next_tab, st.next_why) == ("Align", "decide center and tilt")
+    assert (st.next_tab, st.next_why) == ("Align", "decide scan s's center and tilt")
 
 
 def test_the_status_bar_shows_the_projects_roll_and_confirm_decides_it_again(app, win, monkeypatch):
@@ -1551,15 +1559,16 @@ def test_a_curve_climb_shows_each_levels_focus_and_its_curve_feeds_the_roll_scan
     assert "not converged: STOP: TOTAL NO. of f AND g EVALUATIONS EXCEEDS LIMIT" in at.verdict.text()
     at.roll_scan()
     assert submitted == [("align.roll_scan", {"tag": "s", "curve": "c.h5", "rolls_deg": [-0.4, -0.2, 0.0, 0.2, 0.4]})]
-    # The climb's center is the group's to decide; a tomo project's verdict says so.
+    # The climb's center is its moved scan's, recorded with it: there is
+    # none to decide here, and a tomo project's verdict names whose it is.
     decided = []
     monkeypatch.setattr(at, "decide", lambda *a: decided.append(a))
     at.decide_center()
-    assert decided == [("center_px", 64.9, ["c.h5"], "focus")]
+    assert decided == []
     assert "Roll scan and Apply roll apply its curve" in at.verdict.text()
     dispatch.run("project.workflow", {"kind": "tomo", "xanes": False}, project=win.project, caller="gui")
-    at.on_job(done("align.curve_climb", {"tag": "s"}, stopped))
-    assert "Decide selected center decides it" in at.verdict.text()
+    at.on_job(done("align.curve_climb", {"tag": "s", "new_tag": "s_curve"}, stopped))
+    assert "it is scan s_curve's" in at.verdict.text()
 
 
 def test_a_curve_loop_shows_each_rounds_focus_and_its_last_curve_feeds_the_roll_scan(app, win, monkeypatch):
@@ -1768,10 +1777,10 @@ def test_a_preview_is_made_again_only_as_its_inputs_change_and_a_compare_shown_s
     win.show_tab("Preview")
     pump(app, 0.2)
     assert len(previews) == 1
-    # A project change leaving them, then the group's center a blank center px binds to.
+    # A project change leaving them, then the scan's center a blank center px binds to.
     win.on_project()
     assert len(previews) == 1
-    win.project.commit(lambda f: setattr(f.group[0], "center_px", 65.0))
+    win.project.commit(lambda f: setattr(f.find_scan("s"), "center_px", 65.0))
     win.on_project()
     assert len(previews) == 2
     previews[-1]("refused")

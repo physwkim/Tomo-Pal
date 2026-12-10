@@ -53,16 +53,25 @@ class ZBand(_Model):
 
 
 # How a value was read off its evidence.
-Method = Literal["rings", "vo", "entropy", "pc", "sweep", "eye", "focus"]
+Method = Literal["rings", "vo", "entropy", "pc", "halves", "sweep", "eye", "focus", "curve"]
 
 
 class Decision(_Model):
-    field: Literal["center_px", "z_band"]
-    value: float | ZBand
+    """A mount group's."""
+
+    field: Literal["z_band"]
+    value: ZBand
     by: Literal["user", "agent"]
     evidence: list[str] = Field(min_length=1)
     method: Method | None = None
     note: str = ""
+
+
+class CenterDecision(Decision):
+    """A scan's."""
+
+    field: Literal["center_px"]
+    value: float
 
 
 class GeometryDecision(Decision):
@@ -72,7 +81,7 @@ class GeometryDecision(Decision):
 
 class Geometry(_Model):
     """The stage's tilt and the detector's roll, one for every mount: the
-    center goes with the sample (261031: Quartz 1047.00 px, Tape 1047.93).
+    center goes with the scan (261031: Quartz 1047.00 px, Tape 1047.93).
     A `tomo` project's axis is perpendicular to the beam: it has no tilt."""
 
     kind: Kind = "lamino"
@@ -91,8 +100,8 @@ class Energy(_Model):
     """Present when the scans form energy series (XANES): each series is one
     sample scanned at every energy across an absorption edge."""
 
-    # An energy a series holds: where the center and sample band are decided,
-    # and what every other energy is registered to. None: undecided.
+    # An energy a series holds: where the sample band is decided, and what
+    # every other energy is registered to. None: undecided.
     ref_ev: float | None = None
     # The zone plate's: its focal length grows with energy, so each energy
     # images the sample at its own scale. The nominal magnification is a
@@ -104,10 +113,13 @@ class Energy(_Model):
 
 
 class Group(_Model):
-    """Scans sharing one mount, hence one center and sample band."""
+    """Scans sharing one mount, hence one sample band. Not one center:
+    the 261209 NCM needle's 17 energies, one mount, have theirs at
+    817.0-821.5 px, and each reconstructed at the reference energy's 822
+    registered to it 0.10 voxel off where its own is 821.5 and 0.57-1.53
+    where it is 817-818.5."""
 
     name: Tag
-    center_px: float | None = None  # full-resolution detector column
     z_band: ZBand | None = None
     decisions: list[Decision] = []
 
@@ -121,6 +133,10 @@ class Scan(_Model):
     group: str | None = None
     series: Tag | None = None  # the energy series it is one energy of
     energy_ev: float | None = None
+    # Its own rotation center, a full-resolution detector column, read off
+    # its own frames: no scan takes another's.
+    center_px: float | None = None
+    decisions: list[CenterDecision] = []
 
 
 # A new project's [recon]: the recipe the 261003 test settled on. tomoxide's
@@ -168,6 +184,24 @@ class ProjectFile(_Model):
         ]
         return {**data, "geometry": geometry, "group": moved}
 
+    @model_validator(mode="before")
+    @classmethod
+    def _group_centers(cls, data: Any) -> Any:
+        """A file from when each group held one center for its scans: that
+        center and its decisions are dropped, each scan's is to be decided
+        on its own frames."""
+        groups = data.get("group", []) if isinstance(data, dict) else []
+        if not any(isinstance(g, dict) and ("center_px" in g or _of_center(g)) for g in groups):
+            return data
+        kept = [
+            g
+            if not isinstance(g, dict)
+            else {k: v for k, v in g.items() if k != "center_px"}
+            | {"decisions": [d for d in g.get("decisions", []) if d not in _of_center(g)]}
+            for g in groups
+        ]
+        return {**data, "group": kept}
+
     @model_validator(mode="after")
     def _references(self) -> ProjectFile:
         for what, names in [
@@ -198,6 +232,10 @@ class ProjectFile(_Model):
 
     def find_scan(self, tag: str) -> Scan | None:
         return next((s for s in self.scan if s.tag == tag), None)
+
+
+def _of_center(group: dict[str, Any]) -> list[Any]:
+    return [d for d in group.get("decisions", []) if isinstance(d, dict) and d.get("field") == "center_px"]
 
 
 def is_under(path: Path, root: Path) -> bool:

@@ -181,7 +181,8 @@ def test_an_energy_is_written_at_the_references_magnification_about_the_optical_
     s = scales(p.reload(), "s")["hi"]
     assert s == pytest.approx((26 * 6000 / 7000 - 1) / 25, rel=1e-12)
     r = run_job(p, "energy.apply", {"tag": "hi", "new_tag": "hi_m"})
-    assert (r.source, r.scale, r.roll_deg, r.shift_px) == ("hi", s, 0.0, 0.0)
+    # hi's center is undecided: so is hi_m's.
+    assert (r.source, r.scale, r.roll_deg, r.center_px) == ("hi", s, 0.0, None)
     # What sat at p lands at c + (p - c) / s: below 1, s enlarges about c.
     c = np.array([15.0, 35.0])
     got = _transmission(p, "hi_m")
@@ -203,11 +204,16 @@ def test_an_energy_is_written_at_the_references_magnification_about_the_optical_
         "energy_ev": 7000.0,
         "scale": s,
         "optical_axis_px": [70.5, 30.5],
-        "shift_px": 0.0,
     }
-    # Applied again it reads the original frames, not the moved ones.
+    # Applied again it reads the original frames, not the moved ones. hi's
+    # own center, scan column 30, is hi_m's where the scaling puts it.
+    (p.work_dir / "e.png").write_bytes(b"")
+    run(p, "scan.decide", tag="hi", field="center_px", value=60.5, evidence=["e.png"], method="halves")
     r = run_job(p, "energy.apply", {"tag": "hi_m", "new_tag": "hi_m", "overwrite": True})
-    assert r.source == "hi"
+    assert r.source == "hi" and r.center_px == pytest.approx(2 * (35 + (30 - 35) / s) + 0.5, rel=1e-12)
+    lo, hi, hi_m = p.reload().scan
+    assert (lo.center_px, hi.center_px, hi_m.center_px) == (None, 60.5, r.center_px)
+    assert [(d.value, d.method, d.evidence) for d in hi_m.decisions] == [(r.center_px, "halves", ["e.png"])]
     assert np.abs(_transmission(p, "hi_m") - got).max() < 1e-12
     with pytest.raises(Refused, match="scan hi is in no energy series"):
         run_job(p, "energy.apply", {"tag": "hi", "new_tag": "hi_2"})
@@ -220,7 +226,7 @@ def test_an_energy_is_written_at_the_references_magnification_about_the_optical_
         run_job(p, "align.curve_apply", {"tag": "hi_m", "curve": curve, "new_tag": "x"})
 
 
-def test_a_curves_axis_lands_on_the_groups_center_and_at_the_reference_it_is_curve_apply(energies, run_job):
+def test_a_curves_axis_is_the_new_scans_center_and_at_the_reference_it_is_curve_apply(energies, run_job):
     p = energies
     run(p, "energy.optics", magnification=25.0, optical_axis_px=(70.5, 30.5))
     run(p, "energy.reference", ref_ev=6000.0)
@@ -228,22 +234,25 @@ def test_a_curves_axis_lands_on_the_groups_center_and_at_the_reference_it_is_cur
     # hi's rotation axis is at full-resolution column 60.5, scan column 30,
     # where its blob sits.
     curve = _curve(p, "hi", 60.5, np.zeros(4), np.zeros(4))
-    with pytest.raises(Refused, match="scan hi's group has no center for the curve's axis"):
-        run_job(p, "energy.apply", {"tag": "hi", "new_tag": "hi_m", "curve": curve})
-    p.commit(lambda f: setattr(f.group[0], "center_px", 54.5))
     r = run_job(p, "energy.apply", {"tag": "hi", "new_tag": "hi_m", "curve": curve})
-    # The axis at c + (30 - c) / s is put on column 27: shift_px is that gap, full resolution.
-    assert r.shift_px == pytest.approx(2 * (35 + (30 - 35) / s - 27), rel=1e-12)
+    # The axis goes to c + (30 - c) / s with the frames: that column is
+    # hi_m's own center, not another scan's.
+    at = 35 + (30 - 35) / s
+    assert r.center_px == pytest.approx(2 * at + 0.5, rel=1e-12)
+    hi_m = p.reload().find_scan("hi_m")
+    assert [(d.value, d.method, d.evidence) for d in hi_m.decisions] == [(r.center_px, "curve", ["hi_c.h5"])]
+    assert hi_m.center_px == r.center_px and p.data.find_scan("lo").center_px is None
     for t in _transmission(p, "hi_m"):
-        assert _centroid(t) == pytest.approx((15 + (24 - 15) / s, 27.0), abs=0.02)
+        assert _centroid(t) == pytest.approx((15 + (24 - 15) / s, at), abs=0.02)
 
-    # At the reference, s is 1: with the curve's axis on the center and a
-    # roll, the frames are those align.curve_apply writes.
+    # At the reference, s is 1: with a roll, the frames and the center are
+    # those align.curve_apply writes.
     dy, dx = np.array([0.6, -0.4, 1.2, 0.0]), np.array([-1.0, 0.8, 0.3, -0.2])
     curve = _curve(p, "lo", 54.5, dy, dx)
     r = run_job(p, "energy.apply", {"tag": "lo", "new_tag": "lo_m", "curve": curve, "roll_deg": 2.0})
-    assert (r.scale, r.shift_px, r.roll_deg) == (1.0, 0.0, 2.0)
+    assert (r.scale, r.center_px, r.roll_deg) == (1.0, pytest.approx(54.5, abs=1e-9), 2.0)
     run_job(p, "align.curve_apply", {"tag": "lo", "curve": curve, "new_tag": "lo_c", "roll_deg": 2.0})
+    assert p.reload().find_scan("lo_c").center_px == 54.5
     assert np.abs(_transmission(p, "lo_m") - _transmission(p, "lo_c")).max() <= 1 / SPAN
 
 
@@ -294,7 +303,8 @@ def _final(project, tag, vol):
 def _decided(project):
     def set_(f):
         f.geometry.tilt_deg = 20.0
-        f.group[0].center_px = 54.5
+        for s in f.scan:
+            s.center_px = 54.5
 
     project.commit(set_)
 
@@ -318,19 +328,19 @@ def test_each_energys_final_volume_registers_to_the_references_moved_turned_and_
     )
     assert (hi.tag, hi.energy_ev, hi.state) == ("hi", 7000.0, "registered")
     assert hi.shift_vox == pytest.approx((4.18, -2.71, 1.33), abs=0.1)
-    assert hi.residual_vox < 0.2
+    assert (hi.residual_vox < 0.2, hi.residual_by) == (True, "blocks")
     # One object is no particle: only its shift is fitted.
     assert (hi.scale, hi.turn_deg, hi.bend_vox, hi.particles) == (1.0, 0.0, 0.0, 0)
     got, stale = registration(p, "s")
     assert (got.scans, stale) == (r.scans, set())
     assert hi.stretch == pytest.approx(np.eye(3), abs=2e-3)
     # Magnified, one object still has no particle: the shifts of its blocks
-    # fit the magnification across it, and none through its 16 slices.
+    # across it fit the magnification, one along every axis.
     _final(p, "hi", _sample((1.33, -2.71, 4.18), scale=1.03, seed=2))
     r = run_job(p, "energy.register", {"series": "s", "overwrite": True})
     hi = r.scans[1]
     assert (hi.scale, hi.particles) == (1.0, 0)
-    assert np.array(hi.stretch) == pytest.approx(np.diag([1.03, 1.03, 1.0]), abs=5e-3)
+    assert np.array(hi.stretch) == pytest.approx(1.03 * np.eye(3), abs=5e-3)
     assert np.array(hi.matrix).reshape(3, 3) == pytest.approx(np.array(hi.stretch))
     assert hi.residual_vox < 0.2
     # Particles give a magnification and a turn about z with the shift.
@@ -347,18 +357,37 @@ def test_each_energys_final_volume_registers_to_the_references_moved_turned_and_
     want = 1.03 * np.array([[np.cos(t), -np.sin(t), 0], [np.sin(t), np.cos(t), 0], [0, 0, 1]])
     np.testing.assert_allclose(m, want, atol=2e-3)
     np.testing.assert_allclose(m @ c + hi.offset, c + (4.18, -2.71, 1.33), atol=0.1)
-    assert (hi.residual_vox < 0.2, hi.state) == (True, "registered")
+    # Balls apart cut into no blocks: their outline checks it.
+    assert (hi.residual_vox < 0.2, hi.residual_by, hi.state) == (True, "outline", "registered")
     assert registration(p, "s")[1] == set()
     r = run_job(p, "energy.register", {"series": "s", "residual_limit_vox": 1e-6, "overwrite": True})
     assert r.scans[1].state == "check"
     # Another center names other final volumes: none of it holds.
-    p.commit(lambda f: setattr(f.group[0], "center_px", 55.0))
+    p.commit(lambda f: [setattr(s, "center_px", 55.0) for s in f.scan])
     assert registration(p, "s")[1] == {"lo", "hi"}
-    p.commit(lambda f: setattr(f.group[0], "center_px", 54.5))
+    p.commit(lambda f: [setattr(s, "center_px", 54.5) for s in f.scan])
     assert registration(p, "s")[1] == set()
     # Another reference energy: none of it holds.
     run(p, "energy.reference", ref_ev=7000.0)
     assert registration(p, "s")[1] == {"lo", "hi"}
+
+
+def test_an_object_that_cuts_into_blocks_is_checked_by_those_held_out_not_by_its_outline(energies, run_job):
+    p = energies
+    run(p, "energy.reference", ref_ev=6000.0)
+    _decided(p)
+    # Below an edge the plate absorbs half and what it is mounted on shows:
+    # the outline is not the reference's, the plate's texture is.
+    pad = np.array([0, 16, 16])
+    z, _, x = np.indices(np.array(SHAPE) + 2 * pad)
+    glue = 0.4 / (1 + np.exp(27 - z)) / (1 + np.exp(z - 36)) / (1 + np.exp(x - 80.0))
+    plate = _sample(seed=1) - 0.05 * np.random.default_rng(1).standard_normal(SHAPE).astype("f4")
+    _final(p, "lo", _sample(seed=1))
+    _final(p, "hi", _seen(np.pad(0.5 * plate, [(k, k) for k in pad], mode="edge") + glue, pad, (1.33, -2.71, 4.18), 1.01, 2, SHAPE, 0.0))
+    hi = run_job(p, "energy.register", {"series": "s"}).scans[1]
+    assert np.array(hi.stretch) == pytest.approx(1.01 * np.eye(3), abs=2e-3)
+    assert (hi.residual_by, hi.state) == ("blocks", "registered")
+    assert hi.residual_vox < 0.2
 
 
 def test_a_registration_reads_the_groups_sample_band_once_decided_and_volumes_alike(energies, run_job):

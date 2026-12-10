@@ -288,10 +288,15 @@ class Tab(qt.QWidget):
 
     def decide(self, field: str, value: Any, evidence: list[str | None], method: Method) -> None:
         """Decide as the user `field` of the project's geometry (tilt_deg,
-        roll_deg) or of the current group."""
+        roll_deg), of the scan in view (center_px) or of the current group."""
         params = {"field": field, "value": value, "evidence": [e for e in evidence if e], "method": method}
         if field in ("tilt_deg", "roll_deg"):
             op, whose = "geometry.decide", "project"
+        elif field == "center_px":
+            op, whose = "scan.decide", self.need("tag")
+            if whose is None:
+                return
+            params["tag"] = whose
         else:
             op, whose = "group.decide", self.need("group")
             if whose is None:

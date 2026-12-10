@@ -16,7 +16,7 @@ from tomo_pal.jobs import JobState
 from tomo_pal.launch import ENV
 from tomo_pal.ops.registry import REGISTRY, Result
 from tomo_pal.ops.volume import provenance
-from tomo_pal.project import TILTED, Group, Project, under
+from tomo_pal.project import TILTED, Group, Project, Scan, under
 from tomo_pal.gui import prompts, status
 from tomo_pal.gui.actions import ACTIONS, RunOpDialog
 from tomo_pal.gui.docks import JobsWidget, LogWidget
@@ -177,6 +177,9 @@ class MainWindow(qt.QMainWindow):
 
     def find_group(self) -> Group | None:
         return next((g for g in self.project.data.group if g.name == self.group), None)
+
+    def _scans(self, g: Group) -> list[Scan]:
+        return [s for s in self.project.data.scan if s.group == g.name]
 
     def group_tags(self) -> list[str]:
         return [s.tag for s in self.project.data.scan if self.group and s.group == self.group]
@@ -393,7 +396,12 @@ class MainWindow(qt.QMainWindow):
             for label in (self.labelCenter, self.labelTilt, self.labelRoll, self.labelZBand, self.labelRecon):
                 label.clear()
         else:
-            show(self.labelCenter, "center", None if g.center_px is None else f"{g.center_px:.2f} px", st.center)
+            s = self.project.data.find_scan(self.tag) if self.tag else None
+            if s is None or s.group != g.name:
+                self.labelCenter.setText(f"centers {st.centers[0]}/{st.centers[1]}")
+            else:
+                c = None if s.center_px is None else f"{s.center_px:.2f} px"
+                show(self.labelCenter, f"{s.tag} center", c, status.source(s, "center_px"))
             show(self.labelTilt, "tilt", None if geo.tilt_deg is None else f"{geo.tilt_deg:g}°", st.tilt)
             if geo.roll_deg is None:
                 # Not needed: the frames are reconstructed unturned.
@@ -404,7 +412,8 @@ class MainWindow(qt.QMainWindow):
             show(self.labelZBand, "z band", None if zb is None else f"{zb.z[0]}–{zb.z[1]} (bin {zb.bin})", st.z_band)
             self.labelRecon.setText(f"finals {st.finals[0]}/{st.finals[1]}")
         self.labelTilt.setVisible(geo.kind in TILTED)
-        self.pushButtonConfirm.setVisible(bool(g and (status.unconfirmed(g) or status.unconfirmed(geo))))
+        owners = [] if g is None else [g, geo, *self._scans(g)]
+        self.pushButtonConfirm.setVisible(any(status.unconfirmed(o) for o in owners))
         self.pushButtonNext.setText(f"Next: {st.next_tab} — {st.next_why}")
 
     def _next(self) -> None:
@@ -420,7 +429,9 @@ class MainWindow(qt.QMainWindow):
         if g is None:
             return
         geo = self.project.data.geometry
-        for op, owner, whose in (("group.decide", g, {"group": g.name}), ("geometry.decide", geo, {})):
+        owners = [("group.decide", g, {"group": g.name}), ("geometry.decide", geo, {})]
+        owners += [("scan.decide", s, {"tag": s.tag}) for s in self._scans(g)]
+        for op, owner, whose in owners:
             for d in status.unconfirmed(owner):
                 params = {
                     **whose,
@@ -430,7 +441,7 @@ class MainWindow(qt.QMainWindow):
                     "method": d.method,
                     "note": d.note,
                 }
-                self.runner.run(op, params, lambda r: None, channel=f"confirm-{d.field}")
+                self.runner.run(op, params, lambda r: None, channel=f"confirm-{whose.get('tag', '')}-{d.field}")
 
     def _open(self) -> None:
         path = prompts.open_file(self, "Open project", str(self.project.work_dir), "project.toml")
