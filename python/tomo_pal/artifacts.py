@@ -114,10 +114,13 @@ def _journal(path: Path) -> Iterator[IO]:
     while True:
         with locks.locked(path, "x") as f:
             # Not the same file: `recover` locked it first, empty, and removed it.
-            with suppress(FileNotFoundError):
-                if os.path.samestat(os.fstat(f.fileno()), os.stat(path)):
-                    yield f
-                    return
+            try:
+                ours = os.path.samestat(os.fstat(f.fileno()), os.stat(path))
+            except FileNotFoundError:
+                ours = False
+            if ours:
+                yield f
+                return
 
 
 @contextmanager

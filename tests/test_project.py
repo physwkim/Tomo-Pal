@@ -117,6 +117,18 @@ def test_files_are_put_back_as_the_innermost_block_that_did_not_end_found_them(t
     assert sorted(p.name for p in tmp_path.iterdir()) == ["a", "b"]
 
 
+def test_a_step_that_ends_on_a_missing_file_raises_that_and_puts_its_files_back(tmp_path):
+    record, a = tmp_path / "record.toml", tmp_path / "a.h5"
+    record.write_text("")
+    a.write_bytes(b"found")
+    back = lambda: artifacts.recover(record, lambda notes: None, lambda notes: None)
+    with pytest.raises(FileNotFoundError, match="gone.h5"), artifacts.restored(record, [a], back):
+        _put(a, b"new")
+        open(tmp_path / "gone.h5", "rb")
+    assert a.read_bytes() == b"found"
+    assert sorted(x.name for x in tmp_path.iterdir()) == ["a.h5", "record.toml"]
+
+
 def test_a_step_that_does_not_end_leaves_a_file_another_replaced_since_it_wrote_it(project, capfd):
     a, b, n, m = (project.work_dir / f"{x}.h5" for x in "abnm")
     a.write_bytes(b"old")
