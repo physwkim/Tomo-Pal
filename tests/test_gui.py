@@ -3079,6 +3079,62 @@ def test_a_right_column_too_short_for_its_docks_scrolls_each_to_its_last_control
         assert scroll.viewport().rect().contains(qt.QRect(last.mapTo(scroll.viewport(), qt.QPoint(0, 0)), last.size()))
 
 
+def test_a_column_too_short_for_its_docks_whole_has_the_layer_docks_as_tabs(app, win):
+    """One px under the height that shows the parameters, layer controls and
+    layer list whole, the two layer docks are tabs of one another, the
+    controls in front; at it they are apart again, the list last. The height
+    alone decides: shrunk, grown and shrunk, the column is as it was."""
+    win._select("scan", "s")
+    at, _ = _ambiguous_sweep(app, win)
+    fitted(app, win)
+    qv = at.view.qt_viewer
+    params, controls, layers = win.dockParams, qv.dockLayerControls, qv.dockLayerList
+    gap = win.style().pixelMetric(qt.QStyle.PM_DockWidgetSeparatorExtent, None, win)
+    whole = 2 * gap
+    for d in (params, controls, layers):
+        scroll = win.stackParams.currentWidget() if d is params else d.widget()
+        whole += d.minimumSizeHint().height() - d.widget().minimumSizeHint().height() + scroll.want(barred=True)
+    # The window's height over its column's.
+    least = whole + win.height() - (win.statusBar().y() - params.y())
+
+    def column(height):
+        win.resize(win.width(), height)
+        fitted(app, win)
+        shown = [d for d in (params, controls, layers) if d.isVisible() and win.rect().contains(d.geometry())]
+        return [(d.windowTitle(), d.geometry()) for d in sorted(shown, key=lambda d: d.y())]
+
+    def tabbed():
+        return layers in win.tabifiedDockWidgets(controls)
+
+    short = column(least - 1)
+    assert tabbed() and [name for name, _ in short] == ["Parameters", "layer controls"]
+    apart = column(least)
+    assert not tabbed() and [name for name, _ in apart] == ["Parameters", "layer controls", "layer list"]
+    assert all(d.widget().verticalScrollBar().maximum() == 0 for d in (controls, layers))
+    assert column(least - 1) == short and tabbed()
+    assert column(700) == column(700) and tabbed()
+    # Each with the room of both, where a dock of three had its least.
+    both = controls.minimumSizeHint().height() + layers.minimumSizeHint().height() + gap
+    assert win.statusBar().y() - controls.y() == both and params.height() < whole - both
+    assert column(least) == apart and not tabbed()
+    # The list the user picked stays in front, apart and tabbed again.
+    column(700)
+    layers.raise_()
+    assert [name for name, _ in column(700)] == ["Parameters", "layer list"]
+    column(least)
+    assert [name for name, _ in column(700)] == ["Parameters", "layer list"] and tabbed()
+    controls.raise_()
+    # A tab with no layer docks keeps its column; a dock the user floated is left where it is.
+    win.show_tab("Data")
+    assert [name for name, _ in column(700)] == ["Parameters"]
+    win.show_tab("Align")
+    column(700)
+    controls.setFloating(True)
+    column(least)
+    column(700)
+    assert controls.isFloating() and not tabbed() and layers.isVisible() and not layers.isFloating()
+
+
 def test_a_preview_result_and_the_focus_plot_leave_the_views_their_height(app, win):
     win.resize(1600, 1000)
     pt, vt = win.tabs["Preview"], win.tabs["Volume"]

@@ -72,11 +72,13 @@ class _Scroll(qt.QScrollArea):
         w = self.widget().minimumSizeHint().width() + self.verticalScrollBar().sizeHint().width()
         return qt.QSize(w, super().minimumSizeHint().height())
 
-    def want(self) -> int:
+    def want(self, barred: bool = False) -> int:
         """Its height showing the widget whole at the width it is given: a
-        wrapped label is taller than at its hint's width."""
-        w = self.widget()
-        h = w.heightForWidth(self.viewport().width()) if w.hasHeightForWidth() else w.sizeHint().height()
+        wrapped label is taller than at its hint's width. `barred`, at the
+        width its scroll bar leaves, shown or not: the same either way."""
+        w, bar = self.widget(), self.verticalScrollBar()
+        width = self.viewport().width() - (bar.sizeHint().width() if barred and not bar.isVisible() else 0)
+        h = w.heightForWidth(width) if w.hasHeightForWidth() else w.sizeHint().height()
         # A style's frame, as napari's.
         return h + self.height() - self.viewport().height()
 
@@ -137,6 +139,11 @@ class MainWindow(qt.QMainWindow):
         self.tree.selected.connect(self._select)
         # The viewers' layer lists, which take what the column has left.
         self._lists: set[qt.QDockWidget] = set()
+        # Each viewer's layer controls and list, and the one of them in front
+        # while the two are tabs: the controls, until the user picks the list.
+        self._layers: list[tuple[qt.QDockWidget, qt.QDockWidget]] = []
+        self._front: dict[qt.QDockWidget, qt.QDockWidget] = {}
+        self.tabifiedDockWidgetActivated.connect(self._fronted)
         # Once the pages, docks and contents changed in one pass are.
         self._fit = qt.QTimer(self, singleShot=True, interval=0)
         self._fit.timeout.connect(self._fit_column)
@@ -315,27 +322,83 @@ class MainWindow(qt.QMainWindow):
             self.statusBar().clearMessage()
         self._fit.start()
 
+    def resizeEvent(self, event: qt.QResizeEvent) -> None:
+        super().resizeEvent(event)
+        self._fit.start()
+
+    def _fronted(self, dock: qt.QDockWidget) -> None:
+        for controls, layers in self._layers:
+            if dock in (controls, layers):
+                self._front[controls] = dock
+
     def _fit_column(self) -> None:
         """The right column's docks as tall as their contents ask, the layer
         list what is left: Qt keeps a dock's height across pages and takes a
-        shortfall from every dock alike."""
+        shortfall from every dock alike. A column too short to show all its
+        docks whole has a viewer's layer controls and list as tabs of one
+        another, each with the room of both; by the column's height and what
+        the docks ask alone, not by how they are arranged, so a height holds
+        one arrangement."""
         self.layout().activate()
-        docks = [
+        column = [
             d for d in self.findChildren(qt.QDockWidget)
-            if d.isVisible() and self.dockWidgetArea(d) == qt.Qt.RightDockWidgetArea
+            if d.isVisible() and not d.isFloating() and self.dockWidgetArea(d) == qt.Qt.RightDockWidgetArea
         ]
-        lists = [d for d in docks if d in self._lists]
-        if not lists:
+        # Not a pair with one of its docks closed or floated: the user's.
+        pairs = [p for p in self._layers if p[0] in column and p[1] in column]
+
+        def tabbed(controls: qt.QDockWidget, layers: qt.QDockWidget) -> bool:
+            return layers in self.tabifiedDockWidgets(controls)
+
+        def whole(d: qt.QDockWidget, barred: bool = False) -> int:
+            # The page shown, not the stack's tallest.
+            scroll = self.stackParams.currentWidget() if d is self.dockParams else d.widget()
+            return d.minimumSizeHint().height() - d.widget().minimumSizeHint().height() + scroll.want(barred)
+
+        # A tab behind another is visible to Qt, at no place of the column.
+        behind = {d for p in pairs if tabbed(*p) for d in p if d is not self._front.get(p[0], p[0])}
+        gap = self.style().pixelMetric(qt.QStyle.PM_DockWidgetSeparatorExtent, None, self)
+        if pairs:
+            # The corner is the column's: it ends at the status bar.
+            end = self.statusBar().y() if self.statusBar().isVisible() else self.height()
+            room = end - min(d.y() for d in column if d not in behind)
+            short = sum(whole(d, barred=True) for d in column) + gap * (len(column) - 1) > room
+            moved = [p for p in pairs if tabbed(*p) != short]
+            for controls, layers in moved:
+                if short:
+                    self.tabifyDockWidget(controls, layers)
+                    # Qt fronts the one added.
+                    self._front.get(controls, controls).raise_()
+                else:
+                    # Qt splits no tab: taken out, it comes back last in the column, as it was.
+                    self.removeDockWidget(layers)
+                    self.addDockWidget(qt.Qt.RightDockWidgetArea, layers)
+                    layers.show()
+            if moved:
+                # Sized once laid out as they now are.
+                self._fit.start()
+                return
+        docks = [d for d in column if d not in behind]
+        # What takes the column's rest: a layer list, or the tab in front with
+        # the least of both, so the other docks have what they had beside two.
+        least = {d: d.minimumSizeHint().height() for d in docks if d in self._lists}
+        both = {d: sum(x.minimumSizeHint().height() for x in p) + gap for p in pairs if tabbed(*p) for d in p}
+        least |= {d: h for d, h in both.items() if d in docks}
+        if not least:
             return
-        want = {}
-        for d in docks:
-            if d not in self._lists:
-                # The page shown, not the stack's tallest.
-                scroll = self.stackParams.currentWidget() if d is self.dockParams else d.widget()
-                want[d] = max(d.height() - scroll.height() + scroll.want(), d.minimumSizeHint().height())
-        left = sum(d.height() for d in docks) - sum(want.values())
-        for d in lists:
-            want[d] = max(left // len(lists), d.minimumSizeHint().height())
+        want = {d: max(whole(d), d.minimumSizeHint().height()) for d in docks if d not in least}
+        # Tabs are sized with their tab bar, which is what of the column no dock has.
+        heights = room - gap * (len(docks) - 1) if both else sum(d.height() for d in docks)
+        left = heights - sum(want.values())
+        # Short of those leasts, the other docks give what they have over
+        # their own: Qt would take of every dock by its size.
+        spare = {d: h - d.minimumSizeHint().height() for d, h in want.items()}
+        over = min(sum(least.values()) - left, sum(spare.values()))
+        if over > 0:
+            want = {d: h - over * spare[d] // sum(spare.values()) for d, h in want.items()}
+            left += over
+        for d in least:
+            want[d] = max(left // len(least), least[d])
         self.resizeDocks(list(want), list(want.values()), qt.Qt.Vertical)
 
     def _scroll(self, widget: qt.QWidget) -> _Scroll:
@@ -353,6 +416,7 @@ class MainWindow(qt.QMainWindow):
             # Made before it is shown, or as it is: its show follows.
             dock.hide()
         self._lists.add(qv.dockLayerList)
+        self._layers.append(docks)
         v.shown.connect(lambda on: [*(d.setVisible(on) for d in docks), self._fit.start()])
 
     def _job_ended(self, st: JobState) -> None:
