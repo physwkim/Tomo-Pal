@@ -1105,6 +1105,13 @@ def test_an_instant_op_shows_its_figure_and_a_job_its_end(app, win):
     dialog.close()
 
 
+def test_the_op_dialog_opens_on_its_first_op_when_the_project_refuses_the_one_asked(app, win):
+    assert REGISTRY["chem.fit"].refusal(win.project.data) is not None
+    dialog = RunOpDialog(win, win.tabs["Chemistry"].default_op)
+    assert dialog.combo.currentIndex() == 0 and dialog.doc.text() == REGISTRY[dialog._names[0]].doc.strip()
+    dialog.close()
+
+
 def test_the_jobs_dock_shows_an_mcp_call_while_it_runs_and_cancels_it(app, win, project, held):
     h = held(project, "mcp")
     t = win.jobs.table

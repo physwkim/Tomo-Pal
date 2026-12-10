@@ -163,7 +163,8 @@ class RunOpDialog(qt.QDialog):
         self.combo.currentIndexChanged.connect(self._pick)
         self._job: str | None = None
         win.jobs.ended.connect(self._ended)
-        if op is not None:
+        # The first when the project refuses `op`.
+        if op in self._names:
             self.combo.setCurrentIndex(self._names.index(op))
         self._pick(self.combo.currentIndex())
 
