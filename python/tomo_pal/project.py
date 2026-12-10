@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import os
 import tomllib
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Annotated, Any, Callable, Iterable, Iterator, Literal, Mapping
 
@@ -16,7 +16,7 @@ import tomli_w
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from tomo_pal import Refused, locks
-from tomo_pal.artifacts import restored
+from tomo_pal.artifacts import recover, restored
 
 
 class _Model(BaseModel):
@@ -320,25 +320,46 @@ class Project:
         their places once the record has passed its checks, and what was
         there is back if it is not written.
         """
-        files = files or {}
         with self._lock():
-            cur = self._read()
-            mutation(cur)
-            cur.project.revision += 1
-            new = ProjectFile.model_validate(cur.model_dump())
-            with restored(files):
-                for path, part in files.items():
-                    locks.replace(part, path)
-                _write(self.path, new)
-            self.data = new
-            return new
+            return self._commit(mutation, files or {})
+
+    def _commit(self, mutation: Callable[[ProjectFile], None], files: Mapping[Path, Path]) -> ProjectFile:
+        cur = self._read()
+        mutation(cur)
+        cur.project.revision += 1
+        new = ProjectFile.model_validate(cur.model_dump())
+        with ExitStack() as held:
+            if files:
+                held.enter_context(restored(self.path, files, note={"revision": new.project.revision}))
+            for path, part in files.items():
+                locks.replace(part, path)
+            _write(self.path, new)
+        self.data = new
+        return new
 
     @contextmanager
     def whole(self, tags: Iterable[str], files: Iterable[Path]) -> Iterator[None]:
         """A step of several commits, done or not at all: unless the block
         ends, the scans `tags` are back as it found them, there or not, and
         so is each of `files` (`artifacts.restored`)."""
-        before = {t: self.reload().find_scan(t) for t in tags}
+        cur = self.reload()
+        note = {"scans": {t: (s := cur.find_scan(t)) and s.model_dump(mode="json") for t in tags}}
+
+        def undo() -> None:
+            with self._lock():
+                self._undo([note])
+
+        with restored(self.path, files, undo, note):
+            yield
+
+    def _landed(self, notes: list[dict[str, Any]]) -> bool | None:
+        """Whether the commit that left `notes` wrote its record; None for a `whole`."""
+        at = notes[0].get("revision")
+        return None if at is None else self._read().project.revision >= at
+
+    def _undo(self, notes: list[dict[str, Any]]) -> None:
+        """Under the lock: the scans a `whole` that left `notes` found, back."""
+        before = {t: s and Scan.model_validate(s) for t, s in notes[0].get("scans", {}).items()}
 
         def back(f: ProjectFile) -> None:
             for t, old in before.items():
@@ -350,12 +371,9 @@ class Project:
                 else:
                     f.scan[f.scan.index(cur)] = old
 
-        def undo() -> None:
-            if any(self.reload().find_scan(t) != old for t, old in before.items()):
-                self.commit(back)
-
-        with restored(files, undo):
-            yield
+        now = self._read()
+        if any(now.find_scan(t) != old for t, old in before.items()):
+            self._commit(back, {})
 
     def _read(self) -> ProjectFile:
         with open(self.path, "rb") as f:
@@ -365,6 +383,8 @@ class Project:
     def _lock(self) -> Iterator[None]:
         # A side file: the atomic rename replaces project.toml's inode.
         with locks.locked(self.path.with_name(self.path.name + ".lock")):
+            # Every holder first: none reads or writes over what a killed one left half done.
+            recover(self.path, self._landed, self._undo)
             yield
 
 

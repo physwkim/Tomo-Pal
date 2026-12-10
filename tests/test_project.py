@@ -1,5 +1,7 @@
 import json
 import multiprocessing as mp
+import subprocess
+import sys
 import tomllib
 
 import pytest
@@ -77,10 +79,10 @@ def test_files_are_put_back_as_the_innermost_block_that_did_not_end_found_them(t
     a, b = tmp_path / "a", tmp_path / "b"
     a.write_bytes(b"0")
     undone = []
-    with artifacts.restored([a, b], lambda: undone.append("outer")):
+    with artifacts.restored(tmp_path / "record", [a, b], lambda: undone.append("outer")):
         with artifacts.written(a) as part:
             part.write_bytes(b"1")
-        with pytest.raises(KeyError), artifacts.restored([a, b], lambda: undone.append("inner")):
+        with pytest.raises(KeyError), artifacts.restored(tmp_path / "record", [a, b], lambda: undone.append("inner")):
             with artifacts.written(a) as part:
                 part.write_bytes(b"2")
             b.write_bytes(b"2")
@@ -88,7 +90,7 @@ def test_files_are_put_back_as_the_innermost_block_that_did_not_end_found_them(t
         assert (a.read_bytes(), b.exists(), undone) == (b"1", False, ["inner"])
         b.write_bytes(b"1")
     assert (a.read_bytes(), b.read_bytes(), undone) == (b"1", b"1", ["inner"])
-    with artifacts.restored([a, b]):
+    with artifacts.restored(tmp_path / "record", [a, b]):
         a.unlink()
         # As a job stopped inside a call leaves, the block never hearing of it.
         artifacts.discard()
@@ -119,6 +121,90 @@ def test_a_whole_step_that_does_not_end_leaves_the_scans_and_files_it_found(proj
     with pytest.raises(KeyError), project.whole(["a", "n"], [a, n]):
         raise KeyError
     assert project.reload().project.revision == at
+
+
+# A process that replaces a.h5 and makes n.h5, with the scans that name them, and is killed at `sys.argv[2]`.
+_KILLED = """
+import os, sys
+from pathlib import Path
+from tomo_pal import artifacts
+from tomo_pal import project as project_file
+from tomo_pal.project import Project, Scan
+
+project, at = Project(sys.argv[1]), sys.argv[2]
+a, n = project.work_dir / "a.h5", project.work_dir / "n.h5"
+write, unlink = project_file._write, Path.unlink
+
+def die(*_):
+    os._exit(9)
+
+def written(path, data):
+    write(path, data)
+    die()
+
+def commit(mutation):
+    with artifacts.staged(a) as x, artifacts.staged(n) as y:
+        x.write_bytes(b"new")
+        y.write_bytes(b"new")
+        project.commit(mutation, {a: x, n: y})
+
+def both(f):
+    f.scan[0].bin = 4
+    f.scan.append(Scan(tag="n", kind="fly", h5="n.h5", bin=2))
+
+if at == "as it begins":
+    keep = artifacts._keep
+    artifacts._keep = lambda path, old: keep(path, old) and die()
+    commit(both)
+if at == "before its record":
+    project_file._write = die
+    commit(both)
+if at == "after its record":
+    project_file._write = written
+    commit(both)
+with project.whole(["a", "n"], [a, n]):
+    commit(both)
+    if at == "in a step":
+        die()
+    if at == "in a step's commit":
+        project_file._write = die
+        commit(lambda f: f.scan.pop())
+    if at == "held":
+        print("held", flush=True)
+        sys.stdin.read()
+        raise KeyError
+    Path.unlink = lambda self, **k: die() if self.suffix == ".kept" else unlink(self, **k)
+"""
+
+
+@pytest.mark.parametrize("at", ["as it begins", "before its record", "after its record", "in a step", "in a step's commit", "as a step ends"])
+def test_what_a_killed_process_held_is_put_back_by_the_next_to_open_the_project(project, at):
+    project.commit(lambda f: f.scan.append(Scan(tag="a", kind="fly", h5="a.h5", bin=2)))
+    a, n = project.work_dir / "a.h5", project.work_dir / "n.h5"
+    a.write_bytes(b"old")
+    assert subprocess.run([sys.executable, "-c", _KILLED, str(project.path), at]).returncode == 9
+    scans = [(s.tag, s.bin) for s in Project(project.path).data.scan]
+    # The record tells which: the files are those it names.
+    if at in ("after its record", "as a step ends"):
+        assert (scans, a.read_bytes(), n.read_bytes()) == ([("a", 4), ("n", 2)], b"new", b"new")
+    else:
+        assert (scans, a.read_bytes(), n.exists()) == ([("a", 2)], b"old", False)
+    assert not [p.name for p in project.work_dir.iterdir() if p.suffix in (".kept", ".held")]
+
+
+def test_what_a_living_process_holds_is_left_to_it(project):
+    project.commit(lambda f: f.scan.append(Scan(tag="a", kind="fly", h5="a.h5", bin=2)))
+    a, n = project.work_dir / "a.h5", project.work_dir / "n.h5"
+    a.write_bytes(b"old")
+    with subprocess.Popen(
+        [sys.executable, "-c", _KILLED, str(project.path), "held"], stdin=subprocess.PIPE, stdout=subprocess.PIPE
+    ) as child:
+        assert child.stdout.readline() == b"held\n"
+        assert [(s.tag, s.bin) for s in Project(project.path).data.scan] == [("a", 4), ("n", 2)]
+        assert (a.read_bytes(), n.read_bytes()) == (b"new", b"new")
+        child.stdin.close()
+    assert [(s.tag, s.bin) for s in Project(project.path).data.scan] == [("a", 2)]
+    assert (a.read_bytes(), n.exists()) == (b"old", False)
 
 
 def test_invalid_mutation_is_rejected(project):
