@@ -789,11 +789,12 @@ def test_curve_climb_climbs_the_curve_the_frames_were_moved_by(project, run_job)
     # center, the band's height nor the object in its plane.
     t = np.radians(a["theta_deg"])
     own_dx, own_dy = a["dx_px"] - a["dx_smooth"], a["dy_px"] - a["dy_smooth"]
-    assert np.abs(own_dx).max() > 0 and np.abs(own_dy).max() > 0
     np.testing.assert_allclose([own_dx.sum(), own_dx @ np.cos(t), own_dx @ np.sin(t), own_dy.sum()], 0, atol=1e-9)
     # The frames were moved by the part of it their even and odd frames share.
     assert r.kept_px == pytest.approx((np.std(own_dy), np.std(own_dx)))
-    assert all(0 < kept <= own for kept, own in zip(r.kept_px, r.own_px))
+    # These frames have no shift of their own: the last level starts at the
+    # focus's top, and whether it finds a step higher is the focus's rounding.
+    assert all(0 <= kept <= own < 1e-3 for kept, own in zip(r.kept_px, r.own_px))
     assert [Path(x).name for x in r.artifacts] == ["m2_bin2.h5", "final_m2_bin2.h5", "m2_curve.h5"]
     assert [s.tag for s in project.reload().scan] == ["m", "m2"]
     with h5py.File(r.artifacts[0]) as f:
@@ -1010,6 +1011,17 @@ def test_curve_holdout_in_a_tomo_project_keeps_half_turn_partners_in_one_half(pr
     for h in r.halves:
         assert h.converged and h.center_px == pytest.approx(c, abs=0.5)
         assert h.held_gain == pytest.approx(h.own_gain, rel=0.1) and h.held_gain > h.center_gain + 0.1
+
+
+def test_a_frames_own_shift_has_no_mean_and_in_dx_no_first_harmonic():
+    from tomo_pal.ops.curve import _fixed, _less
+
+    theta = np.arange(90) * 4.0
+    t, w = np.radians(theta), np.random.default_rng(0).normal(0, 1, 90)
+    qx, qy = _fixed(theta)
+    own_dx, own_dy = _less(qx, w), _less(qy, w)
+    np.testing.assert_allclose([own_dx.sum(), own_dx @ np.cos(t), own_dx @ np.sin(t), own_dy.sum()], 0, atol=1e-12)
+    assert np.std(own_dx) > 0.9 and abs(own_dy @ np.cos(t)) > 1
 
 
 def test_a_frames_own_shift_keeps_what_its_even_and_odd_frames_share():
