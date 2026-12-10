@@ -62,18 +62,6 @@ def _keep(path: Path, old: Path) -> bool:
     return True
 
 
-def _put_back(kept: dict[Path, Path | None], undo: Callable[[], None] | None) -> None:
-    for path, old in kept.items():
-        if old is None:
-            path.unlink(missing_ok=True)
-        else:
-            locks.replace(old, path)
-            # Still there when `path` was never replaced: a file renamed onto itself.
-            old.unlink(missing_ok=True)
-    if undo is not None:
-        undo()
-
-
 def _line(f: IO, d: dict[str, Any]) -> None:
     f.write(json.dumps(d) + "\n")
     f.flush()
@@ -94,18 +82,18 @@ def _journal(path: Path) -> Iterator[IO]:
 
 
 @contextmanager
-def restored(
-    beside: Path, paths: Iterable[Path], undo: Callable[[], None] | None = None, note: Any = None
-) -> Iterator[None]:
+def restored(beside: Path, paths: Iterable[Path], back: Callable[[], None], note: Any = None) -> Iterator[None]:
     """Unless the block ends, each of `paths` is put back as the block found
-    it, with the file it held or with none, and `undo` is called. A file some
-    record names is replaced only in such a block, which ends once the
-    record names the new content. The block replaces a file by a rename
-    onto it, as `written` does: one written in place is not put back.
+    it, with the file it held or with none. A file some record names is
+    replaced only in such a block, which ends once the record names the new
+    content. The block replaces a file by a rename onto it, as `written`
+    does: one written in place is not put back.
 
-    A process killed in the block leaves a journal beside the record
-    `beside`, holding `note`, and the files as it found them beside their
-    own: `recover` puts them back."""
+    The block only journals beside the record `beside` what it holds, with
+    `note`, and keeps each file beside its own: `recover` under the record's
+    lock puts back, which is what `back` does as the block leaves, and what
+    the next taker of that lock does for a block that could not, its process
+    killed or its `back` failed."""
     n = next(_kept)
     journal = beside.with_name(f".{beside.name}.{_me}.{n:08d}.held")
     olds = {p: p.with_name(f".{p.name}.{_me}.{n}.kept") for p in dict.fromkeys(Path(os.path.abspath(p)) for p in paths)}
@@ -116,25 +104,20 @@ def restored(
 
     try:
         with _journal(journal) as f:
-            _line(f, {"files": {name(p): old.name for p, old in olds.items()}, "note": note})
-            kept = {p: old if _keep(p, old) else None for p, old in olds.items()}
-            # Only from here on is a file replaced: before it, the kept ones are all there is to remove.
-            _line(f, {"absent": [name(p) for p, old in kept.items() if old is None]})
-            _sync_dir(root)
             _held.add(journal)
             try:
+                _line(f, {"files": {name(p): old.name for p, old in olds.items()}, "note": note})
+                absent = [name(p) for p, old in olds.items() if not _keep(p, old)]
+                # Only from here on is a file replaced: before it, the kept ones are all there is to remove.
+                _line(f, {"absent": absent})
+                _sync_dir(root)
                 yield
-            except BaseException:
-                _put_back(kept, undo)
-                raise
-            else:
                 _line(f, {"done": True})
-                for old in olds.values():
-                    old.unlink(missing_ok=True)
             finally:
                 _held.discard(journal)
     finally:
-        journal.unlink(missing_ok=True)
+        # The journal's lock is free: it tells `recover` whether the block ended.
+        back()
 
 
 def _sync_dir(path: Path) -> None:

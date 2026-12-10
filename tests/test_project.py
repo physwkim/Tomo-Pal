@@ -92,13 +92,14 @@ def test_a_job_stopped_inside_a_commit_leaves_the_files_to_its_record(project, m
 
 
 def test_files_are_put_back_as_the_innermost_block_that_did_not_end_found_them(tmp_path):
-    a, b = tmp_path / "a", tmp_path / "b"
+    a, b, record = tmp_path / "a", tmp_path / "b", tmp_path / "record"
     a.write_bytes(b"0")
     undone = []
-    with artifacts.restored(tmp_path / "record", [a, b], lambda: undone.append("outer")):
+    back = lambda: artifacts.recover(record, lambda notes: None, lambda notes: undone.append(notes[0]))
+    with artifacts.restored(record, [a, b], back, "outer"):
         with artifacts.written(a) as part:
             part.write_bytes(b"1")
-        with pytest.raises(KeyError), artifacts.restored(tmp_path / "record", [a, b], lambda: undone.append("inner")):
+        with pytest.raises(KeyError), artifacts.restored(record, [a, b], back, "inner"):
             with artifacts.written(a) as part:
                 part.write_bytes(b"2")
             b.write_bytes(b"2")
@@ -216,6 +217,29 @@ def test_what_a_living_process_holds_is_left_to_it(project):
         child.stdin.close()
     assert [(s.tag, s.bin) for s in Project(project.path).data.scan] == [("a", 2)]
     assert (a.read_bytes(), n.exists()) == (b"old", False)
+
+
+def test_a_step_whose_putting_back_fails_is_put_back_by_the_next_to_open_the_project(project, monkeypatch):
+    scan = lambda tag, bin: Scan(tag=tag, kind="fly", h5=f"{tag}.h5", bin=bin)
+    project.commit(lambda f: f.scan.append(scan("a", 2)))
+    a, n = project.work_dir / "a.h5", project.work_dir / "n.h5"
+    a.write_bytes(b"old")
+
+    def full(path, data):
+        raise OSError("disk full")
+
+    with pytest.raises(OSError, match="disk full"), project.whole(["a", "n"], [a, n]):
+        a.unlink()
+        n.write_bytes(b"new")
+        project.commit(lambda f: f.scan.__setitem__(0, scan("a", 4)))
+        project.commit(lambda f: f.scan.append(scan("n", 2)))
+        # The files go back and the scans cannot.
+        monkeypatch.setattr(project_file, "_write", full)
+        raise KeyError
+    monkeypatch.undo()
+    assert [(s.tag, s.bin) for s in Project(project.path).data.scan] == [("a", 2)]
+    assert (a.read_bytes(), n.exists()) == (b"old", False)
+    assert not [p.name for p in project.work_dir.iterdir() if p.suffix in (".kept", ".held")]
 
 
 def test_invalid_mutation_is_rejected(project):

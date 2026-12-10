@@ -330,7 +330,7 @@ class Project:
         new = ProjectFile.model_validate(cur.model_dump())
         with ExitStack() as held:
             if files:
-                held.enter_context(restored(self.path, files, note={"revision": new.project.revision}))
+                held.enter_context(restored(self.path, files, self._recover, {"revision": new.project.revision}))
             for path, part in files.items():
                 locks.replace(part, path)
             _write(self.path, new)
@@ -344,13 +344,12 @@ class Project:
         so is each of `files` (`artifacts.restored`)."""
         cur = self.reload()
         note = {"scans": {t: (s := cur.find_scan(t)) and s.model_dump(mode="json") for t in tags}}
-
-        def undo() -> None:
-            with self._lock():
-                self._undo([note])
-
-        with restored(self.path, files, undo, note):
+        with restored(self.path, files, self.reload, note):
             yield
+
+    def _recover(self) -> None:
+        """Under the lock."""
+        recover(self.path, self._landed, self._undo)
 
     def _landed(self, notes: list[dict[str, Any]]) -> bool | None:
         """Whether the commit that left `notes` wrote its record; None for a `whole`."""
@@ -384,7 +383,7 @@ class Project:
         # A side file: the atomic rename replaces project.toml's inode.
         with locks.locked(self.path.with_name(self.path.name + ".lock")):
             # Every holder first: none reads or writes over what a killed one left half done.
-            recover(self.path, self._landed, self._undo)
+            self._recover()
             yield
 
 
