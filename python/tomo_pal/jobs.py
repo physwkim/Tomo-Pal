@@ -246,24 +246,52 @@ def busy(project: Project, states: list[JobState], reads: set[str], writes: set[
 
 
 def refuse_busy(project: Project, reads: set[str], writes: set[str]) -> None:
-    """Refused when a job is `busy` on `reads` or `writes` now."""
-    _refuse_busy(project, list_(project), reads, writes)
-
-
-def _refuse_busy(project: Project, states: list[JobState], reads: set[str], writes: set[str]) -> None:
-    if b := busy(project, states, reads, writes):
+    """Refused when a job is `busy` on `reads` or `writes` now, or a call
+    that is no job has `claimed` them."""
+    if b := busy(project, list_(project), reads, writes):
         raise Refused(f"job {b.job.id} is {b.doing} {b.path}")
+    for what, theirs in _claims(project):
+        if hit := set(theirs["writes"]) & (reads | writes):
+            raise Refused(f"a call of {what} is writing {min(hit)}")
+        if hit := set(theirs["reads"]) & writes:
+            raise Refused(f"a call of {what} is reading {min(hit)}")
+
+
+def _claims(project: Project) -> list[tuple[str, dict[str, list[str]]]]:
+    """What each running call that is no job `claimed`, with what it is. A
+    claim is locked for as long as its call lives: one that can be locked
+    is a dead call's, and removed."""
+    live = []
+    for path in sorted((jobs_dir(project) / "claims").glob("*.json")):
+        try:
+            with locks.locked(path, "r+", wait_s=0) as f:
+                if f is None:
+                    c = json.loads(path.read_text(encoding="utf-8"))
+                    live.append((c["what"], c))
+                    continue
+            path.unlink(missing_ok=True)
+        except FileNotFoundError:
+            pass  # ended since it was listed
+    return live
 
 
 @contextmanager
-def no_submit(project: Project, reads: set[str], writes: set[str]) -> Iterator[list[JobState]]:
-    """For a call that is no job: `refuse_busy`, and no job submitted until
-    the block ends. Yields the jobs it was checked against."""
-    jobs_dir(project).mkdir(parents=True, exist_ok=True)
-    with locks.locked(jobs_dir(project) / "submit.lock"):
-        states = list_(project)
-        _refuse_busy(project, states, reads, writes)
-        yield states
+def claimed(project: Project, what: str, reads: set[str], writes: set[str]) -> Iterator[None]:
+    """For call `what`, which is no job: `refuse_busy`, and through the
+    block every `refuse_busy` counts the call as reading `reads` and
+    writing `writes`. The submits' lock is held for the check alone."""
+    at = jobs_dir(project) / "claims"
+    at.mkdir(parents=True, exist_ok=True)
+    path = at / f"{os.getpid()}-{secrets.token_hex(4)}.json"
+    with ExitStack() as held:
+        with locks.locked(jobs_dir(project) / "submit.lock"):
+            refuse_busy(project, reads, writes)
+            # Removed once unlocked: Windows removes no open file.
+            held.callback(path.unlink, missing_ok=True)
+            f = held.enter_context(locks.locked(path, "x"))
+            json.dump({"what": what, "reads": sorted(reads - {None}), "writes": sorted(writes - {None})}, f)
+            f.flush()
+        yield
 
 
 def _dir(project: Project, jid: str) -> Path:

@@ -455,6 +455,56 @@ def test_a_job_of_another_host_is_left_to_that_host(project, sleeper):
     assert jobs._pick_gpu(project) == 2
 
 
+def test_a_short_call_claims_its_files_while_it_runs_and_holds_no_submit_back(project, monkeypatch):
+    go, started = threading.Event(), threading.Event()
+
+    def fn(ctx, p):
+        """Write `out` once let go."""
+        started.set()
+        assert go.wait(20)
+        return Result(artifacts=[p.out])
+
+    o = build("test.write", cost="interactive", params=jobops.StepsParams, result=Result, fn=fn,
+              default_out=lambda p, _: {"out": "artifacts/w.txt"})
+    monkeypatch.setitem(REGISTRY, o.name, o)
+    out = str(project.work_dir / "artifacts/w.txt")
+    call = lambda **params: dispatch.run("test.write", params, project=project, caller="cli")  # noqa: E731
+    ended = []
+    src = str(project.work_dir / "b.txt")
+    Path(src).write_text("")
+    first = threading.Thread(target=lambda: ended.append(call(src=src)))
+    first.start()
+    try:
+        assert started.wait(20)
+        # A submit on other files does not wait for the call to end,
+        other = []
+        t = threading.Thread(target=lambda: other.append(jobs.submit(project, "test.steps", {"n": 1}, "cli")))
+        t.start()
+        t.join(10)
+        assert other and jobs.wait(project, other[0].id, 20).status == "done"
+        # nor another short call; one on its file is refused, a job or not.
+        started.clear()
+        second = threading.Thread(target=lambda: ended.append(call(out="artifacts/w2.txt")))
+        second.start()
+        assert started.wait(10)
+        why = rf"a call of test.write \(cli\) is writing {re.escape(out)}"
+        with pytest.raises(Refused, match=why):
+            jobs.submit(project, "test.steps", {"n": 1, "out": out}, "cli")
+        with pytest.raises(Refused, match=why):
+            call()
+        with pytest.raises(Refused, match=rf"a call of test.write \(cli\) is reading {re.escape(src)}"):
+            jobs.submit(project, "test.steps", {"n": 2, "out": src, "overwrite": True}, "cli")
+    finally:
+        go.set()
+        first.join(20)
+    second.join(20)
+    assert len(ended) == 2 and not list((jobs.jobs_dir(project) / "claims").iterdir())
+    # A call that died left its claim: it is unlocked, and holds nothing.
+    (jobs.jobs_dir(project) / "claims/1-dead.json").write_text(json.dumps({"what": "x", "reads": [], "writes": [out]}))
+    assert jobs.wait(project, jobs.submit(project, "test.steps", {"n": 1, "out": out}, "cli").id, 20).status == "done"
+    assert not list((jobs.jobs_dir(project) / "claims").iterdir())
+
+
 def test_a_job_of_a_host_gone_silent_is_ended_and_frees_its_output(project, sleeper):
     st = jobs.wait(project, jobs.submit(project, "test.steps", {"n": 1}, "cli").id, 20)
     d = jobs.jobs_dir(project) / st.id

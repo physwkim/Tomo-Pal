@@ -338,7 +338,7 @@ def conform(ctx: Context, p: ConformParams) -> ConformResult:
         todo[ctx.project.work_dir / s.h5] = {k: v for k, v in known.items() if v is not None}
     stale = {str(path.resolve()) for path, known in todo.items() if not dxchange.conforms(path, known)}
     if stale:
-        with jobs.no_submit(ctx.project, set(), stale):
+        with jobs.claimed(ctx.project, f"scan.conform ({ctx.caller})", set(), stale):
             for path, known in todo.items():
                 dxchange.conform(path, known)
     return ConformResult(files=[str(path) for path in todo])

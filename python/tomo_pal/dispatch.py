@@ -136,10 +136,10 @@ def _run(
             outs = {getattr(p, k) for k in op.path_fields(_Out)}
             if outs and not job:
                 # A job's submit checked it against the other jobs; a short
-                # call checks here and keeps them out until it ends.
+                # call checks here and claims its files until it ends.
                 from tomo_pal import jobs  # it imports this module
 
-                held.enter_context(jobs.no_submit(project, reads(op, p, project), outs))
+                held.enter_context(jobs.claimed(project, f"{name} ({caller})", reads(op, p, project), outs))
             if op.prepare is not None:
                 op.prepare(ctx, p)
             if op.gpu:
