@@ -2832,6 +2832,17 @@ def _gap(theta: np.ndarray) -> float:
     return float(np.diff(np.append(a, a[0] + 360.0)).max())
 
 
+def _uncovered(theta: np.ndarray, at: np.ndarray) -> tuple[float, float]:
+    """Of angles `at`, the one farthest round the turn from the nearest of
+    `theta`, and how far: what `_turn` reads there is a line across a gap."""
+    a = np.unique(np.mod(theta, 360.0))
+    a = np.concatenate([[a[-1] - 360.0], a, [a[0] + 360.0]])
+    x = np.mod(at, 360.0)
+    i = np.searchsorted(a, x)
+    off = np.minimum(x - a[i - 1], a[i] - x)
+    return float(at[off.argmax()]), float(off.max())
+
+
 def _move(theta: np.ndarray, u: np.ndarray, tilt: float, keep: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
     """Curve `u` [frame, (dy, dx)] at angles `theta` as what an in-plane move
     (a, b) of the object makes of it, dx = a cos + b sin and dy = s (b cos -
@@ -2865,10 +2876,15 @@ def runout(a: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
 
 def _seed_curve(seed: str, theta: np.ndarray) -> tuple[dict[str, Any], np.ndarray, np.ndarray]:
     """`seed`, a stage curve or any scan's curve (its smooth one): its meta,
-    and its dy, dx at angles `theta`, each less its mean."""
+    and its dy, dx at angles `theta`, each less its mean. Refused when it
+    leaves one of them further from its own angles than a stage curve may
+    leave unmeasured: half a turn's curve is none of the other half."""
     meta, a = load_h5(seed)
     if not {"theta_deg", "dy_px", "dx_px"} <= set(a):
         raise Refused(f"seed {seed}: not a stage curve or a curve (no theta_deg, dy_px, dx_px)")
+    at, off = _uncovered(a["theta_deg"], theta)
+    if off > STAGE_GAP_DEG / 2:
+        raise Refused(f"seed {seed}: {off:.1f}° from its nearest angle at the scan's {at:.1f}°; it does not cover the scan's angles")
     smooth = runout(a)
     dy, dx = (_turn(a["theta_deg"], smooth[k], theta) for k in ("dy_px", "dx_px"))
     return meta, dy - dy.mean(), dx - dx.mean()

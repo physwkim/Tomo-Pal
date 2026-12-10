@@ -1021,6 +1021,22 @@ def test_a_stage_curve_leaves_out_all_of_an_objects_move_as_tomoxide_projects_it
     assert np.abs(curve._less_move(theta, u, -20.0)["dy_px"]).max() > 5
 
 
+def test_a_seed_that_leaves_some_of_the_scans_angles_unmeasured_is_refused(tmp_path):
+    seed, t = str(tmp_path / "seed.h5"), np.arange(360.0)
+    u = 6 * np.sin(np.radians(2 * t))
+    _turn_curve(seed, "other", t[:181], u[:181], u[:181])
+    # Half a turn's curve is none of the other half: a line from its last frame round to its first.
+    with pytest.raises(Refused, match=r"seed .*seed.h5: 90.0° from its nearest angle at the scan's 270.0°"):
+        curve._seed_curve(seed, t)
+    # On the angles it has, and a few degrees past them, it is a seed as any other.
+    for theta in (t[:181], np.arange(0.25, 185, 0.5)):
+        _, dy, _ = curve._seed_curve(seed, theta)
+        assert np.ptp((dy - 6 * np.sin(np.radians(2 * theta)))[theta <= 180]) < 0.01
+    # A whole turn's covers any scan, at whatever step.
+    _turn_curve(seed, "other", t[::8], u[::8], u[::8])
+    assert curve._seed_curve(seed, t)[1].shape == (360,)
+
+
 @pytest.mark.gpu
 def test_a_seeded_curve_loop_starts_near_the_stage_curve(project, run_job):
     _, c, _, tilt, dy, dx = _curve_scan(project)
