@@ -1419,6 +1419,31 @@ def test_the_data_table_keeps_its_selected_folder_as_it_is_filled_again_sorted(a
     assert [r[0] for r in tab._rows()] == ["b"]
 
 
+def _found(raw, tag, imported=()):
+    """A folder as scan.discover lists it."""
+    keys = ("kind", "n", "frames_per_angle", "n_flat", "range_deg", "speed_dps", "exptime_s", "energy_ev")
+    return {**dict.fromkeys(keys), "raw": raw, "tag": tag, "imported": list(imported)}
+
+
+def _pressed(tab, text):
+    next(b for b in tab.controls.findChildren(qt.QPushButton) if b.text() == text).click()
+
+
+def test_assign_selected_without_a_group_named_asks_its_name_and_ungroups_nothing(app, win, monkeypatch):
+    tab, ran = win.tabs["Data"], []
+    monkeypatch.setattr(tab, "run", lambda op, params, done=None, **kw: ran.append((op, params)))
+    tab._found = [_found("a", "s", ["s"])]
+    tab._fill()
+    tab.table.selectRow(0)
+    tab.group.setText(" ")
+    _pressed(tab, "Assign selected")
+    assert not ran and win.statusBar().currentMessage() == "Data: name the group"
+    tab.group.setText(" m2 ")
+    _pressed(tab, "Assign selected")
+    _pressed(tab, "Ungroup selected")
+    assert ran == [("scan.assign_group", {"tags": ["s"], "group": g}) for g in ("m2", None)]
+
+
 def _sweep_result():
     """A sweep of four 8×8 candidates, 65 best and 63 its rival."""
     rival = Rival(index=0, center_px=63.0, prominence=1.0, deficit=0.01)

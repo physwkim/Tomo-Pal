@@ -56,7 +56,7 @@ class DataTab(Tab):
         grp = self.section("Mount group")
         self.group = qt.QLineEdit(placeholderText="group name")
         grp.addRow("group", self.group)
-        grp.addRow(button("Assign selected", lambda: self.assign(self.group.text().strip() or None)))
+        grp.addRow(button("Assign selected", self.assign_named))
         grp.addRow(button("Ungroup selected", lambda: self.assign(None)))
         ser = self.section("Energy series", "energy.series")
         self.series = qt.QLineEdit(placeholderText="series name")
@@ -134,6 +134,13 @@ class DataTab(Tab):
         if not tags:
             self.say("Data: select imported scans")
         return tags
+
+    def assign_named(self) -> None:
+        name = self.group.text().strip()
+        if not name:
+            self.say("Data: name the group")
+            return
+        self.assign(name)
 
     def assign(self, group: str | None) -> None:
         tags = self._imported()
