@@ -257,6 +257,31 @@ def test_a_job_stopped_inside_a_commit_leaves_the_files_as_the_commit_found_them
     until(lambda: not [f for f in project.path.parent.glob(".*") if f.suffix in (".held", ".kept")], 5)
 
 
+def test_a_tidy_that_fails_after_a_stopped_job_leaves_the_jobs_end_and_raises_nothing(project, monkeypatch):
+    opened = []
+
+    def broken(path):
+        opened.append(path)
+        raise TomoPalError("the record is unreadable")
+
+    monkeypatch.setattr(jobs, "Project", broken)
+    st = jobs.submit(project, "test.steps", {"n": 1, "dt": 60}, "cli")
+    until((project.work_dir / "artifacts/.steps1.part.txt").exists)
+    jobs.cancel(project, st.id)
+    jobs.wait(project, st.id, 20)
+    until(lambda: opened)
+    st = jobs.get(project, st.id)
+    assert (st.status, st.message, st.error) == ("cancelled", "stopped inside a call", None)
+    # In the reaper's thread nothing is raised: as it runs here.
+
+    class Ended:
+        def wait(self):
+            return 143
+
+    jobs._reap(Ended(), project.path)
+    assert opened == [project.path] * 2
+
+
 def test_cancel_refuses_a_pid_that_is_not_the_jobs(project, sleeper):
     st = jobs.submit(project, "test.steps", {"n": 1, "dt": 60}, "cli")
     until(lambda: jobs.get(project, st.id).status == "running")
