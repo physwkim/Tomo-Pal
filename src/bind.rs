@@ -394,6 +394,7 @@ fn config(recipe: &str) -> PyResult<Config> {
     c.algorithm()
         .and(c.recon_params())
         .and(c.prep())
+        .and(c.ring().map(drop))
         .map_err(tomoxide_err)?;
     Ok(c)
 }
@@ -1001,6 +1002,13 @@ impl Stack {
             cfg.recon_params().map_err(tomoxide_err)?,
             cfg.prep().map_err(tomoxide_err)?,
         );
+        let ring = cfg.ring().map_err(tomoxide_err)?;
+        if ring.is_some() && tilt_deg.is_some() {
+            // As `tomoxide recon` refuses it.
+            return Err(Refused::new_err(
+                "remove_ring is not supported with a laminography tilt",
+            ));
+        }
         let (_, _, n) = self.0.shape();
         let rh = self.0.depth(tilt_deg);
         let geom = self.0.geometry(center, tilt_deg);
@@ -1021,7 +1029,15 @@ impl Stack {
         let r = py.detach(|| {
             let backend = CudaBackend::new()?;
             let mut on_tile = |z0: usize, tile: &Volume<f32>| {
-                let t = tile.array.view();
+                let filtered = match ring {
+                    Some(ring) => {
+                        let mut v = Volume::new(tile.array.clone());
+                        ring.apply(&mut v)?;
+                        Some(v)
+                    }
+                    None => None,
+                };
+                let t = filtered.as_ref().unwrap_or(tile).array.view();
                 let done = z0 + t.len_of(Axis(0)) - made.start;
                 keep(z0, t);
                 let Some(cb) = &on_rows else { return Ok(()) };

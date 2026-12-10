@@ -193,6 +193,27 @@ def test_an_iterative_preview_is_the_run_of_its_recipe(project, run_job):
 
 
 @pytest.mark.gpu
+def test_a_ring_removing_preview_is_the_run_of_its_recipe(project, run_job):
+    _scan(project, "s")
+    _tomo(project)
+    _decide(project, "s", center_px=64.5)
+    recipe = {"algorithm": "fbp", "remove_ring": True, "ring_rwidth": 3}
+    plain = dispatch.run("recon.preview", {"tag": "s", "recipe": {"algorithm": "fbp"}}, project=project, caller="cli")
+    r = dispatch.run("recon.preview", {"tag": "s", "recipe": recipe}, project=project, caller="cli")
+    assert np.abs(r.arrays["slice"] - plain.arrays["slice"]).max() > 0
+    with h5py.File(run_job(project, "recon.run", {"tag": "s", "recipe": recipe}).artifacts[0]) as f:
+        np.testing.assert_allclose(r.arrays["slice"], f["exchange/data"][r.at[0]], rtol=1e-4, atol=1e-6)
+
+
+@pytest.mark.gpu
+def test_ring_removal_is_refused_at_a_laminography_tilt(project):
+    _scan(project, "s")
+    _decide(project, "s", center_px=64.5)
+    with pytest.raises(Refused, match="remove_ring is not supported"):
+        dispatch.run("recon.preview", {"tag": "s", "tilt_deg": 20.0, "recipe": {"remove_ring": True}}, project=project, caller="cli")
+
+
+@pytest.mark.gpu
 def test_preview_takes_the_middle_of_the_band_carried_to_its_tilt(project):
     _scan(project, "s", shape=(64, 64))
     _decide(project, "s", center_px=64.5)

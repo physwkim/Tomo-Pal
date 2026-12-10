@@ -126,6 +126,7 @@ def test_recipe_config_refuses_what_a_reconstruction_would():
         ({"algorithm": "fbp,sirt"}, "is a chain"),
         ({"dtype": "int8"}, "unknown dtype"),
         ({"num_iter": "x"}, "expected usize"),
+        ({"remove_ring": True, "ring_rwidth": 0}, "ring_rwidth"),
         ([], "not a table"),
     ]:
         with pytest.raises(Refused, match=why):
