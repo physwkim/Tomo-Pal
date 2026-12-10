@@ -305,9 +305,10 @@ impl BandFocus {
     }
 }
 
-/// `frames` `[k, y, x]` each moved by its `(dy, dx)` and all by `roll_deg`,
-/// as scipy's `shift(rotate(f, roll_deg, reshape=False), (-dy, -dx))` with
-/// order 3 and mode nearest, in one resampling.
+/// `frames` `[k, y, x]` each moved by its `(dy, dx)` and all by `roll_deg`:
+/// what sat at `o + (dy, dx)` of the rolled frame lands at `o`. The roll is
+/// scipy's `rotate(f, roll_deg, reshape=False)` with order 3 and mode
+/// nearest; the shift is a phase ramp on the spectrum, which blurs nothing.
 #[pyfunction]
 fn move_frames<'py>(
     py: Python<'py>,

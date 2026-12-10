@@ -245,15 +245,16 @@ def test_a_curves_axis_is_the_new_scans_center_and_at_the_reference_it_is_curve_
     for t in _transmission(p, "hi_m"):
         assert _centroid(t) == pytest.approx((15 + (24 - 15) / s, at), abs=0.02)
 
-    # At the reference, s is 1: with a roll, the frames and the center are
-    # those align.curve_apply writes.
+    # At the reference, s is 1: with a roll, the center is the one
+    # align.curve_apply writes. The frames are its to within the spline of
+    # this op's one resampling, which curve_apply's shift does not use.
     dy, dx = np.array([0.6, -0.4, 1.2, 0.0]), np.array([-1.0, 0.8, 0.3, -0.2])
     curve = _curve(p, "lo", 54.5, dy, dx)
     r = run_job(p, "energy.apply", {"tag": "lo", "new_tag": "lo_m", "curve": curve, "roll_deg": 2.0})
     assert (r.scale, r.center_px, r.roll_deg) == (1.0, pytest.approx(54.5, abs=1e-9), 2.0)
     run_job(p, "align.curve_apply", {"tag": "lo", "curve": curve, "new_tag": "lo_c", "roll_deg": 2.0})
     assert p.reload().find_scan("lo_c").center_px == 54.5
-    assert np.abs(_transmission(p, "lo_m") - _transmission(p, "lo_c")).max() <= 1 / SPAN
+    assert np.abs(_transmission(p, "lo_m") - _transmission(p, "lo_c")).max() <= 3 / SPAN
 
 
 SHAPE = (40, 128, 128)

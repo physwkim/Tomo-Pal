@@ -472,23 +472,31 @@ def test_curve_measure_measures_the_band_the_frames_match_not_the_sharpest(proje
     assert np.sqrt(np.mean((a["dx_px"] - (dx - dx.mean())) ** 2)) < 0.5
 
 
-def test_move_frames_is_scipys_shift_of_rotate():
+def test_move_frames_shifts_without_blur_and_rolls_as_scipy():
     f = ndimage.gaussian_filter(np.random.default_rng(2).uniform(0, 1, (3, 40, 56)), (0, 2, 2)).astype("f4")
     dy, dx = [0.3, -1.7, 2.25], [-0.6, 0.0, 3.4]
+    none = [0.0] * 3
 
-    def scipy(a, y, x, roll):
-        a = ndimage.rotate(a, roll, reshape=False, order=3, mode="nearest") if roll else a
-        return ndimage.shift(a, (-y, -x), order=3, mode="nearest") if y or x else a
+    # A roll is one scipy resampling, edges included.
+    got = np.asarray(_core.move_frames(f, none, none, 1.5))
+    want = np.stack([ndimage.rotate(a, 1.5, reshape=False, order=3, mode="nearest") for a in f])
+    np.testing.assert_allclose(got, want, atol=1e-5 * np.ptp(f))
 
-    # One scipy resampling: the same, edges included.
-    for y, x, roll in [(dy, dx, 0.0), ([0.0] * 3, [0.0] * 3, 1.5)]:
-        got = np.asarray(_core.move_frames(f, y, x, roll))
-        want = np.stack([scipy(a, *q, roll) for a, *q in zip(f, y, x)])
-        np.testing.assert_allclose(got, want, atol=1e-5 * np.ptp(f))
-    # Two, which smooth twice: the same where nothing is clamped.
-    got = np.asarray(_core.move_frames(f, dy, dx, 1.5))
-    want = np.stack([scipy(a, y, x, 1.5) for a, y, x in zip(f, dy, dx)])
-    np.testing.assert_allclose(got[:, 6:-6, 6:-6], want[:, 6:-6, 6:-6], atol=2e-3 * np.ptp(f))
+    # A shift puts what sat at o + d at o: a blob, which no edge cuts, is the
+    # blob there.
+    z, x = np.mgrid[:40, :56]
+
+    def blob(y, c):
+        return np.exp(-((z + y - 19.0) ** 2 + (x + c - 27.0) ** 2) / (2 * 3.0**2)).astype("f4")
+
+    got = np.asarray(_core.move_frames(np.stack([blob(0, 0)] * 3), dy, dx, 0.0))
+    np.testing.assert_allclose(got, np.stack([blob(y, c) for y, c in zip(dy, dx)]), atol=1e-4)
+
+    # And keeps every frequency: noise moved by half a pixel holds its
+    # variance, of which a cubic spline would leave about half.
+    noise = np.random.default_rng(3).standard_normal((3, 40, 56)).astype("f4")
+    got = np.asarray(_core.move_frames(noise, [0.5] * 3, [0.5] * 3, 0.0))
+    assert got[:, 8:-8, 8:-8].var() > 0.9 * noise.var()
 
 
 def test_curve_apply_refuses_another_scans_curve(project, run_job):
