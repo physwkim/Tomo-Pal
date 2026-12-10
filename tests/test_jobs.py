@@ -298,6 +298,29 @@ def test_a_gpu_job_refuses_a_gpu_outside_the_batch(project, monkeypatch):
     assert st.status == "failed" and "runs on a batch GPU [1]; this process's CUDA runs on GPU 0" in st.error
 
 
+def test_a_job_whose_state_is_unreadable_is_listed_failed_and_hides_no_other(project, monkeypatch):
+    synced = []
+    monkeypatch.setattr(jobs.os, "fsync", lambda fd: synced.append(fd))
+    first = jobs.wait(project, jobs.submit(project, "test.steps", {"n": 1}, "cli").id, 20)
+    # Every state is on the disk before it takes the name.
+    assert synced
+    # As a power loss left it; and as another version wrote it.
+    state = jobs.jobs_dir(project) / first.id / "state.json"
+    state.write_text("")
+    other = jobs.jobs_dir(project) / "20200101-000000-test.steps-0000"
+    other.mkdir()
+    (other / "state.json").write_text('{"id": 1}')
+    second = jobs.wait(project, jobs.submit(project, "test.steps", {"n": 2}, "cli").id, 20)
+    listed = jobs.list_(project)
+    assert sorted((s.id, s.op, s.status) for s in listed) == sorted(
+        [(other.name, "test.steps", "failed"), (first.id, "test.steps", "failed"), (second.id, "test.steps", "done")]
+    )
+    assert str(state) in jobs.get(project, first.id).error and "unreadable" in jobs.get(project, first.id).error
+    with pytest.raises(Refused, match=f"job {first.id} is failed"):
+        jobs.cancel(project, first.id)
+    assert state.read_text() == ""
+
+
 def test_job_ids_do_not_leave_the_jobs_directory(project):
     with pytest.raises(Refused, match="no job ../work"):
         jobs.get(project, "../work")

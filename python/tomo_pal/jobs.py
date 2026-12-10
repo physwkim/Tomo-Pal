@@ -202,7 +202,7 @@ def get(project: Project, jid: str) -> JobState:
     marked failed, or cancelled when the cancel killed it before it ran."""
     d = _dir(project, jid)
     with _lock(d):
-        return _settle(d, _read(d))
+        return _settle(d, _load(d, project))
 
 
 def list_(project: Project) -> list[JobState]:
@@ -231,7 +231,7 @@ def cancel(project: Project, jid: str) -> JobState:
     its pid is checked to still be that job's process."""
     d = _dir(project, jid)
     with _lock(d):
-        st = _settle(d, _read(d))
+        st = _settle(d, _load(d, project))
         if not st.active:
             raise Refused(f"job {jid} is {st.status}")
         if st.status == "queued" and st.host == HOST:
@@ -366,9 +366,44 @@ def _read(d: Path) -> JobState:
     return JobState.model_validate_json((d / "state.json").read_text(encoding="utf-8"))
 
 
+def _load(d: Path, project: Project) -> JobState:
+    """`d`'s state as one outside the job reads it: a state that cannot be
+    read (cut short by a power loss, another version's) is a failed job
+    naming the file, so one such job does not hide the others. The file is
+    left as it is."""
+    try:
+        return _read(d)
+    except (OSError, ValueError) as e:
+        path = d / "state.json"
+        # <date>-<time>-<op>-<token>, as `submit` names it.
+        parts = d.name.split("-")
+        try:
+            at = path.stat().st_mtime
+        except OSError:
+            at = time.time()
+        at = datetime.fromtimestamp(at).astimezone().isoformat(timespec="microseconds")
+        why = "; ".join(str(e).splitlines()[:2])
+        return JobState(
+            id=d.name,
+            project=str(project.path),
+            op="-".join(parts[2:-1]) if len(parts) > 3 else d.name,
+            params={},
+            caller="cli",  # unknown
+            gpu=None,
+            status="failed",
+            created=at,
+            finished=at,
+            error=f"{path} is unreadable ({type(e).__name__}: {why}); remove {d} to forget the job",
+        )
+
+
 def _write(d: Path, st: JobState) -> None:
     tmp = d / f".state.{os.getpid()}.{threading.get_ident()}.tmp"
-    tmp.write_text(json.dumps(st.model_dump(mode="json"), indent=1), encoding="utf-8")
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(json.dumps(st.model_dump(mode="json"), indent=1))
+        # Before the rename: a power loss must not leave the name on no bytes.
+        f.flush()
+        os.fsync(f.fileno())
     locks.replace(tmp, d / "state.json")
 
 
