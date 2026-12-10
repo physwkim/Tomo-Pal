@@ -19,7 +19,7 @@ from scipy import ndimage
 from tomo_pal import Refused, TomoPalError, _core, dispatch, dxchange, scans, units
 from tomo_pal.artifacts import load_h5, save_h5, written
 from tomo_pal.dispatch import Context, refuse_scan_file
-from tomo_pal.ops.curve import _apply_out, _centered, _moved_from, _refuse_corrected, _shifts, _write_moved
+from tomo_pal.ops.curve import CORRECTED, _apply_out, _centered, _moved_from, _refuse_corrected, _shifts, _write_moved
 from tomo_pal.ops.registry import REGISTRY, OptInPath, OptOutPath, OutputParams, Params, Result, op
 from tomo_pal.ops.scan import _import_lock, _put, _relative
 from tomo_pal.ops.volume import provenance, tilt_of
@@ -124,6 +124,20 @@ def scales(f: ProjectFile, series: str) -> dict[str, float]:
     evs = sorted(at.values())
     fac = dict(zip(evs, _core.magnification_factors(evs, e.magnification)))
     return {t: fac[ev] / fac[e.ref_ev] for t, ev in at.items()}
+
+
+def off_reference(project: Project, series: str) -> list[str]:
+    """The scans of `series` whose frames are not at the reference energy's
+    magnification: the scale energy.apply wrote them at, 1 where it wrote
+    none, is not the one `scales` has for them. None while `scales` is
+    empty: nothing says what they should be at."""
+    out = []
+    for tag, s in scales(project.data, series).items():
+        with h5py.File(scans.find(project, tag)[1], "r") as h:
+            mark = json.loads(dxchange.attrs(h).get(CORRECTED) or "{}")
+        if not math.isclose(mark.get("scale", 1.0), s, rel_tol=1e-9):
+            out.append(tag)
+    return sorted(out)
 
 
 class OpticsParams(Params):

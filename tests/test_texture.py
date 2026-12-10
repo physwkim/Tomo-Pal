@@ -187,6 +187,15 @@ def test_the_particles_are_those_of_the_references_volume_as_it_stands(fitted, r
         T._parts(p, "s")
 
 
+def test_the_texture_spectrum_is_refused_frames_not_at_the_references_magnification(fitted, run_job):
+    p = fitted
+    run(p, "energy.optics", magnification=25.0, optical_axis_px=None)
+    # Every energy but the reference's, e9: none was written by energy.apply.
+    off = ", ".join(sorted(f"e{i}" for i in range(len(EV)) if i != 9))
+    with pytest.raises(Refused, match=f"^{off} of series s are not at the reference's magnification: .* energy.apply"):
+        run_job(p, "chem.texture_spectrum", {"series": "s"})
+
+
 def test_the_correction_starts_from_the_newest_fit_that_left_the_dichroism_in(fitted, run_job):
     p = fitted
     plain = p.work_dir / "artifacts/s_chem_fit_wl_quad5.h5"

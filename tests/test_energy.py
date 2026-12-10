@@ -10,7 +10,7 @@ from scipy import ndimage
 
 from tomo_pal import Refused, _core, dispatch, jobs, scans
 from tomo_pal.artifacts import save_h5
-from tomo_pal.ops.energy import registration, scales
+from tomo_pal.ops.energy import off_reference, registration, scales
 from tomo_pal.ops.registry import REGISTRY
 from tomo_pal.project import Scan, ZBand
 
@@ -180,7 +180,9 @@ def test_an_energy_is_written_at_the_references_magnification_about_the_optical_
     run(p, "energy.reference", ref_ev=6000.0)
     s = scales(p.reload(), "s")["hi"]
     assert s == pytest.approx((26 * 6000 / 7000 - 1) / 25, rel=1e-12)
+    assert off_reference(p, "s") == ["hi"]
     r = run_job(p, "energy.apply", {"tag": "hi", "new_tag": "hi_m"})
+    assert off_reference(p, "s") == []
     # hi's center is undecided: so is hi_m's.
     assert (r.source, r.scale, r.roll_deg, r.center_px) == ("hi", s, 0.0, None)
     # What sat at p lands at c + (p - c) / s: below 1, s enlarges about c.
@@ -217,6 +219,12 @@ def test_an_energy_is_written_at_the_references_magnification_about_the_optical_
     assert np.abs(_transmission(p, "hi_m") - got).max() < 1e-12
     with pytest.raises(Refused, match="scan hi is in no energy series"):
         run_job(p, "energy.apply", {"tag": "hi", "new_tag": "hi_2"})
+    # Another magnification asks another scale of the frames hi_m holds; unstated, none of any.
+    run(p, "energy.optics", magnification=30.0, optical_axis_px=(70.5, 30.5))
+    assert off_reference(p, "s") == ["hi_m"]
+    run(p, "energy.optics", magnification=None, optical_axis_px=None)
+    assert off_reference(p, "s") == []
+    run(p, "energy.optics", magnification=25.0, optical_axis_px=(70.5, 30.5))
     with pytest.raises(Refused, match="new_tag: scan hi keeps the original frames"):
         run_job(p, "energy.apply", {"tag": "hi_m", "new_tag": "hi", "overwrite": True})
     with pytest.raises(Refused, match="new_tag: scan lo is series s's at 6000 eV"):

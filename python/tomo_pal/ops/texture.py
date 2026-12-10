@@ -28,7 +28,7 @@ from tomo_pal.artifacts import save_h5, written
 from tomo_pal.dispatch import Context
 from tomo_pal.ops.chem import Box, FitParams, fit_holds, fits, spectrum_path
 from tomo_pal.ops.curve import _refuse_part, _within
-from tomo_pal.ops.energy import _final, _stamp, stacked
+from tomo_pal.ops.energy import _final, _stamp, off_reference, stacked
 from tomo_pal.ops.registry import OptOutPath, OutputParams, Result, op
 from tomo_pal.ops.volume import provenance, seen, tilt_of
 from tomo_pal.project import Project, Scan, Tag
@@ -455,8 +455,15 @@ def spectrum(ctx: Context, p: SpectrumParams) -> SpectrumResult:
     full-resolution pixels and averaged over every `stride`th angle, is the
     coefficient. It is 0 at the lowest and highest energy by construction: a
     dichroism in proportion to the edge jump moves no white line. The frames
-    are those at the reference's magnification (energy.apply's)."""
+    are those at the reference's magnification (energy.apply's): with the
+    magnification stated, refused while a scan's are not."""
     members = _members(ctx.project, p.series)
+    off = off_reference(ctx.project, p.series)
+    if off:
+        raise Refused(
+            f"{', '.join(off)} of series {p.series} are not at the reference's magnification:"
+            " write their frames at it with energy.apply"
+        )
     parts = _parts(ctx.project, p.series)
     paths = [scans.find(ctx.project, s.tag)[1] for s in members]
     shape = _rows(paths[0])
