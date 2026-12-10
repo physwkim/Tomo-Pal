@@ -456,6 +456,15 @@ def test_frame_shifts_bridge_a_failed_frame_instead_of_smoothing_it_into_its_nei
     assert not far.any() and np.array_equal(own, smooth)
 
 
+def test_register_gives_a_blank_pair_no_correlation():
+    blank = np.zeros((16, 16))
+    shown = np.random.default_rng(0).normal(0, 1, (16, 16))
+    for ref, mov in ((blank, blank), (blank, shown), (shown, blank), (np.ones((16, 16)), shown)):
+        assert curve.register(ref, mov) == (0.0, 0.0, 0.0)
+    # Under any limit, as a frame that failed to register.
+    assert curve._runs(np.array([curve.register(blank, blank)[2]] * 3) < 0.5, 3).all()
+
+
 @pytest.mark.gpu
 def test_curve_measure_measures_the_band_the_frames_match_not_the_sharpest(project, run_job, monkeypatch):
     _, c, _, tilt, dy, dx = _curve_scan(project, depth=40)

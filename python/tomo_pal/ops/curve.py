@@ -69,7 +69,8 @@ def _bandpassed(a: np.ndarray, lp: float = 0.2, hp: float = 0.015) -> np.ndarray
 
 def register(ref: np.ndarray, mov: np.ndarray) -> tuple[float, float, float]:
     """The shift (rows, columns) of `mov` against `ref`, sub-pixel by a
-    parabola through the correlation peak, and the normalised peak."""
+    parabola through the correlation peak, and the normalised peak: 0 of a
+    pair with a blank one, which shows nothing to register."""
     F, G = _bandpassed(ref), _bandpassed(mov)
     cc = np.fft.irfft2(G * F.conj(), s=ref.shape)
     norm = np.sqrt((np.abs(F) ** 2).sum() * (np.abs(G) ** 2).sum()) * 2 / np.prod(ref.shape)
@@ -83,7 +84,7 @@ def register(ref: np.ndarray, mov: np.ndarray) -> tuple[float, float, float]:
         den = a - 2 * b + c
         v = i[ax] + ((a - c) / (2 * den) if den else 0.0)
         out.append(v - n if v > n / 2 else v)
-    return float(out[0]), float(out[1]), float(cc[i] / norm)
+    return float(out[0]), float(out[1]), float(cc[i] / norm) if norm else 0.0
 
 
 MATCH_SIDE = 512  # px a side at most that a band's rows are searched at for a layer
