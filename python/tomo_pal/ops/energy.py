@@ -702,11 +702,7 @@ def register(ctx: Context, p: RegisterParams) -> RegisterResult:
     with h5py.File(vols[ref.tag], "r") as h:
         d = h["exchange/data"]
         shape = d.shape
-        g = scans.group_of(ctx.project, ref)
-        z = (0, shape[0] - 1)
-        if g is not None and g.z_band is not None:
-            prov = provenance(vols[ref.tag])
-            z = units.band_for(g.z_band, prov.get("bin", ref.bin), tilt_of(prov), shape[0])
+        z = _band(ctx.project, ref, vols[ref.tag], shape[0])
         reference = _Reference(d, z)
     for s in members:
         with h5py.File(vols[s.tag], "r") as h:
@@ -755,10 +751,21 @@ def register(ctx: Context, p: RegisterParams) -> RegisterResult:
     return r
 
 
+def _band(project: Project, ref: Scan, volume: Path, depth: int) -> tuple[int, int]:
+    """The slices of reference scan `ref`'s final volume a series is
+    registered in: its group's z band, or all `depth`."""
+    g = scans.group_of(project, ref)
+    if g is None or g.z_band is None:
+        return 0, depth - 1
+    prov = provenance(volume)
+    return units.band_for(g.z_band, prov.get("bin", ref.bin), tilt_of(prov), depth)
+
+
 def registration(project: Project, series: str) -> tuple[RegisterResult, set[str]] | None:
     """Series `series`' registration as `energy.register` last wrote it to
     its default out, and the tags in it it no longer holds for: all when the
-    reference energy's scan changed; one that left the series or changed
+    reference energy's scan changed or its group's z band reads other slices
+    than were registered; one that left the series or changed
     energy, whose final volume is now another file, or whose volume was
     rewritten since. None while there is none."""
     path = project.work_dir / _register_out(RegisterParams(series=series), project)["out"]
@@ -771,6 +778,13 @@ def registration(project: Project, series: str) -> tuple[RegisterResult, set[str
     if next((t for t, s in now.items() if s.energy_ev == ref_ev), None) != r.reference:
         return r, {e.tag for e in r.scans}
     stale = set()
+    try:
+        vol = _final(project, r.reference)
+        with h5py.File(vol, "r") as h:
+            if tuple(_band(project, now[r.reference], vol, h["exchange/data"].shape[0])) != tuple(r.z):
+                return r, {e.tag for e in r.scans}
+    except Refused:  # no final volume, or a band it cannot be read in
+        stale.add(r.reference)
     for e in r.scans:
         try:
             final = _final(project, e.tag) if e.tag in now else None

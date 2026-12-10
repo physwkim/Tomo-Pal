@@ -428,6 +428,17 @@ def test_a_registration_reads_the_groups_sample_band_once_decided_and_volumes_al
     _final(p, "hi", _sample((0.0, 3.0, 0.0), seed=2))
     r = run_job(p, "energy.register", {"series": "s"})
     assert r.z == (10, 29)
+    # It holds for the slices it read: another band of the group, or none, and none of it holds.
+    band = p.data.group[0].z_band
+    assert registration(p, "s")[1] == set()
+    p.commit(lambda f: setattr(f.group[0], "z_band", ZBand(z=(12, 29), bin=2, tilt_deg=20.0, depth=40)))
+    assert registration(p, "s")[1] == {"lo", "hi"}
+    with pytest.raises(Refused, match="series s's registration does not hold for hi, lo: register it again"):
+        run_job(p, "energy.stack", {"series": "s"})
+    p.commit(lambda f: setattr(f.group[0], "z_band", None))
+    assert registration(p, "s")[1] == {"lo", "hi"}
+    p.commit(lambda f: setattr(f.group[0], "z_band", band))
+    assert registration(p, "s")[1] == set()
     assert r.scans[1].shift_vox == pytest.approx((0.0, 3.0, 0.0), abs=0.1)
 
 
