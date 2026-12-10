@@ -841,6 +841,17 @@ def _within(ctx: Context, name: str, params: dict[str, Any], span: tuple[float, 
     return o.fn(sub, validate(o, params, ctx.project))
 
 
+def _clear_left(ctx: Context, new_tag: str, names: str, mine: tuple[str | None, ...]) -> None:
+    """Removes the files artifacts/<new_tag>_<names>.h5 (`names` a pattern)
+    that are not `mine`: an earlier run of more rounds or cycles left them
+    where an overwriting one writes fewer, and they would pass for its own."""
+    own = re.compile(rf"{re.escape(new_tag)}_({names})\.h5")
+    kept = {Path(q).resolve() for q in mine if q}
+    for f in (ctx.project.work_dir / "artifacts").glob(f"{new_tag}_*.h5"):
+        if own.fullmatch(f.name) and f.resolve() not in kept:
+            f.unlink()
+
+
 def _profile(ctx: Context, volume: str, span: tuple[float, float], what: str) -> np.ndarray:
     """The focus of every slice of `volume`."""
     return _within(ctx, "volume.focus_by_z", {"volume": volume}, span, what).arrays["focus"]
@@ -1506,6 +1517,9 @@ def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
     made["z"] = list(z)
     made["failed_frames"] = None if failed is None else np.flatnonzero(failed).tolist()
     _record(p.volume_out, made | record)
+    if p.overwrite:
+        # Not the curve this loop was seeded with.
+        _clear_left(ctx, p.new_tag, r"curve\d+", (*curves, p.seed))
     return LoopResult(
         rounds=rounds,
         converged=record["converged"],
@@ -2652,14 +2666,6 @@ def geometry_loop(ctx: Context, p: GeometryParams) -> GeometryResult:
         for what in ("curve", "rounds", "tilts", "rolls"):
             if Path(kept(k, what)).exists() and not p.overwrite:
                 raise Refused(f"{kept(k, what)} exists; pass overwrite to replace it")
-    stale: list[Path] = []
-    if p.overwrite:
-        # A run of more cycles or rounds left files this one may not write over. They go once cycle 1's curve
-        # is found: a call its op refuses removes none.
-        own = re.compile(rf"{re.escape(p.new_tag)}_(cycle\d+_(curve|rounds|tilts|rolls)|curve\d+|rounds)\.h5")
-        given = Path(p.seed) if p.seed else None
-        named = [f.resolve() for f in (ctx.project.work_dir / "artifacts").glob(f"{p.new_tag}_*.h5")]
-        stale = [f for f in named if own.fullmatch(f.name) and f != given]
     roll, volume, z, seed = p.roll_deg, p.volume, p.z, p.seed
     cycles: list[GeometryCycle] = []
     n = p.max_cycles
@@ -2692,11 +2698,11 @@ def geometry_loop(ctx: Context, p: GeometryParams) -> GeometryResult:
             for src, dst in ((r.curve, curve), (r.planes, planes)):
                 meta, arrays = load_h5(src)
                 save_h5(dst, meta, **arrays)
-        if c == 0:
-            mine = {Path(q) for q in (curve, planes, *inner, p.out, p.volume_out) if q}
-            for f in stale:
-                if f not in mine:
-                    f.unlink()
+        if c == 0 and p.overwrite:
+            # A run of more cycles or rounds left files this one may not write over. They go once cycle 1's curve
+            # is found: a call its op refuses removes none. Not the curve it was seeded with.
+            own = r"cycle\d+_(curve|rounds|tilts|rolls)|curve\d+|rounds"
+            _clear_left(ctx, p.new_tag, own, (curve, planes, *inner, p.seed))
         z, seed = r.z, curve
         meta, dy, dx = _shifts(scan, path, curve)
         center, tilt = float(meta["next_center_px"]), float(meta["tilt_deg"])

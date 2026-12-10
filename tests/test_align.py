@@ -710,6 +710,10 @@ def test_curve_loop_rounds_until_the_curve_stops_moving(project, run_job):
     r = run_job(project, "align.curve_loop", params | {"overwrite": True})
     assert len(r.rounds) == 3 and r.rounds[-1].change_px >= 1e-3 and not r.converged
     assert len(load_h5(r.planes)[1]["layer"]) == 4
+    # The first loop went more rounds: their curves are not left beside this one's, but another tag's are.
+    left = lambda tag: sorted(f.name for f in (project.work_dir / "artifacts").glob(f"{tag}_curve*.h5"))  # noqa: E731
+    assert len(host.rounds) > 3 and left("m2") == [f"m2_curve{k}.h5" for k in range(3)]
+    assert left("m3") == sorted(f"m3_curve{k}.h5" for k in range(len(host.rounds)))
 
 
 
