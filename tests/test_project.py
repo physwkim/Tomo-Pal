@@ -75,6 +75,22 @@ def test_a_commits_files_take_their_places_only_with_its_record(project, monkeyp
     assert project.reload().project.revision == 1
 
 
+def test_a_job_stopped_inside_a_commit_leaves_the_files_to_its_record(project, monkeypatch):
+    old, write = project.work_dir / "old.h5", project_file._write
+    old.write_bytes(b"old")
+
+    def stopped(path, data):
+        # The watchdog's, as the op's thread goes on to write.
+        artifacts.discard()
+        write(path, data)
+
+    monkeypatch.setattr(project_file, "_write", stopped)
+    with artifacts.staged(old) as part:
+        part.write_bytes(b"new")
+        project.commit(lambda f: None, {old: part})
+    assert (old.read_bytes(), project.reload().project.revision) == (b"new", 1)
+
+
 def test_files_are_put_back_as_the_innermost_block_that_did_not_end_found_them(tmp_path):
     a, b = tmp_path / "a", tmp_path / "b"
     a.write_bytes(b"0")
@@ -90,11 +106,6 @@ def test_files_are_put_back_as_the_innermost_block_that_did_not_end_found_them(t
         assert (a.read_bytes(), b.exists(), undone) == (b"1", False, ["inner"])
         b.write_bytes(b"1")
     assert (a.read_bytes(), b.read_bytes(), undone) == (b"1", b"1", ["inner"])
-    with artifacts.restored(tmp_path / "record", [a, b]):
-        a.unlink()
-        # As a job stopped inside a call leaves, the block never hearing of it.
-        artifacts.discard()
-        assert (a.read_bytes(), b.read_bytes()) == (b"1", b"1")
     assert sorted(p.name for p in tmp_path.iterdir()) == ["a", "b"]
 
 

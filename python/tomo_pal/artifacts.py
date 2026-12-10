@@ -36,21 +36,15 @@ def scratch(path: Path) -> Iterator[Path]:
 
 
 def discard() -> None:
-    """Remove the scratch files of the open `scratch` blocks and put back
-    what the open `restored` blocks hold: the process is exiting from under
-    them."""
+    """Remove the scratch files of the open `scratch` blocks: the process is
+    exiting from under them. What its `restored` blocks hold is `recover`'s
+    to put back, once the process is gone: its thread may be in a commit."""
     for path in list(_scratch):
         path.unlink(missing_ok=True)
-    for journal, kept, undo in reversed(_held):
-        # The process is exiting: nothing hears a failure.
-        with suppress(Exception):
-            _put_back(kept, undo)
-            journal.unlink(missing_ok=True)
 
 
-# The open `restored` blocks, innermost last: each one's journal, each path's
-# file as the block found it, None for none, and its `undo`.
-_held: list[tuple[Path, dict[Path, Path | None], Callable[[], None] | None]] = []
+# The journals of this process's open `restored` blocks.
+_held: set[Path] = set()
 # No pid: another host's processes write beside the same record.
 _me = uuid.uuid4().hex[:12]
 _kept = count()
@@ -104,8 +98,7 @@ def restored(
     beside: Path, paths: Iterable[Path], undo: Callable[[], None] | None = None, note: Any = None
 ) -> Iterator[None]:
     """Unless the block ends, each of `paths` is put back as the block found
-    it, with the file it held or with none, and `undo` is called: when it
-    raises, and when `discard` takes the process from under it. A file some
+    it, with the file it held or with none, and `undo` is called. A file some
     record names is replaced only in such a block, which ends once the
     record names the new content. The block replaces a file by a rename
     onto it, as `written` does: one written in place is not put back.
@@ -128,8 +121,7 @@ def restored(
             # Only from here on is a file replaced: before it, the kept ones are all there is to remove.
             _line(f, {"absent": [name(p) for p, old in kept.items() if old is None]})
             _sync_dir(root)
-            hold = (journal, kept, undo)
-            _held.append(hold)
+            _held.add(journal)
             try:
                 yield
             except BaseException:
@@ -140,7 +132,7 @@ def restored(
                 for old in olds.values():
                     old.unlink(missing_ok=True)
             finally:
-                _held.remove(hold)
+                _held.discard(journal)
     finally:
         journal.unlink(missing_ok=True)
 
@@ -178,13 +170,12 @@ def recover(
     block that wrote none of its own). A holder is dead when its journal's
     lock is free, as the record's lock tells a dead committer: no pid, which
     another host's process may bear."""
-    mine = {journal for journal, _, _ in _held}
     root = beside.parent
     dead: list[tuple[Path, ExitStack, list[dict[str, Any]], bool | None]] = []
     try:
         # A process's inner blocks before its outer ones.
         for journal in sorted(root.glob(f".{glob.escape(beside.name)}.*.held"), reverse=True):
-            if journal in mine:
+            if journal in _held:
                 continue
             lock = ExitStack()
             try:
