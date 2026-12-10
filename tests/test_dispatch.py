@@ -74,6 +74,27 @@ def test_output_paths_resolve_under_the_work_dir(project, write_op):
     dispatch.run("test.write", {"out": "m.txt", "overwrite": True}, project=project, caller="cli")
 
 
+@pytest.mark.parametrize(
+    "out, what",
+    [
+        ("project.toml", "the project file"),
+        ("a/../project.toml.lock", "the project file's lock"),
+        ("log.jsonl", "the call log"),
+        (".import.lock", "the import lock"),
+        ("jobs/x/state.json", "in the jobs' directory"),
+        ("jobs", "in the jobs' directory"),
+        ("calls/x.json", "in the calls' directory"),
+    ],
+)
+def test_the_programs_own_records_are_no_ops_output(project, write_op, out, what):
+    before = project.path.read_bytes()
+    for overwrite in (False, True):
+        with pytest.raises(Refused, match=f"out: .* is {what}$"):
+            dispatch.run("test.write", {"out": out, "overwrite": overwrite}, project=project, caller="cli")
+    assert project.path.read_bytes() == before and not (project.work_dir / "jobs").exists()
+    assert [e["status"] for e in _log(project)] == ["refused"] * 2
+
+
 def test_raw_root_inside_work_dir_is_still_read_only(tmp_path, write_op):
     from tomo_pal.project import Project
 

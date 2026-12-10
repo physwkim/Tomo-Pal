@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field
 
 from tomo_pal import Refused, _core, beamlines, dxchange, locks
 from tomo_pal.artifacts import written
-from tomo_pal.dispatch import Context, refuse_scan_file
+from tomo_pal.dispatch import Context, import_lock_path, refuse_scan_file
 from tomo_pal.ops.registry import InPath, OptOutPath, OutputParams, Params, Result, op
 from tomo_pal.project import Group, ProjectFile, Scan, Tag, is_under
 
@@ -90,7 +90,7 @@ def _import_lock(ctx: Context, raw: str) -> Iterator[None]:
     an import's output path and tag cannot change hands while it runs."""
     with ExitStack() as held:
         with ctx.waiting("another import", f"importing {raw}"):
-            held.enter_context(locks.locked(ctx.project.work_dir / ".import.lock"))
+            held.enter_context(locks.locked(import_lock_path(ctx.project)))
         yield
 
 

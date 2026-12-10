@@ -37,6 +37,29 @@ def log_path(project: Project) -> Path:
     return project.work_dir / "log.jsonl"
 
 
+def import_lock_path(project: Project) -> Path:
+    return project.work_dir / ".import.lock"
+
+
+def _own(project: Project, path: Path) -> str | None:
+    """What of the program's own records resolved `path` is, which no op
+    writes as an output; None for any other path."""
+    from tomo_pal import jobs  # it imports this module
+
+    pf = project.path
+    files = {
+        pf: "the project file",
+        pf.with_name(pf.name + ".lock"): "the project file's lock",
+        log_path(project): "the call log",
+        import_lock_path(project): "the import lock",
+    }
+    dirs = {jobs.jobs_dir(project): "the jobs' directory", calls.calls_dir(project): "the calls' directory"}
+    for f, what in files.items():
+        if f.resolve() == path:
+            return what
+    return next((f"in {what}" for d, what in dirs.items() if is_under(path, d)), None)
+
+
 @dataclass
 class Context:
     """What an op sees besides its params."""
@@ -250,7 +273,8 @@ def refuse_scan_file(project: Project, field: str, path: Path, mine: str | None)
 
 def resolve(op: Op, params: dict[str, Any] | Params, project: Project) -> Params:
     """`params` checked against `op`, with its paths resolved and checked, an
-    output that exists allowed. Refused in a project `op` is not for."""
+    output that exists allowed but for the program's own records. Refused in
+    a project `op` is not for."""
     why = op.refusal(project.data)
     if why is not None:
         raise Refused(why)
@@ -289,6 +313,8 @@ def _resolve_paths(op: Op, p: Params, project: Project) -> Params:
             raise Refused(f"{k}: {path} is outside the work directory {wd}")
         if is_under(path, raw):
             raise Refused(f"{k}: {path} is under the raw root {raw}")
+        if what := _own(project, path):
+            raise Refused(f"{k}: {path} is {what}")
         upd[k] = str(path)
     return p.model_copy(update=upd)
 
