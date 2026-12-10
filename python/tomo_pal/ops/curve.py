@@ -2133,8 +2133,8 @@ def curve_holdout(ctx: Context, p: HoldoutParams) -> HoldoutResult:
     The halves are not in `tag`'s group. Each alignment also writes its
     moved half, `<half>_moved`, and that one's volume, as it does for any
     scan: with the halves, about twice the scan's size and one volume more
-    than a run on the scan. An existing scan of one of those tags is
-    replaced only with `overwrite`."""
+    than a run on the scan. An existing scan of one of those tags, or
+    file where a half goes, is replaced only with `overwrite`."""
     scan, path = scans.find(ctx.project, p.tag)
     _refuse_corrected(path, p.tag)
     prov = provenance(p.volume)
@@ -2146,21 +2146,23 @@ def curve_holdout(ctx: Context, p: HoldoutParams) -> HoldoutResult:
     theta = scans.theta_deg(path)
     frames = _half_frames(theta, _half_turn(theta) if ctx.project.data.geometry.kind == "tomo" else 0)
     tags = [f"{p.new_tag}_even", f"{p.new_tag}_odd"]
+    files = [ctx.project.work_dir / f"h5/{t}_bin{scan.bin}.h5" for t in tags]
     if not p.overwrite:
         for t in (t + more for t in tags for more in ("", "_moved")):
             if ctx.project.reload().find_scan(t):
                 raise Refused(f"new_tag: scan {t} exists; pass overwrite to replace it")
-    files = []
-    for first, t in enumerate(tags):
+        # A half's file that is no scan's is someone's all the same.
+        for out in files:
+            if out.exists():
+                raise Refused(f"new_tag: {out} exists; pass overwrite to replace it")
+    for first, (t, out) in enumerate(zip(tags, files)):
         ctx.progress(0.03 * first, f"writing scan {t}")
-        out = ctx.project.work_dir / f"h5/{t}_bin{scan.bin}.h5"
         with _import_lock(ctx, t):
             refuse_scan_file(ctx.project, "new_tag", out, t)
             with written(out) as part:
                 _write_half(path, part, frames[first])
             entry = Scan(tag=t, kind=scan.kind, raw=scan.raw, h5=_relative(ctx, str(out)), bin=scan.bin)
             ctx.project.commit(lambda f, entry=entry: _put(f, entry, p.overwrite))
-        files.append(out)
     name = {"climb": "align.curve_climb", "loop": "align.curve_loop"}[p.method]
     more = {"per_frame": p.per_frame} if p.method == "loop" else {}
     z, runs = p.z, []

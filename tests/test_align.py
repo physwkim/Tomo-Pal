@@ -831,6 +831,13 @@ def test_curve_holdout_scores_each_halfs_curve_on_the_half_it_never_saw(project,
         assert h.held_gain == pytest.approx(h.own_gain, rel=0.1) and h.held_gain > h.center_gain + 0.1
     with pytest.raises(Refused, match="new_tag: scan h_even exists; pass overwrite"):
         run_job(project, "align.curve_holdout", {"tag": "m", "volume": v, "new_tag": "h"})
+    # Nor is a file no scan owns where a half goes: refused before either half is written.
+    theirs = project.work_dir / "h5/k_odd_bin2.h5"
+    theirs.write_bytes(b"theirs")
+    with pytest.raises(Refused, match="new_tag: .*k_odd_bin2.h5 exists; pass overwrite"):
+        run_job(project, "align.curve_holdout", {"tag": "m", "volume": v, "new_tag": "k"})
+    assert theirs.read_bytes() == b"theirs" and not (project.work_dir / "h5/k_even_bin2.h5").exists()
+    assert not project.reload().find_scan("k_even")
     again = {"tag": "m", "volume": v, "new_tag": "h", "method": "loop", "overwrite": True}
     r = run_job(project, "align.curve_holdout", again)
     assert r.method == "loop" and all(h.converged and h.held_gain > h.center_gain + 0.1 for h in r.halves)
