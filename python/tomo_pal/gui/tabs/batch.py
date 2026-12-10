@@ -100,12 +100,13 @@ class BatchTab(Tab):
         self.head.setText(f"group <b>{g.name}</b>: recipe [recon] {fields}")
         op = REGISTRY["recon.run"]
         # The project's file and the jobs' files read once for every row.
-        f, held = jobs.held(self.project, self._active)
+        project = self.project.as_read()
+        f, held = jobs.held(project, self._active)
         rows = []
         for tag in tags:
             params = {"tag": tag, "overwrite": self.overwrite.isChecked()}
             try:
-                p = dispatch.resolve(op, params, self.project)
+                p = dispatch.resolve(op, params, project)
             except (TomoPalError, ValidationError) as e:
                 cells = [tag, "", "", "", "", "", message(e)]
                 color = BAD
@@ -120,7 +121,7 @@ class BatchTab(Tab):
                     c["algorithm"],
                     c["filter_name"],
                     out.name,
-                    self._busy(held, dispatch.reads(op, p, self.project, f), p.out) or ("exists" if out.exists() else "to make"),
+                    self._busy(held, dispatch.reads(op, p, project, f), p.out) or ("exists" if out.exists() else "to make"),
                 ]
                 color = GOOD if cells[-1] == "exists" else None
             items = []

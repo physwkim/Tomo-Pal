@@ -1514,11 +1514,12 @@ def test_a_batch_refresh_reads_the_project_once_and_says_what_it_could_not_read(
     reload, n = type(win.project).reload, []
     monkeypatch.setattr(type(win.project), "reload", lambda self: n.append(1) or reload(self))
     tab.refresh()
-    none = len(n)
+    # One read of it for the row, its defaults and its output's name.
+    assert len(n) == 1
     del n[:]
     tab._jobs(readers)
-    # No more reads of it for the jobs or the row's clash with them.
-    assert len(n) == none and tab.table.item(0, 6).text() == "to make"
+    # No more for the jobs or the row's clash with them.
+    assert len(n) == 1 and tab.table.item(0, 6).text() == "to make"
     # A refresh the jobs' poll asked for says what it could not read, as any.
     monkeypatch.setattr(jobs, "held", lambda *_: (_ for _ in ()).throw(OSError("Stale file handle")))
     tab._jobs([])

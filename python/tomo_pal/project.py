@@ -307,6 +307,12 @@ class Project:
         )
         return cls(path)
 
+    def as_read(self) -> Project:
+        """This project as one read of its file finds it, for one that asks
+        many things of one state of the file: its `reload` reads nothing
+        more, and nothing is committed through it."""
+        return _AsRead(self)
+
     @property
     def work_dir(self) -> Path:
         return self.path.parent
@@ -421,6 +427,18 @@ class Project:
             # Every holder first: none reads or writes over what a killed one left half done.
             self._recover()
             yield
+
+
+class _AsRead(Project):
+    def __init__(self, project: Project):
+        self.path, self._steps = project.path, []
+        self.data = project.reload()
+
+    def reload(self) -> ProjectFile:
+        return self.data
+
+    def commit(self, mutation: Callable[[ProjectFile], None], files: Mapping[Path, Path] | None = None) -> ProjectFile:
+        raise TypeError("a project as read commits nothing")
 
 
 def _scans(f: ProjectFile, tags: Iterable[str]) -> dict[str, dict[str, Any] | None]:
