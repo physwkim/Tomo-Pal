@@ -319,6 +319,29 @@ def test_a_failed_read_of_its_state_does_not_lose_a_jobs_result(project, monkeyp
     assert (st.status, st.result["n"], st.finished is not None) == ("done", 3, True)
 
 
+def test_a_failed_write_of_its_progress_fails_no_job_but_one_of_its_end_does(project, monkeypatch, capsys):
+    d = idle(project, monkeypatch, {"n": 3, "dt": 0.0})
+    update, ends = jobs._update, True
+
+    def full(d, **fields):
+        if "status" not in fields and "progress" in fields or not ends:
+            raise OSError(28, "No space left on device")
+        return update(d, **fields)
+
+    monkeypatch.setattr(jobs, "_update", full)
+    assert jobs.run(d) == 0
+    st = jobs._read(d)
+    assert (st.status, st.result["n"], st.progress) == ("done", 3, 1.0)
+    assert capsys.readouterr().out.count("progress not recorded (OSError: [Errno 28] No space left on device)") == 1
+    # The end that cannot be written is the job process's failure, not its silence.
+    d = idle(project, monkeypatch, {"n": 2, "dt": 0.0})
+    monkeypatch.setattr(jobs, "_update", full)
+    ends = False
+    with pytest.raises(OSError, match="No space left"):
+        jobs.run(d)
+    assert jobs._read(d).status == "running"
+
+
 def test_a_submit_that_fails_after_starting_the_process_leaves_none_running(project, monkeypatch):
     popen, write, started, writes = subprocess.Popen, jobs._write, [], []
 

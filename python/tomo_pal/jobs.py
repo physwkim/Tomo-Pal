@@ -307,8 +307,17 @@ def run(d: Path) -> int:
     project = Project(st.project)
     eta = calls.Eta()
 
+    told = False
+
     def progress(frac: float, msg: str) -> None:
-        _update(d, progress=frac, message=msg, eta_s=eta(frac))
+        nonlocal told
+        try:
+            _update(d, progress=frac, message=msg, eta_s=eta(frac))
+        except OSError as e:
+            # Progress is no part of the op's work; the end is written past it.
+            if not told:
+                print(f"progress not recorded ({type(e).__name__}: {e}); the job runs on", flush=True)
+                told = True
 
     end: dict[str, Any] = {}
 
