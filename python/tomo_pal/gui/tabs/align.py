@@ -1012,7 +1012,8 @@ class StageDialog(qt.QDialog):
             cc = "" if c.cc_median is None else f"{c.cc_median:.2f}"
             kept = (c.kept_at or "")[:10]
             project = Path(c.kept_project).name if c.kept_project else ""
-            for j, item in enumerate((tag, "", "", cc, f"{c.tilt_deg:g}", kept, project)):
+            tilt = "parallel" if c.tilt_deg is None else f"{c.tilt_deg:g}"
+            for j, item in enumerate((tag, "", "", cc, tilt, kept, project)):
                 self.table.setItem(i, j, item if j == 0 else qt.QTableWidgetItem(item))
         self.table.blockSignals(False)
         self._draw()

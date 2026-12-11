@@ -396,8 +396,7 @@ class _Lines:
         z0 = parts.meta.z[0]
         if parts.column is None:
             raise Refused(f"{parts.volume.name} names no center: its lines cannot be drawn")
-        tilt = parts.tilt or 0.0  # the reprojector's parallel beam: every slice its own row
-        self.rp = [_core.LaminoReprojector(b, z0, parts.depth, tilt, parts.column, rows) for b in bands]
+        self.rp = [_core.LaminoReprojector(b, z0, parts.depth, parts.tilt, parts.column, rows) for b in bands]
 
     def frames(self, k: int, theta: np.ndarray) -> np.ndarray:
         return np.asarray(self.rp[k].project([float(t) for t in theta]))

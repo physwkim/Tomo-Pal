@@ -181,8 +181,9 @@ fn array3(a: &PyReadonlyArray3<f32>) -> Array3<f32> {
     Array3::from_shape_vec(v.dim(), v.iter().copied().collect()).expect("its own elements")
 }
 
-/// `band` `[nb, n, n]`, slices `z0..z0+nb` of a volume `depth` slices deep,
-/// held on the GPU for `project`. CUDA.
+/// `band` `[nb, n, n]`, slices `z0..z0+nb` of a volume `depth` slices deep
+/// at `tilt_deg` (`None` is parallel beam), held on the GPU for `project`.
+/// CUDA.
 #[pyclass(frozen, module = "tomo_pal._core")]
 struct LaminoReprojector(tomoxide::cuda::LaminoReprojector);
 
@@ -194,11 +195,13 @@ impl LaminoReprojector {
         band: PyReadonlyArray3<f32>,
         z0: usize,
         depth: usize,
-        tilt_deg: f32,
+        tilt_deg: Option<f32>,
         center: f32,
         rows: usize,
     ) -> PyResult<Self> {
         let b = array3(&band);
+        // Parallel beam projects as tilt 0: `depth` is given, not derived.
+        let tilt_deg = tilt_deg.unwrap_or(0.0);
         py.detach(|| {
             tomoxide::cuda::LaminoReprojector::new(b.view(), z0, depth, tilt_deg, center, rows)
         })
