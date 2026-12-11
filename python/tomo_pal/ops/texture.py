@@ -23,7 +23,7 @@ from scipy import ndimage
 from skimage.feature import peak_local_max
 from skimage.segmentation import watershed
 
-from tomo_pal import Refused, _core, scans, units
+from tomo_pal import Exists, Refused, _core, scans, units
 from tomo_pal.artifacts import save_h5, written
 from tomo_pal.dispatch import Context, validate
 from tomo_pal.ops.chem import Box, FitParams, fit_holds, fits, spectrum_path
@@ -589,6 +589,8 @@ def _bind_texture(p: TextureParams, project: Project) -> TextureParams:
     for name in ("chem.particles", "chem.texture_spectrum"):
         try:
             validate(REGISTRY[name], {"series": p.series, "overwrite": p.overwrite}, project)
+        except Exists as e:
+            raise Exists(e.what, name) from e
         except Refused as e:
             raise Refused(f"{name}: {e}") from e
     return p

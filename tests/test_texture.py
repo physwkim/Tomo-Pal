@@ -6,7 +6,7 @@ import pytest
 from test_chem import EV, FIT, SHAPE, _mu
 from test_energy import _blob, _decided, _final, _frames, run
 
-from tomo_pal import Refused, dispatch
+from tomo_pal import Exists, Refused, dispatch
 from tomo_pal.artifacts import save_h5
 from tomo_pal.ops import REGISTRY
 from tomo_pal.ops import texture as T
@@ -180,7 +180,7 @@ def test_the_particles_are_those_of_the_references_volume_as_it_stands(fitted, r
     with pytest.raises(Refused, match="z: 4-40 is not slices of the volume's 32"):
         dispatch.validate(REGISTRY["chem.particles"], {"series": "s", "z": (4, 40), "overwrite": True}, p)
     # chem.texture writes them again: refused as that is, before its job.
-    with pytest.raises(Refused, match=r"chem.particles: out: .*s_particles.h5 exists; pass overwrite to replace it"):
+    with pytest.raises(Exists, match=r"chem.particles: .*s_particles.h5 exists; pass overwrite to replace it"):
         dispatch.validate(REGISTRY["chem.texture"], {"series": "s"}, p)
     dispatch.validate(REGISTRY["chem.texture"], {"series": "s", "overwrite": True}, p)
     with pytest.raises(Refused, match="no series t"):
