@@ -11,7 +11,7 @@ import h5py
 import numpy as np
 from pydantic import BaseModel, Field
 
-from tomo_pal import Refused, _core, beamlines, dxchange, locks
+from tomo_pal import Exists, Refused, _core, beamlines, dxchange, locks
 from tomo_pal.artifacts import staged
 from tomo_pal.dispatch import Context, import_lock_path, refuse_scan_file
 from tomo_pal.ops.registry import InPath, OptOutPath, OutputParams, Params, Result, op
@@ -73,7 +73,7 @@ def _put(f: ProjectFile, scan: Scan, overwrite: bool) -> None:
         f.scan.append(scan)
         return
     if not overwrite:
-        raise Refused(f"scan {scan.tag} exists; pass overwrite to replace it")
+        raise Exists(f"scan {scan.tag}")
     scan.group = old.group
     if scan.series is None:
         scan.series, scan.energy_ev = old.series, old.energy_ev
@@ -130,9 +130,9 @@ def import_(ctx: Context, p: ImportParams) -> ImportResult:
     with _import_lock(ctx, p.raw):
         # Rechecked under the lock; the dispatcher checked both before it.
         if ctx.project.reload().find_scan(p.tag) and not p.overwrite:
-            raise Refused(f"scan {p.tag} exists; pass overwrite to replace it")
+            raise Exists(f"scan {p.tag}")
         if out.exists() and not p.overwrite:
-            raise Refused(f"out: {out} exists; pass overwrite to replace it")
+            raise Exists(str(out), "out")
         refuse_scan_file(ctx.project, "out", out, p.tag)
         with staged(out) as part:
             r = json.loads(
@@ -236,9 +236,9 @@ def import_from(ctx: Context, p: ImportFromParams) -> ImportFromResult:
     given = beamlines.Given(p.ind_tomo, p.ind_flat, p.ind_dark, p.exchange_rank, p.layer, p.data_path, p.image_key_path)
     with _import_lock(ctx, p.path):
         if ctx.project.reload().find_scan(p.tag) and not p.overwrite:
-            raise Refused(f"scan {p.tag} exists; pass overwrite to replace it")
+            raise Exists(f"scan {p.tag}")
         if out.exists() and not p.overwrite:
-            raise Refused(f"out: {out} exists; pass overwrite to replace it")
+            raise Exists(str(out), "out")
         refuse_scan_file(ctx.project, "out", out, p.tag)
         if not src.exists() and not src.parent.is_dir():
             raise Refused(f"no {src}")

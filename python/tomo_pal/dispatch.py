@@ -18,7 +18,7 @@ from typing import IO, Any, Callable, Iterator, Literal
 
 from pydantic import BaseModel, ValidationError
 
-from tomo_pal import Refused, TomoPalError, _core, calls, gpus, locks, remote
+from tomo_pal import Exists, Refused, TomoPalError, _core, calls, gpus, locks, remote
 from tomo_pal.ops.registry import REGISTRY, Op, Params, Result, _In, _Out
 from tomo_pal.project import Project, ProjectFile, is_under
 
@@ -253,17 +253,27 @@ def _close(path: Path, entry: dict[str, Any], params: Any, t0: float) -> None:
 def validate(op: Op, params: dict[str, Any] | Params, project: Project) -> Params:
     """`params` checked against `op`, with its paths resolved and checked: an
     output that exists is refused without overwrite, and one that is a scan's
-    file unless `op` writes that scan. The scan `op` writes is refused without
-    overwrite too, wherever its file is."""
+    file unless `op` writes that scan. The scan `op` writes, and what its
+    `also_writes` names, is refused without overwrite too, wherever its file
+    is."""
     p = resolve(op, params, project)
     mine = getattr(p, op.writes_scan) if op.writes_scan else None
     for k in op.path_fields(_Out):
         path = Path(getattr(p, k))
         if path.exists() and not getattr(p, "overwrite"):
-            raise Refused(f"{k}: {path} exists; pass overwrite to replace it")
+            raise Exists(str(path), k)
         refuse_scan_file(project, k, path, mine)
     if mine and project.reload().find_scan(mine) and not getattr(p, "overwrite"):
-        raise Refused(f"{op.writes_scan}: scan {mine} exists; pass overwrite to replace it")
+        raise Exists(f"scan {mine}", op.writes_scan)
+    if op.also_writes is not None and not getattr(p, "overwrite"):
+        tags, files = op.also_writes(p, project)
+        f = project.reload()
+        for t in tags:
+            if f.find_scan(t):
+                raise Exists(f"scan {t}")
+        for path in files:
+            if path.exists():
+                raise Exists(str(path))
     return p
 
 

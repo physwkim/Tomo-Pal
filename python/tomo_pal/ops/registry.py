@@ -10,6 +10,7 @@ import importlib
 import pkgutil
 import re
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Annotated, Any, Callable, Iterable, Literal, get_args, get_origin
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, PrivateAttr
@@ -111,6 +112,10 @@ class Op:
     # The params field naming the scan this op writes: the one scan whose
     # file its outputs may replace.
     writes_scan: str | None = None
+    # (params, project) -> the scans and the files the op writes besides its
+    # output paths and `writes_scan`'s scan: validation refuses each that
+    # exists without overwrite, as it does those, so a job at its submit.
+    also_writes: Callable[[Any, Any], tuple[list[str], list[Path]]] | None = None
     # The dispatcher refuses the op in a project of another kind.
     kinds: Kinds = BOTH
     # The dispatcher refuses the op in a project whose scans form no energy
@@ -166,6 +171,7 @@ def build(
     bind: Callable[[Any, Any], Any] | None = None,
     prepare: Callable[[Any, Any], None] | None = None,
     writes_scan: str | None = None,
+    also_writes: Callable[[Any, Any], tuple[list[str], list[Path]]] | None = None,
     kinds: Kinds = BOTH,
     xanes: bool = False,
     reads: Callable[[Any, Any], list[str]] | None = None,
@@ -185,10 +191,10 @@ def build(
         if cost == "job":
             raise TypeError(f"op {name}: a job op states the scans it reads (scans)")
         scans = ()
-    o = Op(name, cost, params, result, fn, gpu, default_out, bind, prepare, writes_scan, kinds, xanes, reads, scans)
+    o = Op(name, cost, params, result, fn, gpu, default_out, bind, prepare, writes_scan, also_writes, kinds, xanes, reads, scans)
     if unknown := set(() if callable(scans) else scans) - set(params.model_fields):
         raise TypeError(f"op {name}: scans names no params field {sorted(unknown)}")
-    if o.path_fields(_Out) and not issubclass(params, OutputParams):
+    if (o.path_fields(_Out) or also_writes) and not issubclass(params, OutputParams):
         raise TypeError(f"op {name} writes files; its params must derive OutputParams")
     optional = [k for k in o.path_fields(_Out) if not params.model_fields[k].is_required()]
     if optional and default_out is None:
@@ -207,6 +213,7 @@ def op(
     bind: Callable[[Any, Any], Any] | None = None,
     prepare: Callable[[Any, Any], None] | None = None,
     writes_scan: str | None = None,
+    also_writes: Callable[[Any, Any], tuple[list[str], list[Path]]] | None = None,
     kinds: Kinds = BOTH,
     xanes: bool = False,
     reads: Callable[[Any, Any], list[str]] | None = None,
@@ -226,6 +233,7 @@ def op(
             bind=bind,
             prepare=prepare,
             writes_scan=writes_scan,
+            also_writes=also_writes,
             kinds=kinds,
             xanes=xanes,
             reads=reads,

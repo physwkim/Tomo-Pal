@@ -11,7 +11,7 @@ import pytest
 from conftest import DATA, band_at, phantom
 from scipy import ndimage
 
-from tomo_pal import Refused, _core, dispatch, jobs, scans
+from tomo_pal import Exists, Refused, _core, dispatch, jobs, scans
 from tomo_pal import project as project_file
 from tomo_pal.artifacts import load_h5, save_h5
 from tomo_pal.ops import REGISTRY, curve
@@ -681,6 +681,32 @@ def test_a_curve_op_refuses_an_existing_new_tag_when_submitted(project, monkeypa
         jobs.submit(project, "align.roll_apply", {"tag": "a", "curve": "c.h5", "new_tag": "n"}, "cli")
 
 
+def test_a_curve_op_refuses_the_files_and_scans_it_writes_besides_its_outputs_when_submitted(project, monkeypatch):
+    # Submit refuses a GPU op first on a core without CUDA; nothing here runs.
+    monkeypatch.setattr(dispatch._core, "cuda_enabled", lambda: True)
+    _scan(project, "a", [0.0, 90, 180, 270])
+    _scan(project, "k_even_moved", [0.0, 90, 180, 270])
+    save_h5(project.work_dir / "c.h5", {"tag": "a"}, theta_deg=np.zeros(4))
+    (project.work_dir / "artifacts").mkdir()
+    (project.work_dir / "h5").mkdir()
+    for name, more, theirs in [
+        ("align.curve_loop", {"new_tag": "l"}, "artifacts/l_rounds.h5"),
+        ("align.curve_loop", {"new_tag": "p", "stop_rule": "curve"}, "artifacts/p_applied.h5"),
+        ("align.geometry_loop", {"new_tag": "g"}, "artifacts/g_cycle4_tilts.h5"),
+        ("align.curve_holdout", {"new_tag": "h"}, "h5/h_odd_bin2.h5"),
+    ]:
+        (project.work_dir / theirs).touch()
+        params = {"tag": "a", "volume": "c.h5", **more}
+        with pytest.raises(Exists, match=f"^{re.escape(str(project.work_dir / theirs))} exists; pass overwrite"):
+            jobs.submit(project, name, params, "cli")
+        dispatch.validate(REGISTRY[name], params | {"overwrite": True}, project)
+    with pytest.raises(Exists, match="^scan k_even_moved exists; pass overwrite"):
+        jobs.submit(project, "align.curve_holdout", {"tag": "a", "volume": "c.h5", "new_tag": "k"}, "cli")
+    # A loop that pins no curve writes none.
+    dispatch.validate(REGISTRY["align.curve_loop"], {"tag": "a", "volume": "c.h5", "new_tag": "p"}, project)
+    assert jobs.list_(project) == []
+
+
 
 @pytest.mark.gpu
 def test_curve_loop_rounds_until_the_curve_stops_moving(project, run_job):
@@ -956,12 +982,12 @@ def test_curve_holdout_scores_each_halfs_curve_on_the_half_it_never_saw(project,
     for h in r.halves:
         assert h.converged and h.center_px == pytest.approx(c, abs=0.5)
         assert h.held_gain == pytest.approx(h.own_gain, rel=0.1) and h.held_gain > h.center_gain + 0.1
-    with pytest.raises(Refused, match="new_tag: scan h_even exists; pass overwrite"):
+    with pytest.raises(Refused, match="scan h_even exists; pass overwrite"):
         run_job(project, "align.curve_holdout", {"tag": "m", "volume": v, "new_tag": "h"})
     # Nor is a file no scan owns where a half goes: refused before either half is written.
     theirs = project.work_dir / "h5/k_odd_bin2.h5"
     theirs.write_bytes(b"theirs")
-    with pytest.raises(Refused, match="new_tag: .*k_odd_bin2.h5 exists; pass overwrite"):
+    with pytest.raises(Refused, match=".*k_odd_bin2.h5 exists; pass overwrite"):
         run_job(project, "align.curve_holdout", {"tag": "m", "volume": v, "new_tag": "k"})
     assert theirs.read_bytes() == b"theirs" and not (project.work_dir / "h5/k_even_bin2.h5").exists()
     assert not project.reload().find_scan("k_even")

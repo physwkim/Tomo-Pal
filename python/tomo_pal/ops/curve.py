@@ -30,7 +30,7 @@ from pydantic import BaseModel, Field
 from scipy import ndimage
 from scipy.optimize import minimize, minimize_scalar
 
-from tomo_pal import Refused, _core, dxchange, scans, units
+from tomo_pal import Exists, Refused, _core, dxchange, scans, units
 from tomo_pal.artifacts import load_h5, save_h5, staged, written
 from tomo_pal.dispatch import Context, refuse_scan_file, validate
 from tomo_pal.ops.align import TiltFocus, TiltScanResult, _band_as_read, _digest, _padded, _stem
@@ -711,7 +711,7 @@ def curve_apply(ctx: Context, p: ApplyParams) -> ApplyResult:
     with _import_lock(ctx, p.new_tag):
         # Rechecked under the lock; the dispatcher checked the tag before it.
         if ctx.project.reload().find_scan(p.new_tag) and not p.overwrite:
-            raise Refused(f"scan {p.new_tag} exists; pass overwrite to replace it")
+            raise Exists(f"scan {p.new_tag}")
         refuse_scan_file(ctx.project, "out", out, p.new_tag)
         mark = {"source": p.tag, "curve": _relative(ctx, p.curve), "roll_deg": roll}
         with staged(out) as part:
@@ -1238,6 +1238,17 @@ def _recorded(volume: str | Path) -> dict[str, Any] | None:
     return None if loop is None else json.loads(loop)
 
 
+def _loop_files(project: Project, new_tag: str) -> tuple[Path, Path]:
+    """A loop into `new_tag`'s planes and its pinned curve."""
+    at = project.work_dir / "artifacts"
+    return (at / f"{new_tag}_rounds.h5").resolve(), (at / f"{new_tag}_applied.h5").resolve()
+
+
+def _loop_writes(p: LoopParams, project: Project) -> tuple[list[str], list[Path]]:
+    planes, applied = _loop_files(project, p.new_tag)
+    return [], [planes, *([applied] if p.pin_translation else [])]
+
+
 @op(
     "align.curve_loop",
     cost="job",
@@ -1248,6 +1259,7 @@ def _recorded(volume: str | Path) -> dict[str, Any] | None:
     bind=_bind_loop,
     prepare=_build_cli,
     writes_scan="new_tag",
+    also_writes=_loop_writes,
     scans=("tag", "new_tag"),
 )
 @_whole(lambda ctx, p: [p.out, p.volume_out, *_fit_files(ctx, p.new_tag, p.max_rounds)])
@@ -1420,12 +1432,7 @@ def curve_loop(ctx: Context, p: LoopParams, given: tuple[str | None, ...] = ()) 
         return validate(measure, own, ctx.project)
 
     s, c = _sight(ctx.project, params(0, p.z))
-    planes = str((ctx.project.work_dir / f"artifacts/{p.new_tag}_rounds.h5").resolve())
-    if Path(planes).exists() and not p.overwrite:
-        raise Refused(f"{planes} exists; pass overwrite to replace it")
-    applied = str((ctx.project.work_dir / f"artifacts/{p.new_tag}_applied.h5").resolve())
-    if p.pin_translation and Path(applied).exists() and not p.overwrite:
-        raise Refused(f"{applied} exists; pass overwrite to replace it")
+    planes, applied = map(str, _loop_files(ctx.project, p.new_tag))
     z = p.z or _best_band(ctx, p.volume, s.depth, s.path, s.index, s.theta, s.geometry(c), p.roll_deg)
     _inside(z, s.depth)
     ctx.progress(0.0, f"loading scan {p.tag}")
@@ -2143,9 +2150,14 @@ def _halves(p: HoldoutParams) -> list[str]:
     return [f"{p.new_tag}_even", f"{p.new_tag}_odd"]
 
 
-def _half_files(ctx: Context, p: HoldoutParams) -> list[Path]:
-    b = scans.find(ctx.project, p.tag)[0].bin
-    return [ctx.project.work_dir / f"h5/{t}_bin{b}.h5" for t in _halves(p)]
+def _half_files(project: Project, p: HoldoutParams) -> list[Path]:
+    b = scans.find(project, p.tag)[0].bin
+    return [project.work_dir / f"h5/{t}_bin{b}.h5" for t in _halves(p)]
+
+
+def _holdout_writes(p: HoldoutParams, project: Project) -> tuple[list[str], list[Path]]:
+    # A half's file that is no scan's is someone's all the same.
+    return [t + more for t in _halves(p) for more in ("", "_moved")], _half_files(project, p)
 
 
 def _write_half(path: Path, dst: Path, frames: np.ndarray) -> None:
@@ -2167,9 +2179,10 @@ def _write_half(path: Path, dst: Path, frames: np.ndarray) -> None:
     result=HoldoutResult,
     gpu=True,
     prepare=_build_cli,
+    also_writes=_holdout_writes,
     scans=lambda p, _: [p.tag, *(h + moved for h in _halves(p) for moved in ("", "_moved"))],
 )
-@_whole(_half_files, _halves)
+@_whole(lambda ctx, p: _half_files(ctx.project, p), _halves)
 def curve_holdout(ctx: Context, p: HoldoutParams) -> HoldoutResult:
     """Whether an alignment of scan `tag` finds the stage's motion or fits
     the frames it was run on: the even and the odd frames are written as
@@ -2210,15 +2223,7 @@ def curve_holdout(ctx: Context, p: HoldoutParams) -> HoldoutResult:
     recipe = json.loads(prov["recipe"]) if "recipe" in prov else _checked(dict(ctx.project.data.recon))
     theta = scans.theta_deg(path)
     frames = _half_frames(theta, _half_turn(theta) if ctx.project.data.geometry.kind == "tomo" else 0)
-    tags, files = _halves(p), _half_files(ctx, p)
-    if not p.overwrite:
-        for t in (t + more for t in tags for more in ("", "_moved")):
-            if ctx.project.reload().find_scan(t):
-                raise Refused(f"new_tag: scan {t} exists; pass overwrite to replace it")
-        # A half's file that is no scan's is someone's all the same.
-        for out in files:
-            if out.exists():
-                raise Refused(f"new_tag: {out} exists; pass overwrite to replace it")
+    tags, files = _halves(p), _half_files(ctx.project, p)
     for first, (t, out) in enumerate(zip(tags, files)):
         ctx.progress(0.03 * first, f"writing scan {t}")
         with _import_lock(ctx, t):
@@ -2630,6 +2635,14 @@ def _scan_arrays(got: list[_Recon]) -> dict[str, np.ndarray]:
     return {"layer": np.stack(layers), "xz": _padded(xz), "focus_by_z": _padded(by_z)}
 
 
+_KEPT = ("curve", "rounds", "tilts", "rolls")
+
+
+def _kept(project: Project, new_tag: str, k: int, what: str) -> Path:
+    """Geometry loop cycle `k`'s `what` file, one of `_KEPT`."""
+    return (project.work_dir / f"artifacts/{new_tag}_cycle{k}_{what}.h5").resolve()
+
+
 @op(
     "align.geometry_loop",
     cost="job",
@@ -2639,6 +2652,7 @@ def _scan_arrays(got: list[_Recon]) -> dict[str, np.ndarray]:
     default_out=_loop_out,
     prepare=_build_cli,
     writes_scan="new_tag",
+    also_writes=lambda p, project: ([], [_kept(project, p.new_tag, k, w) for k in range(1, p.max_cycles + 1) for w in _KEPT]),
     scans=("tag", "new_tag"),
 )
 def geometry_loop(ctx: Context, p: GeometryParams) -> GeometryResult:
@@ -2735,12 +2749,8 @@ def geometry_loop(ctx: Context, p: GeometryParams) -> GeometryResult:
     recipe = json.loads(prov["recipe"]) if "recipe" in prov else _checked(dict(ctx.project.data.recon))
 
     def kept(k: int, what: str) -> str:
-        return str((ctx.project.work_dir / f"artifacts/{p.new_tag}_cycle{k}_{what}.h5").resolve())
+        return str(_kept(ctx.project, p.new_tag, k, what))
 
-    for k in range(1, p.max_cycles + 1):
-        for what in ("curve", "rounds", "tilts", "rolls"):
-            if Path(kept(k, what)).exists() and not p.overwrite:
-                raise Refused(f"{kept(k, what)} exists; pass overwrite to replace it")
     roll, volume, z, seed = p.roll_deg, p.volume, p.z, p.seed
     cycles: list[GeometryCycle] = []
     n = p.max_cycles

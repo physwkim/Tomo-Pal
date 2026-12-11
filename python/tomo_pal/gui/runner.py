@@ -19,7 +19,7 @@ from pydantic import ValidationError
 from silx.gui import qt
 from silx.gui.utils.concurrent import submitToQtMainThread
 
-from tomo_pal import TomoPalError, _core, dispatch, jobs
+from tomo_pal import Exists, TomoPalError, _core, dispatch, jobs
 from tomo_pal.dispatch import message
 from tomo_pal.jobs import JobState
 from tomo_pal.ops.registry import REGISTRY, Result
@@ -46,8 +46,9 @@ class Runner(qt.QObject):
     submitted = qt.Signal(object)  # JobState: started, or done on the params
 
     def __init__(self, project: Project, ask: Callable[[str], bool], parent: qt.QObject | None = None):
-        """`ask(op)` is whether to cancel op, running on the channel of a
-        call a click started."""
+        """`ask(question)` is the user's yes to it: to cancel the op running
+        on the channel of a call a click started, and to call again with
+        overwrite an op refused for what exists."""
         super().__init__(parent)
         self.project = project
         self._ask = ask
@@ -57,6 +58,9 @@ class Runner(qt.QObject):
         self._gen: dict[str, int] = {}
         self._running: dict[str, tuple[str, _core.CancelToken]] = {}  # channel: op, its cancel
         self._closed = False  # under the lock: no call starts or tells anything once set
+
+    def _may_replace(self, e: Exists, params: dict[str, Any]) -> bool:
+        return not params.get("overwrite") and self._ask(f"{e.what} exists. Replace it?")
 
     def running(self) -> list[str]:
         """The ops running now, one a channel."""
@@ -83,7 +87,7 @@ class Runner(qt.QObject):
             # The question's event loop runs other slots, which no click started.
             t = _by_hand.set(False)
             try:
-                if not self._ask(running[0]):
+                if not self._ask(f"{running[0]} is still running. Cancel it?"):
                     return
                 running[1].cancel()
             finally:
@@ -94,6 +98,21 @@ class Runner(qt.QObject):
         def current() -> bool:
             with self._lock:
                 return not self._closed and self._gen[ch] == gen
+
+        def replace(e: Exists) -> None:
+            # On the Qt thread once the call ended. A call started as the
+            # question is up supersedes it, answered or not.
+            if not current():
+                return
+            yes = self._may_replace(e, params)
+            if not current():
+                return
+            if yes:
+                self.run(name, {**params, "overwrite": True}, done, channel, failed)
+                return
+            self._tell(self.failed, name, message(e))
+            if failed is not None:
+                failed(message(e))
 
         def work() -> None:
             with self._lock:
@@ -109,6 +128,10 @@ class Runner(qt.QObject):
                     progress=lambda frac, msg: self._tell(self.progressed, ch, frac, msg),
                     cancel=cancel,
                 )
+            except Exists as e:
+                if current():
+                    submitToQtMainThread(replace, e)
+                return
             except Exception as e:
                 if current():
                     self._tell(self.failed, name, message(e))
@@ -141,6 +164,11 @@ class Runner(qt.QObject):
         params (`jobs.answering`); None, with `failed` emitted, when refused."""
         try:
             st = jobs.answering(self.project, name, params) or jobs.submit(self.project, name, params, "gui")
+        except Exists as e:
+            if self._may_replace(e, params):
+                return self.submit(name, {**params, "overwrite": True})
+            self.failed.emit(name, message(e))
+            return None
         except (TomoPalError, ValidationError, OSError) as e:
             self.failed.emit(name, message(e))
             return None

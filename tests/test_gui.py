@@ -46,9 +46,9 @@ from test_scan import _frames
 from vispy.app.canvas import MouseEvent
 from vispy.gloo.gl import _gl2
 
-from tomo_pal import TomoPalError, _core, dispatch, jobs, remote
+from tomo_pal import Exists, TomoPalError, _core, dispatch, jobs, remote
 from tomo_pal.artifacts import load_h5, save_h5
-from tomo_pal.gui import status
+from tomo_pal.gui import prompts, status
 from tomo_pal.gui.actions import ACTIONS, RunOpDialog
 from tomo_pal.gui.form import ParamsForm
 from tomo_pal.gui.runner import Runner, by_hand
@@ -212,7 +212,7 @@ def test_a_click_asks_whether_to_cancel_the_call_running_on_its_channel(app, pro
     runner.run(name, {"i": 1}, done.append, channel="c", failed=failed.append)
     assert started.wait(10)
     by_hand(lambda: runner.run(name, {"i": 2}, done.append, channel="c", failed=failed.append))
-    assert asked == [name] and tokens[0].is_cancelled() == answer
+    assert asked == [f"{name} is still running. Cancel it?"] and tokens[0].is_cancelled() == answer
     gate.set()
     assert pump(app, 10, lambda: done)
     pump(app, 0.2)
@@ -243,7 +243,77 @@ def test_a_call_the_question_starts_does_not_ask(app, project, monkeypatch):
     assert pump(app, 10, lambda: done)
     pump(app, 0.2)
     runner.shutdown()
-    assert asked == [name] and ran == [1, 3] and done == [3]
+    assert asked == [f"{name} is still running. Cancel it?"] and ran == [1, 3] and done == [3]
+
+
+def _existing_unless_overwrite(ran):
+    """A dispatch.run whose call 1 is refused for the file it would write
+    unless it passes overwrite."""
+
+    def run(name, params, **kw):
+        ran.append(params)
+        if params["i"] == 1 and not params.get("overwrite"):
+            raise Exists("v.png", "out")
+        return params["i"]
+
+    return run
+
+
+@pytest.mark.parametrize("answer", [True, False])
+def test_a_call_refused_for_what_exists_runs_again_with_overwrite_on_a_yes(app, project, monkeypatch, answer):
+    ran, done, failed, asked = [], [], [], []
+    monkeypatch.setattr(dispatch, "run", _existing_unless_overwrite(ran))
+    runner = Runner(project, lambda q: asked.append(q) or answer)
+    name = next(n for n, o in REGISTRY.items() if o.cost != "job")
+    runner.run(name, {"i": 1}, done.append, channel="c", failed=failed.append)
+    assert pump(app, 10, lambda: done or failed)
+    pump(app, 0.2)
+    runner.shutdown()
+    assert asked == ["v.png exists. Replace it?"]
+    if answer:
+        assert (ran, done, failed) == ([{"i": 1}, {"i": 1, "overwrite": True}], [1], [])
+    else:
+        assert (ran, done, failed) == ([{"i": 1}], [], ["out: v.png exists; pass overwrite to replace it"])
+
+
+def test_a_call_started_as_the_replace_question_is_up_supersedes_the_refused_one(app, project, monkeypatch):
+    ran, done = [], []
+    monkeypatch.setattr(dispatch, "run", _existing_unless_overwrite(ran))
+    name = next(n for n, o in REGISTRY.items() if o.cost != "job")
+
+    def ask(q):
+        # A slider moved while the question is up.
+        runner.run(name, {"i": 2}, done.append, channel="c")
+        return True
+
+    runner = Runner(project, ask)
+    runner.run(name, {"i": 1}, done.append, channel="c")
+    assert pump(app, 10, lambda: done)
+    pump(app, 0.2)
+    runner.shutdown()
+    assert ran == [{"i": 1}, {"i": 2}] and done == [2]
+
+
+@pytest.mark.parametrize("answer", [True, False])
+def test_a_job_refused_for_what_exists_is_submitted_again_with_overwrite_on_a_yes(app, project, monkeypatch, answer):
+    sent, failed, asked = [], [], []
+
+    def submit(project, name, params, caller):
+        sent.append(params)
+        if not params.get("overwrite"):
+            raise Exists("v_bin2.h5", "out")
+        return "the job"
+
+    monkeypatch.setattr(jobs, "answering", lambda *a: None)
+    monkeypatch.setattr(jobs, "submit", submit)
+    runner = Runner(project, lambda q: asked.append(q) or answer)
+    runner.failed.connect(lambda op, m: failed.append(m))
+    got = runner.submit("export.bin", {"volume": "v.h5"})
+    assert asked == ["v_bin2.h5 exists. Replace it?"]
+    if answer:
+        assert (got, sent, failed) == ("the job", [{"volume": "v.h5"}, {"volume": "v.h5", "overwrite": True}], [])
+    else:
+        assert (got, sent, failed) == (None, [{"volume": "v.h5"}], ["out: v_bin2.h5 exists; pass overwrite to replace it"])
 
 
 def test_shutdown_cancels_the_call_running_and_nothing_is_told_after(app, project, monkeypatch):
@@ -1431,8 +1501,11 @@ def test_a_job_resubmitted_on_a_done_jobs_params_shows_that_job_until_its_input_
     os.utime(win.project.work_dir / "v.h5")
     failed = []
     win.runner.failed.connect(lambda op, m: failed.append(m))
-    assert win.runner.submit("export.bin", {"volume": "v.h5"}) is None
-    assert "exists; pass overwrite to replace it" in failed[0]
+    out = jobs.list_(win.project)[0].params["out"]
+    with prompts.answering([False]) as asked:
+        assert win.runner.submit("export.bin", {"volume": "v.h5"}) is None
+    assert [q["question"] for q in asked] == [f"{out} exists. Replace it?"]
+    assert failed == [f"out: {out} exists; pass overwrite to replace it"]
     dialog.close()
 
 

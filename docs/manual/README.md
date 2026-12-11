@@ -328,8 +328,8 @@ Compare/Split 결과(표, 변형 레이어)는 위 입력을 바꾸거나 **Prev
 digest라서, ROI·z·후보를 바꿔 다시 돌리면 앞 결과를 덮지 않고 새 파일이 된다.
 입력이 같고 그 작업 뒤 프로젝트와 데이터가 바뀌지 않았으면 다시 돌리지 않고 그
 작업의 결과를 보여 준다. 그 사이 프로젝트가 바뀌었으면(예: 값을 Decide함) 같은
-입력은 `… exists; pass overwrite to replace it`으로 거절되고, GUI에는 이 결과
-파일을 덮어쓰는 옵션이 없다.
+입력은 `… exists; pass overwrite to replace it`으로 거절되고, GUI는 `… exists.
+Replace it?`라고 물어 Yes면 그 결과 파일을 덮어쓰며 다시 돌린다.
 
 ## 5. Batch: 최종 volume 재구성
 

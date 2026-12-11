@@ -12,4 +12,14 @@ if os.name == "nt" and "CUDA_PATH" in os.environ:
 
 from tomo_pal._core import Refused, TomoPalError  # noqa: E402
 
-__all__ = ["TomoPalError", "Refused"]
+
+class Exists(Refused):
+    """Refused for `what` a call would write, which exists: the refusal the
+    same call with overwrite answers."""
+
+    def __init__(self, what: str, field: str | None = None):
+        self.what = what
+        super().__init__((f"{field}: " if field else "") + f"{what} exists; pass overwrite to replace it")
+
+
+__all__ = ["TomoPalError", "Refused", "Exists"]

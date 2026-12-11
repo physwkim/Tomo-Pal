@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field, ValidationError
 from scipy import fft as sfft
 from scipy import ndimage
 
-from tomo_pal import Refused, TomoPalError, _core, dispatch, dxchange, scans, units
+from tomo_pal import Exists, Refused, TomoPalError, _core, dispatch, dxchange, scans, units
 from tomo_pal.artifacts import load_h5, save_h5, staged, written
 from tomo_pal.dispatch import Context, refuse_scan_file
 from tomo_pal.ops.curve import CORRECTED, _apply_out, _centered, _moved_from, _refuse_corrected, _shifts, _write_moved
@@ -310,7 +310,7 @@ def apply(ctx: Context, p: ApplyParams) -> ApplyResult:
     with _import_lock(ctx, p.new_tag):
         # Rechecked under the lock; the dispatcher checked the tag before it.
         if ctx.project.reload().find_scan(p.new_tag) and not p.overwrite:
-            raise Refused(f"scan {p.new_tag} exists; pass overwrite to replace it")
+            raise Exists(f"scan {p.new_tag}")
         refuse_scan_file(ctx.project, "out", out, p.new_tag)
         # Before a frame is written; the commit checks it again.
         place(ctx.project.data)

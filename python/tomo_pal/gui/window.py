@@ -119,7 +119,7 @@ class MainWindow(qt.QMainWindow):
         self.tag: str | None = None
         self.volume: str | None = None
 
-        self.runner = Runner(project, self._cancel_running, self)
+        self.runner = Runner(project, lambda q: prompts.confirm(self, q), self)
         self.runner.failed.connect(lambda op, msg: self.statusBar().showMessage(f"{op}: {msg}", 20000))
         self.runner.progressed.connect(self._progress)
         self.runner.ended.connect(self._progress_ended)
@@ -510,10 +510,6 @@ class MainWindow(qt.QMainWindow):
 
     def _next(self) -> None:
         self.show_tab(self._status_now.next_tab)
-
-    def _cancel_running(self, op: str) -> bool:
-        q = f"{op} is still running. Cancel it?"
-        return prompts.confirm(self, q)
 
     def _confirm(self) -> None:
         """The agent's standing decisions decided again by the user."""
