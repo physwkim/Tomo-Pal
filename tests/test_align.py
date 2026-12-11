@@ -362,19 +362,20 @@ def _blobs(shape, n=120, radius=40):
 
 
 def _curve_scan(
-    project, n=90, size=128, center_b=66.0, tilt=20.0, roll=0.0, jitter_px=0.0, scrambled=(), depth=80, harmonics=(2, 3)
+    project, n=90, size=128, center_b=66.0, tilt=20.0, roll=0.0, jitter_px=0.0, scrambled=(), depth=80, harmonics=(2, 3), drift=(0.0, 0.0)
 ):
     """A bin-2 scan whose frames are projections of a known volume, each moved
     by a known curve in full-resolution px and by `jitter_px` RMS of its own,
     then turned by `roll` degrees; frames `scrambled` have their pixels shuffled.
     Slices from `depth` on are empty. The curve is dy's and dx's `harmonics`
-    of the stage angle."""
+    of the stage angle, and `drift` px in each from the first frame to the last."""
     vol = _blobs((80, size, size))
     vol[depth:] = 0
     theta = np.arange(n) * 360.0 / n
     rng = np.random.default_rng(5)
-    dy = 6 * np.sin(np.radians(harmonics[0] * theta)) + rng.normal(0, jitter_px, n)
-    dx = 8 * np.cos(np.radians(harmonics[1] * theta)) + rng.normal(0, jitter_px, n)
+    ramp = np.linspace(-0.5, 0.5, n)
+    dy = 6 * np.sin(np.radians(harmonics[0] * theta)) + drift[0] * ramp + rng.normal(0, jitter_px, n)
+    dx = 8 * np.cos(np.radians(harmonics[1] * theta)) + drift[1] * ramp + rng.normal(0, jitter_px, n)
     band = vol - vol.mean(axis=(1, 2), keepdims=True)
     frames = []
     for f, y, x in zip(_core.LaminoReprojector(band, 0, 80, tilt, center_b, size).project(theta.tolist()), dy / 2, dx / 2):
@@ -940,6 +941,33 @@ def test_a_curve_op_that_fails_or_is_cancelled_leaves_no_scan_or_file_where_it_f
 
 
 @pytest.mark.gpu
+def test_curve_climb_climbs_the_stages_drift_over_a_whole_turn(project, run_job):
+    # The 261031 tape scan's stage drifted 49 px in dx over its turn, which
+    # harmonics of the stage angle repeat each turn and cannot follow.
+    _, c, _, tilt, dy, dx = _curve_scan(project, n=180, drift=(6.0, -12.0))
+    v = run_job(project, "recon.run", {"tag": "m", "center_px": c, "tilt_deg": tilt}).artifacts[0]
+    r = run_job(project, "align.curve_climb", {"tag": "m", "volume": v, "new_tag": "m2", "drift": True})
+    assert r.converged and r.center_px == pytest.approx(c, abs=0.5)
+    _, a = load_h5(r.curve)
+    # It climbs to the curve the frames were moved by, less what the volume
+    # takes up: the means and an in-plane move of the object. Without
+    # `drift`, the first and last frames were left 2 px off in dy and 4 in dx.
+    off = curve._less_move(a["theta_deg"], {"dy_px": a["dy_smooth"] - dy, "dx_px": a["dx_smooth"] - dx}, tilt)
+    assert all(u.std() < 0.2 and np.abs(u - u.mean()).max() < 1.0 for u in off.values())
+    assert max(r.own_px) < 0.05
+    # Only the frames where the turn starts tell the drift, and their dy
+    # barely changes the band's focus: of dy's 6 px it read 4.
+    assert 3 < r.drift_px[0] < 7 and r.drift_px[1] == pytest.approx(-12, abs=0.5)
+    # The stage's runout, carried to other scans, leaves out the drift read;
+    # what was not read stays in it.
+    t = np.radians(a["theta_deg"])
+    u = curve.runout(a)
+    off = curve._less_move(a["theta_deg"], {"dy_px": u["dy_px"] - 6 * np.sin(2 * t), "dx_px": u["dx_px"] - 8 * np.cos(3 * t)}, tilt)
+    assert np.abs(off["dx_px"] - off["dx_px"].mean()).max() < 0.6
+    assert np.polyfit(np.linspace(-0.5, 0.5, t.size), off["dy_px"], 1)[0] == pytest.approx(6 - r.drift_px[0], abs=0.3)
+
+
+@pytest.mark.gpu
 def test_curve_climb_in_a_tomo_project_climbs_in_parallel_beam(project, run_job):
     # In parallel beam a curve the frames half a turn apart share blurs
     # these blobs little: one they disagree on.
@@ -1195,6 +1223,37 @@ def test_stage_curve_averages_whole_turns_on_their_own_angles(project):
     save_h5(project.work_dir / "x.h5", {}, layer=np.zeros(3))
     with pytest.raises(Refused, match="not an align.curve_measure artifact"):
         run(project, "align.stage_curve", curves=["x.h5"])
+
+
+def test_a_stage_curve_leaves_out_the_drift_a_climb_read(project):
+    # A climb with `drift` keeps the drift it read in its curve; its smooth
+    # part goes from one end of that to the other and jumps back where the
+    # turn starts.
+    def runout(t):
+        t = np.radians(t)
+        return 10 * np.sin(2 * t) + 3 * np.cos(3 * t), 20 * np.cos(2 * t + 0.4) + 5 * np.sin(7 * t)
+
+    t = np.arange(600) * 0.6
+    gy, gx = runout(t)
+    ry, rx = (d * np.linspace(-0.5, 0.5, t.size) for d in (19, -49))
+    smooth = {"dy_px": gy + ry, "dx_px": gx + rx, "dy_smooth": gy + ry, "dx_smooth": gx + rx}
+    save_h5(project.work_dir / "c.h5", {"tag": "c", "cc_median": 0.8, "tilt_deg": 20.0}, theta_deg=t, **smooth, dy_drift=ry, dx_drift=rx)
+    run(project, "align.stage_curve", curves=["c.h5"], out="stage.h5")
+    _, arr = load_h5(project.work_dir / "stage.h5")
+    gy, gx = runout(arr["theta_deg"])
+    assert np.abs(arr["dy_px"] - (gy - gy.mean())).max() < 0.05 and np.abs(arr["dx_px"] - (gx - gx.mean())).max() < 0.05
+    # A curve without it, measured or climbed without `drift`, goes in as it is.
+    u = curve.runout({"theta_deg": t, **smooth})
+    assert np.array_equal(u["dy_px"], smooth["dy_smooth"]) and np.array_equal(u["dx_px"], smooth["dx_smooth"])
+
+
+def test_the_climb_has_a_drift_to_climb_only_with_drift_and_of_a_whole_turn_of_128_frames():
+    # A drift is told from the runout only by what the scan's ends differ by
+    # past the climb's 32 harmonics: of a turn in 128 frames, not in 127, nor
+    # of half a turn.
+    for theta, told in ((np.arange(128) * 360 / 128, True), (np.arange(127) * 360 / 127, False), (np.arange(256) * 180 / 256, False)):
+        assert ("dx drift" in curve._basis(theta, 0, True)[2]) == told
+    assert not any("drift" in name for name in curve._basis(np.arange(128) * 360 / 128)[2])
 
 
 def test_kept_curves_make_a_stage_curve_in_another_project(project, shelf_dir, tmp_path, monkeypatch):

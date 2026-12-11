@@ -2125,6 +2125,15 @@ def test_a_stage_curve_is_picked_shown_and_made_of_curves_kept_on_the_shelf(app,
     assert at.seed.text() == "artifacts/a.h5" and at.mode == "seed"
     assert np.allclose(at.plot.getCurve("dx_px").getData()[1], 20 * np.cos(2 * t))
     assert at.verdict.text() == "artifacts/a.h5: scan a's curve, its smooth part"
+    # A climb's curve with `drift` is drawn less the drift it read.
+    ramp = -49 * np.linspace(-0.5, 0.5, t.size)
+    e = wd / "artifacts" / "e.h5"
+    dy, dx = shapes["a"]
+    save_h5(e, {"tag": "e"}, theta_deg=np.degrees(t), dy_px=dy, dx_px=dx + ramp, dy_smooth=dy, dx_smooth=dx + ramp, dy_drift=0 * ramp, dx_drift=ramp)
+    monkeypatch.setattr(qt.QFileDialog, "getOpenFileName", lambda *_: (str(e), ""))
+    at._pick_seed()
+    assert np.allclose(at.plot.getCurve("dx_px").getData()[1], 20 * np.cos(2 * t))
+    assert at.verdict.text() == "artifacts/e.h5: scan e's curve, its smooth part less the drift its climb read"
     # Keep curve keeps a converged loop's last curve only.
     at.keep_curve()
     assert "run Auto curve first" in win.statusBar().currentMessage()

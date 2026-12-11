@@ -827,7 +827,8 @@ class AlignTab(Tab):
         self.plot.getXAxis().setLabel("stage angle °")
         self.plot.getYAxis().setLabel("shift px (full resolution)")
         if meta.get("kind") != "stage_curve":
-            self.verdict.setText(f"{name}: scan {meta.get('tag')}'s curve, its smooth part")
+            less = " less the drift its climb read" if "dx_drift" in a else ""
+            self.verdict.setText(f"{name}: scan {meta.get('tag')}'s curve, its smooth part{less}")
             return
         rs = ", ".join(f"{s['tag']} {s['r_dx']:.2f}/{s['r_dy']:.2f}" for s in meta["sources"])
         head = f"{name}: the mean of {meta['n_curves']} curves, r dx/dy {rs}"

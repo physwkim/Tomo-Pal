@@ -1757,6 +1757,9 @@ LEVELS = ((4, 300, "harmonics"), (2, 100, "harmonics"), (1, 30, "harmonics"), (1
 HARMONICS = 32
 HARMONIC_BOUND_PX = 20.0
 FRAME_BOUND_PX = 20.0
+# How far the climb may take the stage's drift over the scan, first frame to
+# last (px): 49 px in dx on the 261031 tape scan.
+DRIFT_BOUND_PX = 100.0
 # `_agreed` averages a frequency's signal and noise over those within this
 # share of it.
 AGREE_WINDOW = 0.35
@@ -1770,6 +1773,7 @@ class ClimbParams(_Moved):
     seed: OptInPath = None  # an `align.stage_curve`, or any scan's curve, that the climbed harmonics add to
     frames_on_gpu: bool = True  # the whole stack on the GPU; off: in host memory, a chunk of angles uploaded at a time
     roll_deg: float = 0.0  # the frames turned by this before the climb, as align.curve_apply turns them
+    drift: bool = False  # also climb the stage's drift over the scan (`_ramp`)
     out: OptOutPath = None  # default h5/<new_tag>_bin<bin>.h5
     volume_out: OptOutPath = None  # default final_<new_tag>_bin<bin>.h5
     curve_out: OptOutPath = None  # default artifacts/<new_tag>_curve.h5
@@ -1797,30 +1801,58 @@ class ClimbResult(Result):
     seed_gain: float | None = None  # seeded only: the coarsest level's band focus with the seed over without, less 1
     own_px: tuple[float, float]  # RMS over frames of the frames' own climbed dy, dx
     kept_px: tuple[float, float]  # of the part of them the even and odd frames agree on: what the frames were moved by
+    drift_px: tuple[float, float] | None = None  # with `drift`, of a scan that tells it: the drift climbed, dy, dx, first frame to last
 
 
 def _climb_out(p: ClimbParams, project: Project) -> dict[str, str]:
     return _loop_out(p, project) | {"curve_out": f"artifacts/{p.new_tag}_curve.h5"}
 
 
-def _basis(theta: np.ndarray, paired: bool = False) -> tuple[np.ndarray, np.ndarray, list[str]]:
-    """The climbed harmonics at angles `theta` as columns of dx and of dy,
-    each a cos or sin of k·θ less its mean, and the names of the climb's
-    parameters: the center's offset, dx's k = 2..HARMONICS, dy's k =
-    1..HARMONICS. dx's first harmonic is left out: with the sine of the tilt
-    times it in dy it is an in-plane move of the object (`_less_move`), which
-    moves the band without blurring it. `paired`, of a full turn in parallel
-    beam: dx's even k and dy's odd only, the parts a frame and its half-turn
+def _ramp(theta: np.ndarray, h: int = 0) -> tuple[np.ndarray, np.ndarray] | None:
+    """A drift over the scan of frames at angles `theta`, taken in turn at an
+    even pace, as a column of dx and of dy: -1/2 at the first frame, 1/2 at
+    the last; with `h` (`_half_turn`), in parallel beam, the part a frame
+    and its half-turn partner share of dx and differ by of dy, as `_basis`'s
+    harmonics. None where the scan does not tell it from the stage's runout:
+    that repeats each turn and the drift does not, which shows only in a
+    scan that comes round to its first angle (`_closed`), and there only in
+    the part of the drift's jump past the climb's harmonics, of which a scan
+    of fewer than 4·HARMONICS frames has too little."""
+    if not _closed(theta) or theta.size < 4 * HARMONICS:
+        return None
+    r = np.linspace(-0.5, 0.5, theta.size)
+    return (_paired(r, h)[0], _paired(r, h)[1]) if h else (r, r)
+
+
+def _basis(theta: np.ndarray, h: int = 0, drift: bool = False) -> tuple[np.ndarray, np.ndarray, list[str], np.ndarray]:
+    """The climbed curve at angles `theta` as columns of dx and of dy, the
+    names of the climb's parameters, the center's offset first, and how far
+    the climb may take each of the others. dx's harmonics k = 2..HARMONICS
+    and dy's k = 1..HARMONICS, each a cos or sin of k·θ less its mean, go
+    HARMONIC_BOUND_PX; then, with `drift` and of a scan that tells it
+    (`_ramp`), each one's drift over the scan less what `_fixed` leaves to the others,
+    DRIFT_BOUND_PX: the harmonics repeat each turn, and a drift read as
+    them was 32 px off at the 261031 tape scan's first frames. dx's first
+    harmonic is left out: with the sine of the tilt times it in dy it is an
+    in-plane move of the object (`_less_move`), which moves the band without
+    blurring it. With `h` (`_half_turn`), of a full turn in parallel beam:
+    dx's even k and dy's odd only, the parts a frame and its half-turn
     partner share of dx and differ by of dy (`align.curve_loop`)."""
     t = np.radians(theta)
-    dx, dy = range(2, HARMONICS + 1, 1 + paired), range(1, HARMONICS + 1, 1 + paired)
 
-    def cols(ks: range) -> np.ndarray:
+    def axis(a: str, first: int, q: np.ndarray, drift: np.ndarray | None) -> tuple[np.ndarray, list[str], list[float]]:
+        ks = range(first, HARMONICS + 1, 1 + bool(h))
         m = np.column_stack([f(k * t) for k in ks for f in (np.cos, np.sin)])
-        return m - m.mean(axis=0)
+        m, names = m - m.mean(axis=0), [f"{a} {f}{k}" for k in ks for f in ("cos", "sin")]
+        bound = [HARMONIC_BOUND_PX] * len(names)
+        if drift is None:
+            return m, names, bound
+        return np.column_stack([m, _less(q, drift)]), [*names, f"{a} drift"], [*bound, DRIFT_BOUND_PX]
 
-    names = [f"{a} {f}{k}" for a, ks in (("dx", dx), ("dy", dy)) for k in ks for f in ("cos", "sin")]
-    return cols(dx), cols(dy), ["center", *names]
+    ramp, (qx, qy) = _ramp(theta, h) if drift else None, _fixed(theta)
+    x, x_names, x_bound = axis("dx", 2, qx, None if ramp is None else ramp[0])
+    y, y_names, y_bound = axis("dy", 1, qy, None if ramp is None else ramp[1])
+    return x, y, ["center", *x_names, *y_names], np.array(x_bound + y_bound)
 
 
 def _fixed(theta: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -1944,7 +1976,7 @@ def curve_climb(ctx: Context, p: ClimbParams) -> ClimbResult:
     climb's best and the curve sharpens frames it was not climbed on more. `converged` is the last
     level's climb converging with no parameter at a bound (`railed`: the
     center at an edge of the frames, a harmonic 20 px from where it
-    started, a frame 20 px from the harmonics' curve). Refused for a recipe with stripe or phase
+    started, the drift 100 px, a frame 20 px from the harmonics' curve). Refused for a recipe with stripe or phase
     prep, which the band's back-projection does not apply.
     In a tomo project the band is back-projected in parallel beam and
     `volume_out` reconstructed so; of a scan whose frames
@@ -1969,6 +2001,15 @@ def curve_climb(ctx: Context, p: ClimbParams) -> ClimbResult:
     climb starts with the stage's repeatable runout taken out; `seed_gain`
     says how much the seed alone sharpened the band, a negative one that it
     blurred it.
+
+    With `drift`, of a whole turn of 128 frames or more (`_ramp`), it also
+    climbs the stage's drift over the scan, which the harmonics, repeating
+    each turn, would read as runout: `drift_px` is how far, `curve_out`'s
+    `dy_drift`, `dx_drift` its part of the smooth curve, which a stage curve
+    leaves out (`runout`). On the 261031 tape scan, whose curve jumps 17.9 px
+    in dy and 47.3 in dx where the turn starts, it read a drift of 17.7 and
+    47.0 and the band focused 1.7% more. Off by default: on a scan that did not
+    drift it left dy 0.26 px off where the turn starts, 0.08 without.
 
     With `roll_deg` the frames are turned by it about their middle, as
     `align.curve_apply` turns them, before the climb, and `new_tag` is the
@@ -2011,10 +2052,11 @@ def curve_climb(ctx: Context, p: ClimbParams) -> ClimbResult:
         z = p.z
     if not 0 <= z[0] < z[1] - 1 < depth:
         raise Refused(f"z {z}: not inside the volume's {depth} rows")
-    # The parameters: the center's offset, the harmonics of dx and of dy, and
-    # each frame's own dx and dy, less what `_fixed` leaves to the others.
+    # The parameters: the center's offset, the harmonics (and drift) of dx
+    # and of dy, and each frame's own dx and dy, less what `_fixed` leaves to
+    # the others.
     h = _half_turn(theta) if ctx.project.data.geometry.kind == "tomo" else 0
-    dx_cols, dy_cols, names = _basis(theta, bool(h))
+    dx_cols, dy_cols, names, harmonic_bound = _basis(theta, h, p.drift)
     qx, qy = _fixed(theta)
 
     def own_x(w: np.ndarray) -> np.ndarray:
@@ -2028,7 +2070,7 @@ def curve_climb(ctx: Context, p: ClimbParams) -> ClimbResult:
     n, mx, my = theta.size, dx_cols.shape[1], dy_cols.shape[1]
     names += [f"{a} frame {j}" for a in ("dx", "dy") for j in range(n)]
     harmonics, frames = np.arange(1, 1 + mx + my), np.arange(1 + mx + my, 1 + mx + my + 2 * n)
-    bound = np.concatenate([[center_bound], np.full(mx + my, HARMONIC_BOUND_PX), np.full(2 * n, FRAME_BOUND_PX)])
+    bound = np.concatenate([[center_bound], harmonic_bound, np.full(2 * n, FRAME_BOUND_PX)])
     seed_dy = seed_dx = np.zeros(n)
     if p.seed:
         _, seed_dy, seed_dx = _seed_curve(p.seed, theta)
@@ -2098,7 +2140,13 @@ def curve_climb(ctx: Context, p: ClimbParams) -> ClimbResult:
     meta = {"tag": p.tag, "center_px": c, "next_center_px": c, "tilt_deg": tilt, "roll_deg": p.roll_deg, "z": z}
     if p.seed:
         meta["seed"] = _relative(ctx, p.seed)
-    save_h5(p.curve_out, meta, theta_deg=theta, dy_px=dy, dx_px=dx, dy_smooth=dy_smooth, dx_smooth=dx_smooth)
+    drift: dict[str, np.ndarray] = {}
+    drift_px = None
+    if "dx drift" in names:  # each axis's last column (`_basis`)
+        a, b = np.split(q[1 : 1 + mx + my], [mx])
+        drift = {"dy_drift": dy_cols[:, -1] * b[-1], "dx_drift": dx_cols[:, -1] * a[-1]}
+        drift_px = (float(b[-1]), float(a[-1]))
+    save_h5(p.curve_out, meta, theta_deg=theta, dy_px=dy, dx_px=dx, dy_smooth=dy_smooth, dx_smooth=dx_smooth, **drift)
     moved = {"tag": p.tag, "curve": p.curve_out, "new_tag": p.new_tag, "roll_deg": p.roll_deg, "out": p.out}
     _within(ctx, "align.curve_apply", moved | {"overwrite": p.overwrite}, (0.6, 0.7), "moving the frames")
     run = {"tag": p.new_tag, "center_px": c, "recipe": recipe, "out": p.volume_out} | _at(tilt)
@@ -2115,6 +2163,7 @@ def curve_climb(ctx: Context, p: ClimbParams) -> ClimbResult:
         seed_gain=seed_gain,
         own_px=(float(np.std(own[0])), float(np.std(own[1]))),
         kept_px=(float(np.std(kept[0])), float(np.std(kept[1]))),
+        drift_px=drift_px,
         artifacts=[p.out, p.volume_out, p.curve_out],
     )
 
@@ -2496,6 +2545,7 @@ class GeometryParams(_Moved):
     per_frame: bool = False
     seed: OptInPath = None  # cycle 1's; a later cycle's is the curve of the cycle before
     frames_on_gpu: bool = True  # align.curve_climb's and align.curve_loop's
+    drift: bool = False  # align.curve_climb's: only method climb reads it
     roll_step_deg: float = Field(0.2, gt=0)  # rolls scanned: the cycle's own and `points // 2` either side
     tilt_step_deg: float | None = Field(None, gt=0)  # tilts likewise; default: no tilt scan, the tilt stays `volume`'s
     points: Annotated[int, AfterValidator(_odd)] = Field(5, ge=3)
@@ -2528,6 +2578,7 @@ class GeometryCycle(BaseModel):
     curve_converged: bool  # align.curve_climb's or align.curve_loop's `converged`
     band_focus: float  # of the frames moved by its curve: align.curve_climb's end_focus, align.curve_loop's band_focus
     seed_gain: float | None  # its curve step's: for a cycle after the first, what the curve of the cycle before gave it
+    drift_px: tuple[float, float] | None = None  # method climb: align.curve_climb's
     curve: str  # artifacts/<new_tag>_cycle<k>_curve.h5
     planes: str | None  # method rounds only: align.curve_loop's `planes`, kept as artifacts/<new_tag>_cycle<k>_rounds.h5
     tilt: GeometryScan | None  # None without tilt_step_deg
@@ -2796,13 +2847,13 @@ def geometry_loop(ctx: Context, p: GeometryParams) -> GeometryResult:
             "overwrite": p.overwrite or c > 0,
         }
         if p.method == "climb":
-            r = _within(ctx, "align.curve_climb", fit | {"curve_out": curve}, span(0.0, 0.6), what)
-            sharp, planes, inner = r.end_focus, None, []
+            r = _within(ctx, "align.curve_climb", fit | {"curve_out": curve, "drift": p.drift}, span(0.0, 0.6), what)
+            sharp, planes, inner, drift_px = r.end_focus, None, [], r.drift_px
         else:
             rounds = {"max_rounds": p.max_rounds, "max_change_px": p.max_change_px, "per_frame": p.per_frame}
             # A later cycle's loop overwrites, seeded with the cycle's before: this one's seed is not its to remove.
             r = _within(ctx, "align.curve_loop", fit | rounds, span(0.0, 0.6), what, given=(p.seed,))
-            sharp, planes, inner = r.band_focus, kept(c + 1, "rounds"), [r.planes, *(x.curve for x in r.rounds)]
+            sharp, planes, inner, drift_px = r.band_focus, kept(c + 1, "rounds"), [r.planes, *(x.curve for x in r.rounds)], None
             for src, dst in ((r.curve, curve), (r.planes, planes)):
                 meta, arrays = load_h5(src)
                 save_h5(dst, meta, **arrays)
@@ -2879,6 +2930,7 @@ def geometry_loop(ctx: Context, p: GeometryParams) -> GeometryResult:
                 curve_converged=r.converged,
                 band_focus=sharp,
                 seed_gain=r.seed_gain,
+                drift_px=drift_px,
                 curve=curve,
                 planes=planes,
                 tilt=tscan,
@@ -2986,10 +3038,12 @@ def _less_move(theta: np.ndarray, u: dict[str, np.ndarray], tilt: float | None) 
 def runout(a: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
     """A curve's smooth dy, dx: `dy_smooth`, `dx_smooth` where it has them (an
     `align.curve_measure` artifact, whose `dy_px`, `dx_px` are the frames' own
-    shifts with per_frame), else `dy_px`, `dx_px` (a stage curve). What repeats
-    from scan to scan is the smooth curve; a frame's own jump is its run's."""
+    shifts with per_frame), less the drift `align.curve_climb` climbed with
+    `drift` (`dy_drift`, `dx_drift`), else `dy_px`, `dx_px` (a stage curve).
+    What repeats from scan to scan is the smooth curve; a frame's own jump is
+    its run's, and the drift its scan's."""
     if {"dy_smooth", "dx_smooth"} <= set(a):
-        return {"dy_px": a["dy_smooth"], "dx_px": a["dx_smooth"]}
+        return {f"{k}_px": a[f"{k}_smooth"] - a.get(f"{k}_drift", 0.0) for k in ("dy", "dx")}
     return {"dy_px": a["dy_px"], "dx_px": a["dx_px"]}
 
 
@@ -3092,8 +3146,9 @@ def stage_curve(ctx: Context, p: StageParams) -> StageResult:
     out. It does not replace the loop: what the mount and the run add (the
     one-per-turn offset, the stutter jumps that grow with speed) is measured
     there, so each curve's smooth part (`dy_smooth`, `dx_smooth`) is averaged,
-    less the once-per-turn shift an in-plane move of its object makes at its
-    tilt: the volume takes that up, wherever the mount put the object. Read
+    less the drift a climb with `drift` read (`runout`) and the once-per-turn
+    shift an in-plane move of its object makes at its tilt: the volume takes
+    that up, wherever the mount put the object. Read
     `r_dx` and `r_dy` first: a curve far from the others (under about 0.8) is of another
     stage or another detector, or did not converge. On BL7C (PI U-651.03) the
     SOC20 fly, SOC20 step and pristine step scans, each another mount, agreed

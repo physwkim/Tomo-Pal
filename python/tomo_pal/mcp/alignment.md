@@ -267,10 +267,17 @@ frame's noise: `kept_px` of the `own_px` climbed. Its `curve` is a step 2 artifa
 frames reconstructed at the climbed center. It takes the loop's
 `frames_on_gpu` and `roll_deg`. It has `converged` only if the
 last level's climb converged with nothing in `levels[-1].railed` (the center
-at an edge of the frames, a harmonic 20 px from its start, a frame 20 px
+at an edge of the frames, a harmonic 20 px from its start, the drift 100 px, a frame 20 px
 from the harmonics' curve). On the 261031 Quartz scan the harmonics raised the focus +68% at
 center 1046.76 in 7 minutes and the frames' own shifts to +83% in 14,
 against the loop's +74% in 24. A recipe with stripe or phase prep is refused.
+With `drift`, on a whole turn of 128 frames or more, it also climbs the
+stage's drift over the scan, which the harmonics repeat each turn and
+cannot follow; `drift_px` is how far, dy and dx from the first frame to the
+last. Turn it on for a scan whose curve jumps where the turn starts: on the
+261031 tape scan, 17.9 px in dy and 47.3 in dx there, it read 17.7 and 47.0
+and the band focused 1.7% more. On a scan that did not drift it fits the
+frames' noise there. `align_geometry_loop` passes its `drift` on.
 
 A sharper band does not say the curve is the stage's: a curve can also fit
 the noise of the frames it was made on. `align_curve_holdout(tag, volume,
@@ -293,7 +300,8 @@ as long as one on the whole scan, and writes about twice the scan's size.
 The rotation stage's runout repeats from scan to scan, so the loop can start
 with it taken out. `align_stage_curve(curves)` averages the last curves of
 converged loops on other scans, any mount or energy, into one curve over the
-stage angle. Pass it as `align_curve_loop`'s `seed`: round 0's band is of
+stage angle. A climb's curve with `drift` goes in less the drift it read:
+that is the scan's, not the stage's. Pass it as `align_curve_loop`'s `seed`: round 0's band is of
 the frames moved by it, at the volume's center, and `seed_gain` reports its
 focus against the unmoved frames'. The loop still measures every
 scan's own curve; the seed only starts it nearer. `align_curve_climb`'s
