@@ -9,6 +9,7 @@ import h5py
 import numpy as np
 import pytest
 from conftest import DATA, band_at, phantom
+from pydantic import ValidationError
 from scipy import ndimage
 
 from tomo_pal import Exists, Refused, _core, dispatch, jobs, scans
@@ -78,7 +79,7 @@ def test_geometry_loop_refuses_even_points_and_a_z_band_of_another_binning_befor
         # The op itself, as a job runs it once it holds a GPU; s.h5 stands for a volume neither refusal reads.
         return op.fn(ctx, dispatch.validate(op, {"tag": "s", "volume": "s.h5", "new_tag": "s2", **more}, project))
 
-    with pytest.raises(Refused, match="points must be odd: the range is the cycle's value and as many either side"):
+    with pytest.raises(ValidationError, match="points\n.*must be odd: the range is the cycle's value and as many either side"):
         loop(points=4)
     # The scans score the group's band: one they cannot carry is refused here, not after cycle 1's curve.
     with pytest.raises(Refused, match="z band was read at bin 4; scan s is bin 2: decide the band on a bin-2 volume"):
@@ -607,13 +608,30 @@ def test_curve_apply_keeps_the_scans_it_does_not_write(project, run_job):
     _scan(project, "b", theta)
     save_h5(project.work_dir / "c.h5", {"tag": "a", "next_center_px": 16.5}, theta_deg=theta, dy_px=np.zeros(4), dx_px=np.zeros(4))
     before = (project.work_dir / "a.h5").read_bytes()
-    with pytest.raises(Refused, match="new_tag: scan a keeps the original frames"):
+    with pytest.raises(ValidationError, match="new_tag: scan a keeps the original frames"):
         run_job(project, "align.curve_apply", {"tag": "a", "curve": "c.h5", "new_tag": "a", "out": "a.h5", "overwrite": True})
     for t in "ab":
         with pytest.raises(Refused, match=f"out: .*{t}.h5 is scan {t}'s file"):
             run_job(project, "align.curve_apply", {"tag": "a", "curve": "c.h5", "new_tag": "n", "out": f"{t}.h5", "overwrite": True})
     assert (project.work_dir / "a.h5").read_bytes() == before
     assert [(s.tag, s.h5) for s in project.reload().scan] == [("a", "a.h5"), ("b", "b.h5")]
+
+
+def test_a_move_into_its_own_scan_and_rolls_out_of_order_are_refused_at_submit(project):
+    _scan(project, "a", [0.0, 90, 180, 270])
+    # Refused before the inputs, which none of these has, are looked for.
+    for name, given in [
+        ("align.curve_apply", {"curve": "c.h5"}),
+        ("align.roll_apply", {"curve": "c.h5", "roll_deg": 0.0}),
+        ("align.curve_loop", {"volume": "v.h5"}),
+        ("align.curve_climb", {"volume": "v.h5"}),
+        ("align.geometry_loop", {"volume": "v.h5"}),
+    ]:
+        with pytest.raises(ValidationError, match="new_tag: scan a keeps the original frames; name the moved ones"):
+            jobs.submit(project, name, {"tag": "a", "new_tag": "a"} | given, caller="cli")
+    with pytest.raises(ValidationError, match="rolls_deg\n.*list them increasing, each once"):
+        jobs.submit(project, "align.roll_scan", {"tag": "a", "curve": "c.h5", "rolls_deg": [0, -1, 1]}, caller="cli")
+    assert jobs.list_(project) == []
 
 
 def _full(path, data):
@@ -785,11 +803,11 @@ def test_curve_loop_rounds_until_the_curve_stops_moving(project, run_job):
 def test_curve_climb_climbs_the_curve_the_frames_were_moved_by(project, run_job):
     _, c, _, tilt, dy, dx = _curve_scan(project)
     v = run_job(project, "recon.run", {"tag": "m", "center_px": c, "tilt_deg": tilt}).artifacts[0]
-    for params, why in [
-        ({"new_tag": "m", "overwrite": True}, "new_tag: scan m keeps the original frames"),
-        ({"new_tag": "m2", "z": (0, 10000)}, r"z \(0, 10000\): not inside the volume's \d+ rows"),
+    for params, error, why in [
+        ({"new_tag": "m", "overwrite": True}, ValidationError, "new_tag: scan m keeps the original frames"),
+        ({"new_tag": "m2", "z": (0, 10000)}, Refused, r"z \(0, 10000\): not inside the volume's \d+ rows"),
     ]:
-        with pytest.raises(Refused, match=why):
+        with pytest.raises(error, match=why):
             run_job(project, "align.curve_climb", {"tag": "m", "volume": v} | params)
     # A center off the frames has no room to be climbed in: refused, not handed to L-BFGS-B as a bound under zero.
     off = project.work_dir / "off.h5"
@@ -1367,7 +1385,7 @@ def test_roll_scan_refuses_rolls_out_of_order_another_scans_curve_and_a_moved_sc
     _scan(project, "a", theta)
     _scan(project, "b", theta)
     _roll_curve(project, "a", theta, 16.0, 20.0, np.zeros(4), np.zeros(4))
-    with pytest.raises(Refused, match="rolls_deg: list them increasing, each once"):
+    with pytest.raises(ValidationError, match="rolls_deg\n.*list them increasing, each once"):
         run_job(project, "align.roll_scan", {"tag": "a", "curve": "c.h5", "rolls_deg": [0, -1, 1]})
     with pytest.raises(Refused, match="measured on scan a, not b"):
         run_job(project, "align.roll_scan", {"tag": "b", "curve": "c.h5"})

@@ -22,11 +22,11 @@ from functools import wraps
 from datetime import datetime
 from itertools import count, islice
 from pathlib import Path
-from typing import Any, Callable, Iterable, Literal
+from typing import Annotated, Any, Callable, Iterable, Literal
 
 import h5py
 import numpy as np
-from pydantic import BaseModel, Field
+from pydantic import AfterValidator, BaseModel, Field, model_validator
 from scipy import ndimage
 from scipy.optimize import minimize, minimize_scalar
 
@@ -600,7 +600,18 @@ def curve_measure(ctx: Context, p: MeasureParams) -> MeasureResult:
     return _fitted(p, s, (z0, z1), center, m)
 
 
-class ApplyParams(OutputParams):
+class _Moved(OutputParams):
+    """The params of an op that writes scan `tag`'s frames moved as scan
+    `new_tag`."""
+
+    @model_validator(mode="after")
+    def _keeps_tag(self) -> Any:
+        if self.new_tag == self.tag:
+            raise ValueError(f"new_tag: scan {self.tag} keeps the original frames; name the moved ones")
+        return self
+
+
+class ApplyParams(_Moved):
     tag: str  # the scan the curve was measured on
     curve: InPath  # an `align.curve_measure` artifact
     new_tag: Tag
@@ -701,8 +712,6 @@ def curve_apply(ctx: Context, p: ApplyParams) -> ApplyResult:
     `next_center_px`, recorded as the new scan's own. Without `roll_deg` the frames are also turned by the
     roll `curve` was measured at, its `roll_deg`: the curve is the shift of
     frames so turned."""
-    if p.new_tag == p.tag:
-        raise Refused(f"new_tag: scan {p.tag} keeps the original frames every round measures; name the moved ones")
     scan, path = scans.find(ctx.project, p.tag)
     _refuse_corrected(path, p.tag)
     meta, dy, dx = _shifts(scan, path, p.curve)
@@ -763,7 +772,7 @@ FOCUS_FALL = 0.001
 MPE_MAX_STEP = 10.0
 
 
-class LoopParams(OutputParams):
+class LoopParams(_Moved):
     tag: str  # the scan with the original frames
     volume: InPath  # a reconstruction of it: the center, tilt and recipe the rounds start at
     new_tag: Tag  # the frames moved by the rounds' curve
@@ -1418,8 +1427,6 @@ def curve_loop(ctx: Context, p: LoopParams, given: tuple[str | None, ...] = ()) 
     loop of the 8348 eV scan in a cycle. The frames
     are still back-projected, in the rounds' bands and in `volume_out`.
     It has no default: see `align.curve_measure` for the value."""
-    if p.new_tag == p.tag:
-        raise Refused(f"new_tag: scan {p.tag} keeps the original frames every round measures; name the moved ones")
     prov = provenance(p.volume)
     if "center_px" not in prov or _tilt(ctx.project, prov) is None:
         raise Refused(f"{p.volume} has no provenance: the rounds start at its center and tilt")
@@ -1752,7 +1759,7 @@ FRAME_BOUND_PX = 20.0
 AGREE_WINDOW = 0.35
 
 
-class ClimbParams(OutputParams):
+class ClimbParams(_Moved):
     tag: str  # the scan with the original frames
     volume: InPath  # a reconstruction of it, or of a scan moved from it: the center, tilt and recipe the climb starts at
     new_tag: Tag  # the frames moved by the climbed curve
@@ -1968,8 +1975,6 @@ def curve_climb(ctx: Context, p: ClimbParams) -> ClimbResult:
 
     A climb that fails or is cancelled leaves `new_tag`, `volume_out` and
     `curve_out` as it found them, there or not."""
-    if p.new_tag == p.tag:
-        raise Refused(f"new_tag: scan {p.tag} keeps the original frames; name the moved ones")
     scan, path = scans.find(ctx.project, p.tag)
     _refuse_corrected(path, p.tag)
     prov = provenance(p.volume)
@@ -2284,7 +2289,7 @@ def curve_holdout(ctx: Context, p: HoldoutParams) -> HoldoutResult:
         return HoldoutResult(method=p.method, z=z, halves=halves, artifacts=[h.curve for h in halves])
 
 
-class RollApplyParams(OutputParams):
+class RollApplyParams(_Moved):
     tag: str  # the scan with the original frames
     curve: InPath  # an `align.curve_measure` artifact of it: align.curve_loop's or align.curve_climb's `curve`
     new_tag: Tag
@@ -2345,10 +2350,18 @@ def roll_apply(ctx: Context, p: RollApplyParams) -> RollApplyResult:
     )
 
 
+def _increasing(r: list[float]) -> list[float]:
+    if np.any(np.diff(r) <= 0):
+        raise ValueError("list them increasing, each once")
+    return r
+
+
 class RollParams(OutputParams):
     tag: str  # the scan with the original frames
     curve: InPath  # an `align.curve_measure` artifact of it, applied with every roll
-    rolls_deg: list[float] = Field(default_factory=lambda: [-0.4, -0.2, 0.0, 0.2, 0.4], min_length=3)
+    rolls_deg: Annotated[list[float], AfterValidator(_increasing)] = Field(
+        default_factory=lambda: [-0.4, -0.2, 0.0, 0.2, 0.4], min_length=3
+    )
     center_px: float | None = None  # default: the curve's next_center_px
     tilt_deg: float | None = None  # default: the curve's
     out: OptOutPath = None  # default artifacts/<tag>_roll_r<lo>-<hi>_<digest>.h5
@@ -2405,8 +2418,6 @@ def roll_scan(ctx: Context, p: RollParams) -> RollScanResult:
     of its frames and a full reconstruction, with the GPU held throughout.
     Arrays in `out`: `layer` [roll, y, x], `xz` [roll, z, x] and `focus_by_z`
     [roll, z]."""
-    if np.any(np.diff(p.rolls_deg) <= 0):
-        raise Refused("rolls_deg: list them increasing, each once")
     scan, path = scans.find(ctx.project, p.tag)
     _refuse_corrected(path, p.tag)
     meta, dy, dx = _shifts(scan, path, p.curve)
@@ -2460,7 +2471,13 @@ def roll_scan(ctx: Context, p: RollParams) -> RollScanResult:
     return r.with_arrays(**arrays)
 
 
-class GeometryParams(OutputParams):
+def _odd(n: int) -> int:
+    if n % 2 == 0:
+        raise ValueError("must be odd: the range is the cycle's value and as many either side")
+    return n
+
+
+class GeometryParams(_Moved):
     tag: str  # the scan with the original frames
     volume: InPath  # a reconstruction of it turned by `roll_deg`: the center, tilt and recipe cycle 1 starts at
     new_tag: Tag  # the frames moved by the newest cycle's curve and turned by its roll
@@ -2475,7 +2492,7 @@ class GeometryParams(OutputParams):
     frames_on_gpu: bool = True  # align.curve_climb's and align.curve_loop's
     roll_step_deg: float = Field(0.2, gt=0)  # rolls scanned: the cycle's own and `points // 2` either side
     tilt_step_deg: float | None = Field(None, gt=0)  # tilts likewise; default: no tilt scan, the tilt stays `volume`'s
-    points: int = Field(5, ge=3)  # odd
+    points: Annotated[int, AfterValidator(_odd)] = Field(5, ge=3)
     roll_tol_deg: float = Field(0.02, ge=0)  # a cycle that moves the roll by no more than this
     tilt_tol_deg: float = Field(0.05, ge=0)  # and a scanned tilt by no more than this ends the loop
     max_moves: int = Field(2, ge=0)  # a railed scan's range moved to around its best value at most this often
@@ -2735,8 +2752,6 @@ def geometry_loop(ctx: Context, p: GeometryParams) -> GeometryResult:
     `max_cycles` without converging, `new_tag` and `volume_out` are the
     last cycle's, at its `tilt_deg` and `roll_deg`, and its
     `next_tilt_deg` and `next_roll_deg` say where its scans pointed."""
-    if p.points % 2 == 0:
-        raise Refused("points must be odd: the range is the cycle's value and as many either side")
     scan, path = scans.find(ctx.project, p.tag)
     group = scans.group_of(ctx.project, scan)
     zb = group.z_band if group else None
