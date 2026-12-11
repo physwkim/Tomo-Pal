@@ -1,6 +1,7 @@
 """Job ops for test_jobs, registered in the test process by its fixture and
 in the job process by job_main.py."""
 
+import hashlib
 import subprocess
 import sys
 import time
@@ -10,7 +11,7 @@ from pydantic import Field
 
 from tomo_pal import project
 from tomo_pal.artifacts import staged, written
-from tomo_pal.ops.registry import OptInPath, OptOutPath, OutputParams, Result, build
+from tomo_pal.ops.registry import OptInPath, OptOutPath, OutputParams, Params, Result, build
 
 
 class StepsParams(OutputParams):
@@ -69,6 +70,17 @@ def _held(ctx, p):
     return StepsResult(n=p.n, gpu=ctx.gpu, child=None, artifacts=[p.out])
 
 
+class BusyParams(Params):
+    n: int  # rounds of a hash: no signal is handled inside it
+
+
+def _busy(ctx, p):
+    """Hash `n` rounds in one native call."""
+    ctx.progress(0.0, "busy")
+    hashlib.pbkdf2_hmac("sha256", b"", b"", p.n)
+    return Result()
+
+
 def _out(p, _):
     return {"out": f"artifacts/steps{p.n}.txt"}
 
@@ -78,4 +90,5 @@ OPS = [
     build("test.held", cost="job", params=StepsParams, result=StepsResult, fn=_held, default_out=_out, scans=()),
     build("test.gpu_steps", cost="job", params=StepsParams, result=StepsResult, fn=_steps, gpu=True,
           default_out=_out, scans=()),
+    build("test.busy", cost="interactive", params=BusyParams, result=Result, fn=_busy, scans=()),
 ]

@@ -739,6 +739,24 @@ def test_ctrl_c_cancels_the_job_the_cli_follows(project):
     assert jobs.get(project, jid).status == "cancelled"
 
 
+@pytest.mark.skipif(os.name != "posix", reason="SIGINT as a terminal's Ctrl-C")
+def test_ctrl_c_stops_a_call_of_the_cli_that_is_inside_native_code(project):
+    # Half a minute in one call that handles no signal.
+    p = subprocess.Popen([*cli(project), "test.busy", "-"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                         stderr=subprocess.PIPE, text=True)
+    try:
+        p.stdin.write('{"n": 300000000}')
+        p.stdin.close()
+        assert "busy" in p.stderr.readline()
+        p.send_signal(signal.SIGINT)
+        assert p.wait(10) == 128 + signal.SIGINT
+    finally:
+        p.kill()
+    assert p.stdout.read() == "" and "tomo-pal: cancelled: stopped inside a call" in p.stderr.read()
+    last = json.loads(dispatch.log_path(project).read_text().splitlines()[-1])
+    assert (last["op"], last["status"], last["error"]) == ("test.busy", "cancelled", "stopped inside a call")
+
+
 @pytest.mark.gpu
 @pytest.mark.gpus(2)
 def test_cli_runs_a_gpu_job_on_the_shells_gpu_else_the_picked_one(project):

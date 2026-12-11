@@ -3,7 +3,7 @@
 A job op is submitted as a job, which the GUI lists and can cancel, on the
 GPU the shell gave TOMOXIDE_CUDA_DEVICES, else on the batch GPU picked for it,
 and followed here to its end: its progress and out.log on stderr, Ctrl-C its
-cancel. `tomo-pal job <dir>` is the body of a job that `jobs.submit` started.
+cancel. Ctrl-C cancels a call that is no job too. `tomo-pal job <dir>` is the body of a job that `jobs.submit` started.
 """
 
 from __future__ import annotations
@@ -17,11 +17,13 @@ import threading
 import time
 from contextlib import redirect_stdout
 from pathlib import Path
+from typing import Any, Callable
 
 from pydantic import ValidationError
 
-from tomo_pal import Refused, TomoPalError, dispatch, gpus, jobs, launch
+from tomo_pal import Refused, TomoPalError, _core, artifacts, dispatch, gpus, jobs, launch
 from tomo_pal.ops import REGISTRY, load_all
+from tomo_pal.ops.registry import Result
 from tomo_pal.project import Project
 
 
@@ -60,13 +62,55 @@ def main(argv: list[str] | None = None) -> int:
             st = jobs.submit(project, a.op, params, "cli", gpu=_shell_gpu() if op.gpu else None)
             return _follow(project, st)
         # Stdout is the result's: what an op writes there goes to stderr.
+        cancel = _core.CancelToken()
         with redirect_stdout(sys.stderr):
-            res = dispatch.run(a.op, params, project=project, caller="cli", progress=progress)
+            res = _heeding_ctrl_c(
+                lambda: dispatch.run(a.op, params, project=project, caller="cli", progress=progress, cancel=cancel), cancel
+            )
+    except dispatch.Cancelled:
+        print("tomo-pal: cancelled", file=sys.stderr)
+        return 128 + signal.SIGINT
     except (TomoPalError, ValidationError) as e:
         print(f"tomo-pal: {dispatch.message(e)}", file=sys.stderr)
         return 2
     print(res.model_dump_json(indent=1))
     return 0
+
+
+def _heeding_ctrl_c(call: Callable[[], Result], cancel: _core.CancelToken) -> Result:
+    """`call`'s result, Ctrl-C its `cancel`. In a thread: the main one runs
+    no handler while it is inside a tomoxide call. A call that does not heed
+    the cancel in `jobs.CANCEL_GRACE_S` is left as a job's is, the process
+    exiting from under it."""
+    end: list[Any] = []
+
+    def work() -> None:
+        try:
+            end.append((call(), None))
+        except BaseException as e:
+            end.append((None, e))
+
+    old = signal.signal(signal.SIGINT, lambda *_: cancel.cancel())
+    try:
+        w = threading.Thread(target=work, name="call", daemon=True)
+        w.start()
+        deadline = None
+        while w.is_alive():
+            w.join(0.2)
+            if deadline is None and cancel.is_cancelled():
+                deadline = time.monotonic() + jobs.CANCEL_GRACE_S
+            if deadline is not None and w.is_alive() and time.monotonic() >= deadline:
+                dispatch.abandon("cancelled", "stopped inside a call")
+                artifacts.discard()
+                print("tomo-pal: cancelled: stopped inside a call", file=sys.stderr)
+                sys.stderr.flush()
+                os._exit(128 + signal.SIGINT)
+    finally:
+        signal.signal(signal.SIGINT, old)
+    res, e = end[0]
+    if e is not None:
+        raise e
+    return res
 
 
 def _shell_gpu() -> int | None:
