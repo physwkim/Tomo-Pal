@@ -34,10 +34,14 @@ class RangeParams(Params):
 
 
 def _bind_z(p: RangeParams, project: Project) -> RangeParams:
-    """`z` from the z_band of the group of the scan `volume` was made from."""
+    """`z` from the z_band of the group of the scan `volume` was made from;
+    one given is refused outside the volume."""
     path = project.work_dir / p.volume
-    if p.z is not None or not path.exists():
+    if not path.exists():
         # The dispatcher refuses a missing volume.
+        return p
+    if p.z is not None:
+        _within(p.z, data(path).shape[0])
         return p
     prov = provenance(path)
     if "tag" not in prov:

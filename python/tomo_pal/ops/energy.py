@@ -190,7 +190,8 @@ class ApplyResult(Result):
     center_px: float | None  # the new scan's: its source's, the curve's with one, where the scaling puts it; None: undecided
 
 
-def _bind_roll(p: ApplyParams, project: Project) -> ApplyParams:
+def _bind_apply(p: ApplyParams, project: Project) -> ApplyParams:
+    _source(project, p)
     if p.roll_deg is not None:
         return p
     return p.model_copy(update={"roll_deg": project.data.geometry.roll_deg or 0.0})
@@ -210,6 +211,20 @@ def _scale(f: ProjectFile, scan: Scan) -> float:
     return s[scan.tag]
 
 
+def _source(project: Project, p: ApplyParams) -> tuple[ProjectFile, Scan, float, str, Scan, Path]:
+    """What energy.apply moves: the project's file, scan `tag`, its scale,
+    and the scan that keeps the original frames, by tag, entry and file."""
+    f = project.reload()
+    scan, path = scans.find(project, p.tag)
+    s = _scale(f, scan)
+    source = _moved_from(path) or p.tag
+    if p.new_tag == source:
+        raise Refused(f"new_tag: scan {source} keeps the original frames; name the moved ones")
+    orig, opath = scans.find(project, source)
+    _refuse_corrected(opath, source)
+    return f, scan, s, source, orig, opath
+
+
 def _apply_scans(p: Any, project: Project) -> list[str]:
     """`tag`, and the scan its frames were moved from: output o reads that one's."""
     scan = project.reload().find_scan(p.tag)
@@ -222,7 +237,7 @@ def _apply_scans(p: Any, project: Project) -> list[str]:
     params=ApplyParams,
     result=ApplyResult,
     default_out=_apply_out,
-    bind=_bind_roll,
+    bind=_bind_apply,
     writes_scan="new_tag",
     xanes=True,
     scans=_apply_scans,
@@ -240,14 +255,7 @@ def apply(ctx: Context, p: ApplyParams) -> ApplyResult:
     new scan's own center, from the curve's `next_center_px` with one, else
     from the center decided for the scan the frames are read from, undecided
     while that one's is."""
-    f = ctx.project.reload()
-    scan, path = scans.find(ctx.project, p.tag)
-    s = _scale(f, scan)
-    source = _moved_from(path) or p.tag
-    if p.new_tag == source:
-        raise Refused(f"new_tag: scan {source} keeps the original frames; name the moved ones")
-    orig, opath = scans.find(ctx.project, source)
-    _refuse_corrected(opath, source)
+    f, scan, s, source, orig, opath = _source(ctx.project, p)
     with h5py.File(opath, "r") as h:
         n, rows, cols = h["exchange/data"].shape
     mid = np.array([(rows - 1) / 2, (cols - 1) / 2])
@@ -882,6 +890,12 @@ def _stack_out(p: StackParams, _: Project) -> dict[str, str]:
     return {"out": f"artifacts/{p.series}_stack.h5"}
 
 
+def _bind_stack(p: StackParams, project: Project) -> StackParams:
+    r, _ = _held(project, p.series)
+    stack_keys([e.energy_ev for e in r.scans], f"series {p.series}")
+    return p
+
+
 def _stack_reads(p: StackParams, project: Project) -> list[str]:
     """The final volumes of series `series` there are now and its registration."""
     reg = RegisterParams(series=p.series)
@@ -894,6 +908,7 @@ def _stack_reads(p: StackParams, project: Project) -> list[str]:
     params=StackParams,
     result=StackResult,
     default_out=_stack_out,
+    bind=_bind_stack,
     xanes=True,
     reads=_stack_reads,
     scans=(),

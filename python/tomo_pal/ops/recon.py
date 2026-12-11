@@ -179,10 +179,20 @@ class RecipesParams(Setup, Where, OutputParams):
         return self
 
 
+def _inside(r: Rect, shape: tuple[int, ...]) -> None:
+    if r[1] > shape[0] or r[3] > shape[1]:
+        raise Refused(f"rectangle {r} leaves the {shape[0]} x {shape[1]} slice")
+
+
 def _bind_recipes(p: RecipesParams, project: Project) -> RecipesParams:
     p = _bind(p, project)
     for v in p.variants:
         _checked({**p.recipe, **v})
+    if p.signal is not None:
+        with h5py.File(scans.find(project, p.tag)[1], "r") as h:
+            n = h["exchange/data"].shape[2]
+        for r in (p.signal, p.background):
+            _inside(r, (n, n))
     return p
 
 
@@ -219,8 +229,7 @@ def _label(v: dict[str, Any]) -> str:
 
 def _roi(a: np.ndarray, r: Rect) -> np.ndarray:
     y0, y1, x0, x1 = r
-    if y1 > a.shape[0] or x1 > a.shape[1]:
-        raise Refused(f"rectangle {r} leaves the {a.shape[0]} x {a.shape[1]} slice")
+    _inside(r, a.shape)
     return a[y0:y1, x0:x1]
 
 

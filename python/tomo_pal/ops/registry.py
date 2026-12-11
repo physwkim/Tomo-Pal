@@ -101,7 +101,9 @@ class Op:
     # (params, project) -> params with the defaults the project decides filled
     # in. It runs at validation, so a job runs with the values it was
     # submitted with and `default_out` names the file from them. It must
-    # leave filled params as they are: the job validates them again.
+    # leave filled params as they are: the job validates them again. What
+    # the op refuses by its params and the project alone it refuses here: a
+    # job at its submit.
     bind: Callable[[Any, Any], Any] | None = None
     # (ctx, params) -> None: the op's work that needs no GPU, which the
     # dispatcher runs before waiting for one, so the GPU stays free through it.

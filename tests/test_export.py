@@ -9,9 +9,9 @@ from conftest import DATA, band_at
 from test_align import _group
 from test_recon import _scan, run
 
-from tomo_pal import Refused, artifacts, jobs
+from tomo_pal import Refused, artifacts, dispatch, jobs
 from tomo_pal.dispatch import Cancelled
-from tomo_pal.ops import export
+from tomo_pal.ops import REGISTRY, export
 from tomo_pal.project import ZBand
 
 
@@ -82,8 +82,9 @@ def test_z_defaults_to_the_group_band_of_the_volumes_scan(project, run_job):
     bare, _ = _volume(project, name="b.h5")
     with pytest.raises(Refused, match="b.h5 has no provenance naming its scan: pass z"):
         run_job(project, "export.mip", {"volume": bare})
-    with pytest.raises(Refused, match=r"slices \[30, 40\) are outside the 37-slice volume"):
-        run(project, "export.window", volume=bare, z=(30, 40))
+    for name in ("export.window", "export.mip", "export.tiff16"):
+        with pytest.raises(Refused, match=r"slices \[30, 40\) are outside the 37-slice volume"):
+            dispatch.validate(REGISTRY[name], {"volume": bare, "z": (30, 40)}, project)
 
 
 @pytest.mark.parametrize("name", ["export.tiff16", "export.mip"])

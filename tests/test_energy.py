@@ -175,7 +175,7 @@ def energies(project):
 def test_an_energy_is_written_at_the_references_magnification_about_the_optical_axis(energies, run_job):
     p = energies
     with pytest.raises(Refused, match="magnification is unstated: state it with energy.optics"):
-        run_job(p, "energy.apply", {"tag": "hi", "new_tag": "hi_m"})
+        dispatch.validate(REGISTRY["energy.apply"], {"tag": "hi", "new_tag": "hi_m"}, p)
     run(p, "energy.optics", magnification=25.0, optical_axis_px=(70.5, 30.5))
     with pytest.raises(Refused, match="reference energy is undecided"):
         run_job(p, "energy.apply", {"tag": "hi", "new_tag": "hi_m"})
@@ -228,7 +228,7 @@ def test_an_energy_is_written_at_the_references_magnification_about_the_optical_
     assert off_reference(p, "s") == []
     run(p, "energy.optics", magnification=25.0, optical_axis_px=(70.5, 30.5))
     with pytest.raises(Refused, match="new_tag: scan hi keeps the original frames"):
-        run_job(p, "energy.apply", {"tag": "hi_m", "new_tag": "hi", "overwrite": True})
+        dispatch.validate(REGISTRY["energy.apply"], {"tag": "hi_m", "new_tag": "hi", "overwrite": True}, p)
     # Refused before a frame of lo's is replaced, wherever the new ones were to go.
     theirs = scans.find(p, "lo")[1]
     frames, record = theirs.read_bytes(), p.path.read_bytes()
@@ -450,7 +450,7 @@ def test_a_registration_reads_the_groups_sample_band_once_decided_and_volumes_al
     p.commit(lambda f: setattr(f.group[0], "z_band", ZBand(z=(12, 29), bin=2, tilt_deg=20.0, depth=40)))
     assert registration(p, "s")[1] == {"lo", "hi"}
     with pytest.raises(Refused, match="series s's registration does not hold for hi, lo: register it again"):
-        run_job(p, "energy.stack", {"series": "s"})
+        dispatch.validate(REGISTRY["energy.stack"], {"series": "s"}, p)
     p.commit(lambda f: setattr(f.group[0], "z_band", None))
     assert registration(p, "s")[1] == {"lo", "hi"}
     p.commit(lambda f: setattr(f.group[0], "z_band", band))
@@ -483,7 +483,7 @@ def test_the_stack_moves_each_energy_onto_the_references_voxels_about_its_object
     run(p, "energy.reference", ref_ev=6000.0)
     _decided(p)
     with pytest.raises(Refused, match="series s is not registered: register it with energy.register"):
-        run_job(p, "energy.stack", {"series": "s"})
+        dispatch.validate(REGISTRY["energy.stack"], {"series": "s"}, p)
     tall = (64, 128, 128)
     _final(p, "lo", _sample(seed=1, shape=tall))
     _final(p, "hi", _sample((1.33, -2.71, 4.18), seed=2, shape=tall))

@@ -250,7 +250,7 @@ def test_compare_keeps_each_variant_and_its_cnr(project, run_job):
     assert load_h5(r.artifacts[0])[1]["slice"].shape == (2, 64, 64)
     with pytest.raises(Refused, match=r"rectangle \(0, 70, 0, 4\) leaves the 64 x 64 slice"):
         params.update(signal=(0, 70, 0, 4), overwrite=True)
-        run_job(project, "recon.compare", params)
+        dispatch.validate(REGISTRY["recon.compare"], params, project)
 
 
 @pytest.mark.gpu

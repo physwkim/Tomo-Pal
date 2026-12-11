@@ -148,12 +148,41 @@ def _density(volume: Path, z: tuple[int, int], floor: float) -> np.ndarray:
     return s
 
 
+def _cut(project: Project, p: ParticlesParams) -> tuple[Scan, Path, int, tuple[int, int] | None, tuple[int, int]]:
+    """Series `series`' reference scan, its final volume and that one's bin,
+    its group's sample band there (slices [start, stop); None with none) and
+    the slices chem.particles cuts: `z`, refused outside the volume."""
+    ref, vol = _reference(project, p.series)
+    prov = provenance(vol)
+    _refuse_part(str(vol), prov)
+    b = prov.get("bin", ref.bin)
+    with h5py.File(vol, "r") as h:
+        depth = h["exchange/data"].shape[0]
+    g = scans.group_of(project, ref)
+    band = None
+    if g is not None and g.z_band is not None:
+        lo, hi = units.band_for(g.z_band, b, tilt_of(prov), depth)
+        band = (lo, hi + 1)
+    z = p.z
+    if z is None:
+        m = round(REACH / b)
+        z = (0, depth) if band is None else (max(0, band[0] - m), min(depth, band[1] + m))
+    if not 0 <= z[0] < z[1] <= depth:
+        raise Refused(f"z: {z[0]}-{z[1]} is not slices of the volume's {depth}")
+    return ref, vol, b, band, z
+
+
+def _bind_particles(p: ParticlesParams, project: Project) -> ParticlesParams:
+    return p.model_copy(update={"z": _cut(project, p)[4]})
+
+
 @op(
     "chem.particles",
     cost="job",
     params=ParticlesParams,
     result=ParticlesResult,
     default_out=_particles_out,
+    bind=_bind_particles,
     xanes=True,
     reads=_reference_reads,
     scans=(),
@@ -166,23 +195,7 @@ def particles(ctx: Context, p: ParticlesParams) -> ParticlesResult:
     particle's middle is its deepest voxel and its radius that depth: what
     chem.texture_spectrum takes the direction along the radius from. Kept are
     the particles whole within what every projection saw (volume.valid_fov)."""
-    ref, vol = _reference(ctx.project, p.series)
-    prov = provenance(vol)
-    _refuse_part(str(vol), prov)
-    b = prov.get("bin", ref.bin)
-    with h5py.File(vol, "r") as h:
-        depth = h["exchange/data"].shape[0]
-    g = scans.group_of(ctx.project, ref)
-    band = None  # the sample's slices [start, stop): the level is taken there
-    if g is not None and g.z_band is not None:
-        lo, hi = units.band_for(g.z_band, b, tilt_of(prov), depth)
-        band = (lo, hi + 1)
-    z = p.z
-    if z is None:
-        m = round(REACH / b)
-        z = (0, depth) if band is None else (max(0, band[0] - m), min(depth, band[1] + m))
-    if not 0 <= z[0] < z[1] <= depth:
-        raise Refused(f"z: {z[0]}-{z[1]} is not slices of the volume's {depth}")
+    ref, vol, b, band, z = _cut(ctx.project, p)
     if band is None or not z[0] <= band[0] < band[1] <= z[1]:
         band = z
     stamp = _stamp(vol)

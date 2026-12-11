@@ -6,8 +6,9 @@ import pytest
 from test_chem import EV, FIT, SHAPE, _mu
 from test_energy import _blob, _decided, _final, _frames, run
 
-from tomo_pal import Refused
+from tomo_pal import Refused, dispatch
 from tomo_pal.artifacts import save_h5
+from tomo_pal.ops import REGISTRY
 from tomo_pal.ops import texture as T
 from tomo_pal.ops.energy import stacked
 
@@ -177,7 +178,7 @@ def test_the_particles_are_those_of_the_references_volume_as_it_stands(fitted, r
     assert T.grains(p, "s") == [(tuple(ends), len(at), pytest.approx(float(parts.radius[0])))]
     assert T.grains(p, "s", count=0) == []
     with pytest.raises(Refused, match="z: 4-40 is not slices of the volume's 32"):
-        run_job(p, "chem.particles", {"series": "s", "z": (4, 40), "overwrite": True})
+        dispatch.validate(REGISTRY["chem.particles"], {"series": "s", "z": (4, 40), "overwrite": True}, p)
     with pytest.raises(Refused, match="no series t"):
         run_job(p, "chem.particles", {"series": "t"})
     with pytest.raises(Refused, match="names no center: its lines cannot be drawn"):
