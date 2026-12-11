@@ -505,6 +505,25 @@ def test_adopt_records_a_whole_volume_of_the_scan_as_its_final_until_its_file_is
         scans.final(project, "s")
 
 
+def test_a_final_volume_changed_outside_the_app_is_none_and_says_why(project):
+    _scan(project, "s")
+    whole = {"tag": "s", "bin": 2}
+    v = _volume(project, "x.h5", **whole)
+    run(project, "recon.adopt", tag="s", volume=str(v))
+    for prov, why in [
+        ({"tag": "t", "bin": 2}, "is of scan t at bin 2, not scan s at bin 2"),
+        ({**whole, "frames": "odd"}, "is of the odd frames only"),
+    ]:
+        _volume(project, "x.h5", **prov)
+        with pytest.raises(Refused, match=re.escape(f"scan s's final volume {v} {why}: make it again with recon.run")):
+            scans.final(project, "s")
+    v.write_bytes(b"not hdf5")
+    with pytest.raises(Refused, match=re.escape(f"scan s's final volume {v} does not read: ")):
+        scans.final(project, "s")
+    _volume(project, "x.h5", **whole)
+    assert scans.final(project, "s") == v.resolve()
+
+
 def test_only_the_run_making_a_scans_final_replaces_its_recorded_file(project):
     for t in ("s", "t"):
         _scan(project, t)

@@ -28,7 +28,6 @@ from tomo_pal.artifacts import in_place, put, save_h5, scratch, staged, written
 from tomo_pal.dispatch import Context
 from tomo_pal.ops.align import _decided_center, _digest, _slice, _stem, _tilt
 from tomo_pal.ops.registry import InPath, OptOutPath, OutputParams, Params, Result, op
-from tomo_pal.ops.volume import provenance
 from tomo_pal.project import Group, Project, ProjectFile, Scan, Tag, under
 from tomo_pal.render import window
 
@@ -688,22 +687,11 @@ def adopt(ctx: Context, p: AdoptFinalParams) -> AdoptFinalResult:
     the project recorded final volumes, as the scan's final volume, which
     the energy, texture and chemistry ops read: one whose provenance names
     the scan and its bin, every slice and every frame."""
-    with h5py.File(p.volume, "r") as f:
-        d = f.get("exchange/data")
-        if not isinstance(d, h5py.Dataset) or d.ndim != 3:
-            raise Refused(f"{p.volume} holds no 3D exchange/data")
-        depth = d.shape[0]
-    prov = provenance(p.volume)
     scan = ctx.project.reload().find_scan(p.tag)
     if scan is None:
         raise Refused(f"no scan {p.tag}")
-    if prov.get("tag") != p.tag or prov.get("bin") != scan.bin:
-        made = f"scan {prov['tag']} at bin {prov.get('bin')}" if "tag" in prov else "no scan its provenance names"
-        raise Refused(f"{p.volume} is of {made}, not scan {p.tag} at bin {scan.bin}")
-    if "z0" in prov:
-        raise Refused(f"{p.volume} holds {depth} of the volume's {prov['whole_depth']} slices")
-    if prov.get("frames", "all") != "all":
-        raise Refused(f"{p.volume} is of the {prov['frames']} frames only")
+    if why := scans.why_not_final(Path(p.volume), scan):
+        raise Refused(f"{p.volume} {why}")
     final = under(p.volume, ctx.project.work_dir)
     ctx.project.commit(_recorded(p.tag, final))
     return AdoptFinalResult(tag=p.tag, final=final)

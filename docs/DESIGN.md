@@ -292,6 +292,9 @@ MCP 서버와 `tomo-pal run`의 interactive 호출은 도는 동안 `work_dir/ca
   없다. center나 tilt를 바꿔도 새 volume을 만들 때까지 기록은 그대로다. 기록된
   파일은 그 scan의 최종 volume을 새로 만드는 `recon.run`만 다시 쓴다: 다른 op의
   출력이면 overwrite여도 거부된다(`dispatch.refuse_record`, scan 파일과 같은 규칙).
+  읽을 때도 `recon.adopt`와 같은 검사(`scans.why_not_final`)를 거친다: 앱 밖에서
+  바뀌어 그 scan 전체의 volume이 아니게 된 파일은 이유와 함께 최종 volume이 없는
+  것으로 본다.
 
 **GPU.** GPU마다 `/var/lock/tomo-pal/gpu<N>.lock`을 exclusive flock으로
 잡는다(logout에도 남고 machine의 모든 사용자가 같이 쓴다; `/var/lock`이 없으면
