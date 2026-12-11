@@ -452,7 +452,6 @@ def test_concurrent_commits_never_repeat_or_lose_a_revision(project):
     assert len(final.group) == 2 * n
 
 
-
 def _old(path, *groups):
     """A project file from when each group held a tilt."""
     data = tomllib.loads(path.read_text())

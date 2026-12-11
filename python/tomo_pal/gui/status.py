@@ -10,6 +10,7 @@ from tomo_pal.ops.energy import registration
 from tomo_pal.project import TILTED, Decision, Geometry, Group, Project, Scan
 from tomo_pal.scans import final_of
 
+
 def latest(owner: Group | Geometry | Scan, field: str) -> Decision | None:
     return next((d for d in reversed(owner.decisions) if d.field == field), None)
 

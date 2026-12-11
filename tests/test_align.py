@@ -707,7 +707,6 @@ def test_a_curve_op_refuses_the_files_and_scans_it_writes_besides_its_outputs_wh
     assert jobs.list_(project) == []
 
 
-
 @pytest.mark.gpu
 def test_curve_loop_rounds_until_the_curve_stops_moving(project, run_job):
     _, c, _, tilt, dy, dx = _curve_scan(project)
@@ -780,7 +779,6 @@ def test_curve_loop_rounds_until_the_curve_stops_moving(project, run_job):
     left = lambda tag: sorted(f.name for f in (project.work_dir / "artifacts").glob(f"{tag}_curve*.h5"))  # noqa: E731
     assert len(host.rounds) > 3 and left("m2") == [f"m2_curve{k}.h5" for k in range(3)]
     assert left("m3") == sorted(f"m3_curve{k}.h5" for k in range(len(host.rounds)))
-
 
 
 @pytest.mark.gpu
