@@ -59,6 +59,11 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+/// Shapes, corners and extents in rust-hdf5's `u64`.
+fn h5_dims<const N: usize>(v: [usize; N]) -> [u64; N] {
+    v.map(|d| d as u64)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {

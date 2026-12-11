@@ -108,7 +108,7 @@ mod tests {
         let put = |name: &str, n: usize, px: &dyn Fn(usize) -> u16| {
             let v: Vec<u16> = (0..n * 12).map(px).collect();
             ex.new_dataset::<u16>()
-                .shape([n, 3, 4])
+                .shape([n as u64, 3, 4])
                 .create(name)
                 .and_then(|d| d.write_raw(&v))
                 .unwrap();
@@ -123,7 +123,7 @@ mod tests {
             .unwrap();
         if !theta_white.is_empty() {
             ex.new_dataset::<f32>()
-                .shape([theta_white.len()])
+                .shape([theta_white.len() as u64])
                 .create("theta_white")
                 .and_then(|d| d.write_raw(theta_white))
                 .unwrap();
