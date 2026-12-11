@@ -14,7 +14,7 @@ from conftest import GPU
 import psutil
 import pytest
 
-from tomo_pal import Refused, TomoPalError, artifacts, dispatch, gpus, jobs
+from tomo_pal import Refused, TomoPalError, artifacts, dispatch, gpus, jobs, launch
 from tomo_pal.ops import REGISTRY
 from tomo_pal.ops.registry import OutPath, OutputParams, Result, build
 
@@ -608,6 +608,21 @@ def test_a_job_is_given_its_card_as_the_device_cuda_shows_it(project, masked, mo
     with pytest.raises(Refused, match=r"CUDA shows this process none of the batch GPUs \[1\]"):
         jobs.submit(project, "test.gpu_steps", {"n": 1, "overwrite": True}, "cli")
     assert len(jobs.list_(project)) == 2
+
+
+def test_a_machine_without_nvidias_driver_starts_on_the_cpu(project, monkeypatch):
+    def unloaded():
+        raise TomoPalError("libnvidia-ml.so.1 does not load")
+
+    monkeypatch.setattr(gpus, "cards", unloaded)
+    monkeypatch.setattr(gpus, "devices", lambda: [])
+    monkeypatch.delenv(launch.ENV)
+    monkeypatch.setattr(launch.os, "execve", lambda *a: pytest.fail("re-executed"))
+    assert launch.open_or_pin(project.path).path == project.path
+    with pytest.raises(Refused, match=r"CUDA shows this process none of the batch GPUs"):
+        jobs.submit(project, "test.gpu_steps", {"n": 1, "overwrite": True}, "cli")
+    with pytest.raises(Refused, match="CUDA shows this process no GPU"):
+        jobs.submit(project, "test.gpu_steps", {"n": 1, "overwrite": True}, "cli", gpu=project.data.gpu.batch[0])
 
 
 @pytest.mark.gpu

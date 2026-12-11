@@ -93,18 +93,26 @@ def card(device: int) -> int | None:
 
 def shown(card: int) -> bool:
     """Whether CUDA shows this process card `card`."""
+    if not (d := devices()):
+        return False  # nothing to tell apart: NVML is not needed
     c = cards()
-    return 0 <= card < len(c) and c[card] in devices()
+    return 0 <= card < len(c) and c[card] in d
+
+
+def _masked() -> str:
+    mask = os.environ.get("CUDA_VISIBLE_DEVICES")
+    return "" if mask is None else f" by CUDA_VISIBLE_DEVICES={mask}"
 
 
 def device(card: int) -> int:
     """The CUDA device of this process, and of one it starts, that card
     `card` is: what TOMOXIDE_CUDA_DEVICES names it by. Refused for a card CUDA
     does not show this process."""
+    if not (d := devices()):
+        raise Refused("CUDA shows this process no GPU" + _masked())
     c = cards()
     if not 0 <= card < len(c):
         raise Refused(f"no GPU {card}: this machine's are {list(range(len(c)))}")
-    if c[card] not in devices():
-        mask = os.environ.get("CUDA_VISIBLE_DEVICES")
-        raise Refused(f"GPU {card} is hidden from this process" + ("" if mask is None else f" by CUDA_VISIBLE_DEVICES={mask}"))
-    return devices().index(c[card])
+    if c[card] not in d:
+        raise Refused(f"GPU {card} is hidden from this process" + _masked())
+    return d.index(c[card])
