@@ -18,7 +18,7 @@ from typing import IO, Any, Callable, Iterator, Literal
 
 from pydantic import BaseModel, ValidationError
 
-from tomo_pal import Refused, TomoPalError, _core, calls, locks, remote
+from tomo_pal import Refused, TomoPalError, _core, calls, gpus, locks, remote
 from tomo_pal.ops.registry import REGISTRY, Op, Params, Result, _In, _Out
 from tomo_pal.project import Project, ProjectFile, is_under
 
@@ -350,12 +350,13 @@ def _resolve_paths(op: Op, p: Params, project: Project) -> Params:
 
 @cache
 def process_gpu() -> int | None:
-    """The GPU tomoxide runs this process's CUDA work on, or None for none or
-    several. The launcher fixes it with TOMOXIDE_CUDA_DEVICES, which tomoxide
-    reads on every call; nothing sets it in a running process, where setenv
-    racing another thread's getenv is undefined."""
+    """The GPU tomoxide runs this process's CUDA work on, as the machine's
+    card of that number (`gpus`) whatever CUDA_VISIBLE_DEVICES hides, or None
+    for none or several. The launcher fixes it with TOMOXIDE_CUDA_DEVICES,
+    which tomoxide reads on every call; nothing sets it in a running process,
+    where setenv racing another thread's getenv is undefined."""
     d = _core.cuda_devices()
-    return d[0] if len(d) == 1 else None
+    return gpus.card(d[0]) if len(d) == 1 else None
 
 
 def gpu_lock_path(n: int, slot: int = 0) -> Path:

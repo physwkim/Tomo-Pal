@@ -7,7 +7,7 @@ import argparse
 import os
 import sys
 
-from tomo_pal import launch
+from tomo_pal import TomoPalError, dispatch, launch
 
 
 def _choose():
@@ -40,8 +40,8 @@ def main(argv: list[str] | None = None) -> int:
     a = ap.parse_args(argv)
     try:
         project = launch.open_or_pin(a.project)
-    except (OSError, ValueError) as e:
-        ap.error(f"cannot read project {a.project}: {e}")
+    except (TomoPalError, OSError, ValueError) as e:
+        ap.error(f"cannot read project {a.project}: {dispatch.message(e)}")
     # napari's qtpy and silx take the binding the environment pins.
     os.environ.setdefault("QT_API", "pyside6")
     import PySide6.QtCore  # noqa: F401

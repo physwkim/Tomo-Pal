@@ -7,10 +7,11 @@ import tempfile
 import threading
 
 import pytest
+from conftest import GPU
 from pydantic import ValidationError
 from test_jobs import until
 
-from tomo_pal import Refused, TomoPalError, _core, calls, dispatch, locks, remote
+from tomo_pal import Refused, TomoPalError, _core, calls, dispatch, gpus, locks, remote
 from tomo_pal.ops.registry import (
     LAMINO,
     REGISTRY,
@@ -380,11 +381,51 @@ def test_a_gpu_op_runs_only_on_the_gpu_this_process_is_pinned_to(project, monkey
         "test.gpu", {}, project=project, caller="cli", progress=lambda f, m: seen.append(m)
     )
     run()
-    assert seen == ["0"]
-    project.commit(lambda f: setattr(f.gpu, "interactive", 2))
-    with pytest.raises(Refused, match="interactive GPU 2; this process's CUDA runs on GPU 0"):
+    assert seen == [str(GPU)]
+    project.commit(lambda f: setattr(f.gpu, "interactive", GPU + 2))
+    with pytest.raises(Refused, match=f"interactive GPU {GPU + 2}; this process's CUDA runs on GPU {GPU}"):
         run()
-    assert seen == ["0"]
+    assert seen == [str(GPU)]
+
+
+def test_a_gpu_is_the_machines_card_whatever_cuda_numbers_it(project, masked, monkeypatch):
+    # What a lock and the project's numbers name: the card, not CUDA's index.
+    assert dispatch.process_gpu() == 2
+    assert [gpus.card(d) for d in range(3)] == [2, 0, None]
+    assert (gpus.device(2), gpus.device(0)) == (0, 1)
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "2,0")
+    with pytest.raises(Refused, match="GPU 1 is hidden from this process by CUDA_VISIBLE_DEVICES=2,0"):
+        gpus.device(1)
+    with pytest.raises(Refused, match=r"no GPU 3: this machine's are \[0, 1, 2\]"):
+        gpus.device(3)
+    seen, locked = [], []
+
+    def fn(ctx, p):
+        """Record the GPU it ran under and the locks held."""
+        locked.append(sorted(x.name for x in locks.gpu_dir().iterdir()))
+        return _gpu(ctx, p)
+
+    o = build("test.gpu", cost="interactive", params=Params, result=Result, fn=fn, gpu=True)
+    monkeypatch.setitem(REGISTRY, "test.gpu", o)
+    project.commit(lambda f: setattr(f.gpu, "interactive", 2))
+    dispatch.run("test.gpu", {}, project=project, caller="cli", progress=lambda f, m: seen.append(m))
+    assert (seen, locked) == (["2"], [["gpu2.lock"]])
+    project.commit(lambda f: setattr(f.gpu, "interactive", 0))
+    with pytest.raises(Refused, match="interactive GPU 0; this process's CUDA runs on GPU 2"):
+        dispatch.run("test.gpu", {}, project=project, caller="cli")
+
+
+@pytest.mark.gpu
+def test_a_process_under_a_mask_names_the_card_it_runs_on():
+    """Each card alone, then all in reverse: the driver's answer, in a child."""
+    n = len(gpus.cards())
+    code = "from tomo_pal import dispatch; print(dispatch.process_gpu())"
+    env = {k: v for k, v in os.environ.items() if k not in ("TOMOXIDE_CUDA_DEVICES", "CUDA_VISIBLE_DEVICES")}
+    masks = [(str(i), "0", i) for i in range(n)] + [(",".join(map(str, reversed(range(n)))), "0", n - 1)]
+    for mask, device, card in masks:
+        e = {**env, "CUDA_VISIBLE_DEVICES": mask, "TOMOXIDE_CUDA_DEVICES": device}
+        out = subprocess.run([sys.executable, "-c", code], env=e, capture_output=True, text=True, check=True).stdout
+        assert out.strip() == str(card), mask
 
 
 def test_an_mcp_or_cli_interactive_call_is_listed_while_it_runs(project, held, monkeypatch):

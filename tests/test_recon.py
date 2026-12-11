@@ -9,7 +9,7 @@ from pathlib import Path
 import h5py
 import numpy as np
 import pytest
-from conftest import DATA, band_at
+from conftest import DATA, GPU, band_at
 from pydantic import ValidationError
 
 from tomo_pal import Refused, TomoPalError, _core, dispatch
@@ -370,7 +370,7 @@ def test_run_writes_the_volume_with_its_provenance_and_leaves_nothing_else(
     _decide(project, "s", center_px=64.5, tilt_deg=20.0)
     exe = _fake_cli(tmp_path, FAKE_RECON)
     busy = []
-    monkeypatch.setattr(recon, "tomoxide_cli", lambda: busy.append(dispatch.gpu_busy(0)) or exe)
+    monkeypatch.setattr(recon, "tomoxide_cli", lambda: busy.append(dispatch.gpu_busy(GPU)) or exe)
     seen = []
     params = {"tag": "s", "recipe": {"algorithm": "fourierrec"}}
     r = run_job(project, "recon.run", params, lambda f, m: seen.append((f, m)))
@@ -381,8 +381,8 @@ def test_run_writes_the_volume_with_its_provenance_and_leaves_nothing_else(
     assert (r.shape, r.secs) == ((8, 4, 4), 4.0)
     assert seen[:4] == [
         (0.0, "building the tomoxide CLI"),
-        (0.0, "waiting for GPU 0"),
-        (0.0, "on GPU 0"),
+        (0.0, f"waiting for GPU {GPU}"),
+        (0.0, f"on GPU {GPU}"),
         (0.05, "reconstructing"),
     ]
     assert (0.05 + 0.95 * 4 / 8, "row 4/8") in seen and (1.0, "row 8/8") in seen

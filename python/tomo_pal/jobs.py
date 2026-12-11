@@ -31,7 +31,7 @@ from typing import Any, Iterator, Literal, NamedTuple
 import psutil
 from pydantic import BaseModel, ValidationError
 
-from tomo_pal import Refused, TomoPalError, _core, artifacts, calls, dispatch, locks
+from tomo_pal import Refused, TomoPalError, _core, artifacts, calls, dispatch, gpus, locks
 from tomo_pal.dispatch import Caller
 from tomo_pal.ops.registry import REGISTRY, _In, _Out
 from tomo_pal.project import Project, ProjectFile
@@ -107,6 +107,8 @@ def submit(
                 gpu = _pick_gpu(project)
             elif gpu not in project.data.gpu.batch:
                 raise Refused(f"{name} runs on a batch GPU {project.data.gpu.batch}; GPU {gpu} is not one")
+            # The job's CUDA counts what this process's does: refused here for a card it is not shown.
+            device = None if gpu is None else gpus.device(gpu)
             now = datetime.now().astimezone()
             jid = f"{now:%Y%m%d-%H%M%S}-{name}-{secrets.token_hex(2)}"
             d = jobs_dir(project) / jid
@@ -128,7 +130,7 @@ def submit(
             _write(d, st)
         env = dict(os.environ)
         if gpu is not None:
-            env["TOMOXIDE_CUDA_DEVICES"] = str(gpu)
+            env["TOMOXIDE_CUDA_DEVICES"] = str(device)
         try:
             with open(d / "out.log", "wb") as log:
                 proc = subprocess.Popen(
@@ -512,9 +514,11 @@ def _settle(d: Path, st: JobState) -> JobState:
 def _pick_gpu(project: Project) -> int:
     """A batch GPU free now and with no job of this project on this host
     waiting for it, else the one with the fewest such jobs."""
-    batch = project.data.gpu.batch
-    if not batch:
+    if not project.data.gpu.batch:
         raise Refused("the project has no batch GPU (gpu.batch)")
+    batch = [n for n in project.data.gpu.batch if gpus.shown(n)]
+    if not batch:
+        raise Refused(f"CUDA shows this process none of the batch GPUs {project.data.gpu.batch} (gpu.batch)")
     queued = Counter(s.gpu for s in list_(project) if s.active and s.host == HOST)
     return min(batch, key=lambda n: (queued[n] > 0 or dispatch.gpu_busy(n), queued[n], n))
 

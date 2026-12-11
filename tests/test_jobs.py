@@ -10,10 +10,11 @@ from datetime import datetime
 from pathlib import Path
 
 import jobops
+from conftest import GPU
 import psutil
 import pytest
 
-from tomo_pal import Refused, TomoPalError, artifacts, dispatch, jobs
+from tomo_pal import Refused, TomoPalError, artifacts, dispatch, gpus, jobs
 from tomo_pal.ops import REGISTRY
 from tomo_pal.ops.registry import OutPath, OutputParams, Result, build
 
@@ -443,7 +444,8 @@ def test_a_job_process_that_dies_is_marked_failed(project):
     assert st.status == "failed" and st.error.startswith("the job process ended without a result")
 
 
-def test_a_job_of_another_host_is_left_to_that_host(project, sleeper):
+def test_a_job_of_another_host_is_left_to_that_host(project, sleeper, monkeypatch):
+    monkeypatch.setattr(gpus, "shown", lambda n: True)  # a machine with these cards
     project.commit(lambda f: setattr(f.gpu, "batch", [2, 3]))
     st = jobs.wait(project, jobs.submit(project, "test.steps", {"n": 1}, "cli").id, 20)
     # Queued there on its GPU 2, under a pid that here is the sleeper's.
@@ -586,26 +588,48 @@ def test_a_gpu_job_takes_a_free_batch_gpu(project):
         assert jobs.wait(project, st.id, 30).result["gpu"] == 1
 
 
+def test_a_job_is_given_its_card_as_the_device_cuda_shows_it(project, masked, monkeypatch):
+    env = []
+
+    def popen(*a, **kw):
+        env.append(kw["env"]["TOMOXIDE_CUDA_DEVICES"])
+        raise OSError("not started")
+
+    monkeypatch.setattr(jobs.subprocess, "Popen", popen)
+    # Of the batch, the cards CUDA shows; one it hides is refused before the job is made.
+    project.commit(lambda f: setattr(f.gpu, "batch", [1, 2]))
+    for gpu in (None, 2):
+        with pytest.raises(OSError, match="not started"):
+            jobs.submit(project, "test.gpu_steps", {"n": 1, "overwrite": True}, "cli", gpu=gpu)
+    assert (env, [s.gpu for s in jobs.list_(project)]) == (["0", "0"], [2, 2])
+    with pytest.raises(Refused, match="GPU 1 is hidden from this process"):
+        jobs.submit(project, "test.gpu_steps", {"n": 1, "overwrite": True}, "cli", gpu=1)
+    project.commit(lambda f: setattr(f.gpu, "batch", [1]))
+    with pytest.raises(Refused, match=r"CUDA shows this process none of the batch GPUs \[1\]"):
+        jobs.submit(project, "test.gpu_steps", {"n": 1, "overwrite": True}, "cli")
+    assert len(jobs.list_(project)) == 2
+
+
 @pytest.mark.gpu
 def test_a_gpu_job_waits_for_its_busy_batch_gpu(project):
-    project.commit(lambda f: setattr(f.gpu, "batch", [0]))
-    with dispatch.gpu_lock(0, 0):
+    project.commit(lambda f: setattr(f.gpu, "batch", [GPU]))
+    with dispatch.gpu_lock(GPU, 0):
         st = jobs.submit(project, "test.gpu_steps", {"n": 2}, "cli")
-        until(lambda: jobs.get(project, st.id).message == "waiting for GPU 0")
+        until(lambda: jobs.get(project, st.id).message == f"waiting for GPU {GPU}")
         time.sleep(0.5)
         assert jobs.get(project, st.id).status == "running"
     st = jobs.wait(project, st.id, 30)
-    assert (st.status, st.result["gpu"]) == ("done", 0)
+    assert (st.status, st.result["gpu"]) == ("done", GPU)
 
 
 @pytest.mark.gpu
 def test_a_gpu_job_refuses_a_gpu_outside_the_batch(project, monkeypatch):
-    project.commit(lambda f: setattr(f.gpu, "batch", [0]))
-    monkeypatch.setattr(jobs, "_pick_gpu", lambda project: 0)
+    project.commit(lambda f: setattr(f.gpu, "batch", [GPU]))
+    monkeypatch.setattr(jobs, "_pick_gpu", lambda project: GPU)
     st = jobs.submit(project, "test.gpu_steps", {"n": 1}, "cli")
-    project.commit(lambda f: setattr(f.gpu, "batch", [1]))
+    project.commit(lambda f: setattr(f.gpu, "batch", [GPU + 1]))
     st = jobs.wait(project, st.id, 30)
-    assert st.status == "failed" and "runs on a batch GPU [1]; this process's CUDA runs on GPU 0" in st.error
+    assert st.status == "failed" and f"runs on a batch GPU [{GPU + 1}]; this process's CUDA runs on GPU {GPU}" in st.error
 
 
 def test_a_job_whose_state_is_unreadable_is_listed_failed_and_hides_no_other(project, monkeypatch):
@@ -727,4 +751,6 @@ def test_cli_runs_a_gpu_job_on_the_shells_gpu_else_the_picked_one(project):
         assert json.loads(p.stdout)["gpu"] == gpu
     p = subprocess.run([*cli(project), "test.gpu_steps", "-"], input='{"n": 1, "overwrite": true}',
                        env={**env, "TOMOXIDE_CUDA_DEVICES": "2"}, capture_output=True, text=True)
-    assert p.returncode == 2 and "runs on a batch GPU [0, 1]; GPU 2 is not one" in p.stderr
+    # tomoxide would run a device there is none of on device 0.
+    none = "TOMOXIDE_CUDA_DEVICES=2: CUDA shows this process no device 2"
+    assert p.returncode == 2 and ("runs on a batch GPU [0, 1]; GPU 2 is not one" if len(gpus.cards()) > 2 else none) in p.stderr

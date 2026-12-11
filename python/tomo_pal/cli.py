@@ -20,7 +20,7 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
-from tomo_pal import Refused, TomoPalError, dispatch, jobs, launch
+from tomo_pal import Refused, TomoPalError, dispatch, gpus, jobs, launch
 from tomo_pal.ops import REGISTRY, load_all
 from tomo_pal.project import Project
 
@@ -70,14 +70,19 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _shell_gpu() -> int | None:
-    """The GPU the shell gave TOMOXIDE_CUDA_DEVICES, if it gave one."""
+    """The card that is the CUDA device the shell gave TOMOXIDE_CUDA_DEVICES,
+    if it gave one."""
     v = os.environ.get(launch.ENV)
     if v is None:
         return None
     try:
-        return int(v)
+        gpu = gpus.card(int(v))
     except ValueError:
         raise Refused(f"{launch.ENV}={v}: a job runs on one GPU, named by its number") from None
+    if gpu is None:
+        # tomoxide would run it on device 0.
+        raise Refused(f"{launch.ENV}={v}: CUDA shows this process no device {v}")
+    return gpu
 
 
 def _follow(project: Project, st: jobs.JobState) -> int:

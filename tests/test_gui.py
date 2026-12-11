@@ -30,7 +30,7 @@ import numpy as np
 import PySide6.QtCore  # noqa: F401  # silx takes the binding napari's qtpy is pinned to
 import pytest
 import shiboken6
-from conftest import band_at, pump
+from conftest import GPU, band_at, pump
 from napari._vispy.canvas import VispyCanvas
 from napari._vispy.utils.visual import create_vispy_overlay
 from napari.layers import Image
@@ -103,7 +103,7 @@ def scene(project):
     dispatch.run("scan.assign_group", {"tags": ["s"], "group": "m"}, project=project, caller="cli")
 
     def decide(f):
-        f.gpu.batch = [0]
+        f.gpu.batch = [GPU]
         f.find_scan("s").center_px, f.geometry.tilt_deg = 64.5, 20.0
 
     project.commit(decide)
@@ -1568,7 +1568,7 @@ def test_batch_says_when_no_scan_is_selected_and_copies_no_command_without_a_gpu
     assert says() == "Jobs: select a job to cancel"
     tab.table.selectRow(0)
     by_hand(tab.copy)
-    assert says() == "Batch: 1 commands for GPU 0 copied" and f" {ENV}=0 tomo-pal run " in clip.text()
+    assert says() == f"Batch: 1 commands for GPU {GPU} copied" and f" {ENV}={GPU} tomo-pal run " in clip.text()
     # gpu.batch emptied: no GPU to name, and a command naming none would run on none.
     win.project.commit(lambda f: setattr(f.gpu, "batch", []))
     win.on_project()

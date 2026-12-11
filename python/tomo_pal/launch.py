@@ -13,6 +13,7 @@ import sys
 from collections.abc import Callable
 from pathlib import Path
 
+from tomo_pal import gpus
 from tomo_pal.project import Gpu, Project
 
 ENV = "TOMOXIDE_CUDA_DEVICES"
@@ -32,10 +33,10 @@ def open_or_pin(path: str | os.PathLike[str] | None) -> Project | None:
 
 def pin(gpu: Callable[[], int]) -> None:
     """This process re-executed on GPU `gpu()` unless TOMOXIDE_CUDA_DEVICES
-    already names the GPUs."""
+    already names the GPUs; refused for a card CUDA does not show it."""
     if ENV in os.environ:
         return
-    argv, env = [sys.executable, *sys.orig_argv[1:]], {**os.environ, ENV: str(gpu())}
+    argv, env = [sys.executable, *sys.orig_argv[1:]], {**os.environ, ENV: str(gpus.device(gpu()))}
     if os.name == "nt":
         # Windows's exec ends this process, which whoever started it (an
         # MCP client on its pipes) takes for the server's end.

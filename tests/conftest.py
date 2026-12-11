@@ -21,8 +21,28 @@ from tomo_pal import dispatch
 from tomo_pal.ops import load_all
 from tomo_pal.ops.registry import REGISTRY, Params, Result, build
 from tomo_pal.project import Project
+from tomo_pal.project import _write as project_write
 
 load_all()
+
+# The card this process's CUDA runs on, which a mask can make any of the machine's.
+GPU = dispatch.process_gpu()
+_create = Project.create.__func__
+
+
+def _on_this_gpu(cls, *a, **kw):
+    """A test's project, with this process's card as its interactive GPU."""
+    p = _create(cls, *a, **kw)
+    if GPU:
+        # Not a commit: the project is at revision 0, as one just created is.
+        data = p.data.model_copy(deep=True)
+        data.gpu.interactive = GPU
+        project_write(p.path, data)
+        p.reload()
+    return p
+
+
+Project.create = classmethod(_on_this_gpu)
 
 
 @cache
@@ -47,13 +67,25 @@ def project(tmp_path):
 
 
 @pytest.fixture
+def masked(monkeypatch):
+    """A machine of three cards whose CUDA shows this process the last, then
+    the first: its device 0 is card 2."""
+    monkeypatch.setattr(dispatch.gpus, "cards", lambda: ["0000:01:00", "0000:21:00", "0000:41:00"])
+    monkeypatch.setattr(dispatch.gpus, "devices", lambda: ["0000:41:00", "0000:01:00"])
+    monkeypatch.setattr(dispatch._core, "cuda_devices", lambda: [0])
+    dispatch.process_gpu.cache_clear()
+    yield
+    dispatch.process_gpu.cache_clear()
+
+
+@pytest.fixture
 def run_job():
     """Run a job op in-process as its job process will, with this process's
-    GPU 0 as the project's batch GPU."""
+    GPU as the project's batch GPU."""
 
     def run(project, name, params, progress=None, cancel=None):
-        if project.data.gpu.batch != [0]:
-            project.commit(lambda f: setattr(f.gpu, "batch", [0]))
+        if project.data.gpu.batch != [GPU]:
+            project.commit(lambda f: setattr(f.gpu, "batch", [GPU]))
         return dispatch.run_job(name, params, project=project, caller="cli", progress=progress, cancel=cancel)
 
     return run
