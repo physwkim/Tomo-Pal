@@ -2008,7 +2008,10 @@ def test_a_loop_record_is_read_back_from_its_volume(tmp_path):
         f.require_group("tomo_pal/provenance").attrs.update(tag="m2", bin=2, center_px=100.0, tilt_deg=20.0)
     assert curve._recorded(volume) is None
     made = {"op": "align.curve_loop", "tag": "m", "new_tag": "m2", "bin": 2, "curve": "artifacts/m2_curve10.h5"}
-    curve._record(volume, made | path.record(reason))
+    # One reading the volume has it whole, as it was, and does not stop the record.
+    with h5py.File(volume, "r") as reader:
+        curve._record(volume, made | path.record(reason))
+        assert "loop" not in reader["tomo_pal/provenance"].attrs
     rec = curve._recorded(volume)
     assert rec == json.loads(json.dumps(made | path.record(reason)))
     last, before = r[-1], r[-2]

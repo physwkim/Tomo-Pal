@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 from collections import deque
 from contextlib import ExitStack
 from concurrent.futures import ThreadPoolExecutor
@@ -30,7 +31,7 @@ from scipy import ndimage
 from scipy.optimize import minimize, minimize_scalar
 
 from tomo_pal import Refused, _core, dxchange, scans, units
-from tomo_pal.artifacts import in_place, load_h5, save_h5, staged
+from tomo_pal.artifacts import load_h5, save_h5, staged, written
 from tomo_pal.dispatch import Context, refuse_scan_file, validate
 from tomo_pal.ops.align import TiltFocus, TiltScanResult, _band_as_read, _digest, _padded, _stem
 from tomo_pal.ops.recon import Recipe, _build_cli, _checked
@@ -1222,9 +1223,13 @@ class _Path:
 
 def _record(volume: str | Path, d: dict[str, Any]) -> None:
     """`d` as volume `volume`'s loop record: attribute `loop` of its
-    provenance, which a reconstruction of the file again does not carry."""
-    with h5py.File(in_place(volume), "r+") as f:
-        dxchange.record(f, "provenance", write=True).attrs["loop"] = json.dumps(d)
+    provenance, which a reconstruction of the file again does not carry.
+    Written in a copy put in the volume's place: a job writes no file a
+    reader may have open, and HDF5 refuses either while the other has it."""
+    with written(volume) as part:
+        shutil.copy2(volume, part)
+        with h5py.File(part, "r+") as f:
+            dxchange.record(f, "provenance", write=True).attrs["loop"] = json.dumps(d)
 
 
 def _recorded(volume: str | Path) -> dict[str, Any] | None:
