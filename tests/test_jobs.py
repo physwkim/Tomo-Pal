@@ -9,12 +9,14 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+import h5py
 import jobops
+import numpy as np
 from conftest import GPU
 import psutil
 import pytest
 
-from tomo_pal import Refused, TomoPalError, artifacts, dispatch, gpus, jobs, launch
+from tomo_pal import Refused, TomoPalError, artifacts, dispatch, gpus, jobs, launch, scans
 from tomo_pal.ops import REGISTRY
 from tomo_pal.ops.registry import OutPath, OutputParams, Result, build
 
@@ -154,6 +156,30 @@ def test_what_an_active_job_writes_or_reads_is_refused_to_the_other_calls(projec
     assert jobs.wait(project, jobs.submit(project, "test.steps", {"n": 3, "src": str(a)}, "cli").id, 20).status == "done"
     dispatch.run("test.touch", {"out": "b.txt", "overwrite": True}, project=project, caller="cli")
     assert b.read_text() == "touched"
+
+
+def test_a_file_a_job_writes_is_not_adopted_nor_written_while_adopted(project, monkeypatch):
+    h5, v = project.work_dir / "s.h5", project.work_dir / "v.h5"
+    with h5py.File(h5, "w") as f:
+        f["exchange/data"] = np.zeros((2, 4, 4), "u2")
+        f["exchange/theta"] = np.zeros(2, "f4")
+    v.write_text("old")
+    dispatch.run("scan.adopt", {"tag": "s", "h5": str(h5), "bin": 1, "kind": "step"}, project=project, caller="cli")
+    job = jobs.submit(project, "test.steps", {"n": 2, "dt": 1.0, "out": str(v), "overwrite": True}, "cli")
+    for name, params in [("scan.adopt", {"tag": "v", "h5": str(v), "bin": 1, "kind": "step"}), ("recon.adopt", {"tag": "s", "volume": str(v)})]:
+        with pytest.raises(Refused, match=f"job {job.id} is writing .*v.h5"):
+            dispatch.run(name, params, project=project, caller="cli")
+    assert jobs.wait(project, job.id, 20).status == "done"
+
+    def meanwhile(path, scan):
+        with pytest.raises(Refused, match=r"a call of recon.adopt \(cli\) is reading .*v.h5"):
+            jobs.submit(project, "test.steps", {"n": 1, "out": str(v), "overwrite": True}, "cli")
+        return "is no volume"
+
+    monkeypatch.setattr(scans, "why_not_final", meanwhile)
+    with pytest.raises(Refused, match="v.h5 is no volume"):
+        dispatch.run("recon.adopt", {"tag": "s", "volume": str(v)}, project=project, caller="cli")
+    assert project.reload().find_scan("s").final is None and [s.tag for s in project.data.scan] == ["s"]
 
 
 def test_busy_names_the_active_job_on_a_file_from_states_already_read(project):

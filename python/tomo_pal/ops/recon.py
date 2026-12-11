@@ -686,12 +686,16 @@ def adopt(ctx: Context, p: AdoptFinalParams) -> AdoptFinalResult:
     """Record `volume`, a whole volume recon.run made of scan `tag` before
     the project recorded final volumes, as the scan's final volume, which
     the energy, texture and chemistry ops read: one whose provenance names
-    the scan and its bin, every slice and every frame."""
+    the scan and its bin, every slice and every frame. Refused while a job
+    writes `volume`: it would record the file that job replaces."""
+    from tomo_pal import jobs
+
     scan = ctx.project.reload().find_scan(p.tag)
     if scan is None:
         raise Refused(f"no scan {p.tag}")
-    if why := scans.why_not_final(Path(p.volume), scan):
-        raise Refused(f"{p.volume} {why}")
-    final = under(p.volume, ctx.project.work_dir)
-    ctx.project.commit(_recorded(p.tag, final))
+    with jobs.claimed(ctx.project, f"recon.adopt ({ctx.caller})", {p.volume}, set()):
+        if why := scans.why_not_final(Path(p.volume), scan):
+            raise Refused(f"{p.volume} {why}")
+        final = under(p.volume, ctx.project.work_dir)
+        ctx.project.commit(_recorded(p.tag, final))
     return AdoptFinalResult(tag=p.tag, final=final)

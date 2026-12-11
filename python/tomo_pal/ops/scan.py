@@ -276,24 +276,29 @@ class AdoptResult(Result):
 def adopt(ctx: Context, p: AdoptParams) -> AdoptResult:
     """Add an existing DXchange h5 to the project as `tag`, with its binning
     stated: `bin` and `kind` must agree with the file's /tomo_pal attributes
-    when it has them. An existing tag is replaced only with `overwrite`."""
-    with h5py.File(p.h5, "r") as f:
-        data, theta = f.get("exchange/data"), f.get("exchange/theta")
-        if data is None or theta is None:
-            raise Refused(f"{p.h5} has no exchange/data and exchange/theta")
-        if data.ndim != 3 or theta.shape != data.shape[:1]:
-            raise Refused(f"{p.h5}: data {data.shape} with theta {theta.shape}")
-        shape = data.shape
-        attrs = dxchange.attrs(f)
-    raw = p.raw
-    for k, want in [("binning", p.bin), ("kind", p.kind), ("source", raw)]:
-        have = attrs.get(k)
-        if have is not None and want is not None and have != want:
-            raise Refused(f"{p.h5}: /tomo_pal {k} is {have!r}, not {want!r}")
-    raw = raw or attrs.get("source")
-    h5 = _relative(ctx, p.h5)
-    entry = Scan(tag=p.tag, kind=p.kind, raw=raw, h5=h5, bin=p.bin)
-    ctx.project.commit(lambda f: _put(f, entry, p.overwrite))
+    when it has them. An existing tag is replaced only with `overwrite`.
+    Refused while a job writes `h5`: it would record the file that job
+    replaces."""
+    from tomo_pal import jobs
+
+    with jobs.claimed(ctx.project, f"scan.adopt ({ctx.caller})", {p.h5}, set()):
+        with h5py.File(p.h5, "r") as f:
+            data, theta = f.get("exchange/data"), f.get("exchange/theta")
+            if data is None or theta is None:
+                raise Refused(f"{p.h5} has no exchange/data and exchange/theta")
+            if data.ndim != 3 or theta.shape != data.shape[:1]:
+                raise Refused(f"{p.h5}: data {data.shape} with theta {theta.shape}")
+            shape = data.shape
+            attrs = dxchange.attrs(f)
+        raw = p.raw
+        for k, want in [("binning", p.bin), ("kind", p.kind), ("source", raw)]:
+            have = attrs.get(k)
+            if have is not None and want is not None and have != want:
+                raise Refused(f"{p.h5}: /tomo_pal {k} is {have!r}, not {want!r}")
+        raw = raw or attrs.get("source")
+        h5 = _relative(ctx, p.h5)
+        entry = Scan(tag=p.tag, kind=p.kind, raw=raw, h5=h5, bin=p.bin)
+        ctx.project.commit(lambda f: _put(f, entry, p.overwrite))
     return AdoptResult(tag=p.tag, h5=h5, shape=shape)
 
 
