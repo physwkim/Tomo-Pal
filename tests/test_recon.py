@@ -464,6 +464,10 @@ def test_only_a_run_of_every_slice_and_frame_is_recorded_as_the_scans_final(proj
     assert final() == Path(r.artifacts[0]).name
     run_job(project, "recon.run", {"tag": "s", "out": "elsewhere/v.h5"})
     assert final() == "elsewhere/v.h5"
+    run_job(project, "recon.run", {"tag": "s", "out": "elsewhere/v.h5", "exclude_deg": [(0.0, 30.0)], "overwrite": True})
+    assert final() == "elsewhere/v.h5"
+    with h5py.File(project.work_dir / "elsewhere/v.h5") as f:
+        assert json.loads(f["tomo_pal/provenance"].attrs["exclude_deg"]) == [[0.0, 30.0]]
 
 
 def _volume(project, name, data=np.zeros((8, 4, 4), "f4"), **prov):
@@ -499,6 +503,23 @@ def test_adopt_records_a_whole_volume_of_the_scan_as_its_final_until_its_file_is
     run(project, "scan.adopt", tag="s", h5=str(project.work_dir / "s.h5"), bin=2, kind="step", overwrite=True)
     with pytest.raises(Refused, match="scan s has no final volume: make it with recon.run, or name one with recon.adopt"):
         scans.final(project, "s")
+
+
+def test_only_the_run_making_a_scans_final_replaces_its_recorded_file(project):
+    for t in ("s", "t"):
+        _scan(project, t)
+        _decide(project, t, center_px=32.0, tilt_deg=20.0)
+    v = _volume(project, "x.h5", tag="s", bin=2)
+    run(project, "recon.adopt", tag="s", volume=str(v))
+    before = v.read_bytes()
+    with pytest.raises(Refused, match=r"out: .*x\.h5 is scan s's final volume"):
+        validate(project, "export.bin", volume="x.h5", out="x.h5", overwrite=True)
+    # Neither a part of the scan's volume nor another scan's whole one.
+    for params in ({"tag": "s", "frames": "even"}, {"tag": "t"}):
+        with pytest.raises(Refused, match=r"out: .*x\.h5 is scan s's final volume"):
+            validate(project, "recon.run", out="x.h5", overwrite=True, **params)
+    assert v.read_bytes() == before
+    assert validate(project, "recon.run", tag="s", out="x.h5", overwrite=True).out == str(v.resolve())
 
 
 def test_the_cli_is_built_only_from_the_cores_own_commit_and_arches_and_kept(tmp_path, monkeypatch):

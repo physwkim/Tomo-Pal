@@ -18,7 +18,7 @@ from scipy import ndimage
 
 from tomo_pal import Exists, Refused, _core, dxchange, scans, units
 from tomo_pal.artifacts import load_h5, save_h5, staged, written
-from tomo_pal.dispatch import Context, refuse_scan_file
+from tomo_pal.dispatch import Context, refuse_record
 from tomo_pal.ops.curve import CORRECTED, _apply_out, _centered, _moved_from, _refuse_corrected, _shifts, _write_moved
 from tomo_pal.ops.registry import OptInPath, OptOutPath, OutputParams, Params, Result, op
 from tomo_pal.ops.scan import _import_lock, _put, _relative
@@ -311,7 +311,7 @@ def apply(ctx: Context, p: ApplyParams) -> ApplyResult:
         # Rechecked under the lock; the dispatcher checked the tag before it.
         if ctx.project.reload().find_scan(p.new_tag) and not p.overwrite:
             raise Exists(f"scan {p.new_tag}")
-        refuse_scan_file(ctx.project, "out", out, p.new_tag)
+        refuse_record(ctx.project, "out", out, {p.new_tag})
         # Before a frame is written; the commit checks it again.
         place(ctx.project.data)
         mark = {

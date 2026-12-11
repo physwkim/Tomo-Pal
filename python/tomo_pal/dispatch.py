@@ -253,38 +253,50 @@ def _close(path: Path, entry: dict[str, Any], params: Any, t0: float) -> None:
 def validate(op: Op, params: dict[str, Any] | Params, project: Project) -> Params:
     """`params` checked against `op`, with its paths resolved and checked: an
     output that exists is refused without overwrite, and one that is a scan's
-    file unless `op` writes that scan. The scan `op` writes, and what its
-    `also_writes` names, is refused without overwrite too, wherever its file
-    is."""
+    file or final volume unless `op` writes that scan or makes that final.
+    The scan `op` writes, and what its `also_writes` names, is refused
+    without overwrite too, wherever its file is."""
     p = resolve(op, params, project)
+    overwrite = getattr(p, "overwrite", False)
     mine = getattr(p, op.writes_scan) if op.writes_scan else None
+    tags, files = op.also_writes(p, project) if op.also_writes is not None else ([], [])
+    writes = {*([mine] if mine else []), *tags}
+    final = op.records_final(p) if op.records_final else None
     for k in op.path_fields(_Out):
         path = Path(getattr(p, k))
-        if path.exists() and not getattr(p, "overwrite"):
+        if path.exists() and not overwrite:
             raise Exists(str(path), k)
-        refuse_scan_file(project, k, path, mine)
-    if mine and project.reload().find_scan(mine) and not getattr(p, "overwrite"):
+        refuse_record(project, k, path, writes, final)
+    f = project.reload()
+    if mine and f.find_scan(mine) and not overwrite:
         raise Exists(f"scan {mine}", op.writes_scan)
-    if op.also_writes is not None and not getattr(p, "overwrite"):
-        tags, files = op.also_writes(p, project)
-        f = project.reload()
-        for t in tags:
-            if f.find_scan(t):
-                raise Exists(f"scan {t}")
-        for path in files:
-            if path.exists():
-                raise Exists(str(path))
+    for t in tags:
+        if f.find_scan(t) and not overwrite:
+            raise Exists(f"scan {t}")
+    for path in files:
+        if path.exists() and not overwrite:
+            raise Exists(str(path))
+        refuse_record(project, None, path, writes, final)
     return p
 
 
-def refuse_scan_file(project: Project, field: str, path: Path, mine: str | None) -> None:
-    """Refused when output `path` is the file of a scan other than `mine`: a
-    scan's frames are what everything else is made from."""
+def refuse_record(project: Project, field: str | None, path: Path, writes: set[str], final: str | None = None) -> None:
+    """Refused when output `path` is the file or the recorded final volume of
+    a scan the op does not write (`writes`), the final unless the op makes
+    it (`final`): a scan's frames are what everything else is made from, its
+    final volume what the energy, texture and chemistry ops read. A scan
+    written again has no final recorded."""
     if not path.exists():
         return
+    path = path.resolve()
+    at = f"{field}: " if field else ""
     for s in project.reload().scan:
-        if s.tag != mine and (project.work_dir / s.h5).resolve() == path:
-            raise Refused(f"{field}: {path} is scan {s.tag}'s file")
+        if s.tag in writes:
+            continue
+        if (project.work_dir / s.h5).resolve() == path:
+            raise Refused(f"{at}{path} is scan {s.tag}'s file")
+        if s.final is not None and s.tag != final and (project.work_dir / s.final).resolve() == path:
+            raise Refused(f"{at}{path} is scan {s.tag}'s final volume")
 
 
 def resolve(op: Op, params: dict[str, Any] | Params, project: Project) -> Params:

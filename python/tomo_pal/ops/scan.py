@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field
 
 from tomo_pal import Exists, Refused, _core, beamlines, dxchange, locks
 from tomo_pal.artifacts import staged
-from tomo_pal.dispatch import Context, import_lock_path, refuse_scan_file
+from tomo_pal.dispatch import Context, import_lock_path, refuse_record
 from tomo_pal.ops.registry import InPath, OptOutPath, OutputParams, Params, Result, op
 from tomo_pal.project import Group, ProjectFile, Scan, Tag, is_under
 from tomo_pal.scans import file as scan_file
@@ -133,7 +133,7 @@ def import_(ctx: Context, p: ImportParams) -> ImportResult:
             raise Exists(f"scan {p.tag}")
         if out.exists() and not p.overwrite:
             raise Exists(str(out), "out")
-        refuse_scan_file(ctx.project, "out", out, p.tag)
+        refuse_record(ctx.project, "out", out, {p.tag})
         with staged(out) as part:
             r = json.loads(
                 _core.bl7c_import(
@@ -239,7 +239,7 @@ def import_from(ctx: Context, p: ImportFromParams) -> ImportFromResult:
             raise Exists(f"scan {p.tag}")
         if out.exists() and not p.overwrite:
             raise Exists(str(out), "out")
-        refuse_scan_file(ctx.project, "out", out, p.tag)
+        refuse_record(ctx.project, "out", out, {p.tag})
         if not src.exists() and not src.parent.is_dir():
             raise Refused(f"no {src}")
         lay = beamlines.layout(p.format, src, given)

@@ -545,6 +545,12 @@ def _cargo_build(tox: Path, arch: str) -> Path:
     raise TomoPalError("cargo built no tomoxide executable")
 
 
+def _makes_final(p: RunParams) -> str | None:
+    """The scan whose final volume a run makes: one of every slice and the
+    frames `exclude_deg` keeps."""
+    return p.tag if p.depth is None and p.frames == "all" else None
+
+
 def _recorded(tag: str, final: str) -> Callable[[ProjectFile], None]:
     def record(f: ProjectFile) -> None:
         s = f.find_scan(tag)
@@ -570,6 +576,7 @@ def _build_cli(ctx: Context, _: RunParams) -> None:
     bind=_bind_run,
     prepare=_build_cli,
     scans=("tag",),
+    records_final=_makes_final,
 )
 def run(ctx: Context, p: RunParams) -> RunResult:
     """Reconstruct scan `tag` whole with `tomoxide recon` (the CLI built from
@@ -651,7 +658,7 @@ def run(ctx: Context, p: RunParams) -> RunResult:
             if kept is not None:
                 prov.attrs.update(frames=p.frames, exclude_deg=json.dumps(p.exclude_deg), projections=json.dumps(kept))
         dxchange.conform_volume(part)
-        if p.depth is None and p.frames == "all":
+        if _makes_final(p):
             ctx.project.commit(_recorded(p.tag, under(out, ctx.project.work_dir)), {out: part})
         else:
             put(part, out)

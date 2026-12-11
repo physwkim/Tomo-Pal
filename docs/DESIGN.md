@@ -289,7 +289,9 @@ MCP 서버와 `tomo-pal run`의 interactive 호출은 도는 동안 `work_dir/ca
   volume이고, project가 scan 기록(`final`)에 그 경로를 적는다. 에너지 정합·texture·
   chemistry는 이 기록만 읽는다(`scans.final_of`). 기록 전에 만든 volume은
   `recon.adopt`로 한 번 적어 준다. scan 파일을 다시 쓰면 새 기록이라 최종 volume이
-  없다. center나 tilt를 바꿔도 새 volume을 만들 때까지 기록은 그대로다.
+  없다. center나 tilt를 바꿔도 새 volume을 만들 때까지 기록은 그대로다. 기록된
+  파일은 그 scan의 최종 volume을 새로 만드는 `recon.run`만 다시 쓴다: 다른 op의
+  출력이면 overwrite여도 거부된다(`dispatch.refuse_record`, scan 파일과 같은 규칙).
 
 **GPU.** GPU마다 `/var/lock/tomo-pal/gpu<N>.lock`을 exclusive flock으로
 잡는다(logout에도 남고 machine의 모든 사용자가 같이 쓴다; `/var/lock`이 없으면

@@ -34,8 +34,8 @@ class _In:
 
 
 # Resolved against the work directory; the dispatcher refuses one outside it,
-# under the raw root, existing without `overwrite`, or a scan's file the op
-# does not write (`writes_scan`).
+# under the raw root, existing without `overwrite`, or a scan's file or final
+# volume the op does not write (`writes_scan`, `records_final`).
 OutPath = Annotated[str, _Out]
 # An `OutPath` the caller may omit (`= None`); the op's `default_out` names it.
 # Not `OutPath | None`: pydantic drops a marker inside a Union arm, which
@@ -109,8 +109,9 @@ class Op:
     # (ctx, params) -> None: the op's work that needs no GPU, which the
     # dispatcher runs before waiting for one, so the GPU stays free through it.
     prepare: Callable[[Any, Any], None] | None = None
-    # The params field naming the scan this op writes: the one scan whose
-    # file its outputs may replace.
+    # The params field naming the scan this op writes: with the scans
+    # `also_writes` names, the scans whose file and final volume its outputs
+    # may replace.
     writes_scan: str | None = None
     # (params, project) -> the scans and the files the op writes besides its
     # output paths and `writes_scan`'s scan: validation refuses each that
@@ -128,6 +129,9 @@ class Op:
     # fields naming them (a tag, or a list of them), or (params, project) ->
     # their tags where no field names them. A job op states it.
     scans: tuple[str, ...] | Callable[[Any, Any], Iterable[str]] = ()
+    # params -> the scan whose final volume the call makes and records, or
+    # None: the one scan whose recorded final its outputs may replace.
+    records_final: Callable[[Any], str | None] | None = None
 
     def refusal(self, f: ProjectFile) -> str | None:
         """Why the dispatcher refuses this op in project file `f`; None if not."""
@@ -176,6 +180,7 @@ def build(
     xanes: bool = False,
     reads: Callable[[Any, Any], list[str]] | None = None,
     scans: tuple[str, ...] | Callable[[Any, Any], Iterable[str]] | None = None,
+    records_final: Callable[[Any], str | None] | None = None,
 ) -> Op:
     if not _NAME.match(name):
         raise ValueError(f"op name {name!r} is not `area.verb`")
@@ -191,7 +196,7 @@ def build(
         if cost == "job":
             raise TypeError(f"op {name}: a job op states the scans it reads (scans)")
         scans = ()
-    o = Op(name, cost, params, result, fn, gpu, default_out, bind, prepare, writes_scan, also_writes, kinds, xanes, reads, scans)
+    o = Op(name, cost, params, result, fn, gpu, default_out, bind, prepare, writes_scan, also_writes, kinds, xanes, reads, scans, records_final)
     if unknown := set(() if callable(scans) else scans) - set(params.model_fields):
         raise TypeError(f"op {name}: scans names no params field {sorted(unknown)}")
     if (o.path_fields(_Out) or also_writes) and not issubclass(params, OutputParams):
@@ -218,6 +223,7 @@ def op(
     xanes: bool = False,
     reads: Callable[[Any, Any], list[str]] | None = None,
     scans: tuple[str, ...] | Callable[[Any, Any], Iterable[str]] | None = None,
+    records_final: Callable[[Any], str | None] | None = None,
 ) -> Callable[[Callable[..., Result]], Callable[..., Result]]:
     def register(fn: Callable[..., Result]) -> Callable[..., Result]:
         if name in REGISTRY:
@@ -238,6 +244,7 @@ def op(
             xanes=xanes,
             reads=reads,
             scans=scans,
+            records_final=records_final,
         )
         return fn
 

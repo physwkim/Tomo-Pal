@@ -32,7 +32,7 @@ from scipy.optimize import minimize, minimize_scalar
 
 from tomo_pal import Exists, Refused, _core, dxchange, scans, units
 from tomo_pal.artifacts import load_h5, save_h5, staged, written
-from tomo_pal.dispatch import Context, refuse_scan_file, validate
+from tomo_pal.dispatch import Context, refuse_record, validate
 from tomo_pal.ops.align import TiltFocus, TiltScanResult, _band_as_read, _digest, _padded, _stem
 from tomo_pal.ops.recon import Recipe, _build_cli, _checked
 from tomo_pal.ops.registry import LAMINO, REGISTRY, InPath, OptInPath, OptOutPath, OutputParams, Params, Result, ZRange, op
@@ -712,7 +712,7 @@ def curve_apply(ctx: Context, p: ApplyParams) -> ApplyResult:
         # Rechecked under the lock; the dispatcher checked the tag before it.
         if ctx.project.reload().find_scan(p.new_tag) and not p.overwrite:
             raise Exists(f"scan {p.new_tag}")
-        refuse_scan_file(ctx.project, "out", out, p.new_tag)
+        refuse_record(ctx.project, "out", out, {p.new_tag})
         mark = {"source": p.tag, "curve": _relative(ctx, p.curve), "roll_deg": roll}
         with staged(out) as part:
             shape = _write_moved(
@@ -2227,7 +2227,7 @@ def curve_holdout(ctx: Context, p: HoldoutParams) -> HoldoutResult:
     for first, (t, out) in enumerate(zip(tags, files)):
         ctx.progress(0.03 * first, f"writing scan {t}")
         with _import_lock(ctx, t):
-            refuse_scan_file(ctx.project, "new_tag", out, t)
+            refuse_record(ctx.project, "new_tag", out, {t})
             with staged(out) as part:
                 _write_half(path, part, frames[first])
                 entry = Scan(tag=t, kind=scan.kind, raw=scan.raw, h5=_relative(ctx, str(out)), bin=scan.bin)
