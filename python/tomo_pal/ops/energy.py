@@ -677,12 +677,44 @@ class _Reference:
         ), field
 
 
+def _to_register(project: Project, series: str) -> tuple[list[Scan], Scan, dict[str, Path], tuple[int, int]]:
+    """Series `series`' scans in energy order, the reference energy's one,
+    their final volumes and the slices registered; refused while one is
+    missing or the volumes' shapes differ: at energy.register's submit and
+    again at its run."""
+    f = project.reload()
+    members = sorted((s for s in f.scan if s.series == series), key=lambda s: s.energy_ev)
+    if not members:
+        raise Refused(f"no series {series}")
+    if f.energy is None or f.energy.ref_ev is None:
+        raise Refused("the reference energy is undecided: decide it with energy.reference")
+    ref = next((s for s in members if s.energy_ev == f.energy.ref_ev), None)
+    if ref is None:
+        raise Refused(f"series {series} does not hold the reference energy {f.energy.ref_ev:g} eV")
+    vols = {s.tag: scans.final_of(project, s) for s in members}
+    shapes = {}
+    for s in members:
+        with h5py.File(vols[s.tag], "r") as h:
+            shapes[s.tag] = h["exchange/data"].shape
+    shape = shapes[ref.tag]
+    for s in members:
+        if shapes[s.tag] != shape:
+            raise Refused(f"scan {s.tag}'s final volume is {shapes[s.tag]}; the reference's is {shape}")
+    return members, ref, vols, _band(project, ref, vols[ref.tag], shape[0])
+
+
+def _bind_register(p: RegisterParams, project: Project) -> RegisterParams:
+    _to_register(project, p.series)
+    return p
+
+
 @op(
     "energy.register",
     cost="job",
     params=RegisterParams,
     result=RegisterResult,
     default_out=_register_out,
+    bind=_bind_register,
     xanes=True,
     reads=_register_reads,
     scans=(),
@@ -712,28 +744,10 @@ def register(ctx: Context, p: RegisterParams) -> RegisterResult:
     checked by the shifts object masks still find in the quarters of the
     reference's object, `residual_by` outline: at most `residual_limit_vox` reads
     "registered", more or unmeasured "check"."""
-    f = ctx.project.reload()
-    members = sorted((s for s in f.scan if s.series == p.series), key=lambda s: s.energy_ev)
-    if not members:
-        raise Refused(f"no series {p.series}")
-    if f.energy is None or f.energy.ref_ev is None:
-        raise Refused("the reference energy is undecided: decide it with energy.reference")
-    ref = next((s for s in members if s.energy_ev == f.energy.ref_ev), None)
-    if ref is None:
-        raise Refused(f"series {p.series} does not hold the reference energy {f.energy.ref_ev:g} eV")
-    vols = {s.tag: scans.final_of(ctx.project, s) for s in members}
+    members, ref, vols, z = _to_register(ctx.project, p.series)
     stamps = {t: _stamp(v) for t, v in vols.items()}
     with h5py.File(vols[ref.tag], "r") as h:
-        d = h["exchange/data"]
-        shape = d.shape
-        z = _band(ctx.project, ref, vols[ref.tag], shape[0])
-        reference = _Reference(d, z)
-    for s in members:
-        with h5py.File(vols[s.tag], "r") as h:
-            if h["exchange/data"].shape != shape:
-                raise Refused(
-                    f"scan {s.tag}'s final volume is {h['exchange/data'].shape}; the reference's is {shape}"
-                )
+        reference = _Reference(h["exchange/data"], z)
 
     def one(s: Scan) -> tuple[Registered, np.ndarray]:
         e = Registered(

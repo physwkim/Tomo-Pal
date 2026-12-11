@@ -245,7 +245,10 @@ progress, eta, result)에 있다. pid 재사용은 그 프로세스의 마지막
 띄운 호스트의 것이라(`host`), 프로세스가 사라진 job은 그 호스트에서만 끝난 것으로
 적고 취소도 그 호스트에서만 프로세스를 끝낸다.
 params와 출력 경로는 제출할 때 검사하고, 대기 중인 job과 같은 출력도 그때 거절한다.
-GUI는 있는 출력을 덮어쓰지 않는 제출에 그 출력을 마지막으로 쓴 job이 답할 수 있으면
+`energy.register`, `chem.fit`, `chem.texture_spectrum`, `particles.table`과
+`particles.pair`는 기대는 최종 volume, stack이나 particle table이 없거나 params와
+맞지 않으면 bind가 제출에서 거절하고, 돌 때 같은 검사를 다시 한다(texture
+spectrum의 particle은 `chem.texture`가 그 사이에 만들므로 돌 때만). GUI는 있는 출력을 덮어쓰지 않는 제출에 그 출력을 마지막으로 쓴 job이 답할 수 있으면
 새 job 대신 그 job을 보인다(`jobs.answering`). 그러려면 그 job이 done이고, params가
 overwrite만 빼고 같고, op가 돌며 읽는 것이 바뀌지 않았어야 한다: project 파일은 그
 job이 끝나며 남긴 그대로(`project_left`, 도는 동안 그 job 말고 아무도 쓰지 않았을

@@ -436,17 +436,21 @@ def test_an_object_that_cuts_into_blocks_is_checked_by_those_held_out_not_by_its
 
 def test_a_registration_reads_the_groups_sample_band_once_decided_and_volumes_alike(energies, run_job):
     p = energies
+    # Refused at its submit, as a job.
+    op = REGISTRY["energy.register"]
     with pytest.raises(Refused, match="no series t"):
-        run_job(p, "energy.register", {"series": "t"})
+        dispatch.validate(op, {"series": "t"}, p)
     with pytest.raises(Refused, match="the reference energy is undecided: decide it with energy.reference"):
-        run_job(p, "energy.register", {"series": "s"})
+        dispatch.validate(op, {"series": "s"}, p)
     run(p, "energy.reference", ref_ev=6000.0)
     _decided(p)
     p.commit(lambda f: setattr(f.group[0], "z_band", ZBand(z=(10, 29), bin=2, tilt_deg=20.0, depth=40)))
+    with pytest.raises(Refused, match="scan lo has no final volume: make it with recon.run"):
+        dispatch.validate(op, {"series": "s"}, p)
     _final(p, "lo", _sample(seed=1))
     _final(p, "hi", _sample((0.0, 3.0, 0.0), seed=2)[:, :, 8:])
     with pytest.raises(Refused, match=r"hi's final volume is \(40, 128, 120\); the reference's is \(40, 128, 128\)"):
-        run_job(p, "energy.register", {"series": "s"})
+        dispatch.validate(op, {"series": "s"}, p)
     _final(p, "hi", _sample((0.0, 3.0, 0.0), seed=2))
     r = run_job(p, "energy.register", {"series": "s"})
     assert r.z == (10, 29)

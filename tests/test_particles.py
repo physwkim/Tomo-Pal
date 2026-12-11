@@ -7,7 +7,8 @@ import pytest
 from scipy import ndimage
 from test_chem import FIT, _model, _speck, stacked  # noqa: F401  (the stacked fixture)
 
-from tomo_pal import Refused
+from tomo_pal import Refused, dispatch
+from tomo_pal.ops import REGISTRY
 from tomo_pal.ops import particles as P
 from tomo_pal.ops.recon import frame_subset
 
@@ -187,8 +188,19 @@ def test_a_pair_is_refused_on_other_energies_or_a_table_of_an_earlier_stack(stac
         meta = json.loads(f.attrs["meta"])
         meta["energies"][0] += 1.0
         f.attrs["meta"] = json.dumps(meta)
+    # Refused at its submit, as a job.
+    op = REGISTRY["particles.pair"]
     with pytest.raises(Refused, match="series s's energies are not series s's"):
-        run_job(p, "particles.pair", {"table": str(other), "series_b": "s"})
+        dispatch.validate(op, {"table": str(other), "series_b": "s"}, p)
+    with h5py.File(other, "a") as f:
+        f["ok"][...] = False
+    with pytest.raises(Refused, match="other.h5 has no NCM particle to follow"):
+        dispatch.validate(op, {"table": str(other), "series_b": "s"}, p)
+    with pytest.raises(Refused, match="series t has no stack: stack it with energy.stack"):
+        dispatch.validate(op, {"table": tab, "series_b": "t"}, p)
     run_job(p, "energy.stack", {"series": "s", "overwrite": True})
     with pytest.raises(Refused, match="is of an earlier stack of series s: table it again with particles.table"):
-        run_job(p, "particles.pair", {"table": tab, "series_b": "s"})
+        dispatch.validate(op, {"table": tab, "series_b": "s"}, p)
+    (p.work_dir / "artifacts/s_stack.h5").unlink()
+    with pytest.raises(Refused, match="series s has no stack: stack it with energy.stack"):
+        dispatch.validate(REGISTRY["particles.table"], {"series": "s", "segmentation": seg.artifacts[0], "voxel_um": VX, "overwrite": True}, p)

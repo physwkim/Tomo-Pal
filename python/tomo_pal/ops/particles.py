@@ -530,7 +530,12 @@ def labels_on(
     return lab_t, sol_t, reg
 
 
-@op("particles.table", cost="job", params=TableParams, result=TableResult, default_out=_table_out, xanes=True, reads=_table_reads, scans=())
+def _bind_table(p: TableParams, project: Project) -> TableParams:
+    stacked(project, p.series)
+    return p
+
+
+@op("particles.table", cost="job", params=TableParams, result=TableResult, default_out=_table_out, bind=_bind_table, xanes=True, reads=_table_reads, scans=())
 def table(ctx: Context, p: TableParams) -> TableResult:
     """Per particle of `segmentation`, from series `series`' stack: every
     energy after a `median_px` square median and less its local background,
@@ -602,28 +607,53 @@ def _pair_out(p: PairParams, _: Project) -> dict[str, str]:
     return {"out": f"artifacts/{a}_{p.series_b}_pair.h5"}
 
 
-def _table(path: Path) -> tuple[dict, dict[str, np.ndarray]]:
-    """particles.table's file `path`; refused where it is another op's
-    (chem.particles' and particles.segment's end in _particles.h5 too)."""
+def _table(path: Path) -> dict:
+    """The meta of particles.table's file `path`; refused where it is another
+    op's (chem.particles' and particles.segment's end in _particles.h5 too)."""
     with h5py.File(path, "r") as f:
         held = json.loads(f.attrs.get("meta", "{}"))
         if not {"series", "stack", "energies"} <= held.keys() or "ok" not in f:
             raise Refused(f"{Path(path).name} is not a table of particles.table")
-    return load_h5(path)
+    return held
+
+
+def _to_pair(project: Project, p: PairParams) -> tuple[dict, Path, Path]:
+    """Table `table`'s meta and both states' stacks; refused while the table is
+    of an earlier stack of A's or follows no NCM particle, or B's stack does
+    not hold or is of other energies: at particles.pair's submit and again
+    at its run."""
+    meta = _table(p.table)
+    _, path_a = stacked(project, meta["series"])
+    if list(_stamp(path_a)) != list(meta["stack"]):
+        raise Refused(f"{Path(p.table).name} is of an earlier stack of series {meta['series']}: table it again with particles.table")
+    with h5py.File(p.table, "r") as f:
+        if not f["ok"][()].any():
+            raise Refused(f"{Path(p.table).name} has no NCM particle to follow")
+    _, path_b = stacked(project, p.series_b)
+    with h5py.File(path_b, "r") as h:
+        e_b = h["energies"][()]
+    if e_b.shape != np.shape(meta["energies"]) or np.abs(e_b - meta["energies"]).max() >= 0.005:
+        raise Refused(f"series {p.series_b}'s energies are not series {meta['series']}'s: the index compares the same energies")
+    return meta, path_a, path_b
+
+
+def _bind_pair(p: PairParams, project: Project) -> PairParams:
+    _to_pair(project, p)
+    return p
 
 
 def _pair_reads(p: PairParams, project: Project) -> list[str]:
     """Both states' stacks: B's, and A's the table was read from."""
     series = [p.series_b]
     if Path(p.table).is_file():
-        series.append(_table(p.table)[0]["series"])
+        series.append(_table(p.table)["series"])
     reads: list[str] = []
     for s in (StackParams(series=t) for t in series):
         reads += [*_stack_reads(s, project), str(project.work_dir / _stack_out(s, project)["out"])]
     return reads
 
 
-@op("particles.pair", cost="job", params=PairParams, result=PairResult, default_out=_pair_out, xanes=True, reads=_pair_reads, scans=())
+@op("particles.pair", cost="job", params=PairParams, result=PairResult, default_out=_pair_out, bind=_bind_pair, xanes=True, reads=_pair_reads, scans=())
 def pair(ctx: Context, p: PairParams) -> PairResult:
     """State B (series `series_b`) read on the particles of state A's
     `table`: B's stack is corrected as A's was (the table's voxel_um,
@@ -641,19 +671,10 @@ def pair(ctx: Context, p: PairParams) -> PairResult:
     difference of the two reconstructions, not motion. The measurement
     floor is the same pairing of two independent halves of one state
     (recon.run frames even / odd)."""
-    meta_a, A = _table(p.table)
     ctx.project.reload()
-    _, path_a = stacked(ctx.project, meta_a["series"])
-    if list(_stamp(path_a)) != list(meta_a["stack"]):
-        raise Refused(f"{Path(p.table).name} is of an earlier stack of series {meta_a['series']}: table it again with particles.table")
+    meta_a, path_a, path_b = _to_pair(ctx.project, p)
+    A = load_h5(p.table)[1]
     ok = A["ok"].astype(bool)
-    if not ok.any():
-        raise Refused(f"{Path(p.table).name} has no NCM particle to follow")
-    _, path_b = stacked(ctx.project, p.series_b)
-    with h5py.File(path_b, "r") as h:
-        e_b = h["energies"][()]
-    if e_b.shape != np.shape(meta_a["energies"]) or np.abs(e_b - meta_a["energies"]).max() >= 0.005:
-        raise Refused(f"series {p.series_b}'s energies are not series {meta_a['series']}'s: the index compares the same energies")
     # One correction for both states: the table's.
     voxel_um, corr = meta_a["voxel_um"], (meta_a["params"]["median_px"], meta_a["params"]["bg_um"], meta_a["voxel_um"])
     ctx.progress(0.05, "stack B")

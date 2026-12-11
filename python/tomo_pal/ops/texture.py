@@ -452,6 +452,33 @@ def _particles_reads(p: Any, project: Project) -> list[str]:
     return [str(project.work_dir / _particles_out(p, project)["out"]), *_reference_reads(p, project)]
 
 
+def _frames(project: Project, series: str) -> tuple[list[Scan], list[Path], tuple[int, int, int], np.ndarray]:
+    """Series `series`' scans in energy order, their files, and the frames'
+    shape and angles they share; refused while one is not at the reference's
+    magnification or its frames or angles differ: at chem.texture_spectrum's
+    submit and again at its run. Its particles are not asked for here: chem.texture
+    submits it before they are made."""
+    members = _members(project, series)
+    off = off_reference(project, series)
+    if off:
+        raise Refused(
+            f"{', '.join(off)} of series {series} are not at the reference's magnification:"
+            " write their frames at it with energy.apply"
+        )
+    paths = [scans.find(project, s.tag)[1] for s in members]
+    shape = _rows(paths[0])
+    theta = scans.theta_deg(paths[0])
+    for s, q in zip(members, paths):
+        if _rows(q) != shape or not np.array_equal(scans.theta_deg(q), theta):
+            raise Refused(f"scan {s.tag}'s frames or angles are not those of {members[0].tag}")
+    return members, paths, shape, theta
+
+
+def _bind_spectrum(p: SpectrumParams, project: Project) -> SpectrumParams:
+    _frames(project, p.series)
+    return p
+
+
 @op(
     "chem.texture_spectrum",
     cost="job",
@@ -459,6 +486,7 @@ def _particles_reads(p: Any, project: Project) -> list[str]:
     result=SpectrumResult,
     gpu=True,
     default_out=_spectrum_out,
+    bind=_bind_spectrum,
     xanes=True,
     reads=_particles_reads,
     scans=_series_scans,
@@ -477,20 +505,8 @@ def spectrum(ctx: Context, p: SpectrumParams) -> SpectrumResult:
     dichroism in proportion to the edge jump moves no white line. The frames
     are those at the reference's magnification (energy.apply's): with the
     magnification stated, refused while a scan's are not."""
-    members = _members(ctx.project, p.series)
-    off = off_reference(ctx.project, p.series)
-    if off:
-        raise Refused(
-            f"{', '.join(off)} of series {p.series} are not at the reference's magnification:"
-            " write their frames at it with energy.apply"
-        )
+    members, paths, shape, theta = _frames(ctx.project, p.series)
     parts = _parts(ctx.project, p.series)
-    paths = [scans.find(ctx.project, s.tag)[1] for s in members]
-    shape = _rows(paths[0])
-    theta = scans.theta_deg(paths[0])
-    for s, q in zip(members, paths):
-        if _rows(q) != shape or not np.array_equal(scans.theta_deg(q), theta):
-            raise Refused(f"scan {s.tag}'s frames or angles are not those of {members[0].tag}")
     index = list(range(0, shape[0], p.stride))
     ctx.progress(0.0, "the unit texture's lines")
     s = parts.density()

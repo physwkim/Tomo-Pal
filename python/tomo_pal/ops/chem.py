@@ -330,12 +330,52 @@ def _spread(v: np.ndarray) -> tuple[float, float, float] | None:
     return None if v.size == 0 else tuple(float(x) for x in np.percentile(v, (1, 50, 99)))
 
 
+def _to_fit(
+    project: Project, p: FitParams
+) -> tuple[Path, np.ndarray, list[tuple[int, int]], np.ndarray, np.ndarray | None]:
+    """Series `series`' stack, its energies, the box of it fitted, which of
+    the box's voxels every projection saw and the dichroism's coefficients
+    (with `dichroism`); refused while the stack does not hold or the params
+    ask what it cannot give: at chem.fit's submit and again at its run."""
+    stack, path = stacked(project, p.series)
+    with h5py.File(path, "r") as h:
+        E = h["energies"][()]
+        full = h[f"reconstructions/{stack_keys(E.tolist(), path.name)[0]}"].shape
+    box = [(0, n) if p.box is None else (ab[0], min(n, ab[1])) for n, ab in zip(full, p.box or full)]
+    if any(b <= a for a, b in box):
+        raise Refused(f"box {p.box} holds no voxel of series {p.series}'s stack, {full}")
+    # The box alone, in the reference's final volume: a submit reads no more of it than the fit does.
+    disk = seen(project, scans.final(project, stack.reference), [(o + a, o + b) for (o, _), (a, b) in zip(stack.box, box)])
+    if not disk.any():
+        of = f"series {p.series}'s stack" if p.box is None else f"box {p.box} of series {p.series}'s stack"
+        raise Refused(f"{of} lies outside what every projection saw")
+    pre, post = E < p.pre_below_ev, E > p.post_above_ev
+    if not pre.any() or not post.any():
+        side = "below pre_below_ev" if not pre.any() else "above post_above_ev"
+        raise Refused(f"series {p.series} has no energy {side}: its energies run {E[0]:g}..{E[-1]:g} eV")
+    if p.wl == "quadratic" and not ((E >= p.wl_range_ev[0]) & (E < p.wl_range_ev[1])).any():
+        lo, hi = p.wl_range_ev
+        raise Refused(
+            f"series {p.series} has no energy in wl_range_ev {lo:g}..{hi:g} eV, where a quadratic is fitted about"
+            f" the largest: its energies are {', '.join(f'{e:g}' for e in E)} eV"
+        )
+    if p.spectrum != "none" and len(E) < p.width:
+        raise Refused(f"series {p.series} has {len(E)} energies; a window of {p.width} needs as many")
+    return path, E, box, disk, _coefficients(project, p.series, E) if p.dichroism else None
+
+
+def _bind_fit(p: FitParams, project: Project) -> FitParams:
+    _to_fit(project, p)
+    return p
+
+
 @op(
     "chem.fit",
     cost="job",
     params=FitParams,
     result=FitResult,
     default_out=_fit_out,
+    bind=_bind_fit,
     xanes=True,
     reads=_fit_reads,
     scans=(),
@@ -366,39 +406,18 @@ def fit(ctx: Context, p: FitParams) -> FitResult:
     and the mask's mean normalised spectrum. Refused while the stack does
     not hold."""
     ctx.project.reload()
-    stack, path = stacked(ctx.project, p.series)
+    path, E, box, disk, g = _to_fit(ctx.project, p)
     stamp = _stamp(path)
-    disk = seen(ctx.project, scans.final(ctx.project, stack.reference), stack.box)
-    if not disk.any():
-        raise Refused(f"series {p.series}'s stack lies outside what every projection saw")
     with h5py.File(path, "r") as h:
-        E = h["energies"][()]
         whole = [h[f"reconstructions/{k}"] for k in stack_keys(E.tolist(), path.name)]
         full = whole[0].shape
-        box = [(0, n) if p.box is None else (ab[0], min(n, ab[1])) for n, ab in zip(full, p.box or full)]
-        if any(b <= a for a, b in box):
-            raise Refused(f"box {p.box} holds no voxel of series {p.series}'s stack, {full}")
         cut = tuple(slice(a, b) for a, b in box)
-        disk = disk[cut]
-        if not disk.any():
-            raise Refused(f"box {p.box} of series {p.series}'s stack lies outside what every projection saw")
         # The box and the smoothing's reach about it: the box's voxels come out as the whole stack's would.
         wide = [(max(0, a - _reach(p)), min(n, b + _reach(p))) for (a, b), n in zip(box, full)]
         own = tuple(slice(a - w, b - w) for (a, b), (w, _) in zip(box, wide))
         W = [_Part(d, wide) for d in whole]
         V = [_Part(d, box) for d in whole]
         pre, post = E < p.pre_below_ev, E > p.post_above_ev
-        if not pre.any() or not post.any():
-            side = "below pre_below_ev" if not pre.any() else "above post_above_ev"
-            raise Refused(f"series {p.series} has no energy {side}: its energies run {E[0]:g}..{E[-1]:g} eV")
-        if p.wl == "quadratic" and not ((E >= p.wl_range_ev[0]) & (E < p.wl_range_ev[1])).any():
-            lo, hi = p.wl_range_ev
-            raise Refused(
-                f"series {p.series} has no energy in wl_range_ev {lo:g}..{hi:g} eV, where a quadratic is fitted about"
-                f" the largest: its energies are {', '.join(f'{e:g}' for e in E)} eV"
-            )
-        if p.spectrum != "none" and len(E) < p.width:
-            raise Refused(f"series {p.series} has {len(E)} energies; a window of {p.width} needs as many")
         shape = V[0].shape
         rows = max(1, BUDGET // (4 * len(E) * shape[1] * shape[2]))
         J = np.empty(W[0].shape, np.float32)
@@ -420,8 +439,7 @@ def fit(ctx: Context, p: FitParams) -> FitResult:
             if not mask.any():
                 raise Refused(f"no object of series {p.series} is {2 * p.neck_vox + 1} voxels thick: lower neck_vox")
         amplitude = None
-        if p.dichroism:
-            g = _coefficients(ctx.project, p.series, E)
+        if g is not None:
             cuts = range(0, shape[0], rows)
             m = np.array([sum(float(d[a : a + rows][mask[a : a + rows]].sum()) for a in cuts) for d in V])
             mean = (m - m[pre].mean()) / (m[post].mean() - m[pre].mean())

@@ -6,7 +6,7 @@ import pytest
 from test_chem import EV, FIT, SHAPE, _mu
 from test_energy import _blob, _decided, _final, _frames, run
 
-from tomo_pal import Exists, Refused, dispatch
+from tomo_pal import Exists, Refused, dispatch, scans
 from tomo_pal.artifacts import save_h5
 from tomo_pal.ops import REGISTRY
 from tomo_pal.ops import texture as T
@@ -192,13 +192,22 @@ def test_the_particles_are_those_of_the_references_volume_as_it_stands(fitted, r
         T._parts(p, "s")
 
 
-def test_the_texture_spectrum_is_refused_frames_not_at_the_references_magnification(fitted, run_job):
+def test_the_texture_spectrum_is_refused_frames_not_at_the_references_magnification(fitted):
     p = fitted
+    # Refused at its submit, as a job; its particles are not asked for: chem.texture makes them first.
+    op = REGISTRY["chem.texture_spectrum"]
+    assert not (p.work_dir / "artifacts/s_particles.h5").exists()
+    dispatch.validate(op, {"series": "s"}, p)
+    dispatch.validate(REGISTRY["chem.texture"], {"series": "s"}, p)
+    with h5py.File(scans.find(p, "e3")[1], "r+") as f:
+        f["exchange/theta"][0] += 1.0
+    with pytest.raises(Refused, match="scan e3's frames or angles are not those of e0"):
+        dispatch.validate(op, {"series": "s"}, p)
     run(p, "energy.optics", magnification=25.0, optical_axis_px=None)
     # Every energy but the reference's, e9: none was written by energy.apply.
     off = ", ".join(sorted(f"e{i}" for i in range(len(EV)) if i != 9))
     with pytest.raises(Refused, match=f"^{off} of series s are not at the reference's magnification: .* energy.apply"):
-        run_job(p, "chem.texture_spectrum", {"series": "s"})
+        dispatch.validate(op, {"series": "s"}, p)
 
 
 def test_the_correction_starts_from_the_newest_fit_that_left_the_dichroism_in(fitted, run_job):
