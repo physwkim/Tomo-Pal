@@ -1,18 +1,20 @@
 import json
 import os
 import time
+import tomllib
 
 import h5py
 import numpy as np
 import pytest
+import tomli_w
 from pydantic import ValidationError
 from scipy import ndimage
 
 from tomo_pal import Refused, _core, dispatch, jobs, scans
 from tomo_pal.artifacts import save_h5
-from tomo_pal.ops.energy import registration, scales
+from tomo_pal.ops.energy import off_reference, registration, scales, stack_keys
 from tomo_pal.ops.registry import REGISTRY
-from tomo_pal.project import Scan, ZBand
+from tomo_pal.project import Project, Scan, ZBand
 
 
 def run(project, name, **params):
@@ -173,14 +175,16 @@ def energies(project):
 def test_an_energy_is_written_at_the_references_magnification_about_the_optical_axis(energies, run_job):
     p = energies
     with pytest.raises(Refused, match="magnification is unstated: state it with energy.optics"):
-        run_job(p, "energy.apply", {"tag": "hi", "new_tag": "hi_m"})
+        dispatch.validate(REGISTRY["energy.apply"], {"tag": "hi", "new_tag": "hi_m"}, p)
     run(p, "energy.optics", magnification=25.0, optical_axis_px=(70.5, 30.5))
     with pytest.raises(Refused, match="reference energy is undecided"):
         run_job(p, "energy.apply", {"tag": "hi", "new_tag": "hi_m"})
     run(p, "energy.reference", ref_ev=6000.0)
     s = scales(p.reload(), "s")["hi"]
     assert s == pytest.approx((26 * 6000 / 7000 - 1) / 25, rel=1e-12)
+    assert off_reference(p, "s") == ["hi"]
     r = run_job(p, "energy.apply", {"tag": "hi", "new_tag": "hi_m"})
+    assert off_reference(p, "s") == []
     # hi's center is undecided: so is hi_m's.
     assert (r.source, r.scale, r.roll_deg, r.center_px) == ("hi", s, 0.0, None)
     # What sat at p lands at c + (p - c) / s: below 1, s enlarges about c.
@@ -217,10 +221,22 @@ def test_an_energy_is_written_at_the_references_magnification_about_the_optical_
     assert np.abs(_transmission(p, "hi_m") - got).max() < 1e-12
     with pytest.raises(Refused, match="scan hi is in no energy series"):
         run_job(p, "energy.apply", {"tag": "hi", "new_tag": "hi_2"})
+    # Another magnification asks another scale of the frames hi_m holds; unstated, none of any.
+    run(p, "energy.optics", magnification=30.0, optical_axis_px=(70.5, 30.5))
+    assert off_reference(p, "s") == ["hi_m"]
+    run(p, "energy.optics", magnification=None, optical_axis_px=None)
+    assert off_reference(p, "s") == []
+    run(p, "energy.optics", magnification=25.0, optical_axis_px=(70.5, 30.5))
     with pytest.raises(Refused, match="new_tag: scan hi keeps the original frames"):
-        run_job(p, "energy.apply", {"tag": "hi_m", "new_tag": "hi", "overwrite": True})
-    with pytest.raises(Refused, match="new_tag: scan lo is series s's at 6000 eV"):
-        run_job(p, "energy.apply", {"tag": "hi_m", "new_tag": "lo", "overwrite": True})
+        dispatch.validate(REGISTRY["energy.apply"], {"tag": "hi_m", "new_tag": "hi", "overwrite": True}, p)
+    # Refused before a frame of lo's is replaced, wherever the new ones were to go.
+    theirs = scans.find(p, "lo")[1]
+    frames, record = theirs.read_bytes(), p.path.read_bytes()
+    for out in ({}, {"out": str(theirs)}):
+        with pytest.raises(Refused, match="new_tag: scan lo is series s's at 6000 eV"):
+            run_job(p, "energy.apply", {"tag": "hi_m", "new_tag": "lo", "overwrite": True} | out)
+        assert theirs.read_bytes() == frames and p.path.read_bytes() == record
+        assert not (p.work_dir / "h5/lo_bin2.h5").exists()
     with pytest.raises(Refused, match="scan hi_m is already moved: use the scan it was made from, hi"):
         curve = _curve(p, "hi_m", 60.5, *[np.zeros(4)] * 2)
         run_job(p, "align.curve_apply", {"tag": "hi_m", "curve": curve, "new_tag": "x"})
@@ -311,14 +327,15 @@ def _grains(shift=(0.0, 0.0, 0.0), scale=1.0, seed=0, turn_deg=0.0):
     return _seen(balls, 0, shift, scale, seed, SHAPE, turn_deg)
 
 
-def _final(project, tag, vol):
-    """`vol` as scan `tag`'s final volume, where recon.run names it, made
-    about column 54.5 at 20°."""
-    out = dispatch.resolve(REGISTRY["recon.run"], {"tag": tag}, project).out
+def _final(project, tag, vol, name=None):
+    """`vol` as scan `tag`'s final volume, made about column 54.5 at 20° and
+    recorded as recon.run records it: at `name`, by default recon.run's."""
+    out = str(project.work_dir / name) if name else dispatch.resolve(REGISTRY["recon.run"], {"tag": tag}, project).out
     with h5py.File(out, "w") as f:
         f["exchange/data"] = vol
         made = {"bin": 2, "tilt_deg": 20.0, "tag": tag, "center_px": 54.5}
         f.create_group("tomo_pal/provenance").attrs.update(made)
+    project.commit(lambda f: setattr(f.find_scan(tag), "final", os.path.basename(out)))
     return out
 
 
@@ -334,10 +351,11 @@ def _decided(project):
 def test_each_energys_final_volume_registers_to_the_references_moved_turned_and_magnified(energies, run_job):
     p = energies
     run(p, "energy.reference", ref_ev=6000.0)
-    with pytest.raises(Refused, match="scan lo has no final volume: .*lo has no decided center"):
+    with pytest.raises(Refused, match="scan lo has no final volume: make it with recon.run, or name one with recon.adopt"):
         run_job(p, "energy.register", {"series": "s"})
     _decided(p)
-    with pytest.raises(Refused, match=r"scan lo has no final volume final_lo_\S+\.h5: reconstruct it with recon.run"):
+    os.remove(_final(p, "lo", _sample(seed=1)))
+    with pytest.raises(Refused, match=r"scan lo's final volume \S+/final_lo_\S+\.h5 does not exist"):
         run_job(p, "energy.register", {"series": "s"})
     _final(p, "lo", _sample(seed=1))
     _final(p, "hi", _sample((1.33, -2.71, 4.18), seed=2))
@@ -384,10 +402,14 @@ def test_each_energys_final_volume_registers_to_the_references_moved_turned_and_
     assert registration(p, "s")[1] == set()
     r = run_job(p, "energy.register", {"series": "s", "residual_limit_vox": 1e-6, "overwrite": True})
     assert r.scans[1].state == "check"
-    # Another center names other final volumes: none of it holds.
+    # Another center leaves the final volumes the project records as they are.
     p.commit(lambda f: [setattr(s, "center_px", 55.0) for s in f.scan])
-    assert registration(p, "s")[1] == {"lo", "hi"}
-    p.commit(lambda f: [setattr(s, "center_px", 54.5) for s in f.scan])
+    assert registration(p, "s")[1] == set()
+    # Another volume recorded as hi's, though it holds the same: hi's does not hold.
+    made = p.data.find_scan("hi").final
+    _final(p, "hi", _grains((1.33, -2.71, 4.18), scale=1.03, turn_deg=1.0, seed=2), "hi_climb.h5")
+    assert registration(p, "s")[1] == {"hi"}
+    run(p, "recon.adopt", tag="hi", volume=made)
     assert registration(p, "s")[1] == set()
     # Another reference energy: none of it holds.
     run(p, "energy.reference", ref_ev=7000.0)
@@ -414,20 +436,35 @@ def test_an_object_that_cuts_into_blocks_is_checked_by_those_held_out_not_by_its
 
 def test_a_registration_reads_the_groups_sample_band_once_decided_and_volumes_alike(energies, run_job):
     p = energies
+    # Refused at its submit, as a job.
+    op = REGISTRY["energy.register"]
     with pytest.raises(Refused, match="no series t"):
-        run_job(p, "energy.register", {"series": "t"})
+        dispatch.validate(op, {"series": "t"}, p)
     with pytest.raises(Refused, match="the reference energy is undecided: decide it with energy.reference"):
-        run_job(p, "energy.register", {"series": "s"})
+        dispatch.validate(op, {"series": "s"}, p)
     run(p, "energy.reference", ref_ev=6000.0)
     _decided(p)
     p.commit(lambda f: setattr(f.group[0], "z_band", ZBand(z=(10, 29), bin=2, tilt_deg=20.0, depth=40)))
+    with pytest.raises(Refused, match="scan lo has no final volume: make it with recon.run"):
+        dispatch.validate(op, {"series": "s"}, p)
     _final(p, "lo", _sample(seed=1))
     _final(p, "hi", _sample((0.0, 3.0, 0.0), seed=2)[:, :, 8:])
     with pytest.raises(Refused, match=r"hi's final volume is \(40, 128, 120\); the reference's is \(40, 128, 128\)"):
-        run_job(p, "energy.register", {"series": "s"})
+        dispatch.validate(op, {"series": "s"}, p)
     _final(p, "hi", _sample((0.0, 3.0, 0.0), seed=2))
     r = run_job(p, "energy.register", {"series": "s"})
     assert r.z == (10, 29)
+    # It holds for the slices it read: another band of the group, or none, and none of it holds.
+    band = p.data.group[0].z_band
+    assert registration(p, "s")[1] == set()
+    p.commit(lambda f: setattr(f.group[0], "z_band", ZBand(z=(12, 29), bin=2, tilt_deg=20.0, depth=40)))
+    assert registration(p, "s")[1] == {"lo", "hi"}
+    with pytest.raises(Refused, match="series s's registration does not hold for hi, lo: register it again"):
+        dispatch.validate(REGISTRY["energy.stack"], {"series": "s"}, p)
+    p.commit(lambda f: setattr(f.group[0], "z_band", None))
+    assert registration(p, "s")[1] == {"lo", "hi"}
+    p.commit(lambda f: setattr(f.group[0], "z_band", band))
+    assert registration(p, "s")[1] == set()
     assert r.scans[1].shift_vox == pytest.approx((0.0, 3.0, 0.0), abs=0.1)
 
 
@@ -437,7 +474,7 @@ def test_a_done_registration_answers_its_params_again_until_a_final_volume_chang
     _decided(p)
     finals = [_final(p, "lo", _sample(seed=1)), _final(p, "hi", _sample((0.5, 0.0, 0.0), seed=2))]
     old = time.time() - 60
-    for f in [p.path, *finals, *(p.work_dir / s.h5 for s in p.data.scan)]:
+    for f in [*finals, *(p.work_dir / s.h5 for s in p.data.scan)]:
         os.utime(f, (old, old))
     done = jobs.wait(p, jobs.submit(p, "energy.register", {"series": "s"}, "cli").id, 30)
     assert done.status == "done"
@@ -456,7 +493,7 @@ def test_the_stack_moves_each_energy_onto_the_references_voxels_about_its_object
     run(p, "energy.reference", ref_ev=6000.0)
     _decided(p)
     with pytest.raises(Refused, match="series s is not registered: register it with energy.register"):
-        run_job(p, "energy.stack", {"series": "s"})
+        dispatch.validate(REGISTRY["energy.stack"], {"series": "s"}, p)
     tall = (64, 128, 128)
     _final(p, "lo", _sample(seed=1, shape=tall))
     _final(p, "hi", _sample((1.33, -2.71, 4.18), seed=2, shape=tall))
@@ -478,6 +515,43 @@ def test_the_stack_moves_each_energy_onto_the_references_voxels_about_its_object
     p.commit(lambda f: setattr(f.group[0], "z_band", ZBand(z=(4, 50), bin=2, tilt_deg=20.0, depth=64)))
     run_job(p, "energy.register", {"series": "s", "overwrite": True})
     assert run_job(p, "energy.stack", {"series": "s", "overwrite": True}).box[0] == (4, 40)
+
+
+def test_a_series_is_refused_energies_a_stacks_names_do_not_tell_apart(energies):
+    p = energies
+    # 0.004 eV apart: one to the stack's two decimals, so not two of one series.
+    one = r"series s holds 6000\.0(, | and )6000\.004 eV: a stack names .* these are one, 6000\.00"
+    with pytest.raises(Refused, match=one):
+        run(p, "energy.series", tags=["hi"], series="s", energies_ev=[6000.004])
+    assert [(q.tag, q.energy_ev) for q in p.reload().scan] == [("lo", 6000.0), ("hi", 7000.0)]
+    with pytest.raises(Refused, match=one):
+        stack_keys([6000.0, 6000.004], "series s")
+    assert stack_keys([6000.0, 6000.01], "series s") == ["6000.00", "6000.01"]
+
+
+def test_a_project_that_holds_a_series_of_one_name_twice_opens_and_takes_no_third(energies, run_job):
+    p = energies
+    run(p, "energy.reference", ref_ev=6000.0)
+    # As a version without the rule wrote it.
+    data = tomllib.loads(p.path.read_text(encoding="utf-8"))
+    next(s for s in data["scan"] if s["tag"] == "hi")["energy_ev"] = 6000.004
+    p.path.write_text(tomli_w.dumps(data), encoding="utf-8")
+    assert [(q.tag, q.energy_ev) for q in Project(p.path).data.scan] == [("lo", 6000.0), ("hi", 6000.004)]
+    # It is changed elsewhere as it is, and a member is replaced at its energy.
+    _decided(p)
+    _scan(p, "mid")
+    with pytest.raises(Refused, match=r"series s holds 6000\.0 and 6000\.002 and 6000\.004 eV: .* these are one, 6000\.00"):
+        run(p, "energy.series", tags=["mid"], series="s", energies_ev=[6000.002])
+    run(p, "energy.series", tags=["mid"], series="s", energies_ev=[6000.01])
+    with pytest.raises(Refused, match=r"series s holds 6000\.0 and 6000\.003 and 6000\.004 eV"):
+        p.commit(lambda f: setattr(f.find_scan("mid"), "energy_ev", 6000.003))
+    run(p, "energy.series", tags=["mid"], series=None)
+    # A stack of it is refused.
+    _final(p, "lo", _sample(seed=1))
+    _final(p, "hi", _sample((1.33, -2.71, 4.18), seed=2))
+    run_job(p, "energy.register", {"series": "s"})
+    with pytest.raises(Refused, match=r"series s holds 6000\.0, 6000\.004 eV: a stack names .* these are one, 6000\.00"):
+        run_job(p, "energy.stack", {"series": "s"})
 
 
 def test_the_stack_is_refused_while_the_registration_does_not_hold_or_reads_check(energies, run_job):

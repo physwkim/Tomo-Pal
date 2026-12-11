@@ -9,10 +9,10 @@ from pathlib import Path
 import h5py
 import numpy as np
 import pytest
-from conftest import DATA, band_at
+from conftest import DATA, GPU, band_at
 from pydantic import ValidationError
 
-from tomo_pal import Refused, TomoPalError, _core, dispatch
+from tomo_pal import Refused, TomoPalError, _core, dispatch, scans
 from tomo_pal.artifacts import load_h5
 from tomo_pal.ops import REGISTRY, recon
 from tomo_pal.project import RECIPE, ZBand
@@ -243,9 +243,14 @@ def test_compare_keeps_each_variant_and_its_cnr(project, run_job):
         s, b = sl[20:30, 20:30], sl[34:44, 34:44]
         assert v.cnr == pytest.approx(abs(s.mean() - b.mean()) / b.std(), rel=1e-5)
     assert meta["variants"][1]["fields"] == {"filter_name": "shepp"}
+    # One pixel does not vary: no CNR over it, and the variants are kept.
+    params.update(background=(34, 35, 34, 35), overwrite=True)
+    r = run_job(project, "recon.compare", params)
+    assert [(v.background_std, v.cnr) for v in r.variants] == [(0.0, None)] * 2
+    assert load_h5(r.artifacts[0])[1]["slice"].shape == (2, 64, 64)
     with pytest.raises(Refused, match=r"rectangle \(0, 70, 0, 4\) leaves the 64 x 64 slice"):
         params.update(signal=(0, 70, 0, 4), overwrite=True)
-        run_job(project, "recon.compare", params)
+        dispatch.validate(REGISTRY["recon.compare"], params, project)
 
 
 @pytest.mark.gpu
@@ -276,6 +281,32 @@ def test_split_leaves_out_a_step_scans_closing_projection(project, run_job):
     _decide(project, "s", center_px=160.5)
     r = run_job(project, "recon.split", {"tag": "s", "recipe": {"algorithm": "fourierrec"}})
     assert r.nproj == (8, 8) and r.left_out == 16
+
+
+@pytest.mark.parametrize(
+    "theta, closing, even, odd",
+    [
+        # A step scan closing at first + 360: with the first in the even half, or the odd half's own.
+        (np.arange(17) * 22.5, 16, 8, 8),
+        (np.arange(18) * 360 / 17, None, 9, 9),
+        # A fly scan stops a step short of the turn.
+        (np.arange(16) * 22.5, None, 8, 8),
+        (np.arange(17) * 360 / 17, None, 9, 8),
+    ],
+)
+def test_only_the_half_holding_the_first_projection_is_without_the_closing_one(tmp_path, theta, closing, even, odd):
+    src = tmp_path / "s.h5"
+    with h5py.File(src, "w") as f:
+        f["exchange/data"] = np.zeros((theta.size, 2, 3), "u2")
+        f["exchange/theta"] = theta
+    assert recon.closing_projection(src) == closing
+    assert recon.frame_subset(src, tmp_path / "e.h5", "even", []) == (even, theta.size)
+    assert recon.frame_subset(src, tmp_path / "o.h5", "odd", []) == (odd, theta.size)
+    # No angle twice in a half.
+    for half in ("e", "o"):
+        with h5py.File(tmp_path / f"{half}.h5", "r") as f:
+            t = np.mod(f["exchange/theta"][()], 360).round(6)
+        assert np.unique(t).size == t.size
 
 
 def test_frc_is_one_for_the_same_image_and_none_for_independent_noise():
@@ -339,7 +370,7 @@ def test_run_writes_the_volume_with_its_provenance_and_leaves_nothing_else(
     _decide(project, "s", center_px=64.5, tilt_deg=20.0)
     exe = _fake_cli(tmp_path, FAKE_RECON)
     busy = []
-    monkeypatch.setattr(recon, "tomoxide_cli", lambda: busy.append(dispatch.gpu_busy(0)) or exe)
+    monkeypatch.setattr(recon, "tomoxide_cli", lambda: busy.append(dispatch.gpu_busy(GPU)) or exe)
     seen = []
     params = {"tag": "s", "recipe": {"algorithm": "fourierrec"}}
     r = run_job(project, "recon.run", params, lambda f, m: seen.append((f, m)))
@@ -348,10 +379,9 @@ def test_run_writes_the_volume_with_its_provenance_and_leaves_nothing_else(
     out = Path(r.artifacts[0])
     assert out.name == "final_s_bin2_c64p5_t20_fourierrec_parzen.h5"
     assert (r.shape, r.secs) == ((8, 4, 4), 4.0)
-    assert seen[:4] == [
+    assert seen[:3] == [
         (0.0, "building the tomoxide CLI"),
-        (0.0, "waiting for GPU 0"),
-        (0.0, "on GPU 0"),
+        (0.0, f"on GPU {GPU}"),
         (0.05, "reconstructing"),
     ]
     assert (0.05 + 0.95 * 4 / 8, "row 4/8") in seen and (1.0, "row 8/8") in seen
@@ -371,6 +401,7 @@ def test_run_writes_the_volume_with_its_provenance_and_leaves_nothing_else(
     assert setup == {"rotation_center": 32.0, "reconstruction_slice_start": 0, "reconstruction_slice_end": 7}
     assert [p.name for p in out.parent.iterdir() if p.name.startswith(f".{out.stem}")] == []
     assert capsys.readouterr().out.startswith("tomoxide 0.0.0 (fake)\n")
+    assert project.reload().find_scan("s").final == out.name
 
 
 @pytest.mark.gpu
@@ -417,6 +448,97 @@ def test_a_failed_run_says_why_and_leaves_nothing(project, run_job, tmp_path, mo
     with pytest.raises(TomoPalError, match="(?s)exited 3:.*Error: out of memory"):
         run_job(project, "recon.run", {"tag": "s"})
     assert [p.name for p in project.work_dir.iterdir() if "final_s" in p.name] == []
+    assert project.reload().find_scan("s").final is None
+
+
+@pytest.mark.gpu
+def test_only_a_run_of_every_slice_and_frame_is_recorded_as_the_scans_final(project, run_job, tmp_path, monkeypatch):
+    _scan(project, "s")
+    _decide(project, "s", center_px=64.5, tilt_deg=20.0)
+    monkeypatch.setattr(recon, "tomoxide_cli", lambda: _fake_cli(tmp_path, FAKE_RECON))
+    final = lambda: project.reload().find_scan("s").final  # noqa: E731
+    for part in ({"depth": 6}, {"frames": "even"}):
+        run_job(project, "recon.run", {"tag": "s", **part})
+        assert final() is None
+    r = run_job(project, "recon.run", {"tag": "s", "exclude_deg": [(0.0, 30.0)]})
+    assert final() == Path(r.artifacts[0]).name
+    run_job(project, "recon.run", {"tag": "s", "out": "elsewhere/v.h5"})
+    assert final() == "elsewhere/v.h5"
+    run_job(project, "recon.run", {"tag": "s", "out": "elsewhere/v.h5", "exclude_deg": [(0.0, 30.0)], "overwrite": True})
+    assert final() == "elsewhere/v.h5"
+    with h5py.File(project.work_dir / "elsewhere/v.h5") as f:
+        assert json.loads(f["tomo_pal/provenance"].attrs["exclude_deg"]) == [[0.0, 30.0]]
+
+
+def _volume(project, name, data=np.zeros((8, 4, 4), "f4"), **prov):
+    path = project.work_dir / name
+    with h5py.File(path, "w") as f:
+        f["exchange/data"] = data
+        if prov:
+            f.create_group("tomo_pal/provenance").attrs.update(prov)
+    return path
+
+
+def test_adopt_records_a_whole_volume_of_the_scan_as_its_final_until_its_file_is_written_again(project):
+    _scan(project, "s")
+    whole = {"tag": "s", "bin": 2}
+    with pytest.raises(Refused, match="no scan u"):
+        run(project, "recon.adopt", tag="u", volume=str(_volume(project, "u.h5", tag="u", bin=2)))
+    with pytest.raises(Refused, match=r"flat\.h5 holds no 3D exchange/data"):
+        run(project, "recon.adopt", tag="s", volume=str(_volume(project, "flat.h5", np.zeros((4, 4), "f4"), **whole)))
+    for name, prov, why in [
+        ("bare.h5", {}, "is of no scan its provenance names, not scan s at bin 2"),
+        ("t.h5", {"tag": "t", "bin": 2}, "is of scan t at bin 2, not scan s at bin 2"),
+        ("b4.h5", {"tag": "s", "bin": 4}, "is of scan s at bin 4, not scan s at bin 2"),
+        ("d.h5", {**whole, "z0": 2, "whole_depth": 12}, "holds 8 of the volume's 12 slices"),
+        ("even.h5", {**whole, "frames": "even"}, "is of the even frames only"),
+    ]:
+        with pytest.raises(Refused, match=re.escape(f"{name} {why}")):
+            run(project, "recon.adopt", tag="s", volume=str(_volume(project, name, **prov)))
+    assert project.reload().find_scan("s").final is None
+    v = _volume(project, "x.h5", **whole, frames="all", exclude_deg="[[0, 30]]")
+    assert run(project, "recon.adopt", tag="s", volume=str(v)).final == "x.h5"
+    assert scans.final(project, "s") == v
+    # The scan's file written again is a new scan, of which the volume is not.
+    run(project, "scan.adopt", tag="s", h5=str(project.work_dir / "s.h5"), bin=2, kind="step", overwrite=True)
+    with pytest.raises(Refused, match="scan s has no final volume: make it with recon.run, or name one with recon.adopt"):
+        scans.final(project, "s")
+
+
+def test_a_final_volume_changed_outside_the_app_is_none_and_says_why(project):
+    _scan(project, "s")
+    whole = {"tag": "s", "bin": 2}
+    v = _volume(project, "x.h5", **whole)
+    run(project, "recon.adopt", tag="s", volume=str(v))
+    for prov, why in [
+        ({"tag": "t", "bin": 2}, "is of scan t at bin 2, not scan s at bin 2"),
+        ({**whole, "frames": "odd"}, "is of the odd frames only"),
+    ]:
+        _volume(project, "x.h5", **prov)
+        with pytest.raises(Refused, match=re.escape(f"scan s's final volume {v} {why}: make it again with recon.run")):
+            scans.final(project, "s")
+    v.write_bytes(b"not hdf5")
+    with pytest.raises(Refused, match=re.escape(f"scan s's final volume {v} does not read: ")):
+        scans.final(project, "s")
+    _volume(project, "x.h5", **whole)
+    assert scans.final(project, "s") == v.resolve()
+
+
+def test_only_the_run_making_a_scans_final_replaces_its_recorded_file(project):
+    for t in ("s", "t"):
+        _scan(project, t)
+        _decide(project, t, center_px=32.0, tilt_deg=20.0)
+    v = _volume(project, "x.h5", tag="s", bin=2)
+    run(project, "recon.adopt", tag="s", volume=str(v))
+    before = v.read_bytes()
+    with pytest.raises(Refused, match=r"out: .*x\.h5 is scan s's final volume"):
+        validate(project, "export.bin", volume="x.h5", out="x.h5", overwrite=True)
+    # Neither a part of the scan's volume nor another scan's whole one.
+    for params in ({"tag": "s", "frames": "even"}, {"tag": "t"}):
+        with pytest.raises(Refused, match=r"out: .*x\.h5 is scan s's final volume"):
+            validate(project, "recon.run", out="x.h5", overwrite=True, **params)
+    assert v.read_bytes() == before
+    assert validate(project, "recon.run", tag="s", out="x.h5", overwrite=True).out == str(v.resolve())
 
 
 def test_the_cli_is_built_only_from_the_cores_own_commit_and_arches_and_kept(tmp_path, monkeypatch):

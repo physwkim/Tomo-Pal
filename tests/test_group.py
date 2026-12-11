@@ -1,8 +1,12 @@
+import tomllib
+
 import pytest
+import tomli_w
 from pydantic import ValidationError
 
 from tomo_pal import Refused, dispatch
-from tomo_pal.project import Energy, Group, Scan, ZBand
+from tomo_pal.ops.registry import REGISTRY
+from tomo_pal.project import Energy, Group, Project, Scan, ZBand
 
 
 def run(project, name, caller="cli", **params):
@@ -124,3 +128,42 @@ def test_leaving_xanes_is_invalid_while_a_scan_is_in_a_series(project):
     with pytest.raises(ValidationError, match="are in energy series"):
         run(project, "project.workflow", kind="lamino", xanes=False)
     assert project.reload().energy == Energy()
+
+
+@pytest.mark.parametrize("z", [[500, 300], [300, 300], [-1, 300], [300, 1090]])
+def test_a_z_band_that_is_no_rows_of_its_volume_is_refused(project, z):
+    project.commit(lambda f: f.group.append(Group(name="m")))
+    (project.work_dir / "artifacts").mkdir()
+    (project.work_dir / "artifacts/sweep.png").write_bytes(b"")
+    band = {"z": z, "bin": 2, "tilt_deg": 20.0, "depth": 1090}
+    with pytest.raises(Refused, match=r"group m: z .* is not rows first < last of the 1090-deep volume"):
+        run(project, "group.decide", group="m", field="z_band", value=band, evidence=["artifacts/sweep.png"])
+    assert project.reload().group[0].z_band is None
+
+
+def test_a_project_holding_a_backwards_z_band_is_read_and_decided_again(project):
+    project.commit(lambda f: f.group.append(Group(name="m")))
+    (project.work_dir / "artifacts").mkdir()
+    (project.work_dir / "artifacts/sweep.png").write_bytes(b"")
+    band = {"z": [300, 500], "bin": 2, "tilt_deg": 20.0, "depth": 1090}
+    run(project, "group.decide", group="m", field="z_band", value=band, evidence=["artifacts/sweep.png"])
+    # As a file written before the rule holds it.
+    d = tomllib.loads(project.path.read_text())
+    d["group"][0]["z_band"]["z"] = d["group"][0]["decisions"][0]["value"]["z"] = [500, 300]
+    project.path.write_text(tomli_w.dumps(d))
+    assert Project(project.path).data.group[0].z_band.z == (500, 300)
+    run(project, "group.decide", group="m", field="z_band", value=band, evidence=["artifacts/sweep.png"])
+    f = project.reload().group[0]
+    assert f.z_band.z == (300, 500) and [d.value.z for d in f.decisions] == [(500, 300), (300, 500)]
+
+
+def test_every_ops_range_of_slices_is_refused_backwards_as_its_params():
+    seen = set()
+    for name, op in REGISTRY.items():
+        for field, info in op.params.model_fields.items():
+            if field in ("z", "slices") and "tuple[int, int]" in str(info.annotation):
+                with pytest.raises(ValidationError) as e:
+                    op.params.model_validate({field: [40, 4]})
+                assert [x["msg"] for x in e.value.errors() if x["loc"] == (field,)][0].count("0 <= ") == 1, name
+                seen.add(name)
+    assert {"chem.particles", "particles.segment", "align.curve_measure", "align.center_estimate", "export.mip"} <= seen

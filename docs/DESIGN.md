@@ -245,11 +245,16 @@ progress, eta, result)에 있다. pid 재사용은 그 프로세스의 마지막
 띄운 호스트의 것이라(`host`), 프로세스가 사라진 job은 그 호스트에서만 끝난 것으로
 적고 취소도 그 호스트에서만 프로세스를 끝낸다.
 params와 출력 경로는 제출할 때 검사하고, 대기 중인 job과 같은 출력도 그때 거절한다.
-GUI는 있는 출력을 덮어쓰지 않는 제출에 그 출력을 마지막으로 쓴 job이 답할 수 있으면
+`energy.register`, `chem.fit`, `chem.texture_spectrum`, `particles.table`과
+`particles.pair`는 기대는 최종 volume, stack이나 particle table이 없거나 params와
+맞지 않으면 bind가 제출에서 거절하고, 돌 때 같은 검사를 다시 한다(texture
+spectrum의 particle은 `chem.texture`가 그 사이에 만들므로 돌 때만). GUI는 있는 출력을 덮어쓰지 않는 제출에 그 출력을 마지막으로 쓴 job이 답할 수 있으면
 새 job 대신 그 job을 보인다(`jobs.answering`). 그러려면 그 job이 done이고, params가
-overwrite만 빼고 같고, op가 돌며 읽는 것(project 파일, scan stack, 입력 파일)이 그
-job 제출 뒤에 바뀌지 않았어야 한다. job은 group의 z_band 같은 값을 돌 때 읽기
-때문이다. job은 마이크로초까지 적은 `created` 순서로 정렬된다.
+overwrite만 빼고 같고, op가 돌며 읽는 것이 바뀌지 않았어야 한다: project 파일은 그
+job이 끝나며 남긴 그대로(`project_left`, 도는 동안 그 job 말고 아무도 쓰지 않았을
+때만 적힌다), scan stack과 입력 파일은 그 job 제출 뒤로. job은 group의 z_band 같은
+값을 돌 때 읽기 때문이다. job이 project 파일에 자기 결과를 적어도(`recon.run`의
+최종 volume) 그 job은 답한다. job은 마이크로초까지 적은 `created` 순서로 정렬된다.
 
 - `recon.run`은 submodule에서 빌드한 `tomoxide` 바이너리를 절대 경로로 실행한다
   (`--config` = `[recon]`, `--center` = `units.center_for_scan`, `--lamino_angle`,
@@ -283,9 +288,24 @@ MCP 서버와 `tomo-pal run`의 interactive 호출은 도는 동안 `work_dir/ca
   상관없이 full-res `center_px`이다(`c1008p5`). `recon.run`에 `depth`를 주면
   전체 volume의 가운데 그만큼의 slice만 재구성한다(`--lamino_rh`): 이름은
   `_t<tilt>` 뒤에 `_d<depth>`가 붙고, provenance에 `z0`와 `whole_depth`를 적는다.
+- slice 전부와 `exclude_deg`가 남긴 frame 전부로 만든 volume은 그 scan의 최종
+  volume이고, project가 scan 기록(`final`)에 그 경로를 적는다. 에너지 정합·texture·
+  chemistry는 이 기록만 읽는다(`scans.final_of`). 기록 전에 만든 volume은
+  `recon.adopt`로 한 번 적어 준다. scan 파일을 다시 쓰면 새 기록이라 최종 volume이
+  없다. center나 tilt를 바꿔도 새 volume을 만들 때까지 기록은 그대로다. 기록된
+  파일은 그 scan의 최종 volume을 새로 만드는 `recon.run`만 다시 쓴다: 다른 op의
+  출력이면 overwrite여도 거부된다(`dispatch.refuse_record`, scan 파일과 같은 규칙).
+  읽을 때도 `recon.adopt`와 같은 검사(`scans.why_not_final`)를 거친다: 앱 밖에서
+  바뀌어 그 scan 전체의 volume이 아니게 된 파일은 이유와 함께 최종 volume이 없는
+  것으로 본다.
 
-**GPU.** GPU마다 `$XDG_RUNTIME_DIR/tomo-pal/gpu<N>.lock`을 exclusive flock으로
-잡는다. 기본값은 interactive = GPU 0, batch = GPU 1–3이고, 설정으로 바꾼다.
+**GPU.** GPU마다 `/var/lock/tomo-pal/gpu<N>.lock`을 exclusive flock으로
+잡는다(logout에도 남고 machine의 모든 사용자가 같이 쓴다; `/var/lock`이 없으면
+`$XDG_RUNTIME_DIR/tomo-pal`). `/var/lock`은 있는데 이 디렉터리를 만들 권한이 없으면
+사용자별 디렉터리로 물러나지 않고 거절한다(다른 사용자가 못 보는 lock은 GPU를 잡지
+못한다): 관리자가 `install -d -m 1777 /var/lock/tomo-pal`로 만들거나(재부팅 뒤에도
+남기려면 tmpfiles.d에 `d /var/lock/tomo-pal 1777 root root -`), 모든 사용자가 함께 쓰는
+다른 디렉터리를 `TOMO_PAL_GPU_LOCK_DIR`로 준다. 기본값은 interactive = GPU 0, batch = GPU 1–3이고, 설정으로 바꾼다.
 tomoxide는 CUDA 장치를 호출마다 `TOMOXIDE_CUDA_DEVICES`에서 읽으므로(없으면 GPU
 전부), 프로세스의 GPU는 띄우는 쪽이 이 env로 하나만 정하고 실행 중에는 바꾸지
 않는다. dispatcher는 그 GPU가 project의 interactive GPU일 때만 GPU op를 돌린다.

@@ -6,14 +6,19 @@ import subprocess
 import sys
 import threading
 import time
+from datetime import datetime
 from pathlib import Path
 
+import h5py
 import jobops
+import numpy as np
+from conftest import GPU
 import psutil
 import pytest
 
-from tomo_pal import Refused, TomoPalError, dispatch, jobs
+from tomo_pal import Refused, TomoPalError, artifacts, dispatch, gpus, jobs, launch, scans
 from tomo_pal.ops import REGISTRY
+from tomo_pal.ops.registry import OutPath, OutputParams, Result, build
 
 
 @pytest.fixture(autouse=True)
@@ -119,9 +124,82 @@ def test_an_existing_or_queued_output_is_refused_at_submit(project):
     assert st.status == "done"
 
 
+def _touch(ctx, p):
+    """Write `out`."""
+    Path(p.out).write_text("touched")
+    return Result(artifacts=[p.out])
+
+
+def test_what_an_active_job_writes_or_reads_is_refused_to_the_other_calls(project, monkeypatch):
+    class TouchParams(OutputParams):
+        out: OutPath
+
+    o = build("test.touch", cost="instant", params=TouchParams, result=Result, fn=_touch)
+    monkeypatch.setitem(REGISTRY, o.name, o)
+    a, b = project.work_dir / "artifacts/steps2.txt", project.work_dir / "b.txt"
+    a.parent.mkdir()
+    a.write_text("old")
+    b.write_text("old")
+    job = jobs.submit(project, "test.steps", {"n": 2, "dt": 1.0, "overwrite": True, "src": "b.txt"}, "cli")
+    # A job reading what it writes would run on the old file or the new.
+    with pytest.raises(Refused, match=f"job {job.id} is writing .*steps2.txt"):
+        jobs.submit(project, "test.steps", {"n": 3, "src": str(a)}, "cli")
+    with pytest.raises(Refused, match=f"job {job.id} is reading .*b.txt"):
+        jobs.submit(project, "test.steps", {"n": 3, "out": "b.txt", "overwrite": True}, "cli")
+    # A call that is no job writes under the same rule.
+    for out, doing in [(a, "writing"), (b, "reading")]:
+        with pytest.raises(Refused, match=f"job {job.id} is {doing} "):
+            dispatch.run("test.touch", {"out": str(out), "overwrite": True}, project=project, caller="cli")
+        assert out.read_text() == "old"
+    assert jobs.list_(project) == [jobs.get(project, job.id)]
+    assert jobs.wait(project, job.id, 20).status == "done"
+    assert jobs.wait(project, jobs.submit(project, "test.steps", {"n": 3, "src": str(a)}, "cli").id, 20).status == "done"
+    dispatch.run("test.touch", {"out": "b.txt", "overwrite": True}, project=project, caller="cli")
+    assert b.read_text() == "touched"
+
+
+def test_a_file_a_job_writes_is_not_adopted_nor_written_while_adopted(project, monkeypatch):
+    h5, v = project.work_dir / "s.h5", project.work_dir / "v.h5"
+    with h5py.File(h5, "w") as f:
+        f["exchange/data"] = np.zeros((2, 4, 4), "u2")
+        f["exchange/theta"] = np.zeros(2, "f4")
+    v.write_text("old")
+    dispatch.run("scan.adopt", {"tag": "s", "h5": str(h5), "bin": 1, "kind": "step"}, project=project, caller="cli")
+    job = jobs.submit(project, "test.steps", {"n": 2, "dt": 1.0, "out": str(v), "overwrite": True}, "cli")
+    for name, params in [("scan.adopt", {"tag": "v", "h5": str(v), "bin": 1, "kind": "step"}), ("recon.adopt", {"tag": "s", "volume": str(v)})]:
+        with pytest.raises(Refused, match=f"job {job.id} is writing .*v.h5"):
+            dispatch.run(name, params, project=project, caller="cli")
+    assert jobs.wait(project, job.id, 20).status == "done"
+
+    def meanwhile(path, scan):
+        with pytest.raises(Refused, match=r"a call of recon.adopt \(cli\) is reading .*v.h5"):
+            jobs.submit(project, "test.steps", {"n": 1, "out": str(v), "overwrite": True}, "cli")
+        return "is no volume"
+
+    monkeypatch.setattr(scans, "why_not_final", meanwhile)
+    with pytest.raises(Refused, match="v.h5 is no volume"):
+        dispatch.run("recon.adopt", {"tag": "s", "volume": str(v)}, project=project, caller="cli")
+    assert project.reload().find_scan("s").final is None and [s.tag for s in project.data.scan] == ["s"]
+
+
+def test_busy_names_the_active_job_on_a_file_from_states_already_read(project):
+    a, b = (str(project.work_dir / n) for n in ("a.txt", "b.txt"))
+    Path(b).write_text("")
+
+    def job(i, status):
+        at = {"project": str(project.path), "caller": "cli", "gpu": None, "created": ""}
+        return jobs.JobState(id=i, op="test.steps", params={"out": a, "src": b}, status=status, **at)
+
+    # No state file of theirs exists: it reads none.
+    states = [job("done", "done"), job("queued", "queued"), job("running", "running")]
+    assert jobs.busy(project, states, {a}, set()) == (states[1], "writing", a)
+    assert jobs.busy(project, states[2:], set(), {a}) == (states[2], "writing", a)
+    assert jobs.busy(project, states, set(), {b}) == (states[1], "reading", b)
+    assert jobs.busy(project, states, {b}, {"c.txt"}) is None
+    assert jobs.busy(project, states[:1], {a, b}, {a, b}) is None
+
+
 def test_a_done_job_answers_a_submit_of_its_params_until_what_it_read_changes(project):
-    old = time.time() - 60
-    os.utime(project.path, (old, old))
     first = jobs.wait(project, jobs.submit(project, "test.steps", {"n": 2}, "cli").id, 20)
     assert jobs.answering(project, "test.steps", {"n": 2, "overwrite": False}).id == first.id
     assert jobs.answering(project, "test.steps", {"n": 2, "overwrite": True}) is None
@@ -132,12 +210,32 @@ def test_a_done_job_answers_a_submit_of_its_params_until_what_it_read_changes(pr
     assert jobs.wait(project, second.id, 20).status == "done"
     assert jobs.answering(project, "test.steps", {"n": 2}) is None
     assert jobs.answering(project, "test.steps", {"n": 2, "dt": 0.01}).id == second.id
+    out = project.work_dir / "artifacts/steps2.txt"
+    kept = out.read_bytes()
+    out.unlink()
+    assert jobs.answering(project, "test.steps", {"n": 2, "dt": 0.01}) is None
+    out.write_bytes(kept)
+    # The project file counts by what it holds, not by its time.
+    os.utime(project.path)
+    assert jobs.answering(project, "test.steps", {"n": 2, "dt": 0.01}).id == second.id
     project.commit(lambda f: setattr(f.gpu, "batch", [1]))
     assert jobs.answering(project, "test.steps", {"n": 2, "dt": 0.01}) is None
-    os.utime(project.path, (old, old))
-    assert jobs.answering(project, "test.steps", {"n": 2, "dt": 0.01}).id == second.id
-    (project.work_dir / "artifacts/steps2.txt").unlink()
-    assert jobs.answering(project, "test.steps", {"n": 2, "dt": 0.01}) is None
+
+
+def test_a_done_job_answers_after_its_own_commit_and_not_after_anothers_while_it_ran(project):
+    mine = {"n": 2, "note": True}
+    st = jobs.wait(project, jobs.submit(project, "test.steps", mine, "cli").id, 20)
+    assert st.status == "done" and st.project_left == project.digest()
+    assert jobs.answering(project, "test.steps", mine).id == st.id
+    slow = {"n": 4, "dt": 0.5, "note": True}
+    jid = jobs.submit(project, "test.steps", slow | {"overwrite": True}, "cli").id
+    deadline = time.monotonic() + 20
+    while not jobs.get(project, jid).message.startswith("step") and time.monotonic() < deadline:
+        time.sleep(0.05)
+    project.commit(lambda f: None)
+    st = jobs.wait(project, jid, 20)
+    assert st.status == "done" and st.project_left is None
+    assert jobs.answering(project, "test.steps", slow) is None
 
 
 def test_the_eta_leaves_out_a_share_reported_at_once(project):
@@ -178,7 +276,7 @@ def test_a_job_whose_op_fails_because_the_cancel_killed_its_child_is_cancelled(p
 
 def test_a_job_deaf_inside_a_call_is_stopped_after_the_grace_and_leaves_no_part(project):
     st = jobs.submit(project, "test.steps", {"n": 1, "dt": 60}, "cli")
-    until((project.work_dir / "artifacts/.steps1.part.txt").exists)
+    until(lambda: list((project.work_dir / "artifacts").glob(".steps1.*.part.txt")))
     t0 = time.monotonic()
     jobs.cancel(project, st.id)
     st = jobs.wait(project, st.id, 20)
@@ -188,6 +286,45 @@ def test_a_job_deaf_inside_a_call_is_stopped_after_the_grace_and_leaves_no_part(
     assert (entry["op"], entry["status"], entry["error"]) == ("test.steps", "cancelled", "stopped inside a call")
     assert list((project.work_dir / "artifacts").iterdir()) == []
     until(lambda: gone(st.pid))
+
+
+def test_a_job_stopped_inside_a_commit_leaves_the_files_as_the_commit_found_them(project):
+    out = project.work_dir / "artifacts/steps1.txt"
+    out.parent.mkdir(exist_ok=True)
+    out.write_text("old")
+    st = jobs.submit(project, "test.held", {"n": 1, "overwrite": True}, "cli")
+    until(lambda: out.read_text() == "new")
+    jobs.cancel(project, st.id)
+    st = jobs.wait(project, st.id, 20)
+    assert (st.status, st.message) == ("cancelled", "stopped inside a call")
+    # With no open of the project by anyone.
+    until(lambda: out.read_text() == "old", 5)
+    until(lambda: not [f for f in project.path.parent.glob(".*") if f.suffix in (".held", ".kept")], 5)
+
+
+def test_a_tidy_that_fails_after_a_stopped_job_leaves_the_jobs_end_and_raises_nothing(project, monkeypatch):
+    opened = []
+
+    def broken(path):
+        opened.append(path)
+        raise TomoPalError("the record is unreadable")
+
+    monkeypatch.setattr(jobs, "Project", broken)
+    st = jobs.submit(project, "test.steps", {"n": 1, "dt": 60}, "cli")
+    until(lambda: list((project.work_dir / "artifacts").glob(".steps1.*.part.txt")))
+    jobs.cancel(project, st.id)
+    jobs.wait(project, st.id, 20)
+    until(lambda: opened)
+    st = jobs.get(project, st.id)
+    assert (st.status, st.message, st.error) == ("cancelled", "stopped inside a call", None)
+    # In the reaper's thread nothing is raised: as it runs here.
+
+    class Ended:
+        def wait(self):
+            return 143
+
+    jobs._reap(Ended(), project.path)
+    assert opened == [project.path] * 2
 
 
 def test_cancel_refuses_a_pid_that_is_not_the_jobs(project, sleeper):
@@ -237,6 +374,103 @@ def test_a_cancel_while_the_job_process_starts_waits_for_its_pid(project, monkey
     assert jobs.wait(project, st.id, 20).status == "cancelled"
 
 
+def idle(project, monkeypatch, params):
+    """The directory of a queued job of test.steps whose process ran nothing,
+    for `jobs.run` to run here."""
+    with monkeypatch.context() as m:
+        m.setattr(jobs, "COMMAND", [sys.executable, "-c", "pass"])
+        st = jobs.submit(project, "test.steps", params, "cli")
+    until(lambda: gone(st.pid))
+    monkeypatch.setattr(jobs.signal, "signal", lambda *a: None)
+    return jobs.jobs_dir(project) / st.id
+
+
+def test_a_failed_read_of_its_state_does_not_lose_a_jobs_result(project, monkeypatch):
+    d = idle(project, monkeypatch, {"n": 3, "dt": 0.2})
+    state, polls = jobs._state, []
+
+    def stale(d):
+        # The job's first read is its params; the rest ask for a cancel.
+        polls.append(d)
+        if len(polls) > 1:
+            raise OSError(116, "Stale file handle")
+        return state(d)
+
+    monkeypatch.setattr(jobs, "_state", stale)
+    assert jobs.run(d) == 0
+    assert len(polls) > 2
+    st = jobs._read(d)
+    assert (st.status, st.result["n"], st.finished is not None) == ("done", 3, True)
+
+
+def test_a_failed_write_of_its_progress_fails_no_job_but_one_of_its_end_does(project, monkeypatch, capsys):
+    d = idle(project, monkeypatch, {"n": 3, "dt": 0.0})
+    update, ends = jobs._update, True
+
+    def full(d, **fields):
+        if "status" not in fields and "progress" in fields or not ends:
+            raise OSError(28, "No space left on device")
+        return update(d, **fields)
+
+    monkeypatch.setattr(jobs, "_update", full)
+    assert jobs.run(d) == 0
+    st = jobs._read(d)
+    assert (st.status, st.result["n"], st.progress) == ("done", 3, 1.0)
+    assert capsys.readouterr().out.count("progress not recorded (OSError: [Errno 28] No space left on device)") == 1
+    # The end that cannot be written is the job process's failure, not its silence.
+    d = idle(project, monkeypatch, {"n": 2, "dt": 0.0})
+    monkeypatch.setattr(jobs, "_update", full)
+    ends = False
+    with pytest.raises(OSError, match="No space left"):
+        jobs.run(d)
+    assert jobs._read(d).status == "running"
+
+
+def test_a_submit_that_fails_after_starting_the_process_leaves_none_running(project, monkeypatch):
+    popen, write, started, writes = subprocess.Popen, jobs._write, [], []
+
+    def spy(*a, **kw):
+        started.append(popen(*a, **kw))
+        return started[-1]
+
+    def full(d, st):
+        # The queued state goes down; the pid's write finds the disk full.
+        writes.append(st)
+        if len(writes) == 2:
+            raise OSError(28, "No space left on device")
+        write(d, st)
+
+    monkeypatch.setattr(jobs.subprocess, "Popen", spy)
+    monkeypatch.setattr(jobs, "_write", full)
+    with pytest.raises(OSError, match="No space left"):
+        jobs.submit(project, "test.steps", {"n": 1, "dt": 60}, "cli")
+    assert started[0].wait(10) != 0
+    (st,) = jobs.list_(project)
+    assert (st.status, st.pid) == ("failed", None)
+    assert not list((project.work_dir / "artifacts").glob(".steps1.*"))
+    # Its output is free again.
+    again = jobs.submit(project, "test.steps", {"n": 1}, "cli")
+    assert jobs.wait(project, again.id, 20).status == "done"
+
+
+def test_a_job_starts_under_its_own_pid_unless_it_was_ended_meanwhile(project, monkeypatch):
+    # As its submitter left it, killed before it wrote the pid.
+    d = idle(project, monkeypatch, {"n": 1})
+    queued = jobs._read(d).model_copy(update={"pid": None})
+    jobs._write(d, queued)
+    assert jobs.run(d) == 0
+    st = jobs._read(d)
+    assert (st.status, st.pid) == ("done", os.getpid())
+    # Taken for dead before it started, it runs nothing: the end stands.
+    out = Path(st.params["out"])
+    out.unlink()
+    jobs._write(d, queued)
+    ended = jobs.get(project, d.name)
+    assert ended.status == "failed"
+    assert jobs.run(d) == 1
+    assert jobs._read(d) == ended and not out.exists()
+
+
 def test_a_job_whose_submitter_died_before_starting_it_is_failed(project):
     st = jobs.wait(project, jobs.submit(project, "test.steps", {"n": 1}, "cli").id, 20)
     jobs._write(jobs.jobs_dir(project) / st.id, st.model_copy(update={"status": "queued", "pid": None}))
@@ -254,7 +488,8 @@ def test_a_job_process_that_dies_is_marked_failed(project):
     assert st.status == "failed" and st.error.startswith("the job process ended without a result")
 
 
-def test_a_job_of_another_host_is_left_to_that_host(project, sleeper):
+def test_a_job_of_another_host_is_left_to_that_host(project, sleeper, monkeypatch):
+    monkeypatch.setattr(gpus, "shown", lambda n: True)  # a machine with these cards
     project.commit(lambda f: setattr(f.gpu, "batch", [2, 3]))
     st = jobs.wait(project, jobs.submit(project, "test.steps", {"n": 1}, "cli").id, 20)
     # Queued there on its GPU 2, under a pid that here is the sleeper's.
@@ -264,6 +499,127 @@ def test_a_job_of_another_host_is_left_to_that_host(project, sleeper):
     assert jobs.cancel(project, st.id).cancel_sent is not None
     assert sleeper.poll() is None
     assert jobs._pick_gpu(project) == 2
+
+
+def test_a_job_ended_by_another_host_while_it_ran_stops_and_stays_ended(project, monkeypatch):
+    st = jobs.submit(project, "test.steps", {"n": 100, "dt": 0.05}, "cli")
+    d = jobs.jobs_dir(project) / st.id
+    until(lambda: jobs.get(project, st.id).progress > 0)
+    # It stalled, as another host sees it.
+    monkeypatch.setattr(jobs, "HOST", "another")
+    with jobs._lock(d):
+        long_ago = datetime.fromtimestamp(time.time() - jobs.SILENT_S - 60).astimezone().isoformat(timespec="seconds")
+        jobs._write(d, jobs._read(d).model_copy(update={"beat": long_ago}))
+        ended = jobs._settle(d, jobs._read(d))
+    assert ended.status == "failed" and "no sign of the job" in ended.error
+    until(lambda: gone(st.pid))
+    assert jobs.get(project, st.id) == ended
+    assert not (project.work_dir / "artifacts/steps100.txt").exists()
+    assert "was ended as failed" in (d / "out.log").read_text()
+
+
+def test_a_job_ended_by_another_after_its_last_progress_puts_no_file(project, monkeypatch):
+    d = idle(project, monkeypatch, {"n": 1})
+    out = Path(jobs._read(d).params["out"])
+    update = jobs._update
+
+    def ended_after_the_last(d, **fields):
+        st = update(d, **fields)
+        if fields.get("message") == "step 1":
+            with jobs._lock(d):
+                jobs._write(d, st.model_copy(update={"status": "failed", "error": "no sign of the job", "finished": jobs._now()}))
+        return st
+
+    monkeypatch.setattr(jobs, "_update", ended_after_the_last)
+    assert jobs.run(d) == 1
+    st = jobs._read(d)
+    assert (st.status, st.error) == ("failed", "no sign of the job")
+    assert not out.exists() and not list(out.parent.glob(".*part*"))
+    # The gate was this job's: the process puts files again.
+    with artifacts.written(out) as part:
+        part.write_text("another's")
+    assert out.read_text() == "another's"
+
+
+def test_a_short_call_claims_its_files_while_it_runs_and_holds_no_submit_back(project, monkeypatch):
+    go, started = threading.Event(), threading.Event()
+
+    def fn(ctx, p):
+        """Write `out` once let go."""
+        started.set()
+        assert go.wait(20)
+        return Result(artifacts=[p.out])
+
+    o = build("test.write", cost="interactive", params=jobops.StepsParams, result=Result, fn=fn,
+              default_out=lambda p, _: {"out": "artifacts/w.txt"})
+    monkeypatch.setitem(REGISTRY, o.name, o)
+    out = str(project.work_dir / "artifacts/w.txt")
+    call = lambda **params: dispatch.run("test.write", params, project=project, caller="cli")  # noqa: E731
+    ended = []
+    src = str(project.work_dir / "b.txt")
+    Path(src).write_text("")
+    first = threading.Thread(target=lambda: ended.append(call(src=src)))
+    first.start()
+    try:
+        assert started.wait(20)
+        # A submit on other files does not wait for the call to end,
+        other = []
+        t = threading.Thread(target=lambda: other.append(jobs.submit(project, "test.steps", {"n": 1}, "cli")))
+        t.start()
+        t.join(10)
+        assert other and jobs.wait(project, other[0].id, 20).status == "done"
+        # nor another short call; one on its file is refused, a job or not.
+        started.clear()
+        second = threading.Thread(target=lambda: ended.append(call(out="artifacts/w2.txt")))
+        second.start()
+        assert started.wait(10)
+        why = rf"a call of test.write \(cli\) is writing {re.escape(out)}"
+        with pytest.raises(Refused, match=why):
+            jobs.submit(project, "test.steps", {"n": 1, "out": out}, "cli")
+        with pytest.raises(Refused, match=why):
+            call()
+        with pytest.raises(Refused, match=rf"a call of test.write \(cli\) is reading {re.escape(src)}"):
+            jobs.submit(project, "test.steps", {"n": 2, "out": src, "overwrite": True}, "cli")
+    finally:
+        go.set()
+        first.join(20)
+    second.join(20)
+    assert len(ended) == 2 and not list((jobs.jobs_dir(project) / "claims").iterdir())
+    # A call that died left its claim: it is unlocked, and holds nothing.
+    (jobs.jobs_dir(project) / "claims/1-dead.json").write_text(json.dumps({"what": "x", "reads": [], "writes": [out]}))
+    assert jobs.wait(project, jobs.submit(project, "test.steps", {"n": 1, "out": out}, "cli").id, 20).status == "done"
+    assert not list((jobs.jobs_dir(project) / "claims").iterdir())
+
+
+def test_a_job_of_a_host_gone_silent_is_ended_and_frees_its_output(project, sleeper):
+    st = jobs.wait(project, jobs.submit(project, "test.steps", {"n": 1}, "cli").id, 20)
+    d = jobs.jobs_dir(project) / st.id
+    at = lambda ago: datetime.fromtimestamp(time.time() - ago).astimezone().isoformat(timespec="seconds")  # noqa: E731
+    there = st.model_copy(update={"status": "running", "host": "elsewhere", "pid": sleeper.pid})
+    jobs._write(d, there.model_copy(update={"beat": at(jobs.SILENT_S - 60)}))
+    assert jobs.get(project, st.id).status == "running"
+    with pytest.raises(Refused, match=f"job {st.id} is writing"):
+        jobs.submit(project, "test.steps", {"n": 1, "overwrite": True}, "cli")
+    # A job of a version that gave no sign of life is not judged by one.
+    jobs._write(d, there.model_copy(update={"beat": None}))
+    assert jobs.get(project, st.id).status == "running"
+    jobs._write(d, there.model_copy(update={"beat": at(jobs.SILENT_S + 60)}))
+    st = jobs.get(project, st.id)
+    assert st.status == "failed" and re.match(r"no sign of the job from host elsewhere for \d+ s", st.error)
+    assert sleeper.poll() is None
+    again = jobs.submit(project, "test.steps", {"n": 1, "overwrite": True}, "cli")
+    assert jobs.wait(project, again.id, 20).status == "done"
+
+
+def test_a_running_job_renews_its_sign_of_life(project, monkeypatch):
+    d = idle(project, monkeypatch, {"n": 3, "dt": 0.3})
+    assert jobs._read(d).beat is not None
+    monkeypatch.setattr(jobs, "BEAT_S", 0.0)
+    beats, now = [], iter(f"2030-01-01T00:00:{i:02d}+00:00" for i in range(60))
+    monkeypatch.setattr(jobs, "_now", lambda: next(now))
+    monkeypatch.setattr(jobs, "_beat", lambda d, beat=jobs._beat: (beat(d), beats.append(jobs._read(d).beat)))
+    assert jobs.run(d) == 0
+    assert len(beats) > 1 and beats == sorted(set(beats))
 
 
 @pytest.mark.gpu
@@ -276,26 +632,109 @@ def test_a_gpu_job_takes_a_free_batch_gpu(project):
         assert jobs.wait(project, st.id, 30).result["gpu"] == 1
 
 
+def test_a_job_is_given_its_card_as_the_device_cuda_shows_it(project, masked, monkeypatch):
+    env = []
+
+    def popen(*a, **kw):
+        env.append(kw["env"]["TOMOXIDE_CUDA_DEVICES"])
+        raise OSError("not started")
+
+    monkeypatch.setattr(jobs.subprocess, "Popen", popen)
+    # Of the batch, the cards CUDA shows; one it hides is refused before the job is made.
+    project.commit(lambda f: setattr(f.gpu, "batch", [1, 2]))
+    for gpu in (None, 2):
+        with pytest.raises(OSError, match="not started"):
+            jobs.submit(project, "test.gpu_steps", {"n": 1, "overwrite": True}, "cli", gpu=gpu)
+    assert (env, [s.gpu for s in jobs.list_(project)]) == (["0", "0"], [2, 2])
+    with pytest.raises(Refused, match="GPU 1 is hidden from this process"):
+        jobs.submit(project, "test.gpu_steps", {"n": 1, "overwrite": True}, "cli", gpu=1)
+    project.commit(lambda f: setattr(f.gpu, "batch", [1]))
+    with pytest.raises(Refused, match=r"CUDA shows this process none of the batch GPUs \[1\]"):
+        jobs.submit(project, "test.gpu_steps", {"n": 1, "overwrite": True}, "cli")
+    assert len(jobs.list_(project)) == 2
+
+
+def test_a_machine_without_nvidias_driver_starts_on_the_cpu(project, monkeypatch):
+    def unloaded():
+        raise TomoPalError("libnvidia-ml.so.1 does not load")
+
+    monkeypatch.setattr(gpus, "cards", unloaded)
+    monkeypatch.setattr(gpus, "devices", lambda: [])
+    monkeypatch.delenv(launch.ENV)
+    monkeypatch.setattr(launch.os, "execve", lambda *a: pytest.fail("re-executed"))
+    assert launch.open_or_pin(project.path).path == project.path
+    with pytest.raises(Refused, match=r"CUDA shows this process none of the batch GPUs"):
+        jobs.submit(project, "test.gpu_steps", {"n": 1, "overwrite": True}, "cli")
+    with pytest.raises(Refused, match="CUDA shows this process no GPU"):
+        jobs.submit(project, "test.gpu_steps", {"n": 1, "overwrite": True}, "cli", gpu=project.data.gpu.batch[0])
+
+
 @pytest.mark.gpu
 def test_a_gpu_job_waits_for_its_busy_batch_gpu(project):
-    project.commit(lambda f: setattr(f.gpu, "batch", [0]))
-    with dispatch.gpu_lock(0, 0):
+    project.commit(lambda f: setattr(f.gpu, "batch", [GPU]))
+    with dispatch.gpu_lock(GPU, 0):
         st = jobs.submit(project, "test.gpu_steps", {"n": 2}, "cli")
-        until(lambda: jobs.get(project, st.id).message == "waiting for GPU 0")
+        until(lambda: jobs.get(project, st.id).message == f"waiting for GPU {GPU}")
         time.sleep(0.5)
         assert jobs.get(project, st.id).status == "running"
     st = jobs.wait(project, st.id, 30)
-    assert (st.status, st.result["gpu"]) == ("done", 0)
+    assert (st.status, st.result["gpu"]) == ("done", GPU)
 
 
 @pytest.mark.gpu
 def test_a_gpu_job_refuses_a_gpu_outside_the_batch(project, monkeypatch):
-    project.commit(lambda f: setattr(f.gpu, "batch", [0]))
-    monkeypatch.setattr(jobs, "_pick_gpu", lambda project: 0)
+    project.commit(lambda f: setattr(f.gpu, "batch", [GPU]))
+    monkeypatch.setattr(jobs, "_pick_gpu", lambda project: GPU)
     st = jobs.submit(project, "test.gpu_steps", {"n": 1}, "cli")
-    project.commit(lambda f: setattr(f.gpu, "batch", [1]))
+    project.commit(lambda f: setattr(f.gpu, "batch", [GPU + 1]))
     st = jobs.wait(project, st.id, 30)
-    assert st.status == "failed" and "runs on a batch GPU [1]; this process's CUDA runs on GPU 0" in st.error
+    assert st.status == "failed" and f"runs on a batch GPU [{GPU + 1}]; this process's CUDA runs on GPU {GPU}" in st.error
+
+
+def test_a_job_whose_state_is_unreadable_is_listed_failed_and_hides_no_other(project, monkeypatch):
+    synced = []
+    monkeypatch.setattr(jobs.os, "fsync", lambda fd: synced.append(fd))
+    first = jobs.wait(project, jobs.submit(project, "test.steps", {"n": 1}, "cli").id, 20)
+    # Every state is on the disk before it takes the name.
+    assert synced
+    # As a power loss left it; and as another version wrote it.
+    state = jobs.jobs_dir(project) / first.id / "state.json"
+    state.write_text("")
+    other = jobs.jobs_dir(project) / "20200101-000000-test.steps-0000"
+    other.mkdir()
+    (other / "state.json").write_text('{"id": 1}')
+    second = jobs.wait(project, jobs.submit(project, "test.steps", {"n": 2}, "cli").id, 20)
+    listed = jobs.list_(project)
+    assert sorted((s.id, s.op, s.status) for s in listed) == sorted(
+        [(other.name, "test.steps", "failed"), (first.id, "test.steps", "failed"), (second.id, "test.steps", "done")]
+    )
+    assert str(state) in jobs.get(project, first.id).error and "unreadable" in jobs.get(project, first.id).error
+    with pytest.raises(Refused, match=f"job {first.id} is failed"):
+        jobs.cancel(project, first.id)
+    assert state.read_text() == ""
+
+
+def test_a_state_that_fails_to_be_read_is_raised_and_frees_no_file_of_a_running_job(project, monkeypatch):
+    st = jobs.submit(project, "test.steps", {"n": 1, "dt": 60}, "cli")
+    read, failing = jobs._read, [True]
+
+    def stale(d):
+        if failing and d.name == st.id:
+            raise OSError(116, "Stale file handle", str(d / "state.json"))
+        return read(d)
+
+    monkeypatch.setattr(jobs, "_read", stale)
+    for call in (
+        lambda: jobs.get(project, st.id),
+        lambda: jobs.list_(project),
+        lambda: jobs.submit(project, "test.steps", {"n": 1, "overwrite": True}, "cli"),
+    ):
+        with pytest.raises(OSError, match="Stale file handle"):
+            call()
+    failing.clear()
+    jobs.cancel(project, st.id)
+    assert jobs.wait(project, st.id, 20).status == "cancelled"
+    assert len(jobs.list_(project)) == 1
 
 
 def test_job_ids_do_not_leave_the_jobs_directory(project):
@@ -313,6 +752,21 @@ def test_cli_runs_an_op_and_prints_its_result(project, tmp_path, capsys):
     assert (out["n"], out["artifacts"]) == (2, [str(project.work_dir / "artifacts/steps2.txt")])
     assert main(["run", "--project", str(project.path), "test.steps", str(params)]) == 2
     assert "steps2.txt exists; pass overwrite" in capsys.readouterr().err
+    # Params and a project file that do not validate are told as a refusal is, in one line.
+    params.write_text('{"n": "x"}')
+    assert main(["run", "--project", str(project.path), "test.steps", str(params)]) == 2
+    err = capsys.readouterr().err
+    assert err.startswith("tomo-pal: n: Input should be a valid integer") and "validation error" not in err and "https://" not in err
+    bad = tmp_path / "bad.toml"
+    bad.write_text(project.path.read_text().replace('kind = "lamino"', 'kind = "nope"'))
+    assert 'kind = "nope"' in bad.read_text()
+    assert main(["run", "--project", str(bad), "test.steps", str(params)]) == 2
+    err = capsys.readouterr().err
+    assert err.startswith("tomo-pal: geometry.kind: Input should be") and "ProjectFile" not in err and "https://" not in err
+    # No project there is a refusal too.
+    assert main(["run", "--project", str(tmp_path / "none/project.toml"), "test.steps", str(params)]) == 2
+    assert capsys.readouterr().err == f"tomo-pal: no project file {tmp_path / 'none/project.toml'}\n"
+    params.write_text('{"n": 2}')
     # What the op prints for a job's out.log stays off the result.
     params.write_text('{"n": 2, "say": "tomoxide 0.12.0", "overwrite": true}')
     assert main(["run", "--project", str(project.path), "test.steps", str(params)]) == 0
@@ -344,6 +798,24 @@ def test_ctrl_c_cancels_the_job_the_cli_follows(project):
     assert jobs.get(project, jid).status == "cancelled"
 
 
+@pytest.mark.skipif(os.name != "posix", reason="SIGINT as a terminal's Ctrl-C")
+def test_ctrl_c_stops_a_call_of_the_cli_that_is_inside_native_code(project):
+    # Half a minute in one call that handles no signal.
+    p = subprocess.Popen([*cli(project), "test.busy", "-"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                         stderr=subprocess.PIPE, text=True)
+    try:
+        p.stdin.write('{"n": 300000000}')
+        p.stdin.close()
+        assert "busy" in p.stderr.readline()
+        p.send_signal(signal.SIGINT)
+        assert p.wait(10) == 128 + signal.SIGINT
+    finally:
+        p.kill()
+    assert p.stdout.read() == "" and "tomo-pal: cancelled: stopped inside a call" in p.stderr.read()
+    last = json.loads(dispatch.log_path(project).read_text().splitlines()[-1])
+    assert (last["op"], last["status"], last["error"]) == ("test.busy", "cancelled", "stopped inside a call")
+
+
 @pytest.mark.gpu
 @pytest.mark.gpus(2)
 def test_cli_runs_a_gpu_job_on_the_shells_gpu_else_the_picked_one(project):
@@ -356,4 +828,6 @@ def test_cli_runs_a_gpu_job_on_the_shells_gpu_else_the_picked_one(project):
         assert json.loads(p.stdout)["gpu"] == gpu
     p = subprocess.run([*cli(project), "test.gpu_steps", "-"], input='{"n": 1, "overwrite": true}',
                        env={**env, "TOMOXIDE_CUDA_DEVICES": "2"}, capture_output=True, text=True)
-    assert p.returncode == 2 and "runs on a batch GPU [0, 1]; GPU 2 is not one" in p.stderr
+    # tomoxide would run a device there is none of on device 0.
+    none = "TOMOXIDE_CUDA_DEVICES=2: CUDA shows this process no device 2"
+    assert p.returncode == 2 and ("runs on a batch GPU [0, 1]; GPU 2 is not one" if len(gpus.cards()) > 2 else none) in p.stderr

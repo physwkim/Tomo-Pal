@@ -5,11 +5,12 @@ one rename onto a file others read."""
 from __future__ import annotations
 
 import os
+import stat
 import tempfile
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from typing import IO, Iterator
+from typing import IO, Callable, Iterator
 
 if os.name == "nt":
     import msvcrt
@@ -62,21 +63,103 @@ else:
 
 
 def runtime_dir() -> Path:
-    """Where this user's processes keep the locks and sockets they share."""
-    d = Path(os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir()) / "tomo-pal"
-    d.mkdir(parents=True, exist_ok=True)
+    """Where this user's processes keep the locks and sockets they share: a
+    directory of this user's alone, so no other plants a file or a link
+    there for them to open. Without XDG_RUNTIME_DIR it is in the temporary
+    directory, which every user of the machine may share, under this user's
+    own name."""
+    from tomo_pal import TomoPalError
+
+    if xdg := os.environ.get("XDG_RUNTIME_DIR"):
+        d = Path(xdg) / "tomo-pal"
+    else:
+        d = Path(tempfile.gettempdir()) / ("tomo-pal" if os.name == "nt" else f"tomo-pal-{os.getuid()}")
+    d.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if os.name != "nt":
+        st = d.lstat()
+        if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid():
+            raise TomoPalError(f"{d} is not a directory of this user's: remove it, or set XDG_RUNTIME_DIR")
+        if st.st_mode & 0o077:
+            d.chmod(0o700)
     return d
+
+
+# Outlives a logout, which removes XDG_RUNTIME_DIR under a detached job, and
+# is one place for every user and session of the machine.
+GPU_DIR = "/var/lock/tomo-pal"
+
+
+def gpu_dir() -> Path:
+    """Where the machine's processes keep the GPU locks: `GPU_DIR`, open to
+    every user as /tmp is, or `runtime_dir` where there is no /var/lock.
+    TOMO_PAL_GPU_LOCK_DIR names another every user shares. One this user
+    may not make is refused, not replaced by a directory of their own:
+    locks no other user sees hold no GPU."""
+    from tomo_pal import TomoPalError
+
+    GPU_DIR = Path(os.environ.get("TOMO_PAL_GPU_LOCK_DIR") or globals()["GPU_DIR"])
+    if os.name == "nt" or not GPU_DIR.parent.is_dir():
+        return runtime_dir()
+    try:
+        os.mkdir(GPU_DIR)
+        os.chmod(GPU_DIR, 0o1777)
+    except FileExistsError:
+        pass
+    except OSError as e:
+        raise TomoPalError(
+            f"{GPU_DIR} cannot be made ({e.strerror}): the GPU locks of every user live there. An administrator "
+            f"makes it with `install -d -m 1777 {GPU_DIR}` (kept across reboots by a tmpfiles.d line "
+            f"`d {GPU_DIR} 1777 root root -`), or TOMO_PAL_GPU_LOCK_DIR names another directory every user shares"
+        ) from e
+    st = GPU_DIR.lstat()
+    if not stat.S_ISDIR(st.st_mode):
+        raise TomoPalError(f"{GPU_DIR} is not a directory: remove it")
+    if st.st_mode & 0o1777 != 0o1777:
+        if st.st_uid != os.getuid():
+            raise TomoPalError(f"{GPU_DIR} is not open to every user: its owner must chmod 1777 it")
+        os.chmod(GPU_DIR, 0o1777)
+    return GPU_DIR
+
+
+def shared(path: str, flags: int) -> int:
+    """An `open` opener for a file of a directory every user writes in: no
+    link is followed, and the file is every user's to open."""
+    flags = (flags & ~os.O_CREAT) | getattr(os, "O_NOFOLLOW", 0)
+    for _ in range(2):
+        try:
+            # Without O_CREAT: fs.protected_regular refuses it on another's file.
+            return os.open(path, flags)
+        except FileNotFoundError:
+            pass
+        try:
+            fd = os.open(path, flags | os.O_CREAT | os.O_EXCL, 0o666)
+        except FileExistsError:
+            continue
+        if os.name != "nt":
+            os.fchmod(fd, 0o666)
+        return fd
+    return os.open(path, flags)
 
 
 @contextmanager
 def locked(
-    path: str | os.PathLike[str], mode: str = "a", wait_s: float | None = None, encoding: str = "utf-8"
+    path: str | os.PathLike[str],
+    mode: str = "a",
+    wait_s: float | None = None,
+    encoding: str = "utf-8",
+    opener: Callable[[str, int], int] | None = None,
+    waiting: Callable[[], None] | None = None,
 ) -> Iterator[IO | None]:
     """`path` open in `mode` and locked: waited for for good with None, else
-    None once `wait_s` passes with another holding it."""
-    with open(path, mode, encoding=encoding) as f:
+    None once `wait_s` passes with another holding it. `waiting` is called
+    before a wait for good, and not where the lock is free."""
+    with open(path, mode, encoding=encoding, opener=opener) as f:
         if wait_s is None:
-            _wait(f)
+            if waiting is None:
+                _wait(f)
+            elif not _try(f):
+                waiting()
+                _wait(f)
         else:
             deadline = time.monotonic() + wait_s
             while not _try(f):

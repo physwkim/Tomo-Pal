@@ -13,26 +13,29 @@ import hashlib
 import json
 import os
 import re
+import shutil
 from collections import deque
+from contextlib import ExitStack
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
+from functools import wraps
 from datetime import datetime
 from itertools import count, islice
 from pathlib import Path
-from typing import Any, Callable, Literal
+from typing import Annotated, Any, Callable, Iterable, Literal
 
 import h5py
 import numpy as np
-from pydantic import BaseModel, Field
+from pydantic import AfterValidator, BaseModel, Field, model_validator
 from scipy import ndimage
 from scipy.optimize import minimize, minimize_scalar
 
-from tomo_pal import Refused, _core, dxchange, scans, units
-from tomo_pal.artifacts import load_h5, save_h5, written
-from tomo_pal.dispatch import Context, refuse_scan_file, validate
+from tomo_pal import Exists, Refused, _core, dxchange, scans, units
+from tomo_pal.artifacts import load_h5, save_h5, staged, written
+from tomo_pal.dispatch import Context, refuse_record, validate
 from tomo_pal.ops.align import TiltFocus, TiltScanResult, _band_as_read, _digest, _padded, _stem
 from tomo_pal.ops.recon import Recipe, _build_cli, _checked
-from tomo_pal.ops.registry import LAMINO, REGISTRY, InPath, OptInPath, OptOutPath, OutputParams, Params, Result, op
+from tomo_pal.ops.registry import LAMINO, REGISTRY, InPath, OptInPath, OptOutPath, OutputParams, Params, Result, ZRange, op
 from tomo_pal.ops.scan import _import_lock, _put, _relative
 from tomo_pal.ops.volume import provenance
 from tomo_pal.project import CenterDecision, Project, Scan, Tag
@@ -69,7 +72,8 @@ def _bandpassed(a: np.ndarray, lp: float = 0.2, hp: float = 0.015) -> np.ndarray
 
 def register(ref: np.ndarray, mov: np.ndarray) -> tuple[float, float, float]:
     """The shift (rows, columns) of `mov` against `ref`, sub-pixel by a
-    parabola through the correlation peak, and the normalised peak."""
+    parabola through the correlation peak, and the normalised peak: 0 of a
+    pair with a blank one, which shows nothing to register."""
     F, G = _bandpassed(ref), _bandpassed(mov)
     cc = np.fft.irfft2(G * F.conj(), s=ref.shape)
     norm = np.sqrt((np.abs(F) ** 2).sum() * (np.abs(G) ** 2).sum()) * 2 / np.prod(ref.shape)
@@ -83,7 +87,7 @@ def register(ref: np.ndarray, mov: np.ndarray) -> tuple[float, float, float]:
         den = a - 2 * b + c
         v = i[ax] + ((a - c) / (2 * den) if den else 0.0)
         out.append(v - n if v > n / 2 else v)
-    return float(out[0]), float(out[1]), float(cc[i] / norm)
+    return float(out[0]), float(out[1]), float(cc[i] / norm) if norm else 0.0
 
 
 MATCH_SIDE = 512  # px a side at most that a band's rows are searched at for a layer
@@ -103,8 +107,12 @@ def same_layer(ref: np.ndarray, slices: np.ndarray) -> tuple[int, int, int, floa
 def _moved_from(path: Path) -> str | None:
     """The scan whose frames scan file `path`'s were moved from, by a curve or
     to the reference magnification; None: they are the original frames."""
-    with h5py.File(path, "r") as f:
-        mark = dxchange.attrs(f).get(CORRECTED)
+    try:
+        with h5py.File(path, "r") as f:
+            mark = dxchange.attrs(f).get(CORRECTED)
+    except OSError as e:
+        # h5py's own names no file.
+        raise Refused(f"{path} is not a scan's h5 file ({e})") from e
     return None if mark is None else json.loads(mark)["source"]
 
 
@@ -129,7 +137,7 @@ class MeasureParams(OutputParams):
     volume: InPath  # a reconstruction of this scan or of one moved from it
     center_px: float | None = None  # the volume's; default: its provenance
     tilt_deg: float | None = None  # the volume's; default: its provenance
-    z: tuple[int, int] | None = None  # [z0, z1) of the volume; default: of its 200-slice bands every 100, the best matched
+    z: ZRange | None = None  # [z0, z1) of the volume; default: of its 200-slice bands every 100, the best matched
     per_frame: bool = False  # every frame measured and moved by its own shift; default: by the smooth curve
     step_deg: float = Field(0.5, gt=0)  # without per_frame: the spacing of the measured frames
     smooth_deg: float = Field(1.0, ge=0)  # gaussian sigma of the smooth curve
@@ -175,8 +183,10 @@ def _runs(low: np.ndarray, least: int, closed: bool = False) -> np.ndarray:
 def _closed(th: np.ndarray) -> bool:
     """Whether angles `th` go once round the turn and leave no gap: the last
     frame is then the first one's neighbour."""
+    if th.size < 3:
+        return False
     step = float(np.median(np.diff(th)))
-    return th.size > 2 and th[-1] - th[0] <= 360.0 + step / 2 and _gap(th) <= 2 * step
+    return th[-1] - th[0] <= 360.0 + step / 2 and _gap(th) <= 2 * step
 
 
 def _window(sigma: float) -> int:
@@ -184,11 +194,18 @@ def _window(sigma: float) -> int:
     return max(3, 2 * int(np.ceil(2 * sigma)) + 1)
 
 
-def _far(measured: np.ndarray, among: np.ndarray, w: int, far_px: float) -> np.ndarray:
+def _far(measured: np.ndarray, among: np.ndarray, w: int, far_px: float, closed: bool) -> np.ndarray:
     """Which frames' shifts `measured` are over `far_px`, in dy or dx, off
-    the median of the `w` frames of `among` about them."""
-    # Never every frame: "nearest" makes the first its own window's median.
-    return (np.abs(measured - ndimage.median_filter(among, size=(w, 1), mode="nearest")) > far_px).any(axis=1)
+    the median of the `w` frames of `among` about them: `closed`, round the
+    turn's end; else beyond an end the frames as far inside it, so that an
+    end frame is read against its neighbours and not against itself."""
+    about = ndimage.median_filter(among, size=(w, 1), mode="wrap" if closed else "mirror")
+    off = np.abs(measured - about).max(axis=1)
+    far = off > far_px
+    if far.all():
+        # Never every frame: the one least off its neighbours stays.
+        far[off.argmin()] = False
+    return far
 
 
 def _bridged(th: np.ndarray, measured: np.ndarray, keep: np.ndarray, closed: bool) -> np.ndarray:
@@ -238,7 +255,7 @@ def failed_runs(
         near = _beside(failed, w // 2, closed)
         if (failed | near).all():
             break
-        off = _far(measured, _bridged(th, measured, ~(failed | near), closed), w, far_px)
+        off = _far(measured, _bridged(th, measured, ~(failed | near), closed), w, far_px, closed)
         more = off & _beside(failed, 1, closed)
         if not more.any():
             break
@@ -267,13 +284,12 @@ def frame_shifts(
     which `far_px` then takes for the curve. The others are then read
     against their neighbours with those runs bridged. `known` is
     `failed_runs`'s."""
-    w = _window(sigma)
+    w, closed = _window(sigma), _closed(th)
     if cc is None or fail_cc is None:
-        failed, closed = None, False
-        far = _far(measured, measured, w, far_px)
+        far = _far(measured, measured, w, far_px, closed)
     else:
-        failed, closed = failed_runs(th, measured, sigma, far_px, cc, fail_cc, known), _closed(th)
-        far = failed | _far(measured, _bridged(th, measured, ~failed, closed), w, far_px)
+        failed = failed_runs(th, measured, sigma, far_px, cc, fail_cc, known)
+        far = failed | _far(measured, _bridged(th, measured, ~failed, closed), w, far_px, closed)
     keep = ~far
     mean = measured[keep].mean(axis=0)
     bridged = _bridged(th, measured, keep, closed) - mean
@@ -525,6 +541,7 @@ def _fitted(
     result=MeasureResult,
     gpu=True,
     default_out=_measure_out,
+    scans=("tag",),
 )
 def curve_measure(ctx: Context, p: MeasureParams) -> MeasureResult:
     """Reproject the sample band of `volume` at the angles of scan `tag` and
@@ -583,7 +600,18 @@ def curve_measure(ctx: Context, p: MeasureParams) -> MeasureResult:
     return _fitted(p, s, (z0, z1), center, m)
 
 
-class ApplyParams(OutputParams):
+class _Moved(OutputParams):
+    """The params of an op that writes scan `tag`'s frames moved as scan
+    `new_tag`."""
+
+    @model_validator(mode="after")
+    def _keeps_tag(self) -> Any:
+        if self.new_tag == self.tag:
+            raise ValueError(f"new_tag: scan {self.tag} keeps the original frames; name the moved ones")
+        return self
+
+
+class ApplyParams(_Moved):
     tag: str  # the scan the curve was measured on
     curve: InPath  # an `align.curve_measure` artifact
     new_tag: Tag
@@ -674,6 +702,7 @@ def _write_moved(
     result=ApplyResult,
     default_out=_apply_out,
     writes_scan="new_tag",
+    scans=("tag",),
 )
 def curve_apply(ctx: Context, p: ApplyParams) -> ApplyResult:
     """Write the frames of scan `tag` moved by `curve` as new scan `new_tag`
@@ -683,8 +712,6 @@ def curve_apply(ctx: Context, p: ApplyParams) -> ApplyResult:
     `next_center_px`, recorded as the new scan's own. Without `roll_deg` the frames are also turned by the
     roll `curve` was measured at, its `roll_deg`: the curve is the shift of
     frames so turned."""
-    if p.new_tag == p.tag:
-        raise Refused(f"new_tag: scan {p.tag} keeps the original frames every round measures; name the moved ones")
     scan, path = scans.find(ctx.project, p.tag)
     _refuse_corrected(path, p.tag)
     meta, dy, dx = _shifts(scan, path, p.curve)
@@ -693,10 +720,10 @@ def curve_apply(ctx: Context, p: ApplyParams) -> ApplyResult:
     with _import_lock(ctx, p.new_tag):
         # Rechecked under the lock; the dispatcher checked the tag before it.
         if ctx.project.reload().find_scan(p.new_tag) and not p.overwrite:
-            raise Refused(f"scan {p.new_tag} exists; pass overwrite to replace it")
-        refuse_scan_file(ctx.project, "out", out, p.new_tag)
+            raise Exists(f"scan {p.new_tag}")
+        refuse_record(ctx.project, "out", out, {p.new_tag})
         mark = {"source": p.tag, "curve": _relative(ctx, p.curve), "roll_deg": roll}
-        with written(out) as part:
+        with staged(out) as part:
             shape = _write_moved(
                 path,
                 part,
@@ -704,17 +731,17 @@ def curve_apply(ctx: Context, p: ApplyParams) -> ApplyResult:
                 mark,
                 lambda e, n: ctx.progress(e / n, f"{e}/{n} frames"),
             )
-        h5 = _relative(ctx, p.out)
-        entry = Scan(
-            tag=p.new_tag,
-            kind=scan.kind,
-            raw=scan.raw,
-            h5=h5,
-            bin=scan.bin,
-            group=scan.group,
-            **_centered(ctx, float(meta["next_center_px"]), p.curve),
-        )
-        ctx.project.commit(lambda f: _put(f, entry, p.overwrite))
+            h5 = _relative(ctx, p.out)
+            entry = Scan(
+                tag=p.new_tag,
+                kind=scan.kind,
+                raw=scan.raw,
+                h5=h5,
+                bin=scan.bin,
+                group=scan.group,
+                **_centered(ctx, float(meta["next_center_px"]), p.curve),
+            )
+            ctx.project.commit(lambda f: _put(f, entry, p.overwrite), {out: part})
     return ApplyResult(tag=p.new_tag, h5=h5, shape=shape, artifacts=[p.out])
 
 
@@ -745,11 +772,11 @@ FOCUS_FALL = 0.001
 MPE_MAX_STEP = 10.0
 
 
-class LoopParams(OutputParams):
+class LoopParams(_Moved):
     tag: str  # the scan with the original frames
     volume: InPath  # a reconstruction of it: the center, tilt and recipe the rounds start at
     new_tag: Tag  # the frames moved by the rounds' curve
-    z: tuple[int, int] | None = None  # [z0, z1) every round measures; default: the band round 0 picks
+    z: ZRange | None = None  # [z0, z1) every round measures; default: the band round 0 picks
     max_rounds: int = Field(12, ge=1)
     max_change_px: float = Field(0.1, gt=0)  # stop once a round moves the smooth curve by less; stop_rule curve does not read it
     stop_rule: StopRule = "change"  # change: max_change_px; curve: the curve rule, for a 3D-XANES map energy
@@ -775,7 +802,7 @@ class LoopRound(BaseModel):
     cc_median: float
     mean_dx_px: float
     next_center_px: float  # where the band of the frames moved by this round's curve is sharpest
-    change_px: float | None  # how far the smooth curve moved from the round before's, RMS over frames
+    change_px: float | None  # how far the smooth curve moved from that of the last round on the path before, RMS over frames
     curve: str  # measured against this round's band
     applied_px: float | None = None  # how far its frames were moved from the round before's, RMS over frames
     applied_nonrigid_px: float | None = None  # that less the object's in-plane move
@@ -823,13 +850,54 @@ def _loop_out(p: LoopParams | ClimbParams | RollApplyParams | GeometryParams, pr
     return {"out": f"h5/{p.new_tag}_bin{s.bin}.h5", "volume_out": f"final_{p.new_tag}_bin{s.bin}.h5"}
 
 
-def _within(ctx: Context, name: str, params: dict[str, Any], span: tuple[float, float], what: str) -> Result:
+def _within(ctx: Context, name: str, params: dict[str, Any], span: tuple[float, float], what: str, **part: Any) -> Result:
     """Op `name` run in this job on the GPU it holds, its params checked as a
-    call of its own would be, reporting progress over `span` of this op's."""
+    call of its own would be, reporting progress over `span` of this op's.
+    `part` is what it takes only as a part of another op."""
     o = REGISTRY[name]
     lo, hi = span
     sub = replace(ctx, progress=lambda f, m: ctx.progress(lo + (hi - lo) * f, f"{what}, {name}: {m}"))
-    return o.fn(sub, validate(o, params, ctx.project))
+    return o.fn(sub, validate(o, params, ctx.project), **part)
+
+
+def _fit_files(ctx: Context, new_tag: str, rounds: int) -> list[Path]:
+    """The files in artifacts/ a climb, or a loop of up to `rounds` rounds,
+    into `new_tag` writes or removes."""
+    at = ctx.project.work_dir / "artifacts"
+    names = ["curve", "rounds", "applied", *(f"curve{k}" for k in range(rounds + 1))]
+    return [*(at / f"{new_tag}_{n}.h5" for n in names), *at.glob(f"{new_tag}_curve*.h5")]
+
+
+def _whole(
+    files: Callable[[Context, Any], Iterable[str | Path]],
+    tags: Callable[[Any], list[str]] = lambda p: [p.new_tag],
+) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+    """An op that writes scans `tags` and `files` over several commits, whole
+    (`Project.whole`): failed or cancelled, it leaves the scans and the
+    files it found, which name one another, or none where it found none."""
+
+    def whole(fn: Callable[..., Any]) -> Callable[..., Any]:
+        @wraps(fn)
+        def run(ctx: Context, p: Any, **part: Any) -> Any:
+            with run.step(ctx, p):
+                return fn(ctx, p, **part)
+
+        # For an op that runs this one as a part of its own step.
+        run.step = lambda ctx, p: ctx.project.whole(tags(p), [Path(f) for f in files(ctx, p)])
+        return run
+
+    return whole
+
+
+def _clear_left(ctx: Context, new_tag: str, names: str, mine: tuple[str | None, ...]) -> None:
+    """Removes the files artifacts/<new_tag>_<names>.h5 (`names` a pattern)
+    that are not `mine`: an earlier run of more rounds or cycles left them
+    where an overwriting one writes fewer, and they would pass for its own."""
+    own = re.compile(rf"{re.escape(new_tag)}_({names})\.h5")
+    kept = {Path(q).resolve() for q in mine if q}
+    for f in (ctx.project.work_dir / "artifacts").glob(f"{new_tag}_*.h5"):
+        if own.fullmatch(f.name) and f.resolve() not in kept:
+            f.unlink()
 
 
 def _profile(ctx: Context, volume: str, span: tuple[float, float], what: str) -> np.ndarray:
@@ -1007,6 +1075,7 @@ class _Path:
         pending = _move(self.theta, smooth - applied, self.tilt, keep)[1]
         r: dict[str, Any] = {
             "gain": None,
+            "change_px": None,
             "applied_px": None,
             "applied_nonrigid_px": None,
             "pending_nonrigid_px": _rms(pending[over]),
@@ -1023,6 +1092,7 @@ class _Path:
             b = self.rounds[self.on[-1]]
             moved = applied - self._applied[self.on[-1]]
             r["gain"] = band_focus / b["band_focus"] - 1
+            r["change_px"] = _rms(smooth - self._smooth[self.on[-1]])
             r["applied_px"] = _rms(moved[over])
             r["applied_nonrigid_px"] = _rms(_move(self.theta, moved, self.tilt, keep)[1][over])
             r["q"] = r["pending_nonrigid_px"] / b["pending_nonrigid_px"] if b["pending_nonrigid_px"] > 0 else None
@@ -1052,15 +1122,14 @@ class _Path:
         self._hand.append((a, step, next_center))
         return r
 
-    def reason(self, change: float | None) -> StopReason | None:
-        """Why the loop stops at its last round, if it does (StopReason);
-        `change` is how far that round moved the smooth curve. The focus
-        only ever ends the loop where it is: it picks no round."""
+    def reason(self) -> StopReason | None:
+        """Why the loop stops at its last round, if it does (StopReason).
+        The focus only ever ends the loop where it is: it picks no round."""
         p, k, r = self.p, len(self.rounds) - 1, self.rounds[-1]
         if not r["on_path"]:
             return None
         if p.stop_rule == "change":
-            if change is not None and change < p.max_change_px:
+            if r["change_px"] is not None and r["change_px"] < p.max_change_px:
                 return "converged"
         else:
             numbers = r["pending_nonrigid_px"], r["applied_nonrigid_px"], r["gain"], r["center_step_px"]
@@ -1163,15 +1232,30 @@ class _Path:
 
 def _record(volume: str | Path, d: dict[str, Any]) -> None:
     """`d` as volume `volume`'s loop record: attribute `loop` of its
-    provenance, which a reconstruction of the file again does not carry."""
-    with h5py.File(volume, "r+") as f:
-        dxchange.record(f, "provenance", write=True).attrs["loop"] = json.dumps(d)
+    provenance, which a reconstruction of the file again does not carry.
+    Written in a copy put in the volume's place: a job writes no file a
+    reader may have open, and HDF5 refuses either while the other has it."""
+    with written(volume) as part:
+        shutil.copy2(volume, part)
+        with h5py.File(part, "r+") as f:
+            dxchange.record(f, "provenance", write=True).attrs["loop"] = json.dumps(d)
 
 
 def _recorded(volume: str | Path) -> dict[str, Any] | None:
     """Volume `volume`'s loop record, None when it has none."""
     loop = provenance(volume).get("loop")
     return None if loop is None else json.loads(loop)
+
+
+def _loop_files(project: Project, new_tag: str) -> tuple[Path, Path]:
+    """A loop into `new_tag`'s planes and its pinned curve."""
+    at = project.work_dir / "artifacts"
+    return (at / f"{new_tag}_rounds.h5").resolve(), (at / f"{new_tag}_applied.h5").resolve()
+
+
+def _loop_writes(p: LoopParams, project: Project) -> tuple[list[str], list[Path]]:
+    planes, applied = _loop_files(project, p.new_tag)
+    return [], [planes, *([applied] if p.pin_translation else [])]
 
 
 @op(
@@ -1184,8 +1268,11 @@ def _recorded(volume: str | Path) -> dict[str, Any] | None:
     bind=_bind_loop,
     prepare=_build_cli,
     writes_scan="new_tag",
+    also_writes=_loop_writes,
+    scans=("tag", "new_tag"),
 )
-def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
+@_whole(lambda ctx, p: [p.out, p.volume_out, *_fit_files(ctx, p.new_tag, p.max_rounds)])
+def curve_loop(ctx: Context, p: LoopParams, given: tuple[str | None, ...] = ()) -> LoopResult:
     """The shift curve's rounds in one job, the frames held on the GPU or,
     without `frames_on_gpu`, in host memory: each round back-projects one band of scan `tag`'s frames moved by the newest
     curve, at that curve's `next_center_px`, and measures `tag`'s frames
@@ -1220,8 +1307,9 @@ def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
     band, so a later band's pair is of the row that shows round 0's layer,
     moved back onto it: its meta names each band's `slice`, `shift_px`
     and `match`, the correlation the row was found by, low where it was
-    not. It is written again at every band, so a loop that stops early
-    leaves those of the rounds it began.
+    not. A loop that fails or is cancelled leaves `new_tag`, `volume_out`
+    and the rounds' files as it found them, an earlier loop's or none: a
+    run again of one that left none needs no `overwrite`.
     Every round measures one band, so their `cc_median` compare; read each
     as `align.curve_measure`'s. The band's focus stops rising rounds before
     the curve stops moving, so the rounds do not stop on it: on a half of
@@ -1339,8 +1427,6 @@ def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
     loop of the 8348 eV scan in a cycle. The frames
     are still back-projected, in the rounds' bands and in `volume_out`.
     It has no default: see `align.curve_measure` for the value."""
-    if p.new_tag == p.tag:
-        raise Refused(f"new_tag: scan {p.tag} keeps the original frames every round measures; name the moved ones")
     prov = provenance(p.volume)
     if "center_px" not in prov or _tilt(ctx.project, prov) is None:
         raise Refused(f"{p.volume} has no provenance: the rounds start at its center and tilt")
@@ -1353,12 +1439,7 @@ def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
         return validate(measure, own, ctx.project)
 
     s, c = _sight(ctx.project, params(0, p.z))
-    planes = str((ctx.project.work_dir / f"artifacts/{p.new_tag}_rounds.h5").resolve())
-    if Path(planes).exists() and not p.overwrite:
-        raise Refused(f"{planes} exists; pass overwrite to replace it")
-    applied = str((ctx.project.work_dir / f"artifacts/{p.new_tag}_applied.h5").resolve())
-    if p.pin_translation and Path(applied).exists() and not p.overwrite:
-        raise Refused(f"{applied} exists; pass overwrite to replace it")
+    planes, applied = map(str, _loop_files(ctx.project, p.new_tag))
     z = p.z or _best_band(ctx, p.volume, s.depth, s.path, s.index, s.theta, s.geometry(c), p.roll_deg)
     _inside(z, s.depth)
     ctx.progress(0.0, f"loading scan {p.tag}")
@@ -1426,7 +1507,6 @@ def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
         _, dy, dx = _seed_curve(p.seed, s.theta)
         path.start(dy, dx)
     rounds: list[LoopRound] = []
-    before = None  # the round before's smooth curve
     known = None  # fail_cc: the measured frames that failed in a round so far
     for k in range(n):
         lo, hi = 0.7 * k / n, 0.7 * (k + 1) / n
@@ -1440,13 +1520,10 @@ def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
         sub = replace(ctx, progress=lambda f, m, lo=lo, hi=hi, k=k: ctx.progress(lo + (hi - lo) * f, f"round {k}: {m}"))
         m = _fitted(mp, s, z, c, _registered(sub, s, rp, stack.frames), sharpest, owned, known)
         del rp
-        smooth = np.column_stack([m.arrays["dy_smooth"], m.arrays["dx_smooth"]])
         failed = m.arrays.get("failed")
         if failed is not None:
             # A frame that failed in one round stays failed: in and out of a run by turns, it turns the curve back and forth.
             known = failed[s.index]
-        change = None if before is None else float(np.sqrt(np.mean(np.sum((smooth - before) ** 2, axis=1))))
-        before = smooth
         if p.seed and not rounds:
             seed_gain = sharp / unseeded - 1
         rounds.append(
@@ -1456,16 +1533,16 @@ def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
                 cc_median=m.cc_median,
                 mean_dx_px=m.mean_dx_px,
                 next_center_px=m.next_center_px,
-                change_px=change,
                 curve=m.artifacts[0],
                 **path.add(m.arrays, sharp, c, m.next_center_px, ~failed if failed is not None else None),
             )
         )
+        change = rounds[-1].change_px
         moved = "" if change is None else f", curve moved {change:.2f} px"
         if p.stop_rule == "curve":
             moved += f", {rounds[-1].pending_nonrigid_px:.3f} px less the object's move pending"
         ctx.progress(hi, f"round {k}: focus {sharp:.4g}, next center {m.next_center_px:.2f} px{moved}")
-        reason = path.reason(change)
+        reason = path.reason()
         dy, dx, c, look = path.next(reason is not None)
         if look:
             ctx.progress(hi, f"round {k}: looking for the extrapolated curve's center")
@@ -1488,8 +1565,9 @@ def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
         arrays = {"theta_deg": s.theta, "dy_px": dy, "dx_px": dx, "dy_smooth": smooth[:, 0], "dx_smooth": smooth[:, 1]}
         save_h5(applied, meta, **arrays, **({} if failed is None else {"failed": failed}))
         moved_by = applied
-    elif p.overwrite and not (p.seed and Path(p.seed).resolve() == Path(applied)):
-        # An earlier loop's, which would name frames this one replaced; not the curve this loop was seeded with.
+    elif p.overwrite and Path(applied) not in {Path(q).resolve() for q in (p.seed, *given) if q}:
+        # An earlier loop's, which would name frames this one replaced; not the curve this loop was seeded with,
+        # nor a file of `given`, the seed of the op this loop is a part of.
         Path(applied).unlink(missing_ok=True)
     last = {"tag": p.tag, "curve": moved_by, "new_tag": p.new_tag, "roll_deg": p.roll_deg, "out": p.out}
     _within(ctx, "align.curve_apply", last | {"overwrite": p.overwrite}, (0.7, 0.85), "moving the frames")
@@ -1500,6 +1578,9 @@ def curve_loop(ctx: Context, p: LoopParams) -> LoopResult:
     made["z"] = list(z)
     made["failed_frames"] = None if failed is None else np.flatnonzero(failed).tolist()
     _record(p.volume_out, made | record)
+    if p.overwrite:
+        # Not the curve this loop was seeded with.
+        _clear_left(ctx, p.new_tag, r"curve\d+", (*curves, p.seed, *given))
     return LoopResult(
         rounds=rounds,
         converged=record["converged"],
@@ -1678,11 +1759,11 @@ FRAME_BOUND_PX = 20.0
 AGREE_WINDOW = 0.35
 
 
-class ClimbParams(OutputParams):
+class ClimbParams(_Moved):
     tag: str  # the scan with the original frames
     volume: InPath  # a reconstruction of it, or of a scan moved from it: the center, tilt and recipe the climb starts at
     new_tag: Tag  # the frames moved by the climbed curve
-    z: tuple[int, int] | None = None  # [z0, z1) of `volume` the climb sharpens; default: align.curve_measure's band
+    z: ZRange | None = None  # [z0, z1) of `volume` the climb sharpens; default: align.curve_measure's band
     seed: OptInPath = None  # an `align.stage_curve`, or any scan's curve, that the climbed harmonics add to
     frames_on_gpu: bool = True  # the whole stack on the GPU; off: in host memory, a chunk of angles uploaded at a time
     roll_deg: float = 0.0  # the frames turned by this before the climb, as align.curve_apply turns them
@@ -1836,7 +1917,9 @@ def _settled(r: Any) -> bool:
     default_out=_climb_out,
     prepare=_build_cli,
     writes_scan="new_tag",
+    scans=("tag", "new_tag"),
 )
+@_whole(lambda ctx, p: [p.out, p.volume_out, p.curve_out])
 def curve_climb(ctx: Context, p: ClimbParams) -> ClimbResult:
     """The shift curve and the center in one job, climbed on the focus of one
     band: from `volume`'s center, the per-frame shift curve of scan `tag`
@@ -1888,9 +1971,10 @@ def curve_climb(ctx: Context, p: ClimbParams) -> ClimbResult:
     `align.curve_apply` turns them, before the climb, and `new_tag` is the
     original frames turned and moved by the climbed curve in one
     interpolation. The turn resamples every frame, and the scan is held in
-    memory twice while it is made."""
-    if p.new_tag == p.tag:
-        raise Refused(f"new_tag: scan {p.tag} keeps the original frames; name the moved ones")
+    memory twice while it is made.
+
+    A climb that fails or is cancelled leaves `new_tag`, `volume_out` and
+    `curve_out` as it found them, there or not."""
     scan, path = scans.find(ctx.project, p.tag)
     _refuse_corrected(path, p.tag)
     prov = provenance(p.volume)
@@ -1908,6 +1992,12 @@ def curve_climb(ctx: Context, p: ClimbParams) -> ClimbResult:
         depth, *across = f["exchange/data"].shape
     if across != [cols, cols]:
         raise Refused(f"{p.volume} is {tuple(across)} across; scan {p.tag}'s frames are {cols} wide")
+    # The center is climbed as far as the nearer edge of the frames.
+    at_scan = units.center_for_scan(scan, center)
+    center_bound = scan.bin * min(at_scan, cols - 1 - at_scan)
+    if center_bound < 0:
+        on = f"{units.center_full(scan, 0):g} to {units.center_full(scan, cols - 1):g}"
+        raise Refused(f"center {center:g} px is not on scan {p.tag}'s frames, whose columns are at {on} px: the climb keeps it on them")
     start = _profile(ctx, p.volume, (0.0, 0.02), "the volume")
     if p.z is None:
         geometry = (tilt, units.center_for_scan(scan, center), rows)
@@ -1934,8 +2024,6 @@ def curve_climb(ctx: Context, p: ClimbParams) -> ClimbResult:
     n, mx, my = theta.size, dx_cols.shape[1], dy_cols.shape[1]
     names += [f"{a} frame {j}" for a in ("dx", "dy") for j in range(n)]
     harmonics, frames = np.arange(1, 1 + mx + my), np.arange(1 + mx + my, 1 + mx + my + 2 * n)
-    at_scan = units.center_for_scan(scan, center)
-    center_bound = scan.bin * min(at_scan, cols - 1 - at_scan)
     bound = np.concatenate([[center_bound], np.full(mx + my, HARMONIC_BOUND_PX), np.full(2 * n, FRAME_BOUND_PX)])
     seed_dy = seed_dx = np.zeros(n)
     if p.seed:
@@ -2033,7 +2121,7 @@ class HoldoutParams(OutputParams):
     new_tag: Tag  # names the scans it writes: <new_tag>_even, <new_tag>_odd and each one's <half>_moved
     method: Literal["climb", "loop"] = "climb"  # each half through align.curve_climb or align.curve_loop
     per_frame: bool = False  # the loop's
-    z: tuple[int, int] | None = None  # [z0, z1) both halves align and are scored on; default: the even half's pick
+    z: ZRange | None = None  # [z0, z1) both halves align and are scored on; default: the even half's pick
     frames_on_gpu: bool = True  # the halves' alignment's, and the scoring's
 
 
@@ -2063,6 +2151,20 @@ def _half_frames(theta: np.ndarray, h: int) -> list[np.ndarray]:
     return [j[(j % h if h else j) % 2 == first] for first in (0, 1)]
 
 
+def _halves(p: HoldoutParams) -> list[str]:
+    return [f"{p.new_tag}_even", f"{p.new_tag}_odd"]
+
+
+def _half_files(project: Project, p: HoldoutParams) -> list[Path]:
+    b = scans.find(project, p.tag)[0].bin
+    return [project.work_dir / f"h5/{t}_bin{b}.h5" for t in _halves(p)]
+
+
+def _holdout_writes(p: HoldoutParams, project: Project) -> tuple[list[str], list[Path]]:
+    # A half's file that is no scan's is someone's all the same.
+    return [t + more for t in _halves(p) for more in ("", "_moved")], _half_files(project, p)
+
+
 def _write_half(path: Path, dst: Path, frames: np.ndarray) -> None:
     """Scan file `path` copied to `dst` with its `frames` and their angles."""
     with h5py.File(path, "r") as f, h5py.File(dst, "w") as g:
@@ -2082,7 +2184,10 @@ def _write_half(path: Path, dst: Path, frames: np.ndarray) -> None:
     result=HoldoutResult,
     gpu=True,
     prepare=_build_cli,
+    also_writes=_holdout_writes,
+    scans=lambda p, _: [p.tag, *(h + moved for h in _halves(p) for moved in ("", "_moved"))],
 )
+@_whole(lambda ctx, p: _half_files(ctx.project, p), _halves)
 def curve_holdout(ctx: Context, p: HoldoutParams) -> HoldoutResult:
     """Whether an alignment of scan `tag` finds the stage's motion or fits
     the frames it was run on: the even and the odd frames are written as
@@ -2109,8 +2214,10 @@ def curve_holdout(ctx: Context, p: HoldoutParams) -> HoldoutResult:
     The halves are not in `tag`'s group. Each alignment also writes its
     moved half, `<half>_moved`, and that one's volume, as it does for any
     scan: with the halves, about twice the scan's size and one volume more
-    than a run on the scan. An existing scan of one of those tags is
-    replaced only with `overwrite`."""
+    than a run on the scan. An existing scan of one of those tags, or
+    file where a half goes, is replaced only with `overwrite`. A holdout
+    that fails or is cancelled leaves those scans and files as it found
+    them, there or not."""
     scan, path = scans.find(ctx.project, p.tag)
     _refuse_corrected(path, p.tag)
     prov = provenance(p.volume)
@@ -2121,71 +2228,68 @@ def curve_holdout(ctx: Context, p: HoldoutParams) -> HoldoutResult:
     recipe = json.loads(prov["recipe"]) if "recipe" in prov else _checked(dict(ctx.project.data.recon))
     theta = scans.theta_deg(path)
     frames = _half_frames(theta, _half_turn(theta) if ctx.project.data.geometry.kind == "tomo" else 0)
-    tags = [f"{p.new_tag}_even", f"{p.new_tag}_odd"]
-    if not p.overwrite:
-        for t in (t + more for t in tags for more in ("", "_moved")):
-            if ctx.project.reload().find_scan(t):
-                raise Refused(f"new_tag: scan {t} exists; pass overwrite to replace it")
-    files = []
-    for first, t in enumerate(tags):
+    tags, files = _halves(p), _half_files(ctx.project, p)
+    for first, (t, out) in enumerate(zip(tags, files)):
         ctx.progress(0.03 * first, f"writing scan {t}")
-        out = ctx.project.work_dir / f"h5/{t}_bin{scan.bin}.h5"
         with _import_lock(ctx, t):
-            refuse_scan_file(ctx.project, "new_tag", out, t)
-            with written(out) as part:
+            refuse_record(ctx.project, "new_tag", out, {t})
+            with staged(out) as part:
                 _write_half(path, part, frames[first])
-            entry = Scan(tag=t, kind=scan.kind, raw=scan.raw, h5=_relative(ctx, str(out)), bin=scan.bin)
-            ctx.project.commit(lambda f, entry=entry: _put(f, entry, p.overwrite))
-        files.append(out)
+                entry = Scan(tag=t, kind=scan.kind, raw=scan.raw, h5=_relative(ctx, str(out)), bin=scan.bin)
+                ctx.project.commit(lambda f, entry=entry: _put(f, entry, p.overwrite), {out: part})
     name = {"climb": "align.curve_climb", "loop": "align.curve_loop"}[p.method]
     more = {"per_frame": p.per_frame} if p.method == "loop" else {}
     z, runs = p.z, []
-    for k, t in enumerate(tags):
-        own = {"tag": t, "volume": p.volume, "new_tag": f"{t}_moved", "z": z, "frames_on_gpu": p.frames_on_gpu}
-        r = _within(ctx, name, own | more | {"overwrite": p.overwrite}, (0.06 + 0.42 * k, 0.48 + 0.42 * k), t)
-        z = r.z
-        runs.append((r, *load_h5(r.curve)))
-    # Each half's band: unmoved, moved by its own curve, by the other's, and
-    # unmoved at the other's center.
-    focus: list[dict[str, float]] = []
-    for k, t in enumerate(tags):
-        ctx.progress(0.9 + 0.05 * k, f"scoring scan {t}")
-        stack = _core.Stack(files[k])
-        bf = stack.band_focus(json.dumps(recipe), tilt, (z[0], z[1] - 1), p.frames_on_gpu)
-        theta = scans.theta_deg(files[k])
+    with ExitStack() as held:
+        for k, t in enumerate(tags):
+            own = {"tag": t, "volume": p.volume, "new_tag": f"{t}_moved", "z": z, "frames_on_gpu": p.frames_on_gpu}
+            own |= more | {"overwrite": p.overwrite}
+            # The alignment's own step, by its own params, open to the holdout's end.
+            held.enter_context(REGISTRY[name].fn.step(ctx, validate(REGISTRY[name], own, ctx.project)))
+            r = _within(ctx, name, own, (0.06 + 0.42 * k, 0.48 + 0.42 * k), t)
+            z = r.z
+            runs.append((r, *load_h5(r.curve)))
+        # Each half's band: unmoved, moved by its own curve, by the other's, and
+        # unmoved at the other's center.
+        focus: list[dict[str, float]] = []
+        for k, t in enumerate(tags):
+            ctx.progress(0.9 + 0.05 * k, f"scoring scan {t}")
+            stack = _core.Stack(files[k])
+            bf = stack.band_focus(json.dumps(recipe), tilt, (z[0], z[1] - 1), p.frames_on_gpu)
+            theta = scans.theta_deg(files[k])
 
-        def at(c: float, by: dict[str, np.ndarray] | None = None) -> float:
-            """The band's focus at center `c`, the frames moved by curve `by`."""
-            dy, dx = (_turn(by["theta_deg"], by[a], theta) / scan.bin if by else np.zeros(theta.size) for a in ("dy_px", "dx_px"))
-            return float(np.mean(bf.profile(dy.tolist(), dx.tolist(), units.center_for_scan(scan, c))))
+            def at(c: float, by: dict[str, np.ndarray] | None = None) -> float:
+                """The band's focus at center `c`, the frames moved by curve `by`."""
+                dy, dx = (_turn(by["theta_deg"], by[a], theta) / scan.bin if by else np.zeros(theta.size) for a in ("dy_px", "dx_px"))
+                return float(np.mean(bf.profile(dy.tolist(), dx.tolist(), units.center_for_scan(scan, c))))
 
-        (_, mine, own), (_, others, other) = runs[k], runs[1 - k]
-        focus.append(
-            {
-                "start": at(center),
-                "own": at(mine["next_center_px"], own),
-                "held": at(others["next_center_px"], other),
-                "center": at(others["next_center_px"]),
-            }
-        )
-        del bf, stack
-    halves = [
-        HoldoutHalf(
-            tag=t,
-            held=tags[1 - k],
-            curve=r.curve,
-            center_px=meta["next_center_px"],
-            converged=r.converged,
-            own_gain=focus[k]["own"] / focus[k]["start"] - 1,
-            held_gain=focus[1 - k]["held"] / focus[1 - k]["start"] - 1,
-            center_gain=focus[1 - k]["center"] / focus[1 - k]["start"] - 1,
-        )
-        for k, (t, (r, meta, _)) in enumerate(zip(tags, runs))
-    ]
-    return HoldoutResult(method=p.method, z=z, halves=halves, artifacts=[h.curve for h in halves])
+            (_, mine, own), (_, others, other) = runs[k], runs[1 - k]
+            focus.append(
+                {
+                    "start": at(center),
+                    "own": at(mine["next_center_px"], own),
+                    "held": at(others["next_center_px"], other),
+                    "center": at(others["next_center_px"]),
+                }
+            )
+            del bf, stack
+        halves = [
+            HoldoutHalf(
+                tag=t,
+                held=tags[1 - k],
+                curve=r.curve,
+                center_px=meta["next_center_px"],
+                converged=r.converged,
+                own_gain=focus[k]["own"] / focus[k]["start"] - 1,
+                held_gain=focus[1 - k]["held"] / focus[1 - k]["start"] - 1,
+                center_gain=focus[1 - k]["center"] / focus[1 - k]["start"] - 1,
+            )
+            for k, (t, (r, meta, _)) in enumerate(zip(tags, runs))
+        ]
+        return HoldoutResult(method=p.method, z=z, halves=halves, artifacts=[h.curve for h in halves])
 
 
-class RollApplyParams(OutputParams):
+class RollApplyParams(_Moved):
     tag: str  # the scan with the original frames
     curve: InPath  # an `align.curve_measure` artifact of it: align.curve_loop's or align.curve_climb's `curve`
     new_tag: Tag
@@ -2224,14 +2328,17 @@ def _bind_roll(p: RollApplyParams, project: Project) -> RollApplyParams:
     prepare=_build_cli,
     writes_scan="new_tag",
     kinds=LAMINO,
+    scans=("tag", "new_tag"),
 )
+@_whole(lambda ctx, p: [p.out, p.volume_out])
 def roll_apply(ctx: Context, p: RollApplyParams) -> RollApplyResult:
     """A curve loop's next round with the detector's roll, in one job: write
     the frames of scan `tag` moved by `curve` and turned by `roll_deg` as new
     scan `new_tag`, and reconstruct it at the curve's `next_center_px` and
     tilt into `volume_out`. The roll is the project's: another group's loop
     or climb takes it as its `roll_deg` and needs neither this nor a roll
-    scan of its own."""
+    scan of its own. Failed or cancelled, it leaves `new_tag` and
+    `volume_out` as it found them, there or not."""
     meta, _ = load_h5(p.curve)
     center, tilt = meta["next_center_px"], meta["tilt_deg"]
     moved = {"tag": p.tag, "curve": p.curve, "new_tag": p.new_tag, "roll_deg": p.roll_deg, "out": p.out}
@@ -2243,10 +2350,18 @@ def roll_apply(ctx: Context, p: RollApplyParams) -> RollApplyResult:
     )
 
 
+def _increasing(r: list[float]) -> list[float]:
+    if np.any(np.diff(r) <= 0):
+        raise ValueError("list them increasing, each once")
+    return r
+
+
 class RollParams(OutputParams):
     tag: str  # the scan with the original frames
     curve: InPath  # an `align.curve_measure` artifact of it, applied with every roll
-    rolls_deg: list[float] = Field(default_factory=lambda: [-0.4, -0.2, 0.0, 0.2, 0.4], min_length=3)
+    rolls_deg: Annotated[list[float], AfterValidator(_increasing)] = Field(
+        default_factory=lambda: [-0.4, -0.2, 0.0, 0.2, 0.4], min_length=3
+    )
     center_px: float | None = None  # default: the curve's next_center_px
     tilt_deg: float | None = None  # default: the curve's
     out: OptOutPath = None  # default artifacts/<tag>_roll_r<lo>-<hi>_<digest>.h5
@@ -2288,6 +2403,7 @@ def _roll_out(p: RollParams, _: Project) -> dict[str, str]:
     gpu=True,
     default_out=_roll_out,
     kinds=LAMINO,
+    scans=("tag",),
 )
 def roll_scan(ctx: Context, p: RollParams) -> RollScanResult:
     """Move the frames of scan `tag` by `curve`, turn them by each roll in
@@ -2302,8 +2418,6 @@ def roll_scan(ctx: Context, p: RollParams) -> RollScanResult:
     of its frames and a full reconstruction, with the GPU held throughout.
     Arrays in `out`: `layer` [roll, y, x], `xz` [roll, z, x] and `focus_by_z`
     [roll, z]."""
-    if np.any(np.diff(p.rolls_deg) <= 0):
-        raise Refused("rolls_deg: list them increasing, each once")
     scan, path = scans.find(ctx.project, p.tag)
     _refuse_corrected(path, p.tag)
     meta, dy, dx = _shifts(scan, path, p.curve)
@@ -2357,12 +2471,18 @@ def roll_scan(ctx: Context, p: RollParams) -> RollScanResult:
     return r.with_arrays(**arrays)
 
 
-class GeometryParams(OutputParams):
+def _odd(n: int) -> int:
+    if n % 2 == 0:
+        raise ValueError("must be odd: the range is the cycle's value and as many either side")
+    return n
+
+
+class GeometryParams(_Moved):
     tag: str  # the scan with the original frames
     volume: InPath  # a reconstruction of it turned by `roll_deg`: the center, tilt and recipe cycle 1 starts at
     new_tag: Tag  # the frames moved by the newest cycle's curve and turned by its roll
     method: Literal["climb", "rounds"] = "climb"  # each cycle's curve: align.curve_climb's or align.curve_loop's
-    z: tuple[int, int] | None = None  # [z0, z1) of `volume` every cycle's curve sharpens; default: the band cycle 1 picks
+    z: ZRange | None = None  # [z0, z1) of `volume` every cycle's curve sharpens; default: the band cycle 1 picks
     roll_deg: float = 0.0  # the roll cycle 1 runs at
     max_cycles: int = Field(4, ge=1)
     max_rounds: int = Field(12, ge=1)  # align.curve_loop's, as the next two: only method rounds reads them
@@ -2372,7 +2492,7 @@ class GeometryParams(OutputParams):
     frames_on_gpu: bool = True  # align.curve_climb's and align.curve_loop's
     roll_step_deg: float = Field(0.2, gt=0)  # rolls scanned: the cycle's own and `points // 2` either side
     tilt_step_deg: float | None = Field(None, gt=0)  # tilts likewise; default: no tilt scan, the tilt stays `volume`'s
-    points: int = Field(5, ge=3)  # odd
+    points: Annotated[int, AfterValidator(_odd)] = Field(5, ge=3)
     roll_tol_deg: float = Field(0.02, ge=0)  # a cycle that moves the roll by no more than this
     tilt_tol_deg: float = Field(0.05, ge=0)  # and a scanned tilt by no more than this ends the loop
     max_moves: int = Field(2, ge=0)  # a railed scan's range moved to around its best value at most this often
@@ -2532,6 +2652,14 @@ def _scan_arrays(got: list[_Recon]) -> dict[str, np.ndarray]:
     return {"layer": np.stack(layers), "xz": _padded(xz), "focus_by_z": _padded(by_z)}
 
 
+_KEPT = ("curve", "rounds", "tilts", "rolls")
+
+
+def _kept(project: Project, new_tag: str, k: int, what: str) -> Path:
+    """Geometry loop cycle `k`'s `what` file, one of `_KEPT`."""
+    return (project.work_dir / f"artifacts/{new_tag}_cycle{k}_{what}.h5").resolve()
+
+
 @op(
     "align.geometry_loop",
     cost="job",
@@ -2541,6 +2669,8 @@ def _scan_arrays(got: list[_Recon]) -> dict[str, np.ndarray]:
     default_out=_loop_out,
     prepare=_build_cli,
     writes_scan="new_tag",
+    also_writes=lambda p, project: ([], [_kept(project, p.new_tag, k, w) for k in range(1, p.max_cycles + 1) for w in _KEPT]),
+    scans=("tag", "new_tag"),
 )
 def geometry_loop(ctx: Context, p: GeometryParams) -> GeometryResult:
     """The shift curve, then the roll, until the roll stops moving, in one
@@ -2617,13 +2747,11 @@ def geometry_loop(ctx: Context, p: GeometryParams) -> GeometryResult:
     removed once cycle 1's curve is found, all but `seed`: a call that
     curve's op refuses, or a loop cancelled before then, removes none. A
     cancelled loop leaves those of the steps it finished, and `new_tag`
-    and `volume_out` each as the last step that wrote it left it: a cycle's
+    and `volume_out` as the last step that ended left them: a cycle's
     curve, or the move to the next cycle's tilt and roll. After
     `max_cycles` without converging, `new_tag` and `volume_out` are the
     last cycle's, at its `tilt_deg` and `roll_deg`, and its
     `next_tilt_deg` and `next_roll_deg` say where its scans pointed."""
-    if p.points % 2 == 0:
-        raise Refused("points must be odd: the range is the cycle's value and as many either side")
     scan, path = scans.find(ctx.project, p.tag)
     group = scans.group_of(ctx.project, scan)
     zb = group.z_band if group else None
@@ -2636,20 +2764,8 @@ def geometry_loop(ctx: Context, p: GeometryParams) -> GeometryResult:
     recipe = json.loads(prov["recipe"]) if "recipe" in prov else _checked(dict(ctx.project.data.recon))
 
     def kept(k: int, what: str) -> str:
-        return str((ctx.project.work_dir / f"artifacts/{p.new_tag}_cycle{k}_{what}.h5").resolve())
+        return str(_kept(ctx.project, p.new_tag, k, what))
 
-    for k in range(1, p.max_cycles + 1):
-        for what in ("curve", "rounds", "tilts", "rolls"):
-            if Path(kept(k, what)).exists() and not p.overwrite:
-                raise Refused(f"{kept(k, what)} exists; pass overwrite to replace it")
-    stale: list[Path] = []
-    if p.overwrite:
-        # A run of more cycles or rounds left files this one may not write over. They go once cycle 1's curve
-        # is found: a call its op refuses removes none.
-        own = re.compile(rf"{re.escape(p.new_tag)}_(cycle\d+_(curve|rounds|tilts|rolls)|curve\d+|rounds)\.h5")
-        given = Path(p.seed) if p.seed else None
-        named = [f.resolve() for f in (ctx.project.work_dir / "artifacts").glob(f"{p.new_tag}_*.h5")]
-        stale = [f for f in named if own.fullmatch(f.name) and f != given]
     roll, volume, z, seed = p.roll_deg, p.volume, p.z, p.seed
     cycles: list[GeometryCycle] = []
     n = p.max_cycles
@@ -2677,16 +2793,17 @@ def geometry_loop(ctx: Context, p: GeometryParams) -> GeometryResult:
             sharp, planes, inner = r.end_focus, None, []
         else:
             rounds = {"max_rounds": p.max_rounds, "max_change_px": p.max_change_px, "per_frame": p.per_frame}
-            r = _within(ctx, "align.curve_loop", fit | rounds, span(0.0, 0.6), what)
+            # A later cycle's loop overwrites, seeded with the cycle's before: this one's seed is not its to remove.
+            r = _within(ctx, "align.curve_loop", fit | rounds, span(0.0, 0.6), what, given=(p.seed,))
             sharp, planes, inner = r.band_focus, kept(c + 1, "rounds"), [r.planes, *(x.curve for x in r.rounds)]
             for src, dst in ((r.curve, curve), (r.planes, planes)):
                 meta, arrays = load_h5(src)
                 save_h5(dst, meta, **arrays)
-        if c == 0:
-            mine = {Path(q) for q in (curve, planes, *inner, p.out, p.volume_out) if q}
-            for f in stale:
-                if f not in mine:
-                    f.unlink()
+        if c == 0 and p.overwrite:
+            # A run of more cycles or rounds left files this one may not write over. They go once cycle 1's curve
+            # is found: a call its op refuses removes none. Not the curve it was seeded with.
+            own = r"cycle\d+_(curve|rounds|tilts|rolls)|curve\d+|rounds"
+            _clear_left(ctx, p.new_tag, own, (curve, planes, *inner, p.seed))
         z, seed = r.z, curve
         meta, dy, dx = _shifts(scan, path, curve)
         center, tilt = float(meta["next_center_px"]), float(meta["tilt_deg"])
@@ -2776,12 +2893,14 @@ def geometry_loop(ctx: Context, p: GeometryParams) -> GeometryResult:
         lo, hi = _core.band_at((z[0], z[1] - 1), depth, tilt, next_tilt, next_depth)
         z = (lo, hi + 1)
         moved = {"tag": p.tag, "curve": curve, "new_tag": p.new_tag, "roll_deg": roll, "out": p.out}
-        _within(ctx, "align.curve_apply", moved | {"overwrite": True}, span(0.9, 0.93), what)
-        # new_tag names this cycle's curve now, and the next cycle's rounds may be fewer.
-        for f in inner:
-            os.unlink(f)
-        run = {"tag": p.new_tag, "center_px": center, "tilt_deg": next_tilt, "recipe": recipe, "out": p.volume_out}
-        _within(ctx, "recon.run", run | {"overwrite": True}, span(0.93, 1.0), what)
+        # The move to the next cycle's tilt and roll, done or not: volume_out's record names new_tag's curve.
+        with ctx.project.whole([p.new_tag], [Path(f) for f in (p.out, p.volume_out, *inner)]):
+            _within(ctx, "align.curve_apply", moved | {"overwrite": True}, span(0.9, 0.93), what)
+            # new_tag names this cycle's curve now, and the next cycle's rounds may be fewer.
+            for f in inner:
+                os.unlink(f)
+            run = {"tag": p.new_tag, "center_px": center, "tilt_deg": next_tilt, "recipe": recipe, "out": p.volume_out}
+            _within(ctx, "recon.run", run | {"overwrite": True}, span(0.93, 1.0), what)
         volume = p.volume_out
     last = cycles[-1]
     return GeometryResult(
@@ -2822,6 +2941,17 @@ def _gap(theta: np.ndarray) -> float:
     return float(np.diff(np.append(a, a[0] + 360.0)).max())
 
 
+def _uncovered(theta: np.ndarray, at: np.ndarray) -> tuple[float, float]:
+    """Of angles `at`, the one farthest round the turn from the nearest of
+    `theta`, and how far: what `_turn` reads there is a line across a gap."""
+    a = np.unique(np.mod(theta, 360.0))
+    a = np.concatenate([[a[-1] - 360.0], a, [a[0] + 360.0]])
+    x = np.mod(at, 360.0)
+    i = np.searchsorted(a, x)
+    off = np.minimum(x - a[i - 1], a[i] - x)
+    return float(at[off.argmax()]), float(off.max())
+
+
 def _move(theta: np.ndarray, u: np.ndarray, tilt: float, keep: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
     """Curve `u` [frame, (dy, dx)] at angles `theta` as what an in-plane move
     (a, b) of the object makes of it, dx = a cos + b sin and dy = s (b cos -
@@ -2855,10 +2985,15 @@ def runout(a: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
 
 def _seed_curve(seed: str, theta: np.ndarray) -> tuple[dict[str, Any], np.ndarray, np.ndarray]:
     """`seed`, a stage curve or any scan's curve (its smooth one): its meta,
-    and its dy, dx at angles `theta`, each less its mean."""
+    and its dy, dx at angles `theta`, each less its mean. Refused when it
+    leaves one of them further from its own angles than a stage curve may
+    leave unmeasured: half a turn's curve is none of the other half."""
     meta, a = load_h5(seed)
     if not {"theta_deg", "dy_px", "dx_px"} <= set(a):
         raise Refused(f"seed {seed}: not a stage curve or a curve (no theta_deg, dy_px, dx_px)")
+    at, off = _uncovered(a["theta_deg"], theta)
+    if off > STAGE_GAP_DEG / 2:
+        raise Refused(f"seed {seed}: {off:.1f}° from its nearest angle at the scan's {at:.1f}°; it does not cover the scan's angles")
     smooth = runout(a)
     dy, dx = (_turn(a["theta_deg"], smooth[k], theta) for k in ("dy_px", "dx_px"))
     return meta, dy - dy.mean(), dx - dx.mean()
@@ -3040,6 +3175,7 @@ class ShelfCurve(BaseModel):
 class ShelfResult(Result):
     shelf: str
     curves: list[ShelfCurve]  # oldest first
+    left_out: list[str] = []  # the shelf's files that are no whole turn's curve, each with why
 
 
 @op("align.stage_shelf", cost="instant", params=ShelfParams, result=ShelfResult)
@@ -3048,10 +3184,18 @@ def stage_shelf(ctx: Context, p: ShelfParams) -> ShelfResult:
     choose those of `align.stage_curve` from. Arrays: `theta_deg`, the stage
     curve's angles, and `dy_px`, `dx_px` [curve, angle], each curve as
     `align.stage_curve` averages it: its smooth part less its object's move,
-    mean removed."""
+    mean removed. A file on the shelf that `align.stage_curve` would refuse
+    is not listed: `left_out` names it."""
     grid = np.arange(0.0, 360.0, STAGE_STEP_DEG)
+    loaded, left_out = [], []
     # A scratch name of a keep still writing starts with a dot.
-    loaded = [(path, *_whole_turn(path, path.name)) for path in shelf().glob("[!.]*.h5")]
+    for path in shelf().glob("[!.]*.h5"):
+        try:
+            loaded.append((path, *_whole_turn(path, path.name)))
+        except Refused as e:
+            left_out.append(str(e))
+        except OSError as e:
+            left_out.append(f"{path.name}: {e}")
     # By the moment kept, not its text: a text's offset is its machine's.
     loaded.sort(key=lambda x: (datetime.fromisoformat(x[1].get("kept_at", "0001-01-01T00:00+00:00")), x[0].name))
     curves = [
@@ -3068,4 +3212,4 @@ def stage_shelf(ctx: Context, p: ShelfParams) -> ShelfResult:
     ]
     parts = [_stage_part(meta, a, grid) for _, meta, a in loaded]
     arrays = {k: np.array([u[k] for u in parts]).reshape(len(parts), grid.size) for k in ("dy_px", "dx_px")}
-    return ShelfResult(shelf=str(shelf()), curves=curves).with_arrays(theta_deg=grid, **arrays)
+    return ShelfResult(shelf=str(shelf()), curves=curves, left_out=sorted(left_out)).with_arrays(theta_deg=grid, **arrays)

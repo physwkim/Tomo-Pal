@@ -6,16 +6,19 @@ Every write goes through `Project.commit`.
 
 from __future__ import annotations
 
+import glob
+import hashlib
 import os
 import tomllib
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
-from typing import Annotated, Any, Callable, Iterator, Literal
+from typing import Annotated, Any, Callable, Iterable, Iterator, Literal, Mapping
 
 import tomli_w
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from tomo_pal import Refused, locks
+from tomo_pal.artifacts import put, record, recover, restored
 
 
 class _Model(BaseModel):
@@ -137,6 +140,10 @@ class Scan(_Model):
     # its own frames: no scan takes another's.
     center_px: float | None = None
     decisions: list[CenterDecision] = []
+    # Its final volume, resolved against the work directory: the whole
+    # volume recon.run last made of `h5`, or the one recon.adopt named. A
+    # scan whose file is written again is a new entry, without one.
+    final: str | None = None
 
 
 # A new project's [recon]: the recipe the 261003 test settled on. tomoxide's
@@ -234,6 +241,75 @@ class ProjectFile(_Model):
         return next((s for s in self.scan if s.tag == tag), None)
 
 
+def _named(f: ProjectFile) -> dict[tuple[str, str], list[float]]:
+    """The energies of each series of `f` under each name a stack gives
+    them, to 0.01 eV (`energy.stack_keys`)."""
+    at: dict[tuple[str, str], list[float]] = {}
+    for s in f.scan:
+        if s.series is not None and s.energy_ev is not None:
+            at.setdefault((s.series, f"{s.energy_ev:.2f}"), []).append(s.energy_ev)
+    return {k: sorted(v) for k, v in at.items()}
+
+
+def _refuse_one_name(before: ProjectFile, after: ProjectFile) -> None:
+    """Refused where the change from `before` to `after` puts an energy of a
+    series under a name that holds another: a rule on the change, so a file
+    that holds such a series is read, and changed elsewhere, as it is."""
+    was = _named(before)
+    for (n, k), es in _named(after).items():
+        if len(es) > 1 and es != was.get((n, k)):
+            twice = " and ".join(repr(e) for e in es)
+            raise Refused(f"series {n} holds {twice} eV: a stack names its energies to 0.01 eV, and these are one, {k}")
+
+
+def _refuse_band(before: ProjectFile, after: ProjectFile) -> None:
+    """Refused where the change from `before` to `after` gives a group a z
+    band, decided or in a decision, that is not rows first < last of its
+    volume: a rule on the change, as `_refuse_one_name` is."""
+    was = {g.name: g for g in before.group}
+    for g in after.group:
+        old = was.get(g.name)
+        had = [] if old is None else [old.z_band, *(d.value for d in old.decisions)]
+        for zb in [g.z_band, *(d.value for d in g.decisions)]:
+            if zb is not None and zb not in had and not 0 <= zb.z[0] < zb.z[1] < zb.depth:
+                raise Refused(f"group {g.name}: z {list(zb.z)} is not rows first < last of the {zb.depth}-deep volume")
+
+
+def _owners(f: ProjectFile, work_dir: Path) -> dict[Path, list[str]]:
+    """The scans of each scan file, by tag."""
+    at: dict[Path, list[str]] = {}
+    for s in f.scan:
+        at.setdefault((work_dir / s.h5).resolve(), []).append(s.tag)
+    return at
+
+
+def _refuse_one_file(before: ProjectFile, after: ProjectFile, work_dir: Path) -> None:
+    """Refused where the change from `before` to `after` gives a scan the
+    file of another: a scan's file is one scan's. A rule on the change, as
+    `_refuse_one_name` is."""
+    was = _owners(before, work_dir)
+    for path, tags in _owners(after, work_dir).items():
+        if len(tags) > 1 and tags != was.get(path):
+            new = next((t for t in tags if t not in was.get(path, [])), tags[-1])
+            raise Refused(f"scan {new}: {path} is scan {next(t for t in tags if t != new)}'s file")
+
+
+def _replaced(before: ProjectFile, after: ProjectFile, work_dir: Path, put_: Iterable[Path]) -> list[Path]:
+    """The scan files the change from `before` to `after` leaves no scan's,
+    of the scans it gives one of the files `put_`, in the work directory:
+    a scan's file its commit replaced under another name."""
+    new = {os.path.abspath(p) for p in put_}
+    still = {os.path.abspath(work_dir / s.h5) for s in after.scan}
+    gone = []
+    for old in before.scan:
+        s, at = after.find_scan(old.tag), work_dir / old.h5
+        if s is None or os.path.abspath(work_dir / s.h5) not in new or os.path.abspath(at) in still:
+            continue
+        if is_under(at, work_dir) and at.is_file():
+            gone.append(at)
+    return gone
+
+
 def _of_center(group: dict[str, Any]) -> list[Any]:
     return [d for d in group.get("decisions", []) if isinstance(d, dict) and d.get("field") == "center_px"]
 
@@ -255,8 +331,16 @@ class Project:
         self.path = Path(path).resolve()
         if not self.path.is_file():
             # Before its lock file is made beside it.
-            raise FileNotFoundError(f"no project file {self.path}")
-        self.reload()
+            raise Refused(f"no project file {self.path}")
+        record(self.path)
+        # The open `whole` blocks: each one's tags, its journal's note and the scans it last noted.
+        self._steps: list[list[Any]] = []
+        with self._lock():
+            raw = self.path.read_bytes()
+        self.data = _parse(raw)
+        # The file as this object first read it, then as each of its commits
+        # wrote it; None once another writer has been in between.
+        self._own: str | None = _digest(raw)
 
     @classmethod
     def create(
@@ -283,6 +367,12 @@ class Project:
         )
         return cls(path)
 
+    def as_read(self) -> Project:
+        """This project as one read of its file finds it, for one that asks
+        many things of one state of the file: its `reload` reads nothing
+        more, and nothing is committed through it."""
+        return _AsRead(self)
+
     @property
     def work_dir(self) -> Path:
         return self.path.parent
@@ -301,30 +391,150 @@ class Project:
             self.data = self._read()
         return self.data
 
-    def commit(self, mutation: Callable[[ProjectFile], None]) -> ProjectFile:
+    def commit(self, mutation: Callable[[ProjectFile], None], files: Mapping[Path, Path] | None = None) -> ProjectFile:
         """Apply `mutation` to the file as it is now on disk.
 
         Concurrent committers serialize on the lock, and each one rereads, so
         none overwrites another's change and revisions never repeat.
+
+        `files` are the files the mutation's record names, each by the
+        scratch file (`artifacts.staged`) holding its new content: they take
+        their places once the record has passed its checks, and what was
+        there is back if it is not written.
         """
         with self._lock():
-            cur = self._read()
-            mutation(cur)
-            cur.project.revision += 1
-            new = ProjectFile.model_validate(cur.model_dump())
-            _write(self.path, new)
-            self.data = new
+            before = self.digest()
+            new = self._commit(mutation, files or {})
+            self._own = self.digest() if self._own == before else None
             return new
 
+    def digest(self) -> str:
+        """The project file's content now, as a digest."""
+        return _digest(self.path.read_bytes())
+
+    def untouched(self) -> str | None:
+        """The file's digest when none but this object has written it since
+        it first read it; None when another has."""
+        with self._lock():
+            return self._own if self.digest() == self._own else None
+
+    def _commit(self, mutation: Callable[[ProjectFile], None], files: Mapping[Path, Path]) -> ProjectFile:
+        cur = self._read()
+        was = cur.model_copy(deep=True)
+        mutation(cur)
+        cur.project.revision += 1
+        new = ProjectFile.model_validate(cur.model_dump())
+        _refuse_one_name(was, new)
+        _refuse_one_file(was, new, self.work_dir)
+        _refuse_band(was, new)
+        gone = _replaced(was, new, self.work_dir, files)
+        with ExitStack() as held:
+            if files:
+                keep = [*files, *gone]
+                held.enter_context(restored(self.path, keep, self._recover, {"revision": new.project.revision}))
+            for path, part in files.items():
+                put(part, path)
+            for path in gone:
+                path.unlink()
+            for step in self._steps:
+                # Before it is written: a step killed in between wrote it or not.
+                if (scans := _scans(new, step[0])) != step[2]:
+                    step[1]({"scans": scans})
+                    step[2] = scans
+            _write(self.path, new)
+        self.data = new
+        return new
+
+    @contextmanager
+    def whole(self, tags: Iterable[str], files: Iterable[Path]) -> Iterator[None]:
+        """A step of several commits, done or not at all: unless the block
+        ends, the scans `tags` are back as it found them, there or not, and
+        so is each of `files` (`artifacts.restored`). A scan another has
+        written since the step last did is left as that one wrote it."""
+        tags = list(tags)
+        found = _scans(self.reload(), tags)
+        # A commit of the step may replace a scan's file under another name.
+        theirs = [self.work_dir / s["h5"] for s in found.values() if s is not None]
+        with restored(self.path, [*files, *theirs], self.reload, {"scans": found}) as note:
+            step = [tags, note, found]
+            self._steps.append(step)
+            try:
+                yield
+            finally:
+                self._steps.remove(step)
+
+    def _recover(self) -> None:
+        """Under the lock."""
+        # `_write`'s, of a committer killed before its rename: the lock's holder is the one writer.
+        for tmp in self.path.parent.glob(f".{glob.escape(self.path.name)}.*.tmp"):
+            tmp.unlink(missing_ok=True)
+        recover(self.path, self._landed, self._undo)
+
+    def _landed(self, notes: list[dict[str, Any]]) -> bool | None:
+        """Whether the commit that left `notes` wrote its record; None for a `whole`."""
+        at = notes[0].get("revision")
+        return None if at is None else self._read().project.revision >= at
+
+    def _undo(self, notes: list[dict[str, Any]]) -> None:
+        """Under the lock: the scans a `whole` that left `notes` found, back,
+        where they are as it wrote them."""
+        if "scans" not in notes[0]:
+            return
+        now = self._read()
+        mine = {
+            t: old
+            for t, old in notes[0]["scans"].items()
+            if (cur := _scans(now, [t])[t]) != old and any(n["scans"][t] == cur for n in notes)
+        }
+
+        def back(f: ProjectFile) -> None:
+            for t, old in mine.items():
+                cur = f.find_scan(t)
+                if old is None:
+                    f.scan.remove(cur)
+                elif cur is None:
+                    f.scan.append(Scan.model_validate(old))
+                else:
+                    f.scan[f.scan.index(cur)] = Scan.model_validate(old)
+
+        if mine:
+            self._commit(back, {})
+
     def _read(self) -> ProjectFile:
-        with open(self.path, "rb") as f:
-            return ProjectFile.model_validate(tomllib.load(f))
+        return _parse(self.path.read_bytes())
 
     @contextmanager
     def _lock(self) -> Iterator[None]:
         # A side file: the atomic rename replaces project.toml's inode.
         with locks.locked(self.path.with_name(self.path.name + ".lock")):
+            # Every holder first: none reads or writes over what a killed one left half done.
+            self._recover()
             yield
+
+
+class _AsRead(Project):
+    def __init__(self, project: Project):
+        self.path, self._steps = project.path, []
+        self.data = project.reload()
+
+    def reload(self) -> ProjectFile:
+        return self.data
+
+    def commit(self, mutation: Callable[[ProjectFile], None], files: Mapping[Path, Path] | None = None) -> ProjectFile:
+        raise TypeError("a project as read commits nothing")
+
+
+def _scans(f: ProjectFile, tags: Iterable[str]) -> dict[str, dict[str, Any] | None]:
+    """Each of scans `tags` as a journal notes it, None for none."""
+    return {t: (s := f.find_scan(t)) and s.model_dump(mode="json") for t in tags}
+
+
+def _parse(raw: bytes) -> ProjectFile:
+    return ProjectFile.model_validate(tomllib.loads(raw.decode()))
+
+
+def _digest(raw: bytes) -> str:
+    return hashlib.sha256(raw).hexdigest()
 
 
 def _write(path: Path, data: ProjectFile) -> None:

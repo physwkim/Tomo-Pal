@@ -11,7 +11,7 @@ from typing import Any
 from matplotlib import font_manager, rcParams
 from silx.gui import qt
 
-from tomo_pal import jobs, remote
+from tomo_pal import TomoPalError, jobs, remote
 from tomo_pal.jobs import JobState
 from tomo_pal.launch import ENV
 from tomo_pal.ops.registry import REGISTRY, Result
@@ -23,7 +23,7 @@ from tomo_pal.gui.docks import JobsWidget, LogWidget
 from tomo_pal.gui.remote import serve
 from tomo_pal.gui.runner import Runner, by_hand, message
 from tomo_pal.gui.tabs import TABS
-from tomo_pal.gui.tabs.base import offers
+from tomo_pal.gui.tabs.base import offers, owner
 from tomo_pal.gui.tree import ProjectTree
 from tomo_pal.gui.workflow import WorkflowBar
 
@@ -72,11 +72,13 @@ class _Scroll(qt.QScrollArea):
         w = self.widget().minimumSizeHint().width() + self.verticalScrollBar().sizeHint().width()
         return qt.QSize(w, super().minimumSizeHint().height())
 
-    def want(self) -> int:
+    def want(self, barred: bool = False) -> int:
         """Its height showing the widget whole at the width it is given: a
-        wrapped label is taller than at its hint's width."""
-        w = self.widget()
-        h = w.heightForWidth(self.viewport().width()) if w.hasHeightForWidth() else w.sizeHint().height()
+        wrapped label is taller than at its hint's width. `barred`, at the
+        width its scroll bar leaves, shown or not: the same either way."""
+        w, bar = self.widget(), self.verticalScrollBar()
+        width = self.viewport().width() - (bar.sizeHint().width() if barred and not bar.isVisible() else 0)
+        h = w.heightForWidth(width) if w.hasHeightForWidth() else w.sizeHint().height()
         # A style's frame, as napari's.
         return h + self.height() - self.viewport().height()
 
@@ -117,11 +119,12 @@ class MainWindow(qt.QMainWindow):
         self.tag: str | None = None
         self.volume: str | None = None
 
-        self.runner = Runner(project, self._cancel_running, self)
+        self.runner = Runner(project, lambda q: prompts.confirm(self, q), self)
         self.runner.failed.connect(lambda op, msg: self.statusBar().showMessage(f"{op}: {msg}", 20000))
         self.runner.progressed.connect(self._progress)
         self.runner.ended.connect(self._progress_ended)
         self._progress_said: dict[str, str] = {}  # channel: its call's last progress line
+        self._said: tuple[Any, str] | None = None  # the tab that spoke last, and what it said
         self.jobs = JobsWidget(project)
         self.layoutJobs.addWidget(self.jobs)
         self.runner.submitted.connect(self.jobs.track)
@@ -136,6 +139,11 @@ class MainWindow(qt.QMainWindow):
         self.tree.selected.connect(self._select)
         # The viewers' layer lists, which take what the column has left.
         self._lists: set[qt.QDockWidget] = set()
+        # Each viewer's layer controls and list, and the one of them in front
+        # while the two are tabs: the controls, until the user picks the list.
+        self._layers: list[tuple[qt.QDockWidget, qt.QDockWidget]] = []
+        self._front: dict[qt.QDockWidget, qt.QDockWidget] = {}
+        self.tabifiedDockWidgetActivated.connect(self._fronted)
         # Once the pages, docks and contents changed in one pass are.
         self._fit = qt.QTimer(self, singleShot=True, interval=0)
         self._fit.timeout.connect(self._fit_column)
@@ -185,10 +193,14 @@ class MainWindow(qt.QMainWindow):
         return [s.tag for s in self.project.data.scan if self.group and s.group == self.group]
 
     def set_context(self, **kw: Any) -> None:
-        """Set any of group, tag and volume; a scan brings its group along."""
-        if "tag" in kw and "group" not in kw and kw["tag"] is not None:
+        """Set any of group, tag and volume; a scan brings its group along,
+        and a tag the project has no scan of is left out."""
+        if kw.get("tag") is not None:
             s = self.project.data.find_scan(kw["tag"])
-            kw["group"] = s.group if s else None
+            if s is None:
+                del kw["tag"]
+            elif "group" not in kw:
+                kw["group"] = s.group
         tag, changed = self.tag, False
         for k, v in kw.items():
             if getattr(self, k) != v:
@@ -197,7 +209,7 @@ class MainWindow(qt.QMainWindow):
         if changed:
             self._status()
             for tab in self.tabs.values():
-                tab.on_context()
+                self._tell(tab, "on_context")
         if self.tag is None:
             self.runner.supersede("raw-range")
         elif self.tag != tag:
@@ -206,7 +218,20 @@ class MainWindow(qt.QMainWindow):
     def turned(self, r: Result) -> None:
         """`raw.range_check` of the scan in view, run once for every tab."""
         for tab in self.tabs.values():
-            tab.on_turn(r)
+            self._tell(tab, "on_turn", r)
+
+    def _tell(self, tab, hook: str, *args: Any) -> None:
+        """Tab `tab`'s `hook` called; an artifact it could not read is said,
+        and the tabs after it are told all the same."""
+        try:
+            getattr(tab, hook)(*args)
+        except (OSError, KeyError, ValueError) as e:
+            self.say(tab, f"{tab.NAME}: {message(e)}", 30000)
+
+    def say(self, tab, text: str, ms: int) -> None:
+        """Tab `tab`'s `text` on the status bar, known as its own."""
+        self._said = (tab, text)
+        self.statusBar().showMessage(text, ms)
 
     def context_params(self, op: str) -> dict[str, Any]:
         """The params of op `op` the context fills."""
@@ -234,11 +259,16 @@ class MainWindow(qt.QMainWindow):
         except OSError as e:
             self.statusBar().showMessage(f"{value}: {e}", 20000)
             return False
-        if tag is not None and self.project.data.find_scan(tag) is not None:
-            self.set_context(tag=tag, volume=value)
-        else:
-            self.set_context(volume=value)
+        self.set_context(volume=value, **({} if tag is None else {"tag": tag}))
         return True
+
+    def _view(self, params: dict[str, Any]) -> None:
+        """The scan or volume `params` are of in view: what a tab shows them by."""
+        match owner(params):
+            case ("tag", tag):
+                self.set_context(tag=tag)
+            case ("volume", vol):
+                self._volume(under(vol, self.project.work_dir))
 
     def show_call(self, op: str, params: dict[str, Any], r: Result) -> bool:
         """Another process's result `r` of op `op` on `params` shown in its tab,
@@ -246,10 +276,7 @@ class MainWindow(qt.QMainWindow):
         tab = self.tabs.get(ACTIONS[op])  # log.tail's place is the dialog only
         if tab is None or not (tab.shows(op) and self.shown(tab.NAME)):
             return False
-        if params.get("volume") is not None:
-            self._volume(under(params["volume"], self.project.work_dir))
-        elif params.get("tag") is not None:
-            self.set_context(tag=params["tag"])
+        self._view(params)
         self.show_tab(tab.NAME)
         tab.show_result(op, params, r)
         return True
@@ -264,9 +291,10 @@ class MainWindow(qt.QMainWindow):
                     why = f"tab {tab.NAME} is hidden: the project offers none of its ops"
                     self.statusBar().showMessage(f"{rel}: {why}", 20000)
                     return
-                self.set_context(tag=st.params.get("tag", self.tag))
+                self._view(st.params)
                 self.show_tab(tab.NAME)
-                tab.on_job(st)
+                # Asked for: a tab may show it as it does not a job's end.
+                self._tell(tab, "on_pick", st)
                 return
         self.statusBar().showMessage(f"{rel}: no job of this project wrote it", 20000)
 
@@ -288,29 +316,89 @@ class MainWindow(qt.QMainWindow):
 
     def _tab_changed(self, i: int) -> None:
         self.stackParams.setCurrentIndex(i)
+        # What another tab said, still on the bar, would read as this one's.
+        tab, said = self._said or (None, None)
+        if tab not in (None, self.current_tab()) and self.statusBar().currentMessage() == said:
+            self.statusBar().clearMessage()
         self._fit.start()
+
+    def resizeEvent(self, event: qt.QResizeEvent) -> None:
+        super().resizeEvent(event)
+        self._fit.start()
+
+    def _fronted(self, dock: qt.QDockWidget) -> None:
+        for controls, layers in self._layers:
+            if dock in (controls, layers):
+                self._front[controls] = dock
 
     def _fit_column(self) -> None:
         """The right column's docks as tall as their contents ask, the layer
         list what is left: Qt keeps a dock's height across pages and takes a
-        shortfall from every dock alike."""
+        shortfall from every dock alike. A column too short to show all its
+        docks whole has a viewer's layer controls and list as tabs of one
+        another, each with the room of both; by the column's height and what
+        the docks ask alone, not by how they are arranged, so a height holds
+        one arrangement."""
         self.layout().activate()
-        docks = [
+        column = [
             d for d in self.findChildren(qt.QDockWidget)
-            if d.isVisible() and self.dockWidgetArea(d) == qt.Qt.RightDockWidgetArea
+            if d.isVisible() and not d.isFloating() and self.dockWidgetArea(d) == qt.Qt.RightDockWidgetArea
         ]
-        lists = [d for d in docks if d in self._lists]
-        if not lists:
+        # Not a pair with one of its docks closed or floated: the user's.
+        pairs = [p for p in self._layers if p[0] in column and p[1] in column]
+
+        def tabbed(controls: qt.QDockWidget, layers: qt.QDockWidget) -> bool:
+            return layers in self.tabifiedDockWidgets(controls)
+
+        def whole(d: qt.QDockWidget, barred: bool = False) -> int:
+            # The page shown, not the stack's tallest.
+            scroll = self.stackParams.currentWidget() if d is self.dockParams else d.widget()
+            return d.minimumSizeHint().height() - d.widget().minimumSizeHint().height() + scroll.want(barred)
+
+        # A tab behind another is visible to Qt, at no place of the column.
+        behind = {d for p in pairs if tabbed(*p) for d in p if d is not self._front.get(p[0], p[0])}
+        gap = self.style().pixelMetric(qt.QStyle.PM_DockWidgetSeparatorExtent, None, self)
+        if pairs:
+            # The corner is the column's: it ends at the status bar.
+            end = self.statusBar().y() if self.statusBar().isVisible() else self.height()
+            room = end - min(d.y() for d in column if d not in behind)
+            short = sum(whole(d, barred=True) for d in column) + gap * (len(column) - 1) > room
+            moved = [p for p in pairs if tabbed(*p) != short]
+            for controls, layers in moved:
+                if short:
+                    self.tabifyDockWidget(controls, layers)
+                    # Qt fronts the one added.
+                    self._front.get(controls, controls).raise_()
+                else:
+                    # Qt splits no tab: taken out, it comes back last in the column, as it was.
+                    self.removeDockWidget(layers)
+                    self.addDockWidget(qt.Qt.RightDockWidgetArea, layers)
+                    layers.show()
+            if moved:
+                # Sized once laid out as they now are.
+                self._fit.start()
+                return
+        docks = [d for d in column if d not in behind]
+        # What takes the column's rest: a layer list, or the tab in front with
+        # the least of both, so the other docks have what they had beside two.
+        least = {d: d.minimumSizeHint().height() for d in docks if d in self._lists}
+        both = {d: sum(x.minimumSizeHint().height() for x in p) + gap for p in pairs if tabbed(*p) for d in p}
+        least |= {d: h for d, h in both.items() if d in docks}
+        if not least:
             return
-        want = {}
-        for d in docks:
-            if d not in self._lists:
-                # The page shown, not the stack's tallest.
-                scroll = self.stackParams.currentWidget() if d is self.dockParams else d.widget()
-                want[d] = max(d.height() - scroll.height() + scroll.want(), d.minimumSizeHint().height())
-        left = sum(d.height() for d in docks) - sum(want.values())
-        for d in lists:
-            want[d] = max(left // len(lists), d.minimumSizeHint().height())
+        want = {d: max(whole(d), d.minimumSizeHint().height()) for d in docks if d not in least}
+        # Tabs are sized with their tab bar, which is what of the column no dock has.
+        heights = room - gap * (len(docks) - 1) if both else sum(d.height() for d in docks)
+        left = heights - sum(want.values())
+        # Short of those leasts, the other docks give what they have over
+        # their own: Qt would take of every dock by its size.
+        spare = {d: h - d.minimumSizeHint().height() for d, h in want.items()}
+        over = min(sum(least.values()) - left, sum(spare.values()))
+        if over > 0:
+            want = {d: h - over * spare[d] // sum(spare.values()) for d, h in want.items()}
+            left += over
+        for d in least:
+            want[d] = max(left // len(least), least[d])
         self.resizeDocks(list(want), list(want.values()), qt.Qt.Vertical)
 
     def _scroll(self, widget: qt.QWidget) -> _Scroll:
@@ -328,6 +416,7 @@ class MainWindow(qt.QMainWindow):
             # Made before it is shown, or as it is: its show follows.
             dock.hide()
         self._lists.add(qv.dockLayerList)
+        self._layers.append(docks)
         v.shown.connect(lambda on: [*(d.setVisible(on) for d in docks), self._fit.start()])
 
     def _job_ended(self, st: JobState) -> None:
@@ -335,7 +424,7 @@ class MainWindow(qt.QMainWindow):
             self.statusBar().showMessage(f"{st.op} job {st.id} failed: {st.error}", 30000)
         # Not only the op's own tab: Volume bins for its 3D view.
         for tab in self.tabs.values():
-            tab.on_job(st)
+            self._tell(tab, "on_job", st)
 
     def _progress(self, channel: str, frac: float, msg: str) -> None:
         # Until the call ends: a step may take minutes and say nothing more.
@@ -364,17 +453,20 @@ class MainWindow(qt.QMainWindow):
         except Exception as e:  # a hand edit that does not parse
             self.statusBar().showMessage(f"project.toml: {message(e)}", 30000)
             return
+        gone = {}
         if self.group is not None and self.find_group() is None:
-            self.group = None
+            gone["group"] = None
         if self.tag is not None and self.project.data.find_scan(self.tag) is None:
-            self.tag = None
+            gone["tag"] = None
+        if gone:
+            self.set_context(**gone)
         self.tree.refresh()
         self.workflow_bar.sync()
         self._status()
         f = self.project.data
         for i, (name, tab) in enumerate(self.tabs.items()):
             tab.follow(f)
-            tab.on_project()
+            self._tell(tab, "on_project")
             # A tab shows in a project that offers one of its ops.
             self.tabWidget.setTabVisible(i, offers(*(o for o, t in ACTIONS.items() if t == name))(f))
 
@@ -419,10 +511,6 @@ class MainWindow(qt.QMainWindow):
     def _next(self) -> None:
         self.show_tab(self._status_now.next_tab)
 
-    def _cancel_running(self, op: str) -> bool:
-        q = f"{op} is still running. Cancel it?"
-        return prompts.confirm(self, q)
-
     def _confirm(self) -> None:
         """The agent's standing decisions decided again by the user."""
         g = self.find_group()
@@ -445,9 +533,15 @@ class MainWindow(qt.QMainWindow):
 
     def _open(self) -> None:
         path = prompts.open_file(self, "Open project", str(self.project.work_dir), "project.toml")
-        if path:
-            self.close()
-            _relaunch(Path(path))
+        if not path:
+            return
+        try:
+            Project(path)
+        except (TomoPalError, OSError, ValueError) as e:  # read here: the window is gone once it runs again
+            qt.QMessageBox.warning(self, "Open project", f"{path}: {message(e)}")
+            return
+        self.close()
+        _relaunch(Path(path))
 
     def closeEvent(self, event: qt.QCloseEvent) -> None:
         if self.remote is not None:

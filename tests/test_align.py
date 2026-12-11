@@ -1,5 +1,7 @@
 import json
 import re
+import shutil
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -7,9 +9,11 @@ import h5py
 import numpy as np
 import pytest
 from conftest import DATA, band_at, phantom
+from pydantic import ValidationError
 from scipy import ndimage
 
-from tomo_pal import Refused, _core, dispatch, jobs, scans
+from tomo_pal import Exists, Refused, _core, dispatch, jobs, scans
+from tomo_pal import project as project_file
 from tomo_pal.artifacts import load_h5, save_h5
 from tomo_pal.ops import REGISTRY, curve
 from tomo_pal.project import Project, ZBand
@@ -75,7 +79,7 @@ def test_geometry_loop_refuses_even_points_and_a_z_band_of_another_binning_befor
         # The op itself, as a job runs it once it holds a GPU; s.h5 stands for a volume neither refusal reads.
         return op.fn(ctx, dispatch.validate(op, {"tag": "s", "volume": "s.h5", "new_tag": "s2", **more}, project))
 
-    with pytest.raises(Refused, match="points must be odd: the range is the cycle's value and as many either side"):
+    with pytest.raises(ValidationError, match="points\n.*must be odd: the range is the cycle's value and as many either side"):
         loop(points=4)
     # The scans score the group's band: one they cannot carry is refused here, not after cycle 1's curve.
     with pytest.raises(Refused, match="z band was read at bin 4; scan s is bin 2: decide the band on a bin-2 volume"):
@@ -175,7 +179,8 @@ def test_center_halves_finds_the_axis_where_one_pair_misses_it(project, run_job)
     assert far.start_from == "params" and far.center_px == pytest.approx(r.center_px, abs=0.01)
     assert min(far.candidates_px) < 125.5
     # A scan binned 16 is searched two of its pixels a side, not search_px / 16.
-    run(project, "scan.adopt", tag="b", h5=str(path), bin=16, kind="step")
+    copy = shutil.copy(path, project.work_dir / "b.h5")
+    run(project, "scan.adopt", tag="b", h5=str(copy), bin=16, kind="step")
     b = run_job(project, "align.center_halves", {"tag": "b", "center_px": 63.5 * 16 + 7.5})
     assert b.center_px == pytest.approx(60.5 * 16 + 7.5, abs=4)
 
@@ -230,11 +235,18 @@ def test_a_tomo_center_compare_scores_only_the_bands_rows_in_parallel_beam(proje
         assert c.focus == pytest.approx(by_z[2:6].mean()) and c.z_peak == 2 + int(np.argmax(by_z[2:6]))
 
 
-@pytest.mark.gpu
-def test_tilt_scan_needs_a_decided_center(project, run_job):
+def test_tilt_scan_without_a_center_and_a_tomo_compare_at_a_tilt_are_refused_at_submit(project):
     _scan(project, "s", [0, 90, 180, 270])
     with pytest.raises(Refused, match="s has no decided center"):
-        run_job(project, "align.tilt_scan", {"tag": "s"})
+        jobs.submit(project, "align.tilt_scan", {"tag": "s"}, caller="cli")
+    # Queued without them, the center and tilt are read as the job runs.
+    project.commit(lambda f: setattr(f.find_scan("s"), "center_px", 31.0))
+    assert dispatch.validate(REGISTRY["align.tilt_scan"], {"tag": "s"}, project).center_px is None
+    assert dispatch.validate(REGISTRY["align.center_compare"], {"tag": "s", "centers_px": [31.0, 32.0]}, project).tilt_deg is None
+    run(project, "project.workflow", kind="tomo", xanes=False)
+    with pytest.raises(Refused, match="a tomo project reconstructs in parallel beam: drop tilt_deg"):
+        jobs.submit(project, "align.center_compare", {"tag": "s", "centers_px": [31.0, 32.0], "tilt_deg": 20.0}, caller="cli")
+    assert jobs.list_(project) == []
 
 
 @pytest.mark.gpu
@@ -456,6 +468,35 @@ def test_frame_shifts_bridge_a_failed_frame_instead_of_smoothing_it_into_its_nei
     assert not far.any() and np.array_equal(own, smooth)
 
 
+def test_frame_shifts_read_a_scans_first_and_last_frame_against_their_neighbours():
+    th = np.arange(360.0)
+    slow = np.column_stack([6 * np.sin(np.radians(2 * th)), 8 * np.cos(np.radians(3 * th))])
+    # A whole turn, where the last frame is the first one's neighbour, and half of one, which ends.
+    for n in (360, 180):
+        clean = curve.frame_shifts(th[:n], slow[:n], 4.0, 10.0)[1]
+        assert curve._closed(th[:n]) == (n == 360)
+        for at in (0, 100, n - 1):
+            m = slow[:n].copy()
+            m[at, 1] += 300.0
+            own, smooth, far = curve.frame_shifts(th[:n], m, 4.0, 10.0)
+            assert np.flatnonzero(far).tolist() == [at]
+            assert np.abs(smooth - clean).max() < 0.5
+    # Never every frame: of frames that are all off their neighbours, one stays.
+    odd = np.zeros((360, 2))
+    odd[::2, 1] = 100.0
+    assert (~curve.frame_shifts(th, odd, 0.0, 5.0)[2]).sum() == 1
+    assert not curve.frame_shifts(th[:1], slow[:1], 4.0, 10.0)[2].any()
+
+
+def test_register_gives_a_blank_pair_no_correlation():
+    blank = np.zeros((16, 16))
+    shown = np.random.default_rng(0).normal(0, 1, (16, 16))
+    for ref, mov in ((blank, blank), (blank, shown), (shown, blank), (np.ones((16, 16)), shown)):
+        assert curve.register(ref, mov) == (0.0, 0.0, 0.0)
+    # Under any limit, as a frame that failed to register.
+    assert curve._runs(np.array([curve.register(blank, blank)[2]] * 3) < 0.5, 3).all()
+
+
 @pytest.mark.gpu
 def test_curve_measure_measures_the_band_the_frames_match_not_the_sharpest(project, run_job, monkeypatch):
     _, c, _, tilt, dy, dx = _curve_scan(project, depth=40)
@@ -574,13 +615,74 @@ def test_curve_apply_keeps_the_scans_it_does_not_write(project, run_job):
     _scan(project, "b", theta)
     save_h5(project.work_dir / "c.h5", {"tag": "a", "next_center_px": 16.5}, theta_deg=theta, dy_px=np.zeros(4), dx_px=np.zeros(4))
     before = (project.work_dir / "a.h5").read_bytes()
-    with pytest.raises(Refused, match="new_tag: scan a keeps the original frames"):
+    with pytest.raises(ValidationError, match="new_tag: scan a keeps the original frames"):
         run_job(project, "align.curve_apply", {"tag": "a", "curve": "c.h5", "new_tag": "a", "out": "a.h5", "overwrite": True})
     for t in "ab":
         with pytest.raises(Refused, match=f"out: .*{t}.h5 is scan {t}'s file"):
             run_job(project, "align.curve_apply", {"tag": "a", "curve": "c.h5", "new_tag": "n", "out": f"{t}.h5", "overwrite": True})
     assert (project.work_dir / "a.h5").read_bytes() == before
     assert [(s.tag, s.h5) for s in project.reload().scan] == [("a", "a.h5"), ("b", "b.h5")]
+
+
+def test_a_move_into_its_own_scan_and_rolls_out_of_order_are_refused_at_submit(project):
+    _scan(project, "a", [0.0, 90, 180, 270])
+    # Refused before the inputs, which none of these has, are looked for.
+    for name, given in [
+        ("align.curve_apply", {"curve": "c.h5"}),
+        ("align.roll_apply", {"curve": "c.h5", "roll_deg": 0.0}),
+        ("align.curve_loop", {"volume": "v.h5"}),
+        ("align.curve_climb", {"volume": "v.h5"}),
+        ("align.geometry_loop", {"volume": "v.h5"}),
+    ]:
+        with pytest.raises(ValidationError, match="new_tag: scan a keeps the original frames; name the moved ones"):
+            jobs.submit(project, name, {"tag": "a", "new_tag": "a"} | given, caller="cli")
+    with pytest.raises(ValidationError, match="rolls_deg\n.*list them increasing, each once"):
+        jobs.submit(project, "align.roll_scan", {"tag": "a", "curve": "c.h5", "rolls_deg": [0, -1, 1]}, caller="cli")
+    assert jobs.list_(project) == []
+
+
+def _full(path, data):
+    """In place of `project._write`, a commit's last step."""
+    raise OSError("disk full")
+
+
+def _failing(monkeypatch, name, nth=1):
+    """An op in a curve op's job failing as it starts: the `nth` run of `name`."""
+    within, ran = curve._within, []
+
+    def fail(ctx, op, *rest):
+        ran.append(op)
+        if op == name and ran.count(name) == nth:
+            raise OSError("disk full")
+        return within(ctx, op, *rest)
+
+    monkeypatch.setattr(curve, "_within", fail)
+
+
+def _state(project, tag):
+    """The project's scans, every file named for a scan `tag`*, and any file kept aside."""
+    wd = project.work_dir
+    named = [q for at in ("h5", ".", "artifacts") for q in wd.glob(f"{at}/*{tag}*.h5")]
+    files = {str(q.relative_to(wd)): q.read_bytes() for q in [*named, *wd.rglob(".*.kept")]}
+    return files | {"scans": [q.model_dump() for q in project.reload().scan]}
+
+
+def test_a_curve_apply_whose_commit_fails_leaves_the_scan_it_was_to_replace(project, run_job, monkeypatch):
+    theta = np.array([0.0, 90, 180, 270])
+    _scan(project, "a", theta)
+    for name, dx in [("c.h5", 0.0), ("d.h5", 2.0)]:
+        curve = {"theta_deg": theta, "dy_px": np.zeros(4), "dx_px": np.full(4, dx)}
+        save_h5(project.work_dir / name, {"tag": "a", "next_center_px": 16.5 + dx}, **curve)
+    run_job(project, "align.curve_apply", {"tag": "a", "curve": "c.h5", "new_tag": "n"})
+    out = project.work_dir / "h5/n_bin2.h5"
+    frames, record = out.read_bytes(), project.path.read_bytes()
+    monkeypatch.setattr(project_file, "_write", _full)
+    for more in ({"new_tag": "n", "overwrite": True}, {"new_tag": "k"}):
+        with pytest.raises(OSError, match="disk full"):
+            run_job(project, "align.curve_apply", {"tag": "a", "curve": "d.h5"} | more)
+        assert out.read_bytes() == frames
+        assert project.path.read_bytes() == record
+        assert [f.name for f in out.parent.iterdir()] == ["n_bin2.h5"]
 
 
 def test_a_curve_op_refuses_an_existing_new_tag_when_submitted(project, monkeypatch):
@@ -603,6 +705,31 @@ def test_a_curve_op_refuses_an_existing_new_tag_when_submitted(project, monkeypa
     with pytest.raises(Refused, match="the project has no decided roll: pass roll_deg"):
         jobs.submit(project, "align.roll_apply", {"tag": "a", "curve": "c.h5", "new_tag": "n"}, "cli")
 
+
+def test_a_curve_op_refuses_the_files_and_scans_it_writes_besides_its_outputs_when_submitted(project, monkeypatch):
+    # Submit refuses a GPU op first on a core without CUDA; nothing here runs.
+    monkeypatch.setattr(dispatch._core, "cuda_enabled", lambda: True)
+    _scan(project, "a", [0.0, 90, 180, 270])
+    _scan(project, "k_even_moved", [0.0, 90, 180, 270])
+    save_h5(project.work_dir / "c.h5", {"tag": "a"}, theta_deg=np.zeros(4))
+    (project.work_dir / "artifacts").mkdir()
+    (project.work_dir / "h5").mkdir()
+    for name, more, theirs in [
+        ("align.curve_loop", {"new_tag": "l"}, "artifacts/l_rounds.h5"),
+        ("align.curve_loop", {"new_tag": "p", "stop_rule": "curve"}, "artifacts/p_applied.h5"),
+        ("align.geometry_loop", {"new_tag": "g"}, "artifacts/g_cycle4_tilts.h5"),
+        ("align.curve_holdout", {"new_tag": "h"}, "h5/h_odd_bin2.h5"),
+    ]:
+        (project.work_dir / theirs).touch()
+        params = {"tag": "a", "volume": "c.h5", **more}
+        with pytest.raises(Exists, match=f"^{re.escape(str(project.work_dir / theirs))} exists; pass overwrite"):
+            jobs.submit(project, name, params, "cli")
+        dispatch.validate(REGISTRY[name], params | {"overwrite": True}, project)
+    with pytest.raises(Exists, match="^scan k_even_moved exists; pass overwrite"):
+        jobs.submit(project, "align.curve_holdout", {"tag": "a", "volume": "c.h5", "new_tag": "k"}, "cli")
+    # A loop that pins no curve writes none.
+    dispatch.validate(REGISTRY["align.curve_loop"], {"tag": "a", "volume": "c.h5", "new_tag": "p"}, project)
+    assert jobs.list_(project) == []
 
 
 @pytest.mark.gpu
@@ -663,37 +790,40 @@ def test_curve_loop_rounds_until_the_curve_stops_moving(project, run_job):
         assert max(abs(dy), abs(dx)) < 0.75
     focus = _core.focus_by_z(planes["layer"])
     assert focus[-1] > focus[0]
-    # A loop stopped in a round leaves the bands of the rounds it began, here the same row of a narrower band,
-    # and they are not replaced without overwrite.
-    cancel = _core.CancelToken()
-    narrow = {"tag": "m", "volume": v, "new_tag": "m5", "z": (40, 100)}
-    stop = lambda _, m: cancel.cancel() if m.startswith("round 1: reconstructing") else None
-    with pytest.raises(dispatch.Cancelled):
-        run_job(project, "align.curve_loop", narrow, progress=stop, cancel=cancel)
-    meta, planes = load_h5(project.work_dir / "artifacts/m5_rounds.h5")
-    assert planes["layer"].shape[0] == 2 and planes["xz"].shape[1] == 60 and meta["slice"][0] == whole["slice"][0]
-    (project.work_dir / "artifacts/m5_curve0.h5").unlink()
+    # The rounds' files are not replaced without overwrite.
+    (project.work_dir / "artifacts/m5_rounds.h5").touch()
     with pytest.raises(Refused, match="m5_rounds.h5 exists; pass overwrite"):
-        run_job(project, "align.curve_loop", narrow)
+        run_job(project, "align.curve_loop", {"tag": "m", "volume": v, "new_tag": "m5", "z": (40, 100)})
     params = {"tag": "m", "volume": v, "new_tag": "m2", "max_rounds": 2, "max_change_px": 1e-3}
     with pytest.raises(Refused, match="out: .*m2_bin2.h5 exists"):
         run_job(project, "align.curve_loop", params)
     r = run_job(project, "align.curve_loop", params | {"overwrite": True})
     assert len(r.rounds) == 3 and r.rounds[-1].change_px >= 1e-3 and not r.converged
     assert len(load_h5(r.planes)[1]["layer"]) == 4
-
+    # The first loop went more rounds: their curves are not left beside this one's, but another tag's are.
+    left = lambda tag: sorted(f.name for f in (project.work_dir / "artifacts").glob(f"{tag}_curve*.h5"))  # noqa: E731
+    assert len(host.rounds) > 3 and left("m2") == [f"m2_curve{k}.h5" for k in range(3)]
+    assert left("m3") == sorted(f"m3_curve{k}.h5" for k in range(len(host.rounds)))
 
 
 @pytest.mark.gpu
 def test_curve_climb_climbs_the_curve_the_frames_were_moved_by(project, run_job):
     _, c, _, tilt, dy, dx = _curve_scan(project)
     v = run_job(project, "recon.run", {"tag": "m", "center_px": c, "tilt_deg": tilt}).artifacts[0]
-    for params, why in [
-        ({"new_tag": "m", "overwrite": True}, "new_tag: scan m keeps the original frames"),
-        ({"new_tag": "m2", "z": (0, 10000)}, r"z \(0, 10000\): not inside the volume's \d+ rows"),
+    for params, error, why in [
+        ({"new_tag": "m", "overwrite": True}, ValidationError, "new_tag: scan m keeps the original frames"),
+        ({"new_tag": "m2", "z": (0, 10000)}, Refused, r"z \(0, 10000\): not inside the volume's \d+ rows"),
     ]:
-        with pytest.raises(Refused, match=why):
+        with pytest.raises(error, match=why):
             run_job(project, "align.curve_climb", {"tag": "m", "volume": v} | params)
+    # A center off the frames has no room to be climbed in: refused, not handed to L-BFGS-B as a bound under zero.
+    off = project.work_dir / "off.h5"
+    off.write_bytes(Path(v).read_bytes())
+    for at in (-3.0, 300.0):
+        with h5py.File(off, "r+") as f:
+            f["tomo_pal/provenance"].attrs["center_px"] = at
+        with pytest.raises(Refused, match=rf"center {at:g} px is not on scan m's frames, whose columns are at 0.5 to 254.5 px"):
+            run_job(project, "align.curve_climb", {"tag": "m", "volume": str(off), "new_tag": "m2"})
     r = run_job(project, "align.curve_climb", {"tag": "m", "volume": v, "new_tag": "m2"})
     climbed = [(b.bin, b.climbed) for b in r.levels]
     assert climbed == [(8, "harmonics"), (4, "harmonics"), (2, "harmonics"), (2, "frames")]
@@ -710,19 +840,84 @@ def test_curve_climb_climbs_the_curve_the_frames_were_moved_by(project, run_job)
     # center, the band's height nor the object in its plane.
     t = np.radians(a["theta_deg"])
     own_dx, own_dy = a["dx_px"] - a["dx_smooth"], a["dy_px"] - a["dy_smooth"]
-    assert np.abs(own_dx).max() > 0 and np.abs(own_dy).max() > 0
     np.testing.assert_allclose([own_dx.sum(), own_dx @ np.cos(t), own_dx @ np.sin(t), own_dy.sum()], 0, atol=1e-9)
     # The frames were moved by the part of it their even and odd frames share.
     assert r.kept_px == pytest.approx((np.std(own_dy), np.std(own_dx)))
-    assert all(0 < kept <= own for kept, own in zip(r.kept_px, r.own_px))
+    # These frames have no shift of their own: the last level starts at the
+    # focus's top, and whether it finds a step higher is the focus's rounding.
+    assert all(0 <= kept <= own < 1e-3 for kept, own in zip(r.kept_px, r.own_px))
     assert [Path(x).name for x in r.artifacts] == ["m2_bin2.h5", "final_m2_bin2.h5", "m2_curve.h5"]
-    assert [s.tag for s in project.reload().scan] == ["m", "m2"]
+    assert [(s.tag, s.final) for s in project.reload().scan] == [("m", Path(v).name), ("m2", "final_m2_bin2.h5")]
     with h5py.File(r.artifacts[0]) as f:
         assert json.loads(f["tomo_pal"].attrs["curve"])["curve"] == "artifacts/m2_curve.h5"
     with h5py.File(r.artifacts[1]) as f:
         assert (f["tomo_pal/provenance"].attrs["tag"], f["tomo_pal/provenance"].attrs["center_px"]) == ("m2", r.center_px)
     with pytest.raises(Refused, match="out: .*m2_bin2.h5 exists"):
         run_job(project, "align.curve_climb", {"tag": "m", "volume": v, "new_tag": "m2"})
+
+
+@pytest.mark.gpu
+def test_an_overwriting_curve_op_that_fails_or_is_cancelled_leaves_the_scan_and_files_it_found(project, run_job, monkeypatch):
+    _, c, _, tilt, _, _ = _curve_scan(project)
+    v = run_job(project, "recon.run", {"tag": "m", "center_px": c, "tilt_deg": tilt}).artifacts[0]
+    loop = {"tag": "m", "volume": v, "new_tag": "m2", "max_rounds": 2}
+    r = run_job(project, "align.curve_loop", loop)
+    run_job(project, "align.curve_climb", {"tag": "m", "volume": v, "new_tag": "m3"})
+    run_job(project, "align.roll_apply", {"tag": "m", "curve": r.curve, "new_tag": "m4", "roll_deg": 0.0})
+    before = {tag: _state(project, f"{tag}_") for tag in ("m2", "m3", "m4")}
+    report = run(project, "align.loop_report", volumes=[r.artifacts[1]])
+    # Each has moved its frames, another way, when its reconstruction fails.
+    again = [
+        ("align.curve_loop", loop | {"max_rounds": 1, "roll_deg": 1.0}),
+        ("align.curve_climb", {"tag": "m", "volume": v, "new_tag": "m3", "roll_deg": 1.0}),
+        ("align.roll_apply", {"tag": "m", "curve": r.curve, "new_tag": "m4", "roll_deg": 1.0}),
+    ]
+    for name, params in again:
+        with monkeypatch.context() as m:
+            _failing(m, "recon.run")
+            with pytest.raises(OSError, match="disk full"):
+                run_job(project, name, params | {"overwrite": True})
+        assert _state(project, f"{params['new_tag']}_") == before[params["new_tag"]]
+    # A loop stopped in a round has written that round's curve and bands over the first loop's.
+    cancel = _core.CancelToken()
+    stop = lambda _, m: cancel.cancel() if m.startswith("round 1: reconstructing") else None
+    with pytest.raises(dispatch.Cancelled):
+        run_job(project, "align.curve_loop", again[0][1] | {"overwrite": True}, progress=stop, cancel=cancel)
+    assert _state(project, "m2_") == before["m2"]
+    assert run(project, "align.loop_report", volumes=[r.artifacts[1]]) == report
+    # Not so a loop that ends.
+    run_job(project, "align.curve_loop", again[0][1] | {"overwrite": True})
+    after = _state(project, "m2_")
+    assert sorted(after) == sorted(set(before["m2"]) - {"artifacts/m2_curve2.h5"}) and after != before["m2"]
+
+
+@pytest.mark.gpu
+def test_a_curve_op_that_fails_or_is_cancelled_leaves_no_scan_or_file_where_it_found_none(project, run_job, monkeypatch):
+    _, c, _, tilt, _, _ = _curve_scan(project)
+    v = run_job(project, "recon.run", {"tag": "m", "center_px": c, "tilt_deg": tilt}).artifacts[0]
+    before = {tag: _state(project, f"{tag}_") for tag in ("m2", "m3")}
+    assert list(before["m2"]) == ["scans"]
+    loop = {"tag": "m", "volume": v, "new_tag": "m2", "max_rounds": 1}
+
+    def fails(name, params):
+        # Its frames moved and their scan committed, when its reconstruction fails.
+        with monkeypatch.context() as m:
+            _failing(m, "recon.run")
+            with pytest.raises(OSError, match="disk full"):
+                run_job(project, name, params)
+        assert _state(project, f"{params['new_tag']}_") == before[params["new_tag"]]
+
+    fails("align.curve_loop", loop)
+    fails("align.curve_climb", {"tag": "m", "volume": v, "new_tag": "m2"})
+    cancel = _core.CancelToken()
+    stop = lambda _, m: cancel.cancel() if m.startswith("round 1: reconstructing") else None
+    with pytest.raises(dispatch.Cancelled):
+        run_job(project, "align.curve_loop", loop, progress=stop, cancel=cancel)
+    assert _state(project, "m2_") == before["m2"]
+    # So the same call again is not refused.
+    r = run_job(project, "align.curve_loop", loop)
+    before["m3"] = _state(project, "m3_")
+    fails("align.roll_apply", {"tag": "m", "curve": r.curve, "new_tag": "m3", "roll_deg": 1.0})
 
 
 @pytest.mark.gpu
@@ -772,9 +967,31 @@ def test_curve_loop_in_a_tomo_project_leaves_what_half_turn_partners_hand_back(p
 
 
 @pytest.mark.gpu
-def test_curve_holdout_scores_each_halfs_curve_on_the_half_it_never_saw(project, run_job):
+def test_curve_holdout_scores_each_halfs_curve_on_the_half_it_never_saw(project, run_job, monkeypatch):
     _, c, _, tilt, _, _ = _curve_scan(project, n=180)
     v = run_job(project, "recon.run", {"tag": "m", "center_px": c, "tilt_deg": tilt}).artifacts[0]
+    record = project.path.read_bytes()
+    with monkeypatch.context() as m:
+        m.setattr(project_file, "_write", _full)
+        with pytest.raises(OSError, match="disk full"):
+            run_job(project, "align.curve_holdout", {"tag": "m", "volume": v, "new_tag": "h"})
+    assert not list((project.work_dir / "h5").iterdir()) and project.path.read_bytes() == record
+    # Nor does one that fails in the second half's alignment leave the halves or the first's.
+    before = _state(project, "h_")
+    with monkeypatch.context() as m:
+        _failing(m, "recon.run", 2)
+        with pytest.raises(OSError, match="disk full"):
+            run_job(project, "align.curve_holdout", {"tag": "m", "volume": v, "new_tag": "h"})
+    assert _state(project, "h_") == before and list(before) == ["scans"]
+    # Whatever the alignment names its files: they are held by its own list of them.
+    with monkeypatch.context() as m:
+        name = "align.curve_climb"
+        out = lambda p, _: {"out": f"h5/x_{p.new_tag}.h5", "volume_out": f"x_{p.new_tag}.h5", "curve_out": f"x_{p.new_tag}_c.h5"}
+        m.setitem(REGISTRY, name, replace(REGISTRY[name], default_out=out))
+        _failing(m, "recon.run", 2)
+        with pytest.raises(OSError, match="disk full"):
+            run_job(project, "align.curve_holdout", {"tag": "m", "volume": v, "new_tag": "h"})
+    assert _state(project, "h_") == before
     r = run_job(project, "align.curve_holdout", {"tag": "m", "volume": v, "new_tag": "h"})
     assert [(h.tag, h.held) for h in r.halves] == [("h_even", "h_odd"), ("h_odd", "h_even")]
     assert [s.tag for s in project.reload().scan] == ["m", "h_even", "h_odd", "h_even_moved", "h_odd_moved"]
@@ -788,9 +1005,22 @@ def test_curve_holdout_scores_each_halfs_curve_on_the_half_it_never_saw(project,
     for h in r.halves:
         assert h.converged and h.center_px == pytest.approx(c, abs=0.5)
         assert h.held_gain == pytest.approx(h.own_gain, rel=0.1) and h.held_gain > h.center_gain + 0.1
-    with pytest.raises(Refused, match="new_tag: scan h_even exists; pass overwrite"):
+    with pytest.raises(Refused, match="scan h_even exists; pass overwrite"):
         run_job(project, "align.curve_holdout", {"tag": "m", "volume": v, "new_tag": "h"})
+    # Nor is a file no scan owns where a half goes: refused before either half is written.
+    theirs = project.work_dir / "h5/k_odd_bin2.h5"
+    theirs.write_bytes(b"theirs")
+    with pytest.raises(Refused, match=".*k_odd_bin2.h5 exists; pass overwrite"):
+        run_job(project, "align.curve_holdout", {"tag": "m", "volume": v, "new_tag": "k"})
+    assert theirs.read_bytes() == b"theirs" and not (project.work_dir / "h5/k_even_bin2.h5").exists()
+    assert not project.reload().find_scan("k_even")
     again = {"tag": "m", "volume": v, "new_tag": "h", "method": "loop", "overwrite": True}
+    before = _state(project, "h_")
+    with monkeypatch.context() as m:
+        _failing(m, "recon.run", 2)
+        with pytest.raises(OSError, match="disk full"):
+            run_job(project, "align.curve_holdout", again)
+    assert _state(project, "h_") == before and len(before) == 9
     r = run_job(project, "align.curve_holdout", again)
     assert r.method == "loop" and all(h.converged and h.held_gain > h.center_gain + 0.1 for h in r.halves)
     assert len(project.reload().scan) == 5
@@ -832,6 +1062,17 @@ def test_curve_holdout_in_a_tomo_project_keeps_half_turn_partners_in_one_half(pr
     for h in r.halves:
         assert h.converged and h.center_px == pytest.approx(c, abs=0.5)
         assert h.held_gain == pytest.approx(h.own_gain, rel=0.1) and h.held_gain > h.center_gain + 0.1
+
+
+def test_a_frames_own_shift_has_no_mean_and_in_dx_no_first_harmonic():
+    from tomo_pal.ops.curve import _fixed, _less
+
+    theta = np.arange(90) * 4.0
+    t, w = np.radians(theta), np.random.default_rng(0).normal(0, 1, 90)
+    qx, qy = _fixed(theta)
+    own_dx, own_dy = _less(qx, w), _less(qy, w)
+    np.testing.assert_allclose([own_dx.sum(), own_dx @ np.cos(t), own_dx @ np.sin(t), own_dy.sum()], 0, atol=1e-12)
+    assert np.std(own_dx) > 0.9 and abs(own_dy @ np.cos(t)) > 1
 
 
 def test_a_frames_own_shift_keeps_what_its_even_and_odd_frames_share():
@@ -957,6 +1198,14 @@ def test_kept_curves_make_a_stage_curve_in_another_project(project, shelf_dir, t
     for i, name in enumerate(("b.h5", "a.h5")):
         part = curve._stage_part(*load_h5(project.work_dir / name), grid)
         assert all(np.array_equal(r.arrays[k][i], part[k]) for k in ("dy_px", "dx_px"))
+    assert r.left_out == []
+    # A file put on the shelf that is no whole turn's curve, or no h5, is left out and named; the others are listed.
+    (shelf_dir / "half.h5").write_bytes((project.work_dir / "half.h5").read_bytes())
+    (shelf_dir / "junk.h5").write_bytes(b"junk")
+    with_more = run(project, "align.stage_shelf")
+    assert with_more.curves == r.curves and with_more.arrays["dx_px"].shape == (2, 720)
+    half, junk = with_more.left_out
+    assert half.startswith("half.h5: leaves 180.6° of the turn unmeasured") and junk.startswith("junk.h5: ")
     # Another beamtime's project makes its stage curve of them where they are.
     raw = tmp_path / "raw2"
     raw.mkdir()
@@ -982,6 +1231,22 @@ def test_a_stage_curve_leaves_out_all_of_an_objects_move_as_tomoxide_projects_it
     assert all(np.abs(v).max() < 1e-3 for v in curve._less_move(theta, u, 20.0).values())
     # Coupled to dx the other way round, dy would stay.
     assert np.abs(curve._less_move(theta, u, -20.0)["dy_px"]).max() > 5
+
+
+def test_a_seed_that_leaves_some_of_the_scans_angles_unmeasured_is_refused(tmp_path):
+    seed, t = str(tmp_path / "seed.h5"), np.arange(360.0)
+    u = 6 * np.sin(np.radians(2 * t))
+    _turn_curve(seed, "other", t[:181], u[:181], u[:181])
+    # Half a turn's curve is none of the other half: a line from its last frame round to its first.
+    with pytest.raises(Refused, match=r"seed .*seed.h5: 90.0° from its nearest angle at the scan's 270.0°"):
+        curve._seed_curve(seed, t)
+    # On the angles it has, and a few degrees past them, it is a seed as any other.
+    for theta in (t[:181], np.arange(0.25, 185, 0.5)):
+        _, dy, _ = curve._seed_curve(seed, theta)
+        assert np.ptp((dy - 6 * np.sin(np.radians(2 * theta)))[theta <= 180]) < 0.01
+    # A whole turn's covers any scan, at whatever step.
+    _turn_curve(seed, "other", t[::8], u[::8], u[::8])
+    assert curve._seed_curve(seed, t)[1].shape == (360,)
 
 
 @pytest.mark.gpu
@@ -1127,7 +1392,7 @@ def test_roll_scan_refuses_rolls_out_of_order_another_scans_curve_and_a_moved_sc
     _scan(project, "a", theta)
     _scan(project, "b", theta)
     _roll_curve(project, "a", theta, 16.0, 20.0, np.zeros(4), np.zeros(4))
-    with pytest.raises(Refused, match="rolls_deg: list them increasing, each once"):
+    with pytest.raises(ValidationError, match="rolls_deg\n.*list them increasing, each once"):
         run_job(project, "align.roll_scan", {"tag": "a", "curve": "c.h5", "rolls_deg": [0, -1, 1]})
     with pytest.raises(Refused, match="measured on scan a, not b"):
         run_job(project, "align.roll_scan", {"tag": "b", "curve": "c.h5"})
@@ -1237,6 +1502,23 @@ class _CountedCore:
 
     def __getattr__(self, name):
         return getattr(_core, name)
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("overwrite", [False, True])
+def test_a_geometry_loops_later_cycle_leaves_the_seed_named_as_a_round_of_its_curve_loop(project, run_job, overwrite):
+    _, c, _, tilt, _, _ = _curve_scan(project, roll=2.0)
+    _group(project, ["m"], z_band=ZBand(z=(40, 99), bin=2, tilt_deg=tilt, depth=138))
+    v = run_job(project, "recon.run", {"tag": "m", "center_px": c, "tilt_deg": tilt}).artifacts[0]
+    t = np.arange(720) * 0.5
+    _turn_curve(project.work_dir / "other.h5", "other", t, 6 * np.sin(np.radians(2 * t)), 8 * np.cos(np.radians(3 * t)))
+    stage = run(project, "align.stage_curve", curves=["other.h5"]).artifacts[0]
+    # An earlier loop's round, of more rounds than any cycle here runs.
+    seed = project.work_dir / "artifacts/m2_curve9.h5"
+    save_h5(seed, *load_h5(stage)[:1], **load_h5(stage)[1])
+    params = {"tag": "m", "volume": v, "new_tag": "m2", "method": "rounds", "roll_step_deg": 0.5, "max_rounds": 3}
+    r = run_job(project, "align.geometry_loop", params | {"seed": str(seed), "overwrite": overwrite})
+    assert len(r.cycles) > 1 and seed.exists()
 
 
 @pytest.mark.gpu
@@ -1428,7 +1710,7 @@ def test_a_geometry_scan_railed_at_the_middle_of_its_range_moves_no_further():
 
 
 @pytest.mark.gpu
-def test_a_geometry_loop_out_of_cycles_out_of_range_or_cancelled_leaves_its_last_steps_scan(project, run_job):
+def test_a_geometry_loop_out_of_cycles_out_of_range_or_cancelled_leaves_its_last_steps_scan(project, run_job, monkeypatch):
     _, c, _, tilt, _, _ = _curve_scan(project, roll=2.0)
     v = run_job(project, "recon.run", {"tag": "m", "center_px": c, "tilt_deg": tilt}).artifacts[0]
     # No group band: the scans score the band the curves sharpen.
@@ -1464,6 +1746,13 @@ def test_a_geometry_loop_out_of_cycles_out_of_range_or_cancelled_leaves_its_last
         found = load_h5(project.work_dir / f"artifacts/{new}_cycle1_rolls.h5")[0]["roll_deg"]
         meta, _ = load_h5(project.work_dir / f"artifacts/{new}_cycle{last}_curve.h5")
         assert found == pytest.approx(-2.0, abs=0.15) and left(new) == (found, meta["next_center_px"], tilt)
+    # A move to cycle 1's roll that fails once the frames are turned leaves them and the volume as cycle 1's curve did.
+    with monkeypatch.context() as m:
+        _failing(m, "recon.run", 2)
+        with pytest.raises(OSError, match="disk full"):
+            run_job(project, "align.geometry_loop", params | {"new_tag": "m7"})
+    meta, _ = load_h5(project.work_dir / "artifacts/m7_cycle1_curve.h5")
+    assert left("m7") == (0.0, meta["next_center_px"], tilt) and not list(project.work_dir.rglob(".*.kept"))
     # A cycle's kept files are not replaced without overwrite.
     (project.work_dir / "artifacts/m5_cycle3_rolls.h5").touch()
     with pytest.raises(Refused, match="m5_cycle3_rolls.h5 exists; pass overwrite"):
@@ -1526,19 +1815,17 @@ def _rounds(p, seed=None, slow=0.75, fast=0.5, creep=None, flip=None, fade=0.0):
         applied = seed
         path.start(seed[:, 0], seed[:, 1])
     two = np.column_stack([_turns(2), _turns(2, 0, 1)])
-    numbers, moved, before, center = [], [applied], None, 100.0
+    numbers, moved, center = [], [applied], 100.0
     for k in range(p.max_rounds + 1):
         star = STAR + (0 if creep is None else k * creep)
         move, rest = curve._move(TURN, applied - star, 20.0)
         slowest = two @ np.linalg.lstsq(two, rest, rcond=None)[0]
         c = star + slow * slowest + fast * (rest - slowest) + move + DRIFT + (flip if flip is not None and k % 2 else 0)
         focus = (1 - curve._rms(rest) ** 2) * (1 - fade) ** k
-        change = None if before is None else curve._rms(c - before)
-        before = c
         a = {"dy_px": c[:, 0], "dx_px": c[:, 1], "dy_smooth": c[:, 0], "dx_smooth": c[:, 1]}
-        more = {"change_px": change, "band_focus": focus, "curve": c, "center": center}
+        more = {"band_focus": focus, "curve": c, "center": center}
         numbers.append(path.add(a, focus, center, 100.0 + k / 1000) | more)
-        reason = path.reason(change)
+        reason = path.reason()
         dy, dx, center, look = path.next(reason is not None)
         center += 0.5 * look
         applied = np.column_stack([dy, dx])
@@ -1710,7 +1997,7 @@ def _driven(p, pending, focus, steps=None, turn=None):
         c = applied + size * shape * (-1 if turn and k in turn else 1)
         a = {"dy_px": c[:, 0], "dx_px": c[:, 1], "dy_smooth": c[:, 0], "dx_smooth": c[:, 1]}
         path.add(a, sharp, 100.0, 100.0 + (steps[k] if steps else 0.001))
-        reason = path.reason(None)
+        reason = path.reason()
         dy, dx, *_ = path.next(reason is not None)
         applied = np.column_stack([dy, dx])
         if reason:
@@ -1770,7 +2057,10 @@ def test_a_loop_record_is_read_back_from_its_volume(tmp_path):
         f.require_group("tomo_pal/provenance").attrs.update(tag="m2", bin=2, center_px=100.0, tilt_deg=20.0)
     assert curve._recorded(volume) is None
     made = {"op": "align.curve_loop", "tag": "m", "new_tag": "m2", "bin": 2, "curve": "artifacts/m2_curve10.h5"}
-    curve._record(volume, made | path.record(reason))
+    # One reading the volume has it whole, as it was, and does not stop the record.
+    with h5py.File(volume, "r") as reader:
+        curve._record(volume, made | path.record(reason))
+        assert "loop" not in reader["tomo_pal/provenance"].attrs
     rec = curve._recorded(volume)
     assert rec == json.loads(json.dumps(made | path.record(reason)))
     last, before = r[-1], r[-2]
@@ -1933,6 +2223,11 @@ def test_an_extrapolated_round_that_leaves_more_to_move_is_not_built_on(monkeypa
     assert r[5]["q"] == pytest.approx(r[5]["pending_nonrigid_px"] / r[3]["pending_nonrigid_px"])
     assert r[5]["gain"] == r[5]["band_focus"] / r[3]["band_focus"] - 1
     assert reason == "converged" and len(r) > 6 and path.record(reason)["per_round"]["on_path"][4] is False
+    # By the change rule too: what round 5 moved the curve by is from round 3's, which it went on from.
+    path, _, r, _ = _rounds(_rule(mpe_after=3, max_change_px=1e-6))
+    assert [x["on_path"] for x in r[:6]] == [True] * 4 + [False, True]
+    assert r[4]["change_px"] == curve._rms(r[4]["curve"] - r[3]["curve"])
+    assert r[5]["change_px"] == curve._rms(r[5]["curve"] - r[3]["curve"]) != curve._rms(r[5]["curve"] - r[4]["curve"])
     # A step ten times the last round's update is not taken at all.
     far = lambda xs: (np.ravel(xs[-1]) - 11 * (np.ravel(xs[-1]) - np.ravel(xs[-2])), np.zeros(len(xs) - 1))  # noqa: E731
     monkeypatch.setattr(curve, "_mpe", far)

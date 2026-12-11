@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from contextlib import ExitStack, contextmanager
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator, Literal
 
@@ -11,11 +11,12 @@ import h5py
 import numpy as np
 from pydantic import BaseModel, Field
 
-from tomo_pal import Refused, _core, beamlines, dxchange, locks
-from tomo_pal.artifacts import written
-from tomo_pal.dispatch import Context, refuse_scan_file
+from tomo_pal import Exists, Refused, _core, beamlines, dxchange, locks
+from tomo_pal.artifacts import staged
+from tomo_pal.dispatch import Context, import_lock_path, refuse_record
 from tomo_pal.ops.registry import InPath, OptOutPath, OutputParams, Params, Result, op
 from tomo_pal.project import Group, ProjectFile, Scan, Tag, is_under
+from tomo_pal.scans import file as scan_file
 
 
 class RawScan(BaseModel):
@@ -72,7 +73,7 @@ def _put(f: ProjectFile, scan: Scan, overwrite: bool) -> None:
         f.scan.append(scan)
         return
     if not overwrite:
-        raise Refused(f"scan {scan.tag} exists; pass overwrite to replace it")
+        raise Exists(f"scan {scan.tag}")
     scan.group = old.group
     if scan.series is None:
         scan.series, scan.energy_ev = old.series, old.energy_ev
@@ -88,9 +89,8 @@ def _relative(ctx: Context, path: str) -> str:
 def _import_lock(ctx: Context, raw: str) -> Iterator[None]:
     """One import per project at a time, from its checks through its commit:
     an import's output path and tag cannot change hands while it runs."""
-    with ExitStack() as held:
-        with ctx.waiting("another import", f"importing {raw}"):
-            held.enter_context(locks.locked(ctx.project.work_dir / ".import.lock"))
+    with locks.locked(import_lock_path(ctx.project), waiting=ctx.waiting("another import")):
+        ctx.progress(0.0, f"importing {raw}")
         yield
 
 
@@ -118,6 +118,7 @@ class ImportResult(Result):
     result=ImportResult,
     default_out=lambda p, _: {"out": f"h5/{p.tag}_bin{p.bin}.h5"},
     writes_scan="tag",
+    scans=(),
 )
 def import_(ctx: Context, p: ImportParams) -> ImportResult:
     """Import raw scan folder `raw` as DXchange h5 `out`, bin×bin mean binned,
@@ -129,12 +130,11 @@ def import_(ctx: Context, p: ImportParams) -> ImportResult:
     with _import_lock(ctx, p.raw):
         # Rechecked under the lock; the dispatcher checked both before it.
         if ctx.project.reload().find_scan(p.tag) and not p.overwrite:
-            raise Refused(f"scan {p.tag} exists; pass overwrite to replace it")
-        existed = out.exists()
-        if existed and not p.overwrite:
-            raise Refused(f"out: {out} exists; pass overwrite to replace it")
-        refuse_scan_file(ctx.project, "out", out, p.tag)
-        with written(out) as part:
+            raise Exists(f"scan {p.tag}")
+        if out.exists() and not p.overwrite:
+            raise Exists(str(out), "out")
+        refuse_record(ctx.project, "out", out, {p.tag})
+        with staged(out) as part:
             r = json.loads(
                 _core.bl7c_import(
                     str(ctx.project.raw_root),
@@ -145,17 +145,11 @@ def import_(ctx: Context, p: ImportParams) -> ImportResult:
                 )
             )
             dxchange.conform(part)
-        scan = RawScan(**r["scan"])
-        h5 = _relative(ctx, p.out)
-        entry = Scan(tag=p.tag, kind=scan.kind, raw=scan.raw, h5=h5, bin=p.bin)
-        try:
-            ctx.project.commit(lambda f: _put(f, entry, p.overwrite))
-        except BaseException:
-            # No entry (an adopt may have taken the tag): a file this import
-            # created must not outlive it.
-            if not existed:
-                out.unlink(missing_ok=True)
-            raise
+            scan = RawScan(**r["scan"])
+            h5 = _relative(ctx, p.out)
+            entry = Scan(tag=p.tag, kind=scan.kind, raw=scan.raw, h5=h5, bin=p.bin)
+            # No entry (an adopt may have taken the tag), no file.
+            ctx.project.commit(lambda f: _put(f, entry, p.overwrite), {out: part})
     return ImportResult(
         scan=scan,
         tag=p.tag,
@@ -227,6 +221,7 @@ class ImportFromResult(Result):
     result=ImportFromResult,
     default_out=lambda p, _: {"out": f"h5/{p.tag}_bin{p.bin}.h5"},
     writes_scan="tag",
+    scans=(),
 )
 def import_from(ctx: Context, p: ImportFromParams) -> ImportFromResult:
     """Import another beamline's scan at `path`, laid out as dxchange's
@@ -241,28 +236,22 @@ def import_from(ctx: Context, p: ImportFromParams) -> ImportFromResult:
     given = beamlines.Given(p.ind_tomo, p.ind_flat, p.ind_dark, p.exchange_rank, p.layer, p.data_path, p.image_key_path)
     with _import_lock(ctx, p.path):
         if ctx.project.reload().find_scan(p.tag) and not p.overwrite:
-            raise Refused(f"scan {p.tag} exists; pass overwrite to replace it")
-        existed = out.exists()
-        if existed and not p.overwrite:
-            raise Refused(f"out: {out} exists; pass overwrite to replace it")
-        refuse_scan_file(ctx.project, "out", out, p.tag)
+            raise Exists(f"scan {p.tag}")
+        if out.exists() and not p.overwrite:
+            raise Exists(str(out), "out")
+        refuse_record(ctx.project, "out", out, {p.tag})
         if not src.exists() and not src.parent.is_dir():
             raise Refused(f"no {src}")
         lay = beamlines.layout(p.format, src, given)
         theta = beamlines.angles(lay, lay.proj.about()[0], p.first_deg, p.last_deg, f"{p.format} {src}")
         attrs = {"binning": np.uint32(p.bin), "kind": p.kind, "source": p.path, "format": p.format}
-        with written(out) as part:
+        with staged(out) as part:
             shape = beamlines.write(
                 lay, part, theta, attrs, lambda done, total: ctx.progress(done / total, f"{done}/{total} frames")
             )
-        h5 = _relative(ctx, p.out)
-        entry = Scan(tag=p.tag, kind=p.kind, raw=p.path, h5=h5, bin=p.bin)
-        try:
-            ctx.project.commit(lambda f: _put(f, entry, p.overwrite))
-        except BaseException:
-            if not existed:
-                out.unlink(missing_ok=True)
-            raise
+            h5 = _relative(ctx, p.out)
+            entry = Scan(tag=p.tag, kind=p.kind, raw=p.path, h5=h5, bin=p.bin)
+            ctx.project.commit(lambda f: _put(f, entry, p.overwrite), {out: part})
     return ImportFromResult(
         tag=p.tag, h5=h5, shape=shape, n_flat=lay.flat.about()[0], n_dark=lay.dark.about()[0], artifacts=[p.out]
     )
@@ -287,24 +276,29 @@ class AdoptResult(Result):
 def adopt(ctx: Context, p: AdoptParams) -> AdoptResult:
     """Add an existing DXchange h5 to the project as `tag`, with its binning
     stated: `bin` and `kind` must agree with the file's /tomo_pal attributes
-    when it has them. An existing tag is replaced only with `overwrite`."""
-    with h5py.File(p.h5, "r") as f:
-        data, theta = f.get("exchange/data"), f.get("exchange/theta")
-        if data is None or theta is None:
-            raise Refused(f"{p.h5} has no exchange/data and exchange/theta")
-        if data.ndim != 3 or theta.shape != data.shape[:1]:
-            raise Refused(f"{p.h5}: data {data.shape} with theta {theta.shape}")
-        shape = data.shape
-        attrs = dxchange.attrs(f)
-    raw = p.raw
-    for k, want in [("binning", p.bin), ("kind", p.kind), ("source", raw)]:
-        have = attrs.get(k)
-        if have is not None and want is not None and have != want:
-            raise Refused(f"{p.h5}: /tomo_pal {k} is {have!r}, not {want!r}")
-    raw = raw or attrs.get("source")
-    h5 = _relative(ctx, p.h5)
-    entry = Scan(tag=p.tag, kind=p.kind, raw=raw, h5=h5, bin=p.bin)
-    ctx.project.commit(lambda f: _put(f, entry, p.overwrite))
+    when it has them. An existing tag is replaced only with `overwrite`.
+    Refused while a job writes `h5`: it would record the file that job
+    replaces."""
+    from tomo_pal import jobs
+
+    with jobs.claimed(ctx.project, f"scan.adopt ({ctx.caller})", {p.h5}, set()):
+        with h5py.File(p.h5, "r") as f:
+            data, theta = f.get("exchange/data"), f.get("exchange/theta")
+            if data is None or theta is None:
+                raise Refused(f"{p.h5} has no exchange/data and exchange/theta")
+            if data.ndim != 3 or theta.shape != data.shape[:1]:
+                raise Refused(f"{p.h5}: data {data.shape} with theta {theta.shape}")
+            shape = data.shape
+            attrs = dxchange.attrs(f)
+        raw = p.raw
+        for k, want in [("binning", p.bin), ("kind", p.kind), ("source", raw)]:
+            have = attrs.get(k)
+            if have is not None and want is not None and have != want:
+                raise Refused(f"{p.h5}: /tomo_pal {k} is {have!r}, not {want!r}")
+        raw = raw or attrs.get("source")
+        h5 = _relative(ctx, p.h5)
+        entry = Scan(tag=p.tag, kind=p.kind, raw=raw, h5=h5, bin=p.bin)
+        ctx.project.commit(lambda f: _put(f, entry, p.overwrite))
     return AdoptResult(tag=p.tag, h5=h5, shape=shape)
 
 
@@ -322,7 +316,12 @@ def conform(ctx: Context, p: ConformParams) -> ConformResult:
     flats' angles, /measurement and /process) into the files of scans `tags`
     as an import now does, in place and without reading the raw frames. What
     a file's /tomo_pal does not record is taken from the project's entry
-    and, when the raw root is there, from the scan folder's own header."""
+    and, when the raw root is there, from the scan folder's own header. A
+    file that states it all already is left as it is; one that does not is
+    refused while a job reads or writes it, or may: one whose op does not
+    say which scans it reads."""
+    from tomo_pal import jobs
+
     f = ctx.project.reload()
     scans = f.scan if p.tags is None else [f.find_scan(t) for t in p.tags]
     if None in scans:
@@ -331,7 +330,7 @@ def conform(ctx: Context, p: ConformParams) -> ConformResult:
     if Path(ctx.project.raw_root).is_dir():
         d = json.loads(_core.bl7c_discover(str(ctx.project.raw_root)))
         found = {s["raw"]: s for s in d["scans"]}
-    files = []
+    todo: dict[Path, dict] = {}
     for s in scans:
         raw = found.get(s.raw, {})
         known = {
@@ -341,10 +340,13 @@ def conform(ctx: Context, p: ConformParams) -> ConformResult:
             "exptime_s": raw.get("exptime_s"),
             "speed_dps": raw.get("speed_dps"),
         }
-        path = ctx.project.work_dir / s.h5
-        dxchange.conform(path, {k: v for k, v in known.items() if v is not None})
-        files.append(str(path))
-    return ConformResult(files=files)
+        todo[scan_file(ctx.project, s)] = {k: v for k, v in known.items() if v is not None}
+    stale = {str(path.resolve()) for path, known in todo.items() if not dxchange.conforms(path, known)}
+    if stale:
+        with jobs.claimed(ctx.project, f"scan.conform ({ctx.caller})", set(), stale):
+            for path, known in todo.items():
+                dxchange.conform(path, known)
+    return ConformResult(files=[str(path) for path in todo])
 
 
 class AssignParams(Params):

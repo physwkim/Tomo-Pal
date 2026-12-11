@@ -9,10 +9,10 @@ import numpy as np
 from silx.gui import qt
 
 from tomo_pal import _core, units
-from tomo_pal.artifacts import load_h5
 from tomo_pal.gui.tabs.base import Tab, button, spin
 from tomo_pal.jobs import JobState
 from tomo_pal.ops.registry import Result
+from tomo_pal.render import window
 
 # tomoxide's names; its CUDA laminography takes these three algorithms only.
 CHOICES = {
@@ -22,6 +22,13 @@ CHOICES = {
         "none", "vo-all", "fw", "ti", "sf", "vo-sort", "vo-filter", "vo-large", "vo-dead", "vo-fit",
     ),
     "retrieve_phase_method": ("none", "paganin", "Gpaganin", "farago"),
+}
+# The recipe rows' labels; the fields set are tomoxide's.
+LABELS = {
+    "algorithm": "algorithm",
+    "filter_name": "filter",
+    "remove_stripe_method": "stripe removal",
+    "retrieve_phase_method": "phase retrieval",
 }
 GAP = 8  # px between the planes
 ROI_HELP = "ROI layer: draw the signal rectangle first, the background second"
@@ -49,6 +56,8 @@ class PreviewTab(Tab):
     def __init__(self, win):
         super().__init__(win)
         self.on_result("recon.preview", lambda p, r: self._show(r), channel="preview")
+        for op in ("recon.compare", "recon.split"):
+            self.on_done(op, self._show_job)
         self.view = self.viewer("preview")
         self.info = qt.QLabel(wordWrap=True)
         self.cnr = qt.QTableWidget(0, 6)
@@ -73,7 +82,8 @@ class PreviewTab(Tab):
             c = qt.QComboBox()
             c.addItems(["", *items])
             c.currentIndexChanged.connect(lambda _: self.preview())
-            rec.addRow(k, c)
+            c.setToolTip(f"recipe field {k}")  # the name a variant or "more fields" sets it by
+            rec.addRow(LABELS[k], c)
             self.combos[k] = c
         self.extra = qt.QLineEdit(placeholderText='{"num_iter": 10}')
         self.extra.editingFinished.connect(self.preview)
@@ -123,8 +133,10 @@ class PreviewTab(Tab):
         recipe = dict(self.project.data.recon)
         recipe.update({k: c.currentText() for k, c in self.combos.items() if c.currentText()})
         try:
-            if self.extra.text().strip():
-                recipe.update(json.loads(self.extra.text()))
+            more = json.loads(self.extra.text()) if self.extra.text().strip() else {}
+            if not isinstance(more, dict):
+                raise ValueError("more fields: not a JSON object")
+            recipe.update(more)
             c, t = self.center.text().strip(), self.tilt.text().strip()
             return {
                 "tag": tag,
@@ -198,8 +210,7 @@ class PreviewTab(Tab):
     def _show(self, r: Result) -> None:
         a = r.arrays
         self._result(None)
-        for name in [lay.name for lay in self.view.model.layers if lay.name.startswith(("v", "half"))]:
-            self.view.model.layers.remove(name)
+        self._drop_job_layers()
         planes(self.view, a["slice"], a["xz"], a["yz"], r.window)
         z, y, x = r.at
         self.z.blockSignals(True)
@@ -213,6 +224,11 @@ class PreviewTab(Tab):
             f"center {r.center_px:.2f} px, {units.beam(r.tilt_deg)}, z {z} y {y} x {x} of depth {r.depth}; {fields}"
         )
 
+    def _drop_job_layers(self) -> None:
+        """The layers of the compare or split shown, which the next shown replaces."""
+        for name in [lay.name for lay in self.view.model.layers if lay.name.startswith(("variant ", "half "))]:
+            self.view.model.layers.remove(name)
+
     def show_result(self, op: str, params: dict, r: Result) -> None:
         super().show_result(op, params, r)
         self._hold()
@@ -224,6 +240,7 @@ class PreviewTab(Tab):
         self._filled = None if p is None else self._inputs(p)
 
     def on_context(self) -> None:
+        super().on_context()
         self._z_set = False
         self.on_project()
 
@@ -265,8 +282,13 @@ class PreviewTab(Tab):
         if "ROI" in self.view.model.layers:
             roi = self.view.model.layers["ROI"]
             rects = [d for d, t in zip(roi.data, roi.shape_type) if t == "rectangle"]
-            if len(rects) >= 2:
-                p["signal"], p["background"] = _rect(rects[0]), _rect(rects[1])
+            if len(rects) < 2:
+                self.say(
+                    f"Preview: the ROI layer has {len(rects)} of its two rectangles: draw the signal and "
+                    "the background, or delete the layer to compare without a CNR"
+                )
+                return
+            p["signal"], p["background"] = _rect(rects[0]), _rect(rects[1])
         self.submit("recon.compare", p)
 
     def split(self) -> None:
@@ -275,14 +297,15 @@ class PreviewTab(Tab):
             p.update(self._where())
             self.submit("recon.split", p)
 
-    def on_job(self, st: JobState) -> None:
-        if st.status != "done" or st.op not in ("recon.compare", "recon.split"):
+    def _show_job(self, st: JobState) -> None:
+        got = self.load(st.result["artifacts"][0])
+        if got is None:
             return
-        _, a = load_h5(st.result["artifacts"][0])
-        r = st.result
+        a, r = got[1], st.result
         self._job = st
         self._arrays = a
         self._hold()
+        self._drop_job_layers()
         if st.op == "recon.compare":
             vs = r["variants"]
             self.cnr.setRowCount(len(vs))
@@ -305,7 +328,7 @@ class PreviewTab(Tab):
             self.frc.addYMarker(1 / 7, legend="1/7", text="1/7", color="gray")
             self._result(self.frc)
             for i, half in enumerate(("even", "odd")):
-                w = (float(np.percentile(a["slice"][i], 0.5)), float(np.percentile(a["slice"][i], 99.5)))
+                w = window(a["slice"][i])
                 self.view.replace(f"half {half}", a["slice"][i], contrast_limits=w, colormap="gray", visible=i == 0)
             res = "none below 1/7" if r["resolution_px"] is None else f"{r['resolution_px']:.1f} px"
             self.info.setText(

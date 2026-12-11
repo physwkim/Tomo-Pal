@@ -11,6 +11,7 @@ from silx.gui import qt
 from tomo_pal import _core, scans
 from tomo_pal.gui.tabs.base import BAD, GOOD, WARN, Tab, badge, button, spin
 from tomo_pal.ops.registry import Result
+from tomo_pal.render import window
 
 
 def projections(path, n: int, shape: tuple[int, int]) -> da.Array:
@@ -62,6 +63,7 @@ class RawTab(Tab):
         self._tag: str | None = None
 
     def on_context(self) -> None:
+        super().on_context()
         if self.win.tag == self._tag:
             return
         self._tag = self.win.tag
@@ -73,8 +75,6 @@ class RawTab(Tab):
         self.run("raw.frame", {"tag": self._tag})
 
     def _stack(self, tag: str, r: Result) -> None:
-        if tag != self._tag:
-            return
         _, path = scans.find(self.project, tag)
         self.theta = scans.theta_deg(path)
         stack = projections(str(path), len(self.theta), tuple(r.shape))
@@ -110,7 +110,7 @@ class RawTab(Tab):
 
     def _drift(self, r: Result) -> None:
         a = r.arrays
-        w = (float(min(a["first"].min(), a["turn"].min())), float(max(a["first"].max(), a["turn"].max())))
+        w = window(np.stack([a["first"], a["turn"]]), 0, 100)
         # The pair alone: added to what is under it, it would wash it out white.
         self.view.replace("first", a["first"], contrast_limits=w, colormap="green", blending="opaque")
         self.view.replace("turn", a["turn"], contrast_limits=w, colormap="magenta", blending="additive")

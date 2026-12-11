@@ -1,11 +1,15 @@
 import json
 import multiprocessing as mp
+import os
+import subprocess
+import sys
 import tomllib
 
 import pytest
 import tomli_w
 
-from tomo_pal import Refused, _core
+from tomo_pal import Refused, _core, artifacts
+from tomo_pal import project as project_file
 from tomo_pal.project import RECIPE, Energy, Group, Project, Scan, ZBand
 
 
@@ -38,6 +42,348 @@ def test_failed_mutation_writes_nothing(project):
     with pytest.raises(RuntimeError):
         project.commit(bad)
     assert project.path.read_bytes() == before
+
+
+def test_a_commits_files_take_their_places_only_with_its_record(project, monkeypatch):
+    old, new = project.work_dir / "old.h5", project.work_dir / "new.h5"
+    old.write_bytes(b"old")
+    files = lambda: {p.name: p.read_bytes() for p in project.work_dir.iterdir() if p.suffix == ".h5"}
+
+    def commit(mutation):
+        with artifacts.staged(old) as a, artifacts.staged(new) as b:
+            a.write_bytes(b"replaced")
+            b.write_bytes(b"made")
+            project.commit(mutation, {old: a, new: b})
+
+    def refuse(f):
+        raise Refused("no")
+
+    def full(path, data):
+        raise OSError("disk full")
+
+    with pytest.raises(Refused):
+        commit(refuse)
+    assert files() == {"old.h5": b"old"}
+    with monkeypatch.context() as m:
+        # After the files took their places.
+        m.setattr(project_file, "_write", full)
+        with pytest.raises(OSError):
+            commit(lambda f: None)
+    assert files() == {"old.h5": b"old"}
+    assert project.reload().project.revision == 0
+    commit(lambda f: None)
+    assert files() == {"old.h5": b"replaced", "new.h5": b"made"}
+    assert project.reload().project.revision == 1
+
+
+def test_a_job_stopped_inside_a_commit_leaves_the_files_to_its_record(project, monkeypatch):
+    old, write = project.work_dir / "old.h5", project_file._write
+    old.write_bytes(b"old")
+
+    def stopped(path, data):
+        # The watchdog's, as the op's thread goes on to write.
+        artifacts.discard()
+        write(path, data)
+
+    monkeypatch.setattr(project_file, "_write", stopped)
+    with artifacts.staged(old) as part:
+        part.write_bytes(b"new")
+        project.commit(lambda f: None, {old: part})
+    assert (old.read_bytes(), project.reload().project.revision) == (b"new", 1)
+
+
+def _put(path, data):
+    """As an op writes a file: beside it, then renamed to it."""
+    with artifacts.written(path) as part:
+        part.write_bytes(data)
+
+
+def test_files_are_put_back_as_the_innermost_block_that_did_not_end_found_them(tmp_path):
+    a, b, record = tmp_path / "a", tmp_path / "b", tmp_path / "record"
+    a.write_bytes(b"0")
+    undone = []
+    back = lambda: artifacts.recover(record, lambda notes: None, lambda notes: undone.append(notes[0]))
+    with artifacts.restored(record, [a, b], back, "outer"):
+        with artifacts.written(a) as part:
+            part.write_bytes(b"1")
+        with pytest.raises(KeyError), artifacts.restored(record, [a, b], back, "inner"):
+            with artifacts.written(a) as part:
+                part.write_bytes(b"2")
+            _put(b, b"2")
+            raise KeyError
+        assert (a.read_bytes(), b.exists(), undone) == (b"1", False, ["inner"])
+        b.write_bytes(b"1")
+    assert (a.read_bytes(), b.read_bytes(), undone) == (b"1", b"1", ["inner"])
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["a", "b"]
+
+
+def test_a_step_that_does_not_end_leaves_a_file_another_made_under_its_own_files_number(project, capfd, monkeypatch):
+    a, n = project.work_dir / "a.h5", project.work_dir / "n.h5"
+    a.write_bytes(b"old")
+    stat, freed = os.stat, {}
+
+    def reusing(path, *args, **kw):
+        # A filesystem that gives a new file the number of the one removed
+        # before it, as ext4 does, once that one has no name left.
+        st = stat(path, *args, **kw)
+        was = freed.get(str(path))
+        if was is None or any(stat(x).st_ino == was for x in project.work_dir.iterdir()):
+            return st
+        return os.stat_result((st.st_mode, was, *st[2:]))
+
+    monkeypatch.setattr(artifacts.os, "stat", reusing)
+
+    def other(path):
+        freed[str(path)] = stat(path).st_ino
+        path.unlink()
+        path.write_bytes(b"theirs")
+
+    with pytest.raises(KeyError), project.whole([], [a, n]):
+        for path in (a, n):
+            _put(path, b"first")
+            _put(path, b"new")
+        other(a)
+        other(n)
+        raise KeyError
+    assert [x.read_bytes() for x in (a, n)] == [b"theirs", b"theirs"]
+    err = capfd.readouterr().err
+    assert [f"{x} was replaced since" in err for x in (a, n)] == [True, True]
+    assert sorted(x.name for x in project.work_dir.iterdir() if x.name.startswith(".") and "lock" not in x.name) == []
+
+
+def test_a_step_that_ends_on_a_missing_file_raises_that_and_puts_its_files_back(tmp_path):
+    record, a = tmp_path / "record.toml", tmp_path / "a.h5"
+    record.write_text("")
+    a.write_bytes(b"found")
+    back = lambda: artifacts.recover(record, lambda notes: None, lambda notes: None)
+    with pytest.raises(FileNotFoundError, match="gone.h5"), artifacts.restored(record, [a], back):
+        _put(a, b"new")
+        open(tmp_path / "gone.h5", "rb")
+    assert a.read_bytes() == b"found"
+    assert sorted(x.name for x in tmp_path.iterdir()) == ["a.h5", "record.toml"]
+
+
+def test_a_step_that_does_not_end_leaves_a_file_another_replaced_since_it_wrote_it(project, capfd):
+    a, b, n, m = (project.work_dir / f"{x}.h5" for x in "abnm")
+    a.write_bytes(b"old")
+    b.write_bytes(b"old")
+
+    def other(path):
+        # Another process's: not through this one's `put`.
+        part = path.with_name("theirs")
+        part.write_bytes(b"theirs")
+        os.replace(part, path)
+
+    with pytest.raises(KeyError), project.whole([], [a, b, n, m]):
+        for path in (a, b, n):
+            _put(path, b"new")
+        other(a)
+        other(n)
+        other(m)
+        raise KeyError
+    # Its own are back as it found them; theirs are left, and said to be.
+    assert [x.read_bytes() if x.exists() else None for x in (a, b, n, m)] == [b"theirs", b"old", b"theirs", b"theirs"]
+    err = capfd.readouterr().err
+    assert [f"{x} was replaced since" in err for x in (a, b, n, m)] == [True, False, True, True]
+    assert sorted(x.name for x in project.work_dir.iterdir() if x.name.endswith((".kept", ".held"))) == []
+
+
+def test_a_whole_step_that_does_not_end_leaves_the_scans_and_files_it_found(project):
+    scan = lambda tag, bin: Scan(tag=tag, kind="fly", h5=f"{tag}.h5", bin=bin)
+    project.commit(lambda f: f.scan.extend([scan("a", 2), scan("b", 2)]))
+    a, n = project.work_dir / "a.h5", project.work_dir / "n.h5"
+    a.write_bytes(b"old")
+
+    def step():
+        with project.whole(["a", "n"], [a, n]):
+            a.unlink()
+            _put(n, b"new")
+            project.commit(lambda f: f.scan.__setitem__(0, scan("a", 4)))
+            project.commit(lambda f: f.scan.extend([scan("n", 2), scan("c", 2)]))
+            raise KeyError
+
+    with pytest.raises(KeyError):
+        step()
+    # Not c, which is not the step's.
+    assert [(s.tag, s.bin) for s in project.reload().scan] == [("a", 2), ("b", 2), ("c", 2)]
+    assert a.read_bytes() == b"old" and not n.exists()
+    at = project.revision
+    with pytest.raises(KeyError), project.whole(["a", "n"], [a, n]):
+        raise KeyError
+    assert project.reload().project.revision == at
+
+
+def test_a_scans_file_replaced_under_another_name_goes_with_the_commit_and_is_back_with_its_step(project):
+    scan = lambda h5: Scan(tag="a", kind="fly", h5=h5, bin=2)
+    a, b = project.work_dir / "a.h5", project.work_dir / "b.h5"
+    a.write_bytes(b"old")
+    project.commit(lambda f: f.scan.append(scan("a.h5")))
+
+    def replace(to, part=project.work_dir / "part"):
+        part.write_bytes(to.name.encode())
+        project.commit(lambda f: f.scan.__setitem__(0, scan(to.name)), {to: part})
+
+    with pytest.raises(KeyError), project.whole(["a"], [b]):
+        replace(b)
+        assert not a.exists()
+        raise KeyError
+    assert a.read_bytes() == b"old" and not b.exists() and project.reload().scan[0].h5 == "a.h5"
+    replace(b)
+    assert not a.exists() and b.read_bytes() == b"b.h5"
+    assert sorted(x.name for x in project.work_dir.iterdir() if x.name != "project.toml.lock") == ["b.h5", "project.toml"]
+
+
+# A process that replaces a.h5 and makes n.h5, with the scans that name them, and is killed at `sys.argv[2]`.
+_KILLED = """
+import os, sys
+from pathlib import Path
+from tomo_pal import artifacts
+from tomo_pal import project as project_file
+from tomo_pal.project import Project, Scan
+
+project, at = Project(sys.argv[1]), sys.argv[2]
+a, n = project.work_dir / "a.h5", project.work_dir / "n.h5"
+write, unlink = project_file._write, Path.unlink
+
+def die(*_):
+    os._exit(9)
+
+def written(path, data):
+    write(path, data)
+    die()
+
+def commit(mutation):
+    with artifacts.staged(a) as x, artifacts.staged(n) as y:
+        x.write_bytes(b"new")
+        y.write_bytes(b"new")
+        project.commit(mutation, {a: x, n: y})
+
+def both(f):
+    f.scan[0].bin = 4
+    f.scan.append(Scan(tag="n", kind="fly", h5="n.h5", bin=2))
+
+if at == "as it begins":
+    keep = artifacts._keep
+    artifacts._keep = lambda path, old: keep(path, old) and die()
+    commit(both)
+if at == "before its record":
+    project_file._write = die
+    commit(both)
+if at == "after its record":
+    project_file._write = written
+    commit(both)
+with project.whole(["a", "n"], [a, n]):
+    commit(both)
+    if at == "in a step":
+        die()
+    if at == "in a step's commit":
+        project_file._write = die
+        commit(lambda f: f.scan.pop())
+    if at == "held":
+        print("held", flush=True)
+        sys.stdin.read()
+        raise KeyError
+    Path.unlink = lambda self, **k: die() if self.suffix == ".kept" else unlink(self, **k)
+"""
+
+
+@pytest.mark.parametrize("at", ["as it begins", "before its record", "after its record", "in a step", "in a step's commit", "as a step ends"])
+def test_what_a_killed_process_held_is_put_back_by_the_next_to_open_the_project(project, at):
+    project.commit(lambda f: f.scan.append(Scan(tag="a", kind="fly", h5="a.h5", bin=2)))
+    a, n = project.work_dir / "a.h5", project.work_dir / "n.h5"
+    a.write_bytes(b"old")
+    assert subprocess.run([sys.executable, "-c", _KILLED, str(project.path), at]).returncode == 9
+    scans = [(s.tag, s.bin) for s in Project(project.path).data.scan]
+    # The record tells which: the files are those it names.
+    if at in ("after its record", "as a step ends"):
+        assert (scans, a.read_bytes(), n.read_bytes()) == ([("a", 4), ("n", 2)], b"new", b"new")
+    else:
+        assert (scans, a.read_bytes(), n.exists()) == ([("a", 2)], b"old", False)
+    assert not [p.name for p in project.work_dir.iterdir() if p.suffix in (".kept", ".held", ".scratch", ".tmp") or ".part" in p.name]
+
+
+_STAGED = """
+import sys
+from pathlib import Path
+from tomo_pal import artifacts
+from tomo_pal.project import Project
+
+project = Project(sys.argv[1])
+with artifacts.staged(project.work_dir / "h5/a.h5") as part, artifacts.scratch(part.with_suffix(".toml")) as config:
+    part.write_bytes(b"half")
+    config.write_bytes(b"its")
+    print(part.name, flush=True)
+    sys.stdin.read()
+"""
+
+
+def test_the_scratch_files_of_a_killed_process_are_removed_by_the_next_to_open_the_project(project):
+    with subprocess.Popen([sys.executable, "-c", _STAGED, str(project.path)], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
+        part = project.work_dir / "h5" / child.stdout.readline().decode().strip()
+        # A living process's are left to it, and its own name them: another's of the same output is another file.
+        with artifacts.staged(project.work_dir / "h5/a.h5") as mine:
+            assert mine != part
+        Project(project.path)
+        assert (part.read_bytes(), part.with_suffix(".toml").read_bytes()) == (b"half", b"its")
+        child.kill()
+    assert part.exists()
+    Project(project.path)
+    assert list((project.work_dir / "h5").iterdir()) == []
+    assert [p.name for p in project.work_dir.iterdir() if p.suffix == ".scratch"] == []
+
+
+def test_what_a_living_process_holds_is_left_to_it(project):
+    project.commit(lambda f: f.scan.append(Scan(tag="a", kind="fly", h5="a.h5", bin=2)))
+    a, n = project.work_dir / "a.h5", project.work_dir / "n.h5"
+    a.write_bytes(b"old")
+    with subprocess.Popen(
+        [sys.executable, "-c", _KILLED, str(project.path), "held"], stdin=subprocess.PIPE, stdout=subprocess.PIPE
+    ) as child:
+        assert child.stdout.readline() == b"held\n"
+        assert [(s.tag, s.bin) for s in Project(project.path).data.scan] == [("a", 4), ("n", 2)]
+        assert (a.read_bytes(), n.read_bytes()) == (b"new", b"new")
+        child.stdin.close()
+    assert [(s.tag, s.bin) for s in Project(project.path).data.scan] == [("a", 2)]
+    assert (a.read_bytes(), n.exists()) == (b"old", False)
+
+
+def test_a_step_whose_putting_back_fails_is_put_back_by_the_next_to_open_the_project(project, monkeypatch):
+    scan = lambda tag, bin: Scan(tag=tag, kind="fly", h5=f"{tag}.h5", bin=bin)
+    project.commit(lambda f: f.scan.append(scan("a", 2)))
+    a, n = project.work_dir / "a.h5", project.work_dir / "n.h5"
+    a.write_bytes(b"old")
+
+    def full(path, data):
+        raise OSError("disk full")
+
+    with pytest.raises(OSError, match="disk full"), project.whole(["a", "n"], [a, n]):
+        a.unlink()
+        _put(n, b"new")
+        project.commit(lambda f: f.scan.__setitem__(0, scan("a", 4)))
+        project.commit(lambda f: f.scan.append(scan("n", 2)))
+        # The files go back and the scans cannot.
+        monkeypatch.setattr(project_file, "_write", full)
+        raise KeyError
+    monkeypatch.undo()
+    assert [(s.tag, s.bin) for s in Project(project.path).data.scan] == [("a", 2)]
+    assert (a.read_bytes(), n.exists()) == (b"old", False)
+    assert not [p.name for p in project.work_dir.iterdir() if p.suffix in (".kept", ".held")]
+
+
+def test_a_step_that_does_not_end_leaves_the_scans_another_wrote_since(project):
+    scan = lambda tag, bin: Scan(tag=tag, kind="fly", h5=f"{tag}.h5", bin=bin)
+    project.commit(lambda f: f.scan.extend([scan("a", 2), scan("b", 2)]))
+    other = Project(project.path)
+
+    def theirs(f):
+        f.scan[0] = scan("a", 8)
+        f.scan.append(scan("n", 8))
+
+    with pytest.raises(KeyError), project.whole(["a", "b", "n"], []):
+        project.commit(lambda f: f.scan.__setitem__(slice(None), [scan("a", 4), scan("b", 4)]))
+        other.commit(theirs)
+        raise KeyError
+    assert [(s.tag, s.bin) for s in project.reload().scan] == [("a", 8), ("b", 2), ("n", 8)]
 
 
 def test_invalid_mutation_is_rejected(project):
@@ -104,7 +450,6 @@ def test_concurrent_commits_never_repeat_or_lose_a_revision(project):
     final = Project(project.path).data
     assert final.project.revision == 2 * n
     assert len(final.group) == 2 * n
-
 
 
 def _old(path, *groups):
@@ -182,10 +527,17 @@ def test_an_energy_series_is_xanes_and_holds_each_energy_once(project, xanes, sc
         project.commit(lambda f: f.scan.extend(scans))
 
 
+def test_a_commit_is_refused_the_energy_it_puts_under_a_stack_name_that_holds_another(project):
+    project.commit(lambda f: setattr(f, "energy", Energy()))
+    with pytest.raises(Refused, match="series s holds 8350.001 and 8350.004 eV: .* one, 8350.00"):
+        project.commit(lambda f: f.scan.extend([_series("a", 8350.001), _series("b", 8350.004)]))
+    assert project.reload().scan == []
+
+
 def test_two_series_may_share_an_energy(project):
     def add(f):
-        f.scan.extend([_series("a", 8350.0), _series("b", 8350.0, series="t"), _scan("c")])
+        f.scan.extend([_series("a", 8350.0), _series("b", 8350.0, series="t"), _series("d", 8350.01), _scan("c")])
         f.energy = Energy(ref_ev=8350.0)  # validated on assignment: after the series holding it
 
     f = project.commit(add)
-    assert [(s.series, s.energy_ev) for s in f.scan] == [("s", 8350.0), ("t", 8350.0), (None, None)]
+    assert [(s.series, s.energy_ev) for s in f.scan] == [("s", 8350.0), ("t", 8350.0), ("s", 8350.01), (None, None)]

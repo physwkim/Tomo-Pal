@@ -13,16 +13,17 @@ import numpy as np
 from napari.layers import Points
 from silx.gui import qt
 
-from tomo_pal import Refused
+from tomo_pal import Refused, artifacts
 from tomo_pal.gui import prompts
 from tomo_pal.gui.charge3d import Charge3D
+from tomo_pal.gui.filled import Filled
 from tomo_pal.gui.tabs.base import GOOD, WARN, Tab, badge, button, dspin, floats, refill, spin
 from tomo_pal.gui.viewer import clicked
 from tomo_pal.jobs import JobState
 from tomo_pal.ops.chem import FitParams, FitResult, fit_holds, fit_params, fits
-from tomo_pal.ops.energy import _stamp, stacked
+from tomo_pal.ops.energy import _stamp, stack_keys, stacked
 from tomo_pal.ops.texture import grains
-from tomo_pal.render import window
+from tomo_pal.render import opened, window
 
 # The viewer's layers, bottom to top: the stack at one energy, then each map's
 # dataset in the fit.
@@ -33,6 +34,8 @@ SPACE = {"Gaussian, 3D": "gaussian", "Median, 3D": "median"}
 SPECTRUM = {"None": "none", "Savitzky–Golay": "savgol", "Median": "median"}
 METRIC = {"White line, quadratic": "quadratic", "White line, Gaussian kernel": "kernel"}
 MARKS = ("start", "split", "stop")
+GAP = 0.01  # eV start stays below stop by, at least
+DRAG = "Drag the lines: start and stop color the white-line map, split divides it."
 CUBE = 1  # the spectrum at a click: the mean of the cube of this radius about it
 NECK = 3  # the neck a picked grain is cut at, where none is set
 
@@ -213,6 +216,11 @@ class ChemistryTab(Tab):
         tex.addRow(self.other)
         self.panel.addStretch(1)
         self._rows()
+        self._filled = Filled(
+            self.pre, self.post, self.wl_range, self.fraction, self.largest, self.box, self.neck, self.space,
+            self.sigma, self.size, self.smooth, self.span, self.median, self.map_sigma, self.cap, self.voxel,
+            self.wl_method, self.points, self.kernel,
+        )
 
         self.path: Path | None = None  # the fit shown
         self.meta: FitResult | None = None
@@ -245,6 +253,15 @@ class ChemistryTab(Tab):
         self._show(self._seen[1])
 
     def _show(self, path: Path | None) -> None:
+        if path is not None:
+            # Read whole first: one that does not read leaves the fit shown.
+            with h5py.File(path, "r") as h:
+                meta = FitResult.model_validate_json(h.attrs["meta"])
+                attrs = dict(h.attrs)
+                shape = h["mask"].shape
+                counts, edges = h["histogram"][()], h["histogram_edges"][()]
+                mean = h["mean_spectrum"][()]
+            p = FitParams.model_validate_json(attrs["params"])
         self.path, self.at = path, None
         self.spectrum.clear()
         if path is None:
@@ -261,15 +278,10 @@ class ChemistryTab(Tab):
                 else "Put scans in an energy series in Data first."
             )
             return
-        self.spectrum.setGraphTitle("A click on the map draws the spectrum there")
-        with h5py.File(path, "r") as h:
-            self.meta = FitResult.model_validate_json(h.attrs["meta"])
-            self.attrs = dict(h.attrs)
-            self.shape = h["mask"].shape
-            self.counts, self.edges = h["histogram"][()], h["histogram_edges"][()]
-            self.mean = h["mean_spectrum"][()]
+        self.spectrum.caption.setText("A click on the map draws the spectrum there")
+        self.meta, self.attrs, self.shape, self.counts, self.edges, self.mean = meta, attrs, shape, counts, edges, mean
         self.E = np.array(self.meta.energies_ev)
-        p = FitParams.model_validate_json(self.attrs["params"])
+        self.keys = stack_keys(self.meta.energies_ev, path.name)  # each energy's volume in the stack
         self._fill(p)
         lo, hi = p.wl_range_ev
         if p.wl == "quadratic":
@@ -283,43 +295,58 @@ class ChemistryTab(Tab):
             f"<b>{path.name}</b>: {len(m.energies_ev)} energies; white line by {how}, in {lo:g}–{hi:g} eV; "
             f"{m.voxels} voxels in the mask, of {m.objects} object{'s' if m.objects != 1 else ''}; "
             "its white line and e50 transparent out of it"
+            + ("" if m.e50_ev else f"<br>{self._no_e50(p.pre_below_ev)}")
         )
         self._badge()
         self.energy.blockSignals(True)
         self.energy.clear()
-        self.energy.addItems([f"{e:.2f}" for e in self.E])
+        self.energy.addItems(self.keys)
         self.energy.blockSignals(False)
         self.z.blockSignals(True)
         self.z.setRange(0, self.shape[0] - 1)
         self.z.setValue(sum(m.box[0]) // 2 if p.box else self.shape[0] // 2)
         self.z.blockSignals(False)
-        self.marks = list(m.white_line_ev) if m.white_line_ev else [lo, (lo + hi) / 2, hi]
-        self.e50 = (m.e50_ev[0], m.e50_ev[2]) if m.e50_ev else None
+        start, split, stop = m.white_line_ev or (lo, (lo + hi) / 2, hi)
+        start, stop = opened(start, stop)
+        self.marks = [start, split, stop]
+        self.e50 = opened(m.e50_ev[0], m.e50_ev[2]) if m.e50_ev else None
         self._draw(levels=True)
         self._draw_hist()
 
+    def _no_e50(self, pre_below: float) -> str:
+        """Why the fit found no voxel's e50: where its energies miss the edge."""
+        E, k = self.E, int(np.searchsorted(self.E, pre_below))
+        if 0 < k < len(E) and self.mean[k - 1] < 0.5 <= self.mean[k]:
+            return (
+                f"No voxel has an e50 at these energies: the mask's mean is under half at {E[k - 1]:.1f} eV "
+                f"and past it at {E[k]:.1f} eV, the first above the pre-edge; e50 needs an energy measured between."
+            )
+        return f"No voxel has an e50: none rises through half between two energies above the pre-edge, {pre_below:g} eV."
+
     def _fill(self, p: FitParams) -> None:
-        """The parameters as fit `p` was run with."""
-        self.pre.setText(f"{p.pre_below_ev:g}")
-        self.post.setText(f"{p.post_above_ev:g}")
-        self.wl_range.setText(f"{p.wl_range_ev[0]:g}, {p.wl_range_ev[1]:g}")
-        self.fraction.setValue(p.mask_fraction)
-        self.largest.setChecked(p.largest)
-        self.box.setText("" if p.box is None else _said(p.box))
-        self.neck.setValue(p.neck_vox)
-        self.space.setCurrentText(next(k for k, v in SPACE.items() if v == p.space))
-        self.sigma.setValue(p.sigma_vox)
-        self.size.setValue(p.size)
-        self.smooth.setCurrentText(next(k for k, v in SPECTRUM.items() if v == p.spectrum))
-        self.span.setValue(p.width)
-        self.median.setValue(p.median_px)
-        self.map_sigma.setValue(p.map_sigma_vox)
-        self.cap.setChecked(p.cap)
+        """The parameters as fit `p` was run with, but those edited since
+        they were last filled."""
+        put = self._filled.put
+        put(self.pre, f"{p.pre_below_ev:g}")
+        put(self.post, f"{p.post_above_ev:g}")
+        put(self.wl_range, f"{p.wl_range_ev[0]:g}, {p.wl_range_ev[1]:g}")
+        put(self.fraction, p.mask_fraction)
+        put(self.largest, p.largest)
+        put(self.box, "" if p.box is None else _said(p.box))
+        put(self.neck, p.neck_vox)
+        put(self.space, next(k for k, v in SPACE.items() if v == p.space))
+        put(self.sigma, p.sigma_vox)
+        put(self.size, p.size)
+        put(self.smooth, next(k for k, v in SPECTRUM.items() if v == p.spectrum))
+        put(self.span, p.width)
+        put(self.median, p.median_px)
+        put(self.map_sigma, p.map_sigma_vox)
+        put(self.cap, p.cap)
         if p.voxel_um is not None:
-            self.voxel.setValue(p.voxel_um)
-        self.wl_method.setCurrentText(next(k for k, v in METRIC.items() if v == p.wl))
-        self.points.setValue(p.points)
-        self.kernel.setValue(p.kernel_sigma_ev)
+            put(self.voxel, p.voxel_um)
+        put(self.wl_method, next(k for k, v in METRIC.items() if v == p.wl))
+        put(self.points, p.points)
+        put(self.kernel, p.kernel_sigma_ev)
 
     def _badge(self) -> None:
         if fit_holds(self.project, self.path):
@@ -463,7 +490,7 @@ class ChemistryTab(Tab):
         z, (y, x) = self.z.value(), self.at
         cube = tuple(slice(max(0, c - CUBE), c + CUBE + 1) for c in (z, y, x))
         with h5py.File(stack, "r") as h:
-            s = np.array([h[f"reconstructions/{e:.2f}"][cube].mean(dtype=np.float64) for e in self.E])
+            s = np.array([h[f"reconstructions/{k}"][cube].mean(dtype=np.float64) for k in self.keys])
         with h5py.File(self.path, "r") as h:
             wl, e50, inside = h["peak_energies"][z, y, x], h["e50"][z, y, x], h["mask"][z, y, x]
         pre, post = self.E < self.attrs["pre_max"], self.E > self.attrs["post_min"]
@@ -490,14 +517,22 @@ class ChemistryTab(Tab):
         self.hist.addHistogram(self.counts, self.edges, legend="voxels", color="gray")
         for name, x in zip(MARKS, self.marks):
             color = "black" if name == "split" else "blue"
-            self.hist.addXMarker(x, legend=name, text=name, color=color, draggable=True)
-        self.hist.setGraphTitle("drag the three lines: start and stop color the white-line map, split divides it")
+            kept = lambda x, y, name=name: (self._stays(name, x), y)  # noqa: E731
+            self.hist.addXMarker(x, legend=name, color=color, draggable=True, constraint=kept)
+        self.hist.setGraphTitle("start and stop (blue), split (black)")
         self._said_split()
+
+    def _stays(self, name: str, x: float) -> float:
+        """Where mark `name` dragged to `x` stays: start below stop, which
+        are the map's color range."""
+        if name == "start":
+            return min(x, self.marks[2] - GAP)
+        return max(x, self.marks[0] + GAP) if name == "stop" else x
 
     def _marker_moved(self, event: dict) -> None:
         if event.get("event") != "markerMoved" or event.get("label") not in MARKS:
             return
-        self.marks[MARKS.index(event["label"])] = float(event["x"])
+        self.marks[MARKS.index(event["label"])] = self._stays(event["label"], float(event["x"]))
         self._said_split()
         if self.path is not None and event["label"] != "split":
             self.view.model.layers["White-line energy"].contrast_limits = (self.marks[0], self.marks[2])
@@ -514,7 +549,7 @@ class ChemistryTab(Tab):
         below = float(np.interp(split, self.edges, cum)) / cum[-1]
         self.split.setText(
             f"{below:.0%} below {split:.1f} eV, {1 - below:.0%} above, "
-            f"of the mask's {cum[-1]} voxels with a white line"
+            f"of the mask's {cum[-1]} voxels with a white line\n{DRAG}"
         )
 
     # Running ---------------------------------------------------------------
@@ -564,6 +599,7 @@ class ChemistryTab(Tab):
         p = self._params()
         if p is None:
             return
+        self._filled.settle()
         try:
             stacked(self.project, p["series"])
         except Refused:
@@ -624,6 +660,7 @@ class ChemistryTab(Tab):
         if not found:
             self.say(f"Chemistry: series {series} has no texture correction: Run texture correction first")
             return
+        self._filled.settle()
         self._show(found[0])
 
     def view3d(self) -> None:
@@ -651,15 +688,17 @@ class ChemistryTab(Tab):
         if not dest:
             return
         try:
-            shutil.copyfile(self.path, dest)
-            # Where the stack is, from the copy's place.
-            stack = (self.path.parent / self.attrs["input_file"]).resolve()
-            try:
-                where = os.path.relpath(stack, Path(dest).resolve().parent)
-            except ValueError:  # on another drive
-                where = str(stack)
-            with h5py.File(dest, "r+") as h:
-                h.attrs["input_file"] = where
+            # A new file put at `dest`: one there may be kept by another name.
+            with artifacts.written(dest) as part:
+                shutil.copyfile(self.path, part)
+                # Where the stack is, from the copy's place.
+                stack = (self.path.parent / self.attrs["input_file"]).resolve()
+                try:
+                    where = os.path.relpath(stack, Path(dest).resolve().parent)
+                except ValueError:  # on another drive
+                    where = str(stack)
+                with h5py.File(part, "r+") as h:
+                    h.attrs["input_file"] = where
         except OSError as e:
             self.say(f"Chemistry: {e}")
             return
@@ -697,6 +736,11 @@ class ChemistryTab(Tab):
         self._show(Path(r["artifacts"][0]))
         wl = "none" if r["white_line_ev"] is None else f"median {r['white_line_ev'][1]:.1f} eV"
         self.say(f"Chemistry: job {st.id} fit {r['voxels']} voxels; white line {wl}", 10)
+
+    def on_pick(self, st: JobState) -> None:
+        """A fit picked in the tree shows with all it ran with, edits or not."""
+        self._filled.settle()
+        self.on_job(st)
 
     def on_project(self) -> None:
         refill(self.series, sorted({s.series for s in self.project.data.scan if s.series is not None}))

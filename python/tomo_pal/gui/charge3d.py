@@ -22,11 +22,11 @@ SIDE = 256  # voxels the box's longest side is drawn with at most: binned to it
 FLOOR = 0.1  # the drawn volume's least value in the mask; under it a voxel is clear
 
 
-def _binned(a: np.ndarray, b: int) -> np.ndarray:
-    """Means of `a`'s cubes of `b` voxels, NaN where a cube has no value;
-    what is left past the last whole cube is dropped."""
-    nz, ny, nx = (s // b * b for s in a.shape)
-    cubes = a[:nz, :ny, :nx].reshape(nz // b, b, ny // b, b, nx // b, b)
+def _binned(a: np.ndarray, bins: tuple[int, int, int]) -> np.ndarray:
+    """Means of `a`'s blocks of `bins` (z, y, x) voxels, NaN where a block
+    has no value; what is left past the last whole block is dropped."""
+    (bz, by, bx), (nz, ny, nx) = bins, (s // b for s, b in zip(a.shape, bins))
+    cubes = a[: nz * bz, : ny * by, : nx * bx].reshape(nz, bz, ny, by, nx, bx)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)
         return np.nanmean(cubes, axis=(1, 3, 5)).astype(np.float32)
@@ -49,13 +49,17 @@ class Charge3D(qt.QWidget):
                 self.box = meta.box
             cut = tuple(slice(a, b) for a, b in self.box)
             self.bin = max(1, -(-max(b - a for a, b in self.box) // SIDE))
-            self.maps = {name: _binned(h[key][cut], self.bin) for name, key in MAPS.items()}
+            # A side shorter than a cube is binned whole, not dropped.
+            self.bins = tuple(min(self.bin, b - a) for a, b in self.box)
+            self.maps = {name: _binned(h[key][cut], self.bins) for name, key in MAPS.items()}
         self.lo, self.hi = lo, hi
 
         self.canvas = scene.SceneCanvas(keys="interactive", bgcolor="black", size=(720, 720))
         view = self.canvas.central_widget.add_view()
         view.camera = scene.TurntableCamera(fov=30, elevation=15, azimuth=-60)
-        nz, ny, nx = self.maps["e50"].shape
+        # Each side as long as it is, in cubes.
+        thick = tuple(b / self.bin for b in self.bins)
+        nz, ny, nx = (n * t for n, t in zip(self.maps["e50"].shape, thick))
         # z down the screen, as the slices are numbered.
         root = scene.Node(parent=view.scene)
         root.transform = scene.transforms.STTransform(scale=(1, 1, -1), translate=(0, 0, nz - 1))
@@ -67,6 +71,7 @@ class Charge3D(qt.QWidget):
             clim=(0, 1),
             clipping_planes_coord_system="visual",
         )
+        self.volume.transform = scene.transforms.STTransform(scale=thick[::-1])
         view.camera.set_range(x=(0, nx), y=(0, ny), z=(0, nz))
 
         self.map = qt.QComboBox()
@@ -142,7 +147,7 @@ class Charge3D(qt.QWidget):
         else:
             # The visual's axes are x, y, z, in drawn voxels.
             position, normal = [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]
-            position[2 - axis] = (self.at.value() - self.box[axis][0]) / self.bin
+            position[2 - axis] = (self.at.value() - self.box[axis][0]) / self.bins[axis]
             normal[2 - axis] = 1.0
             self.volume.clipping_planes = np.array([[position, normal]])
             self.at_said.setText(f"{'zyx'[axis]} {self.at.value()}")
@@ -150,8 +155,14 @@ class Charge3D(qt.QWidget):
 
     def _save(self) -> None:
         dest = prompts.save_file(self, "Save screenshot", "charge3d.png", "PNG (*.png)")
-        if dest:
-            self.grab().save(dest)
+        if not dest:
+            return
+        if not dest.lower().endswith(".png"):
+            dest += ".png"  # Qt takes the format from the name, and knows none without
+        if self.grab().save(dest, "PNG"):
+            self.said.setText(f"Saved {dest}.")
+        else:
+            self.said.setText(f"Not saved: {dest} could not be written.")
 
     def close_canvas(self) -> None:
         self.canvas.close()

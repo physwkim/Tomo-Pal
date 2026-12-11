@@ -328,15 +328,16 @@ Compare/Split 결과(표, 변형 레이어)는 위 입력을 바꾸거나 **Prev
 digest라서, ROI·z·후보를 바꿔 다시 돌리면 앞 결과를 덮지 않고 새 파일이 된다.
 입력이 같고 그 작업 뒤 프로젝트와 데이터가 바뀌지 않았으면 다시 돌리지 않고 그
 작업의 결과를 보여 준다. 그 사이 프로젝트가 바뀌었으면(예: 값을 Decide함) 같은
-입력은 `… exists; pass overwrite to replace it`으로 거절되고, GUI에는 이 결과
-파일을 덮어쓰는 옵션이 없다.
+입력은 `… exists; pass overwrite to replace it`으로 거절되고, GUI는 `… exists.
+Replace it?`라고 물어 Yes면 그 결과 파일을 덮어쓰며 다시 돌린다.
 
 ## 5. Batch: 최종 volume 재구성
 
 1. 위 머리글에 group과 적용될 레시피가 나온다(`group mount_step: recipe [recon]
    algorithm = 'fourierrec', filter_name = 'parzen', dtype = 'float32'`). 표는
    group의 scan마다 center px, tilt °, algorithm, filter, 출력 파일, 상태(`exists`,
-   `to make`)다. 아래에 batch GPU의 사용 여부가 나온다.
+   `to make`, `not recorded`, `not a final volume: <이유>`)다. 아래에 batch GPU의
+   사용 여부가 나온다.
 
    ![batch](20-batch.png)
 
@@ -351,6 +352,14 @@ digest라서, ROI·z·후보를 바꿔 다시 돌리면 앞 결과를 덮지 않
    미정이므로 다음은 `Next: Volume — read the z band`이다.
 
    ![완료](22-batch-done.png)
+
+   만든 volume은 project에 그 scan의 최종 volume으로 적히고, 에너지 정합,
+   texture, chemistry는 이 기록만 읽는다. 기록이 생기기 전에 만든 volume은
+   상태가 `not recorded`이고 `finals`에 세지 않는다. 그 행을 골라 **Adopt
+   selected**를 누르면 그 scan의 최종 volume으로 한 번 적힌다(`recon.adopt`).
+   그 scan 전체의 volume이 아닌 파일은(다른 bin, 일부 slice나 frame, 앱 밖에서
+   바뀐 기록된 파일) 상태가 `not a final volume: <이유>`이고, 최종 volume이 없는
+   것으로 세며, 그것을 읽는 작업은 이유를 들어 거부된다.
 
 4. 다른 컴퓨터에서 돌리려면 **copy for GPU**를 고르고 **Copy commands**로 셸
    명령을 복사한다.
@@ -527,7 +536,9 @@ stack or registration: Run fit again`(주황)이면 다시 돌려야 한다. 파
   layer controls에서 정한다. **z** 슬라이더로 slice를 옮긴다. mask 밖의 white
   line과 e50은 투명하다. layer list에서 White-line energy나 e50을 고르면
   **range**에 `from, to` eV를 적어 그 layer의 색 범위를 정한다(layer controls의
-  contrast limits와 같은 값이다).
+  contrast limits와 같은 값이다). e50이 있는 voxel이 하나도 없으면(측정한
+  energy가 edge의 절반 지점을 건너뛰면) e50 layer는 비고, fit 정보 줄에 그
+  까닭이 적힌다.
 - **spectrum**: map을 클릭하면 그 둘레 3×3×3 voxel의 평균 스펙트럼(검정)이
   mask 평균(회색 점선), 그 voxel의 white line(빨강)과 함께 나온다. 제목에 그
   자리의 white line과 e50이 적힌다.

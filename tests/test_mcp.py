@@ -333,6 +333,7 @@ def test_a_roll_scan_shows_each_rolls_slice_and_xz_plane_and_names_the_roll_foun
     _, caption = figures.render("align.roll_scan", r | {"verdict": {"kind": "railed"}, "roll_deg": None}, {"layer": layer, "xz": xz})
     assert caption.splitlines()[0].endswith("Verdict railed, no roll:")
 
+
 def test_a_loop_shows_its_first_and_last_rounds_and_some_between_from_its_planes_file():
     rng = np.random.default_rng(0)
     layer = rng.random((8, 64, 64), dtype="f4")

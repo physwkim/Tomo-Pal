@@ -1,14 +1,17 @@
 import json
 import unicodedata
+from contextlib import ExitStack
 
 import h5py
 import numpy as np
 import pytest
 import tifffile
 
-from tomo_pal import Refused, TomoPalError, _core, dispatch
+from tomo_pal import Refused, TomoPalError, _core, dispatch, dxchange, jobs, locks
+from tomo_pal import project as project_file
+from tomo_pal.dispatch import import_lock_path
 from tomo_pal.ops import REGISTRY
-from tomo_pal.project import Project, Scan
+from tomo_pal.project import Energy, Project, Scan
 
 STEP = unicodedata.normalize("NFD", "360도 step")
 STEP_RAW = f"{STEP}/S_N4_proj"
@@ -162,12 +165,67 @@ def test_conform_brings_an_older_file_to_what_an_import_writes(project, raw, run
         assert f["measurement/instrument/detector/binning_x"][()] == 4
         assert f["process/acquisition/setup/number_of_whites"][()] == 0
         assert "theta_white" not in f["exchange"]
-    # Twice is once.
+    # Twice is once, and the second writes nothing.
+    was = path.stat().st_mtime_ns
     dispatch.run("scan.conform", {"tags": ["f"]}, project=project, caller="cli")
     with h5py.File(path) as f:
         assert tree(f) == want
+    assert path.stat().st_mtime_ns == was
     with pytest.raises(Refused, match="no scan"):
         dispatch.run("scan.conform", {"tags": ["none"]}, project=project, caller="cli")
+    # A scan whose file is gone is refused as every op refuses it, all scans or named.
+    path.unlink()
+    for params in ({}, {"tags": ["f"]}):
+        with pytest.raises(Refused, match=r"scan f: .*f_bin2\.h5 does not exist"):
+            dispatch.run("scan.conform", params, project=project, caller="cli")
+
+
+def test_conform_is_refused_under_a_job_that_reads_the_file_or_may(project, raw, run_job):
+    r = run_job(project, "scan.import", {"raw": FLY_RAW, "tag": "f"})
+    path = project.work_dir / r.h5
+    d = jobs.jobs_dir(project) / "20260101-000000-recon.run-abcd"
+    d.mkdir(parents=True)
+    at = {"project": str(project.path), "gpu": None, "created": "2026-01-01T00:00:00", "host": "elsewhere"}
+
+    def job(op, params, status="running"):
+        st = jobs.JobState(id=d.name, op=op, params=params, caller="cli", status=status, **at)
+        (d / "state.json").write_text(st.model_dump_json())
+
+    job("recon.run", {"tag": "f"})
+    assert dispatch.run("scan.conform", {}, project=project, caller="cli").files == [str(path)]
+    with h5py.File(path, "r+") as f:
+        del f["implements"]
+    was = path.stat().st_mtime_ns
+    # The job reads this scan, or what it reads cannot be told (params it cannot read, an op unknown here).
+    for op, params in [("recon.run", {"tag": "f"}), ("recon.run", {"scan": "g"}), ("gone.op", {"tag": "g"})]:
+        job(op, params)
+        with pytest.raises(Refused, match=f"job {d.name} is reading .*f_bin2.h5"):
+            dispatch.run("scan.conform", {}, project=project, caller="cli")
+        assert path.stat().st_mtime_ns == was
+    # A job on another scan, and one that reads none, leave this one's file free.
+    job("recon.run", {"tag": "g"})
+    dispatch.run("scan.conform", {}, project=project, caller="cli")
+    with h5py.File(path) as f:
+        assert "implements" in f
+    with h5py.File(path, "r+") as f:
+        del f["implements"]
+    job("export.bin", {"volume": "v.h5"})
+    dispatch.run("scan.conform", {}, project=project, caller="cli")
+    with h5py.File(path) as f:
+        assert "implements" in f
+
+
+def test_a_submit_reading_a_scan_is_refused_while_a_job_writes_its_file(project, raw, run_job):
+    r = run_job(project, "scan.import", {"raw": FLY_RAW, "tag": "f"})
+    path = str((project.work_dir / r.h5).resolve())
+    op = REGISTRY["recon.run"]
+    assert dispatch.reads(op, op.params(tag="f"), project) == {path}
+    assert dispatch.reads(op, op.params(tag="none"), project) == set()
+    at = {"project": str(project.path), "gpu": None, "created": "", "caller": "cli", "status": "running"}
+    writer = jobs.JobState(id="w", op="scan.import", params={"raw": FLY_RAW, "tag": "f", "out": path}, **at)
+    reader = jobs.JobState(id="r", op="recon.run", params={"tag": "f"}, **at)
+    assert jobs.busy(project, [writer], dispatch.reads(op, op.params(tag="f"), project), set()) == (writer, "writing", path)
+    assert jobs.busy(project, [reader], set(), {path}) == (reader, "reading", path)
 
 
 def test_import_averages_a_step_scans_frames_at_each_angle(project, run_job):
@@ -258,11 +316,13 @@ def test_reimport_needs_overwrite_and_keeps_the_group(project, raw, run_job):
     with pytest.raises(Refused, match="scan s exists"):
         REGISTRY["scan.import"].fn(dispatch.Context(project, "cli", lambda f, m: seen.append(m), _core.CancelToken()), late)
     # Refused before reading a frame.
-    assert seen == ["waiting for another import", f"importing {STEP_RAW}"]
+    assert seen == [f"importing {STEP_RAW}"]
     assert not (project.work_dir / "b.h5").exists()
     run_job(project, "scan.import", {"raw": FLY_RAW, "tag": "s", "bin": 1, "overwrite": True})
     (s,) = Project(project.path).data.scan
     assert (s.raw, s.bin, s.h5, s.group) == (FLY_RAW, 1, "h5/s_bin1.h5", "m1")
+    # The file it replaced went with the entry that named it.
+    assert sorted(f.name for f in (project.work_dir / "h5").iterdir()) == ["s_bin1.h5"]
 
 
 def test_only_the_op_writing_a_scan_replaces_its_file(project, raw, run_job):
@@ -302,10 +362,49 @@ def test_an_import_that_loses_its_tag_removes_its_file(project, raw, run_job, tm
     assert s.h5 == str(other)
 
 
-def test_a_failed_import_ends_its_wait_message(project, raw, run_job):
-    seen = []
+@pytest.mark.parametrize("op", ["scan.import", "scan.import_from"])
+def test_an_import_whose_commit_fails_leaves_the_scan_it_was_to_replace(project, raw, run_job, monkeypatch, op):
+    run_job(project, "scan.import", {"raw": STEP_RAW, "tag": "s"})
+    out = project.work_dir / "h5/s_bin2.h5"
+    frames, record = out.read_bytes(), project.path.read_bytes()
+    with h5py.File(raw / "t.h5", "w") as f:
+        f["exchange/data"] = np.ones((4, 4, 6), "u2")
+        f["exchange/data_white"] = np.ones((1, 4, 6), "u2")
+        f["exchange/data_dark"] = np.zeros((1, 4, 6), "u2")
+        f["exchange/theta"] = np.array([0.0, 45.0, 90.0, 135.0])
+    params = {
+        "scan.import": {"raw": FLY_RAW},
+        "scan.import_from": {"format": "aps_2bm", "path": "t.h5", "bin": 2},
+    }[op]
+
+    def full(path, data):
+        raise OSError("disk full")
+
+    # The project file's write is a commit's last step.
+    monkeypatch.setattr(project_file, "_write", full)
+    for more in ({"tag": "s", "overwrite": True}, {"tag": "s", "overwrite": True, "bin": 1}, {"tag": "n"}):
+        with pytest.raises(OSError, match="disk full"):
+            run_job(project, op, params | more)
+        assert out.read_bytes() == frames
+        assert project.path.read_bytes() == record
+        assert [f.name for f in out.parent.iterdir()] == ["s_bin2.h5"]
+
+
+def test_an_import_reports_a_wait_only_for_another_import_and_ends_it(project, raw, run_job):
+    seen, params = [], {"raw": "missing/S_proj", "tag": "s"}
     with pytest.raises(TomoPalError):
-        run_job(project, "scan.import", {"raw": "missing/S_proj", "tag": "s"}, lambda f, m: seen.append((f, m)))
+        run_job(project, "scan.import", params, lambda f, m: seen.append((f, m)))
+    assert seen == [(0.0, "importing missing/S_proj")]
+    seen.clear()
+    other = ExitStack()
+    other.enter_context(locks.locked(import_lock_path(project)))
+
+    def progress(f, m):
+        seen.append((f, m))
+        other.close()
+
+    with pytest.raises(TomoPalError):
+        run_job(project, "scan.import", params, progress)
     assert seen == [(0.0, "waiting for another import"), (0.0, "importing missing/S_proj")]
 
 
@@ -334,8 +433,11 @@ def test_adopt_checks_the_file_against_what_it_is_told(project, raw, run_job, tm
         adopt(tag="a", raw=STEP_RAW)
     with pytest.raises(Refused, match="scan f exists"):
         adopt(tag="f")
-    assert adopt(tag="a").shape == (4, 2, 3)
-    assert Project(project.path).data.find_scan("a").raw == FLY_RAW
+    # A scan's file is one scan's, however a scan comes by it.
+    with pytest.raises(Refused, match="scan a: .*f_bin2.h5 is scan f's file"):
+        adopt(tag="a")
+    assert adopt(tag="f", overwrite=True).shape == (4, 2, 3)
+    assert Project(project.path).data.find_scan("f").raw == FLY_RAW
 
     bad = tmp_path / "bad.h5"
     with h5py.File(bad, "w") as f:
@@ -361,3 +463,75 @@ def test_assign_group_creates_moves_and_unassigns(project, raw, run_job):
     with pytest.raises(Refused, match=r"no scan \['x'\]"):
         assign(["s", "x"], "m1")
     assert Project(project.path).data.find_scan("s").group is None
+
+
+def test_conform_is_refused_under_a_job_only_on_the_scans_it_reads(project, raw, run_job):
+    r = run_job(project, "scan.import", {"raw": FLY_RAW, "tag": "f"})
+    path = project.work_dir / r.h5
+    d = jobs.jobs_dir(project) / "20260101-000000-align-abcd"
+    d.mkdir(parents=True)
+    at = {"project": str(project.path), "gpu": None, "created": "2026-01-01T00:00:00", "host": "elsewhere"}
+    more = {"volume": "v.h5", "curve": "c.h5", "new_tag": "n", "centers_px": [1.0, 2.0]}
+    other = project.work_dir / "h5/c_bin2.h5"
+    jobs_ = [name for name, o in REGISTRY.items() if name.startswith("align.") and o.cost == "job"]
+    assert len(jobs_) == 11
+
+    def under(name, params, why=None, stale=path):
+        need = {k: more[k] for k, f in REGISTRY[name].params.model_fields.items() if f.is_required() and k not in params}
+        st = jobs.JobState(id=d.name, op=name, params=need | params, caller="cli", status="running", **at)
+        (d / "state.json").write_text(st.model_dump_json())
+        with h5py.File(stale, "r+") as f:
+            f.pop("implements", None)
+        if why:
+            with pytest.raises(Refused, match=why):
+                dispatch.run("scan.conform", {}, project=project, caller="cli")
+        else:
+            dispatch.run("scan.conform", {}, project=project, caller="cli")
+            with h5py.File(stale) as f:
+                assert "implements" in f
+
+    reading = f"job {d.name} is reading .*f_bin2.h5"
+    for name in jobs_:
+        under(name, {"tag": "g"})
+        under(name, {"tag": "f"}, reading)
+    # Scans no field names: the holdout's halves, the scan energy.apply's
+    # frames were moved from, a series' scans.
+    other.write_bytes(path.read_bytes())
+    with h5py.File(other, "r+") as f:
+        dxchange.record(f).attrs["curve"] = json.dumps({"source": "f"})
+
+    def more_scans(f):
+        f.energy = Energy()
+        f.find_scan("f").series = "ser"
+        f.find_scan("f").energy_ev = 8000.0
+        f.scan.append(Scan(tag="c", kind="fly", raw=FLY_RAW, h5="h5/c_bin2.h5", bin=2))
+
+    project.commit(more_scans)
+    under("align.curve_holdout", {"tag": "g", "new_tag": "n"}, stale=other)
+    under("energy.apply", {"tag": "g", "new_tag": "n"})
+    under("energy.apply", {"tag": "c", "new_tag": "n"}, reading)
+    for name in ("chem.texture", "chem.texture_spectrum"):
+        under(name, {"series": "none"})
+        under(name, {"series": "ser"}, reading)
+    project.commit(lambda f: setattr(f.find_scan("c"), "tag", "n_odd_moved"))
+    under("align.curve_holdout", {"tag": "g", "new_tag": "n"}, f"job {d.name} is reading .*c_bin2.h5", other)
+    project.commit(lambda f: f.scan.remove(f.find_scan("n_odd_moved")))
+    under("align.curve_holdout", {"tag": "g", "new_tag": "n"})
+
+
+def test_a_file_written_in_place_in_a_step_that_does_not_end_is_back_as_the_step_found_it(project, raw, run_job):
+    r = run_job(project, "scan.import", {"raw": FLY_RAW, "tag": "f"})
+    path = project.work_dir / r.h5
+    with h5py.File(path, "r+") as f:
+        del f["implements"]
+    was = path.read_bytes()
+    with pytest.raises(KeyError), project.whole([], [path]):
+        dispatch.run("scan.conform", {}, project=project, caller="cli")
+        with h5py.File(path) as f:
+            assert "implements" in f
+        raise KeyError
+    assert path.read_bytes() == was
+    # Not held, it is written where it is.
+    at = path.stat().st_ino
+    dispatch.run("scan.conform", {}, project=project, caller="cli")
+    assert path.stat().st_ino == at and path.read_bytes() != was

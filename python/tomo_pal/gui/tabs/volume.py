@@ -14,12 +14,13 @@ import numpy as np
 from PIL import Image
 from silx.gui import qt
 
-from tomo_pal import Refused, TomoPalError, units
+from tomo_pal import Refused, TomoPalError, scans, units
 from tomo_pal.gui.tabs.base import BAD, GOOD, WARN, Tab, badge, button, spin
 from tomo_pal.jobs import JobState
 from tomo_pal.mcp import figures
 from tomo_pal.ops.registry import Result
 from tomo_pal.ops.volume import Unheld, data, provenance, tilt_of
+from tomo_pal.project import Group
 from tomo_pal.render import window
 
 # What each rendering draws along a ray; None draws the voxels themselves.
@@ -71,7 +72,8 @@ class VolumeTab(Tab):
     def __init__(self, win):
         super().__init__(win)
         self.on_result("volume.valid_fov", lambda p, r: self._show_fov(r), channel="volume-fov")
-        self.on_result("volume.focus_by_z", lambda p, r: self._show_focus(r), channel="volume-focus")
+        self.on_result("volume.focus_by_z", self._show_focus, channel="volume-focus")
+        self.on_done("export.bin", self._binned)
         self.views = {
             "z": self.viewer("z slice"),
             "y": self.viewer("xz", docked=False),
@@ -106,10 +108,10 @@ class VolumeTab(Tab):
         layout.addWidget(self.fov)
         layout.addWidget(self.pages, 1)
         self.path: Path | None = None
+        self._file: tuple | None = None  # `volume_file` of the one shown
         self.shape: tuple[int, int, int] | None = None
         self.at = [0, 0, 0]  # (z, y, x) the three planes cross at
-        self._focus: Result | None = None
-        self._fov: Result | None = None
+        self._fov: Result | None = None  # kept: "focus", the focus by z drawn
         self._syncing = False
         for axis, v in self.views.items():
             v.model.dims.events.current_step.connect(lambda e, axis=axis: self._stepped(axis))
@@ -143,13 +145,19 @@ class VolumeTab(Tab):
     # Volume ----------------------------------------------------------------
 
     def on_context(self) -> None:
+        super().on_context()
         vol = self.win.volume
         path = None if vol is None else self.project.work_dir / vol
-        if path == self.path:
+        file = self.volume_file()
+        if file == self._file:
             return
+        self._file = file
         self.path = path
+        # Of the same params when the file was rewritten, and no longer its.
+        self.keep("focus", {}, None)
+        self.runner.supersede("volume-focus")
         self.shape = None  # no plane follows the sliders until the layers exist
-        self._focus = self._fov = None
+        self._fov = None
         self.plot.clear()
         self.fov.clear()
         for v in (*self.views.values(), self.view3d):
@@ -186,7 +194,7 @@ class VolumeTab(Tab):
             s.setRange(0, nz - 1)
         # The group's band, else every slice: never the last volume's band.
         z0, z1 = 0, nz - 1
-        g = self.win.find_group()
+        g = self._group(prov)
         zb = None if g is None else g.z_band
         if zb is not None and "bin" in prov:
             # A band read at another binning, or a volume of unknown tilt, is not shown.
@@ -199,9 +207,18 @@ class VolumeTab(Tab):
         if self.pages.currentIndex() == 1:
             self._load3d()
 
+    def _group(self, prov: dict) -> Group | None:
+        """The group of the scan the volume was made from, the one whose z
+        band is the volume's, as `export` binds it; None when the project has
+        no such scan."""
+        scan = self.project.data.find_scan(prov.get("tag", ""))
+        return None if scan is None else scans.group_of(self.project, scan)
+
     def on_project(self) -> None:
         if self.win.volume is not None and not (self.project.work_dir / self.win.volume).exists():
             self.win.set_context(volume=None)
+        else:
+            self.on_context()
 
     # The three planes ------------------------------------------------------
 
@@ -280,8 +297,8 @@ class VolumeTab(Tab):
             self.plot.setGraphTitle("focus by z …")
             self.run("volume.focus_by_z", {"volume": vol, "step": self.step.value()}, failed=self.plot.setGraphTitle)
 
-    def _show_focus(self, r: Result) -> None:
-        self._focus = r
+    def _show_focus(self, p: dict, r: Result) -> None:
+        self.keep("focus", p, r)
         self.plot.clear()
         spans = figures.shaded(r.band, r.air, r.wrap)
         # The markers named here: silx writes a marker's text at the plot's
@@ -304,7 +321,7 @@ class VolumeTab(Tab):
         self._band_edited()
 
     def _band_edited(self) -> None:
-        if self._focus is None:
+        if self.kept("focus") is None:
             return
         for name, s in (("z0", self.z0), ("z1", self.z1)):
             self.plot.addXMarker(s.value(), legend=name, color="blue", draggable=True)
@@ -317,11 +334,13 @@ class VolumeTab(Tab):
             s.blockSignals(False)
 
     def decide_band(self) -> None:
-        r = self._focus
+        r = self.kept("focus")
         if r is None or self.path is None:
             self.say("Volume: run Focus by z first")
             return
-        prov = provenance(self.path)
+        prov = self.load(self.path, provenance)
+        if prov is None:
+            return
         unknown = "Volume: this volume has no provenance: its bin and tilt are unknown"
         try:
             tilt = tilt_of(prov, unknown)
@@ -331,10 +350,16 @@ class VolumeTab(Tab):
         if "bin" not in prov:
             self.say(unknown)
             return
+        g = self._group(prov)
+        if g is None:
+            scan = f"scan {prov['tag']}" if "tag" in prov else "the scan this volume was made from"
+            lacks = "has no group" if self.project.data.find_scan(prov.get("tag", "")) else "is not in the project"
+            self.say(f"Volume: {scan} {lacks}: no group's z band is this volume's")
+            return
         z0, z1 = sorted((self.z0.value(), self.z1.value()))
         band = {"z": [z0, z1], "bin": int(prov["bin"]), "tilt_deg": tilt, "depth": self.shape[0]}
         suggested = r.band is not None and tuple(r.band) == (z0, z1)
-        self.decide("z_band", band, [self.figure("volume.focus_by_z", r)], "focus" if suggested else "eye")
+        self.decide("z_band", band, [self.figure("volume.focus_by_z", r)], "focus" if suggested else "eye", g.name)
 
     # 3D --------------------------------------------------------------------
 
@@ -345,11 +370,15 @@ class VolumeTab(Tab):
     def _load3d(self) -> None:
         if self.path is None or "3D" in self.view3d.model.layers:
             return
+        if self.load(self.path, provenance) is None:
+            return
         b = binned(self.path)
         if b is None:
             self.say("Volume: no binned volume yet: Bin 2×2×2 for 3D", 30)
             return
-        d = np.asarray(data(b), dtype=np.float32)
+        d = self.load(b, lambda p: np.asarray(data(p), dtype=np.float32))
+        if d is None:
+            return
         k = 1 if b == self.path else 2
         self.view3d.model.add_image(
             d,
@@ -379,17 +408,21 @@ class VolumeTab(Tab):
         if vol:
             self.submit("export.bin", {"volume": vol})
 
-    def on_job(self, st: JobState) -> None:
-        if st.op == "export.bin" and st.status == "done" and self.pages.currentIndex() == 1:
+    def _binned(self, st: JobState) -> None:
+        if self.pages.currentIndex() == 1:
             self._load3d()
 
     # Snapshot --------------------------------------------------------------
 
     def snapshot(self) -> None:
+        vol = self.need("volume")
+        if vol is None:
+            return
+        if self.path is None:
+            self.say(f"Volume: {vol} could not be read: there is no view to save")
+            return
         what = "3d" if self.pages.currentIndex() == 1 else f"z{self.at[0]}"
         v = self.view3d if what == "3d" else self.views["z"]
-        if self.path is None:
-            return
         img = v.qt_viewer.screenshot(flash=False)
         buf = io.BytesIO()
         Image.fromarray(img).save(buf, "PNG")

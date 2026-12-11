@@ -3,15 +3,13 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from pathlib import Path
 
-from pydantic import ValidationError
-
-from tomo_pal import TomoPalError, dispatch
+from tomo_pal import Refused
 from tomo_pal.ops.chem import fit_holds, fits
 from tomo_pal.ops.energy import registration
-from tomo_pal.ops.registry import REGISTRY
 from tomo_pal.project import TILTED, Decision, Geometry, Group, Project, Scan
+from tomo_pal.scans import final_of
+
 
 def latest(owner: Group | Geometry | Scan, field: str) -> Decision | None:
     return next((d for d in reversed(owner.decisions) if d.field == field), None)
@@ -39,17 +37,16 @@ def unconfirmed(owner: Group | Geometry | Scan) -> list[Decision]:
 
 
 def finals(project: Project, group: Group) -> tuple[int, int]:
-    """How many of the group's scans have their final volume, of how many: a
-    scan `recon.run` refuses to name one for has none."""
-    tags = [s.tag for s in project.data.scan if s.group == group.name]
+    """How many of the group's scans have their final volume, of how many."""
+    members = [s for s in project.data.scan if s.group == group.name]
     done = 0
-    for t in tags:
+    for s in members:
         try:
-            p = dispatch.resolve(REGISTRY["recon.run"], {"tag": t}, project)
-        except (TomoPalError, ValidationError):
+            final_of(project, s)
+        except Refused:
             continue
-        done += Path(p.out).exists()
-    return done, len(tags)
+        done += 1
+    return done, len(members)
 
 
 def registered(project: Project, group: Group) -> bool:
@@ -57,7 +54,10 @@ def registered(project: Project, group: Group) -> bool:
     and its registration still holds."""
     scans = project.data.scan
     for series in {s.series for s in scans if s.group == group.name and s.series is not None}:
-        reg = registration(project, series)
+        try:
+            reg = registration(project, series)
+        except (OSError, KeyError, ValueError):  # one that does not read is none
+            reg = None
         held = set() if reg is None else {e.tag for e in reg[0].scans} - reg[1]
         if {s.tag for s in scans if s.series == series} - held:
             return False
@@ -69,7 +69,10 @@ def fitted(project: Project, group: Group) -> bool:
     stack as that stands."""
     scans = project.data.scan
     series = {s.series for s in scans if s.group == group.name and s.series is not None}
-    return all(any(fit_holds(project, f) for f in fits(project, s)) for s in series)
+    try:
+        return all(any(fit_holds(project, f) for f in fits(project, s)) for s in series)
+    except (OSError, KeyError, ValueError):  # a fit that does not read holds for none
+        return False
 
 
 @dataclass(frozen=True)

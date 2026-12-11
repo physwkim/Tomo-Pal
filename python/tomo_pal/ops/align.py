@@ -18,7 +18,7 @@ from pydantic import BaseModel, Field
 from tomo_pal import Refused, _core, scans, units
 from tomo_pal.artifacts import save_h5
 from tomo_pal.dispatch import Context
-from tomo_pal.ops.registry import LAMINO, TOMO, OptOutPath, OutputParams, Params, Result, op
+from tomo_pal.ops.registry import LAMINO, TOMO, OptOutPath, OutputParams, Params, Result, Rows, op
 from tomo_pal.project import Group, Project, Scan
 
 DEFAULT_TILT_DEG = 20.0
@@ -128,7 +128,7 @@ Estimator = Literal["vo", "entropy", "pc"]
 class EstimateParams(Params):
     tag: str
     method: Estimator = "vo"
-    slices: tuple[int, int] | None = None  # vo, entropy: inclusive; default: the group's z band, else the middle 10
+    slices: Rows | None = None  # vo, entropy: inclusive; default: the group's z band, else the middle 10
     search_px: float = Field(50.0, gt=0)  # vo: the coarse search about the middle column
 
 
@@ -182,7 +182,7 @@ class HalvesParams(OutputParams):
     tag: str
     center_px: float | None = None  # where the search starts; default: pc's estimate (the first projection's pair)
     search_px: float = Field(4.0, gt=0)  # the first grid, start ± search_px (two scan pixels or more) in steps of one
-    slices: tuple[int, int] | None = None  # inclusive; default: the group's z band, else the middle 10
+    slices: Rows | None = None  # inclusive; default: the group's z band, else the middle 10
     recipe: dict[str, Any] | None = None  # default: the project's [recon]
     out: OptOutPath = None  # default artifacts/<tag>_halves_c<start>_<digest>.h5
 
@@ -232,6 +232,7 @@ def _halves_out(p: HalvesParams, _: Project) -> dict[str, str]:
     gpu=True,
     default_out=_halves_out,
     kinds=TOMO,
+    scans=("tag",),
 )
 def center_halves(ctx: Context, p: HalvesParams) -> HalvesResult:
     """The rotation axis of a full-turn scan `tag` where its two half turns,
@@ -463,6 +464,12 @@ def _tilt_scan_out(p: TiltScanParams, _: Project) -> dict[str, str]:
     return {"out": f"artifacts/{p.tag}_tilts_c{c}_t{_stem(min(t))}-{_stem(max(t))}_{_digest(p)}.h5"}
 
 
+def _bind_tilt_scan(p: TiltScanParams, project: Project) -> TiltScanParams:
+    # p keeps center_px None: the run reads the center decided by then.
+    _decided_center(scans.find(project, p.tag)[0], p.center_px)
+    return p
+
+
 @op(
     "align.tilt_scan",
     cost="job",
@@ -470,7 +477,9 @@ def _tilt_scan_out(p: TiltScanParams, _: Project) -> dict[str, str]:
     result=TiltScanResult,
     gpu=True,
     default_out=_tilt_scan_out,
+    bind=_bind_tilt_scan,
     kinds=LAMINO,
+    scans=("tag",),
 )
 def tilt_scan(ctx: Context, p: TiltScanParams) -> TiltScanResult:
     """Reconstruct scan `tag` fully at each tilt, score it by the mean slice
@@ -568,6 +577,12 @@ def _parallel_focus(
     return f, z, layer
 
 
+def _bind_compare(p: CompareParams, project: Project) -> CompareParams:
+    # p keeps tilt_deg None: the run reads the tilt decided by then.
+    _tilt(project, p.tilt_deg)
+    return p
+
+
 @op(
     "align.center_compare",
     cost="job",
@@ -575,6 +590,8 @@ def _parallel_focus(
     result=CompareResult,
     gpu=True,
     default_out=_compare_out,
+    bind=_bind_compare,
+    scans=("tag",),
 )
 def center_compare(ctx: Context, p: CompareParams) -> CompareResult:
     """Reconstruct scan `tag` fully at each center of `centers_px` and keep

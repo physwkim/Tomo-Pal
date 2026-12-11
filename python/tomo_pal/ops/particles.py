@@ -30,8 +30,8 @@ from scipy import ndimage
 from tomo_pal import Refused
 from tomo_pal.artifacts import load_h5, save_h5
 from tomo_pal.dispatch import Context
-from tomo_pal.ops.energy import StackParams, _stack_out, _stack_reads, _stamp, stacked
-from tomo_pal.ops.registry import InPath, OptOutPath, OutputParams, Result, op
+from tomo_pal.ops.energy import StackParams, _stack_out, _stack_reads, _stamp, stack_keys, stacked
+from tomo_pal.ops.registry import InPath, OptOutPath, OutputParams, Result, ZRange, op
 from tomo_pal.project import Project, Tag
 
 SIZE_EDGES_UM = (0, 3, 4, 5, 6, 7.5, 8.5, 10, 1e9)  # size classes of the jump_rel median
@@ -291,7 +291,8 @@ def corrected_stack(path: Path, median_px: int, bg_um: float, voxel_um: float) -
     the voxels every energy covers."""
     with h5py.File(path, "r") as h:
         E = h["energies"][()]
-        V = {float(e): np.asarray(h[f"reconstructions/{e:.2f}"][()], np.float32) for e in E}
+        keys = stack_keys(E.tolist(), Path(path).name)
+        V = {float(e): np.asarray(h[f"reconstructions/{k}"][()], np.float32) for e, k in zip(E, keys)}
     valid = np.ones(next(iter(V.values())).shape, bool)
     for v in V.values():
         valid &= np.isfinite(v) & (v != 0)
@@ -405,7 +406,7 @@ def collective(pos: np.ndarray, disp: np.ndarray, good: np.ndarray, sigma: float
 class SegmentParams(OutputParams):
     volume: InPath  # a reconstruction (exchange/data [z, y, x]); below the edge, particles brightest
     voxel_um: float = Field(gt=0)  # its voxel
-    z: tuple[int, int] | None = None  # slices [start, stop); default: the particle layer (texture) +- 8 um
+    z: ZRange | None = None  # slices [start, stop); default: the particle layer (texture) +- 8 um
     field_frac: float = Field(0.84, gt=0, le=1)  # disc of this fraction of the half width, about the volume's middle
     h: float = Field(0.6, gt=0)  # voxels: distance-transform maxima at least this high split particles
     hole_um2: float = Field(6.0, ge=0)  # holes this small in a slice are filled (a hollow core); larger ones are the space between particles
@@ -439,7 +440,7 @@ def layer_rows(path: Path, margin: int) -> tuple[int, int]:
     return max(0, int(r.min()) - margin), min(len(t), int(r.max()) + 1 + margin)
 
 
-@op("particles.segment", cost="job", params=SegmentParams, result=SegmentResult, default_out=_segment_out)
+@op("particles.segment", cost="job", params=SegmentParams, result=SegmentResult, default_out=_segment_out, scans=())
 def segment(ctx: Context, p: SegmentParams) -> SegmentResult:
     """Particles of reconstruction `volume`, taken below the absorption edge
     where they are the brightest phase: x = (v - local background) /
@@ -481,7 +482,7 @@ class TableParams(OutputParams):
     bg_um: float = Field(6.5, gt=0)  # local background: gaussian of the space outside the particles
     turn_max_deg: float = Field(1.5, ge=0)  # searched turn between the segmentation and the stack
     jump_rel_min: float = Field(0.4, ge=0)  # below: little Ni, not an active particle
-    out: OptOutPath = None  # default artifacts/<series>_particles.h5
+    out: OptOutPath = None  # default artifacts/<series>_particle_table.h5
 
 
 class TableResult(Result):
@@ -497,7 +498,8 @@ class TableResult(Result):
 
 
 def _table_out(p: TableParams, _: Project) -> dict[str, str]:
-    return {"out": f"artifacts/{p.series}_particles.h5"}
+    # Not <series>_particles.h5: that is chem.particles' file, of another layout.
+    return {"out": f"artifacts/{p.series}_particle_table.h5"}
 
 
 def _table_reads(p: TableParams, project: Project) -> list[str]:
@@ -505,18 +507,21 @@ def _table_reads(p: TableParams, project: Project) -> list[str]:
     return [*_stack_reads(s, project), str(project.work_dir / _stack_out(s, project)["out"])]
 
 
-def labels_on(seg: dict, arrays: dict, target: np.ndarray, ratio: int, turn_max: float, ctx: Context | None) -> tuple[np.ndarray, np.ndarray, dict]:
+def labels_on(
+    seg: dict, arrays: dict, target: np.ndarray, at: tuple[int, int], ratio: int, turn_max: float, ctx: Context | None
+) -> tuple[np.ndarray, np.ndarray, dict]:
     """A segmentation's labels and solid mask sampled on the grid of mask
-    `target`, `ratio` segmentation voxels per target voxel."""
+    `target`, `ratio` segmentation voxels per target voxel; `at` is the
+    (y, x) of the target's first voxel in the volume it was cut from."""
     lab, sol = arrays["labels"], arrays["solid"].astype(np.float32)
     r = ratio
     nz2 = lab.shape[0] // r * r
     ny2, nx2 = lab.shape[1] // r * r, lab.shape[2] // r * r
     occ = (lab[:nz2, :ny2, :nx2] > 0).reshape(nz2 // r, r, ny2 // r, r, nx2 // r, r).mean((1, 3, 5)).astype(np.float32)
-    occ = _pad(occ, (occ.shape[0], *target.shape[1:]))
+    occ = _pad(occ[:, at[0] :, at[1] :], (occ.shape[0], *target.shape[1:]))
     reg = register_masks(target.astype(np.float32), occ, turn_max, ctx)
     cc = reg["coords"]
-    q = [c * r + (r - 1) / 2 for c in cc]
+    q = [(c + o) * r + (r - 1) / 2 for c, o in zip(cc, (0, *at))]
     inside = (q[0] >= 0) & (q[0] <= lab.shape[0] - 1)
     q[0] = np.clip(q[0], 0, lab.shape[0] - 1)
     lab_t = np.where(inside, ndimage.map_coordinates(lab, q, order=0, cval=0), 0).astype(np.int32)
@@ -525,7 +530,12 @@ def labels_on(seg: dict, arrays: dict, target: np.ndarray, ratio: int, turn_max:
     return lab_t, sol_t, reg
 
 
-@op("particles.table", cost="job", params=TableParams, result=TableResult, default_out=_table_out, xanes=True, reads=_table_reads)
+def _bind_table(p: TableParams, project: Project) -> TableParams:
+    stacked(project, p.series)
+    return p
+
+
+@op("particles.table", cost="job", params=TableParams, result=TableResult, default_out=_table_out, bind=_bind_table, xanes=True, reads=_table_reads, scans=())
 def table(ctx: Context, p: TableParams) -> TableResult:
     """Per particle of `segmentation`, from series `series`' stack: every
     energy after a `median_px` square median and less its local background,
@@ -538,7 +548,7 @@ def table(ctx: Context, p: TableParams) -> TableResult:
     `turn_max_deg`, shift, planes). Writes the table, the labels and solid
     mask on the stack grid and the stack's particle mask."""
     ctx.project.reload()
-    _, path = stacked(ctx.project, p.series)
+    stack, path = stacked(ctx.project, p.series)
     stamp = _stamp(path)
     meta, arr = load_h5(p.segmentation)
     ratio = int(round(p.voxel_um / meta["voxel_um"]))
@@ -547,7 +557,7 @@ def table(ctx: Context, p: TableParams) -> TableResult:
     ctx.progress(0.05, "stack")
     E, C, ncm, valid = corrected_stack(path, p.median_px, p.bg_um, p.voxel_um)
     ctx.progress(0.3, "registering the segmentation")
-    lab, sol, reg = labels_on(meta, arr, ncm, ratio, p.turn_max_deg, ctx)
+    lab, sol, reg = labels_on(meta, arr, ncm, (stack.box[1][0], stack.box[2][0]), ratio, p.turn_max_deg, ctx)
     labs = np.unique(lab)
     labs = labs[labs > 0]
     if labs.size == 0:
@@ -592,22 +602,58 @@ class PairResult(Result):
 
 
 def _pair_out(p: PairParams, _: Project) -> dict[str, str]:
-    a = Path(p.table).stem.replace("_particles", "")
+    # _particles: the table's default name before it was chem.particles' alone.
+    a = Path(p.table).stem.replace("_particle_table", "").replace("_particles", "")
     return {"out": f"artifacts/{a}_{p.series_b}_pair.h5"}
+
+
+def _table(path: Path) -> dict:
+    """The meta of particles.table's file `path`; refused where it is another
+    op's (chem.particles' and particles.segment's end in _particles.h5 too)."""
+    with h5py.File(path, "r") as f:
+        held = json.loads(f.attrs.get("meta", "{}"))
+        if not {"series", "stack", "energies"} <= held.keys() or "ok" not in f:
+            raise Refused(f"{Path(path).name} is not a table of particles.table")
+    return held
+
+
+def _to_pair(project: Project, p: PairParams) -> tuple[dict, Path, Path]:
+    """Table `table`'s meta and both states' stacks; refused while the table is
+    of an earlier stack of A's or follows no NCM particle, or B's stack does
+    not hold or is of other energies: at particles.pair's submit and again
+    at its run."""
+    meta = _table(p.table)
+    _, path_a = stacked(project, meta["series"])
+    if list(_stamp(path_a)) != list(meta["stack"]):
+        raise Refused(f"{Path(p.table).name} is of an earlier stack of series {meta['series']}: table it again with particles.table")
+    with h5py.File(p.table, "r") as f:
+        if not f["ok"][()].any():
+            raise Refused(f"{Path(p.table).name} has no NCM particle to follow")
+    _, path_b = stacked(project, p.series_b)
+    with h5py.File(path_b, "r") as h:
+        e_b = h["energies"][()]
+    if e_b.shape != np.shape(meta["energies"]) or np.abs(e_b - meta["energies"]).max() >= 0.005:
+        raise Refused(f"series {p.series_b}'s energies are not series {meta['series']}'s: the index compares the same energies")
+    return meta, path_a, path_b
+
+
+def _bind_pair(p: PairParams, project: Project) -> PairParams:
+    _to_pair(project, p)
+    return p
 
 
 def _pair_reads(p: PairParams, project: Project) -> list[str]:
     """Both states' stacks: B's, and A's the table was read from."""
     series = [p.series_b]
     if Path(p.table).is_file():
-        series.append(load_h5(p.table)[0]["series"])
+        series.append(_table(p.table)["series"])
     reads: list[str] = []
     for s in (StackParams(series=t) for t in series):
         reads += [*_stack_reads(s, project), str(project.work_dir / _stack_out(s, project)["out"])]
     return reads
 
 
-@op("particles.pair", cost="job", params=PairParams, result=PairResult, default_out=_pair_out, xanes=True, reads=_pair_reads)
+@op("particles.pair", cost="job", params=PairParams, result=PairResult, default_out=_pair_out, bind=_bind_pair, xanes=True, reads=_pair_reads, scans=())
 def pair(ctx: Context, p: PairParams) -> PairResult:
     """State B (series `series_b`) read on the particles of state A's
     `table`: B's stack is corrected as A's was (the table's voxel_um,
@@ -625,19 +671,10 @@ def pair(ctx: Context, p: PairParams) -> PairResult:
     difference of the two reconstructions, not motion. The measurement
     floor is the same pairing of two independent halves of one state
     (recon.run frames even / odd)."""
-    meta_a, A = load_h5(p.table)
     ctx.project.reload()
-    _, path_a = stacked(ctx.project, meta_a["series"])
-    if list(_stamp(path_a)) != list(meta_a["stack"]):
-        raise Refused(f"{Path(p.table).name} is of an earlier stack of series {meta_a['series']}: table it again with particles.table")
+    meta_a, path_a, path_b = _to_pair(ctx.project, p)
+    A = load_h5(p.table)[1]
     ok = A["ok"].astype(bool)
-    if not ok.any():
-        raise Refused(f"{Path(p.table).name} has no NCM particle to follow")
-    _, path_b = stacked(ctx.project, p.series_b)
-    with h5py.File(path_b, "r") as h:
-        e_b = h["energies"][()]
-    if e_b.shape != np.shape(meta_a["energies"]) or np.abs(e_b - meta_a["energies"]).max() >= 0.005:
-        raise Refused(f"series {p.series_b}'s energies are not series {meta_a['series']}'s: the index compares the same energies")
     # One correction for both states: the table's.
     voxel_um, corr = meta_a["voxel_um"], (meta_a["params"]["median_px"], meta_a["params"]["bg_um"], meta_a["voxel_um"])
     ctx.progress(0.05, "stack B")

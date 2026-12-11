@@ -8,19 +8,19 @@ import json
 import math
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import h5py
 import numpy as np
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field
 from scipy import fft as sfft
 from scipy import ndimage
 
-from tomo_pal import Refused, TomoPalError, _core, dispatch, dxchange, scans, units
-from tomo_pal.artifacts import load_h5, save_h5, written
-from tomo_pal.dispatch import Context, refuse_scan_file
-from tomo_pal.ops.curve import _apply_out, _centered, _moved_from, _refuse_corrected, _shifts, _write_moved
-from tomo_pal.ops.registry import REGISTRY, OptInPath, OptOutPath, OutputParams, Params, Result, op
+from tomo_pal import Exists, Refused, _core, dxchange, scans, units
+from tomo_pal.artifacts import load_h5, save_h5, staged, written
+from tomo_pal.dispatch import Context, refuse_record
+from tomo_pal.ops.curve import CORRECTED, _apply_out, _centered, _moved_from, _refuse_corrected, _shifts, _write_moved
+from tomo_pal.ops.registry import OptInPath, OptOutPath, OutputParams, Params, Result, op
 from tomo_pal.ops.scan import _import_lock, _put, _relative
 from tomo_pal.ops.volume import provenance, tilt_of
 from tomo_pal.project import Project, ProjectFile, Scan, Tag
@@ -126,6 +126,20 @@ def scales(f: ProjectFile, series: str) -> dict[str, float]:
     return {t: fac[ev] / fac[e.ref_ev] for t, ev in at.items()}
 
 
+def off_reference(project: Project, series: str) -> list[str]:
+    """The scans of `series` whose frames are not at the reference energy's
+    magnification: the scale energy.apply wrote them at, 1 where it wrote
+    none, is not the one `scales` has for them. None while `scales` is
+    empty: nothing says what they should be at."""
+    out = []
+    for tag, s in scales(project.data, series).items():
+        with h5py.File(scans.find(project, tag)[1], "r") as h:
+            mark = json.loads(dxchange.attrs(h).get(CORRECTED) or "{}")
+        if not math.isclose(mark.get("scale", 1.0), s, rel_tol=1e-9):
+            out.append(tag)
+    return sorted(out)
+
+
 class OpticsParams(Params):
     magnification: float | None = Field(gt=1)  # a series' at its lowest energy; None: unstated
     optical_axis_px: tuple[float, float] | None  # full-resolution detector (x, y); None: the detector middle
@@ -176,7 +190,8 @@ class ApplyResult(Result):
     center_px: float | None  # the new scan's: its source's, the curve's with one, where the scaling puts it; None: undecided
 
 
-def _bind_roll(p: ApplyParams, project: Project) -> ApplyParams:
+def _bind_apply(p: ApplyParams, project: Project) -> ApplyParams:
+    _source(project, p)
     if p.roll_deg is not None:
         return p
     return p.model_copy(update={"roll_deg": project.data.geometry.roll_deg or 0.0})
@@ -196,15 +211,36 @@ def _scale(f: ProjectFile, scan: Scan) -> float:
     return s[scan.tag]
 
 
+def _source(project: Project, p: ApplyParams) -> tuple[ProjectFile, Scan, float, str, Scan, Path]:
+    """What energy.apply moves: the project's file, scan `tag`, its scale,
+    and the scan that keeps the original frames, by tag, entry and file."""
+    f = project.reload()
+    scan, path = scans.find(project, p.tag)
+    s = _scale(f, scan)
+    source = _moved_from(path) or p.tag
+    if p.new_tag == source:
+        raise Refused(f"new_tag: scan {source} keeps the original frames; name the moved ones")
+    orig, opath = scans.find(project, source)
+    _refuse_corrected(opath, source)
+    return f, scan, s, source, orig, opath
+
+
+def _apply_scans(p: Any, project: Project) -> list[str]:
+    """`tag`, and the scan its frames were moved from: output o reads that one's."""
+    scan = project.reload().find_scan(p.tag)
+    return [p.tag] if scan is None else [p.tag, _moved_from(scans.file(project, scan)) or p.tag]
+
+
 @op(
     "energy.apply",
     cost="job",
     params=ApplyParams,
     result=ApplyResult,
     default_out=_apply_out,
-    bind=_bind_roll,
+    bind=_bind_apply,
     writes_scan="new_tag",
     xanes=True,
+    scans=_apply_scans,
 )
 def apply(ctx: Context, p: ApplyParams) -> ApplyResult:
     """Write series scan `tag`'s energy at the reference energy's
@@ -219,14 +255,7 @@ def apply(ctx: Context, p: ApplyParams) -> ApplyResult:
     new scan's own center, from the curve's `next_center_px` with one, else
     from the center decided for the scan the frames are read from, undecided
     while that one's is."""
-    f = ctx.project.reload()
-    scan, path = scans.find(ctx.project, p.tag)
-    s = _scale(f, scan)
-    source = _moved_from(path) or p.tag
-    if p.new_tag == source:
-        raise Refused(f"new_tag: scan {source} keeps the original frames; name the moved ones")
-    orig, opath = scans.find(ctx.project, source)
-    _refuse_corrected(opath, source)
+    f, scan, s, source, orig, opath = _source(ctx.project, p)
     with h5py.File(opath, "r") as h:
         n, rows, cols = h["exchange/data"].shape
     mid = np.array([(rows - 1) / 2, (cols - 1) / 2])
@@ -267,12 +296,24 @@ def apply(ctx: Context, p: ApplyParams) -> ApplyResult:
         fr = fr if still else _core.warp_frames(fr, np.repeat(a, j - i, 0), np.repeat(t, j - i, 0))
         return _core.move_frames(fr, (d[i:j, 0] / s).tolist(), (d[i:j, 1] / s).tolist(), 0.0)
 
+    def place(f: ProjectFile) -> Scan:
+        """`tag`'s entry, whose place in the series `new_tag` may take."""
+        cur = f.find_scan(p.tag)
+        if cur is None or (cur.series, cur.energy_ev) != (scan.series, scan.energy_ev):
+            raise Refused(f"scan {p.tag} left series {scan.series} at {scan.energy_ev:g} eV while it was moved")
+        old = f.find_scan(p.new_tag)
+        if old is not None and old is not cur and old.series is not None:
+            raise Refused(f"new_tag: scan {p.new_tag} is series {old.series}'s at {old.energy_ev:g} eV")
+        return cur
+
     out = Path(p.out)
     with _import_lock(ctx, p.new_tag):
         # Rechecked under the lock; the dispatcher checked the tag before it.
         if ctx.project.reload().find_scan(p.new_tag) and not p.overwrite:
-            raise Refused(f"scan {p.new_tag} exists; pass overwrite to replace it")
-        refuse_scan_file(ctx.project, "out", out, p.new_tag)
+            raise Exists(f"scan {p.new_tag}")
+        refuse_record(ctx.project, "out", out, {p.new_tag})
+        # Before a frame is written; the commit checks it again.
+        place(ctx.project.data)
         mark = {
             "source": source,
             "curve": None if p.curve is None else _relative(ctx, p.curve),
@@ -281,7 +322,7 @@ def apply(ctx: Context, p: ApplyParams) -> ApplyResult:
             "scale": s,
             "optical_axis_px": xy,
         }
-        with written(out) as part:
+        with staged(out) as part:
             shape = _write_moved(
                 opath,
                 part,
@@ -289,31 +330,26 @@ def apply(ctx: Context, p: ApplyParams) -> ApplyResult:
                 mark,
                 lambda e, n: ctx.progress(e / n, f"{e}/{n} frames"),
             )
-        h5 = _relative(ctx, p.out)
-        entry = Scan(
-            tag=p.new_tag,
-            kind=orig.kind,
-            raw=orig.raw,
-            h5=h5,
-            bin=orig.bin,
-            group=scan.group,
-            series=scan.series,
-            energy_ev=scan.energy_ev,
-            **center,
-        )
+            h5 = _relative(ctx, p.out)
+            entry = Scan(
+                tag=p.new_tag,
+                kind=orig.kind,
+                raw=orig.raw,
+                h5=h5,
+                bin=orig.bin,
+                group=scan.group,
+                series=scan.series,
+                energy_ev=scan.energy_ev,
+                **center,
+            )
 
-        def mutate(f: ProjectFile) -> None:
-            # Rechecked under the lock: the series could have changed while the frames were written.
-            cur = f.find_scan(p.tag)
-            if cur is None or (cur.series, cur.energy_ev) != (scan.series, scan.energy_ev):
-                raise Refused(f"scan {p.tag} left series {scan.series} at {scan.energy_ev:g} eV while it was moved")
-            old = f.find_scan(p.new_tag)
-            if old is not None and old is not cur and old.series is not None:
-                raise Refused(f"new_tag: scan {p.new_tag} is series {old.series}'s at {old.energy_ev:g} eV")
-            cur.series = cur.energy_ev = None
-            _put(f, entry, p.overwrite)
+            def mutate(f: ProjectFile) -> None:
+                # Rechecked under the lock: the series could have changed while the frames were written.
+                cur = place(f)
+                cur.series = cur.energy_ev = None
+                _put(f, entry, p.overwrite)
 
-        ctx.project.commit(mutate)
+            ctx.project.commit(mutate, {out: part})
     return ApplyResult(
         tag=p.new_tag,
         h5=h5,
@@ -382,26 +418,13 @@ def _register_out(p: RegisterParams, _: Project) -> dict[str, str]:
     return {"out": f"artifacts/{p.series}_register.h5"}
 
 
-def _final(project: Project, tag: str) -> Path:
-    """Scan `tag`'s final volume as `recon.run` names it now; refused when it
-    names none or the volume is not made."""
-    try:
-        out = Path(dispatch.resolve(REGISTRY["recon.run"], {"tag": tag}, project).out)
-    except (TomoPalError, ValidationError) as e:
-        why = e.errors()[0]["msg"] if isinstance(e, ValidationError) else str(e)
-        raise Refused(f"scan {tag} has no final volume: {why}") from e
-    if not out.is_file():
-        raise Refused(f"scan {tag} has no final volume {out.name}: reconstruct it with recon.run")
-    return out
-
-
 def _register_reads(p: RegisterParams, project: Project) -> list[str]:
     """The final volumes of series `series` there are now."""
     out = []
     for s in project.data.scan:
         if s.series == p.series:
             try:
-                out.append(str(_final(project, s.tag)))
+                out.append(str(scans.final_of(project, s)))
             except Refused:
                 pass  # its submit is refused
     return out
@@ -654,14 +677,47 @@ class _Reference:
         ), field
 
 
+def _to_register(project: Project, series: str) -> tuple[list[Scan], Scan, dict[str, Path], tuple[int, int]]:
+    """Series `series`' scans in energy order, the reference energy's one,
+    their final volumes and the slices registered; refused while one is
+    missing or the volumes' shapes differ: at energy.register's submit and
+    again at its run."""
+    f = project.reload()
+    members = sorted((s for s in f.scan if s.series == series), key=lambda s: s.energy_ev)
+    if not members:
+        raise Refused(f"no series {series}")
+    if f.energy is None or f.energy.ref_ev is None:
+        raise Refused("the reference energy is undecided: decide it with energy.reference")
+    ref = next((s for s in members if s.energy_ev == f.energy.ref_ev), None)
+    if ref is None:
+        raise Refused(f"series {series} does not hold the reference energy {f.energy.ref_ev:g} eV")
+    vols = {s.tag: scans.final_of(project, s) for s in members}
+    shapes = {}
+    for s in members:
+        with h5py.File(vols[s.tag], "r") as h:
+            shapes[s.tag] = h["exchange/data"].shape
+    shape = shapes[ref.tag]
+    for s in members:
+        if shapes[s.tag] != shape:
+            raise Refused(f"scan {s.tag}'s final volume is {shapes[s.tag]}; the reference's is {shape}")
+    return members, ref, vols, _band(project, ref, vols[ref.tag], shape[0])
+
+
+def _bind_register(p: RegisterParams, project: Project) -> RegisterParams:
+    _to_register(project, p.series)
+    return p
+
+
 @op(
     "energy.register",
     cost="job",
     params=RegisterParams,
     result=RegisterResult,
     default_out=_register_out,
+    bind=_bind_register,
     xanes=True,
     reads=_register_reads,
+    scans=(),
 )
 def register(ctx: Context, p: RegisterParams) -> RegisterResult:
     """Register every energy of series `series` to the reference energy in
@@ -688,32 +744,10 @@ def register(ctx: Context, p: RegisterParams) -> RegisterResult:
     checked by the shifts object masks still find in the quarters of the
     reference's object, `residual_by` outline: at most `residual_limit_vox` reads
     "registered", more or unmeasured "check"."""
-    f = ctx.project.reload()
-    members = sorted((s for s in f.scan if s.series == p.series), key=lambda s: s.energy_ev)
-    if not members:
-        raise Refused(f"no series {p.series}")
-    if f.energy is None or f.energy.ref_ev is None:
-        raise Refused("the reference energy is undecided: decide it with energy.reference")
-    ref = next((s for s in members if s.energy_ev == f.energy.ref_ev), None)
-    if ref is None:
-        raise Refused(f"series {p.series} does not hold the reference energy {f.energy.ref_ev:g} eV")
-    vols = {s.tag: _final(ctx.project, s.tag) for s in members}
+    members, ref, vols, z = _to_register(ctx.project, p.series)
     stamps = {t: _stamp(v) for t, v in vols.items()}
     with h5py.File(vols[ref.tag], "r") as h:
-        d = h["exchange/data"]
-        shape = d.shape
-        g = scans.group_of(ctx.project, ref)
-        z = (0, shape[0] - 1)
-        if g is not None and g.z_band is not None:
-            prov = provenance(vols[ref.tag])
-            z = units.band_for(g.z_band, prov.get("bin", ref.bin), tilt_of(prov), shape[0])
-        reference = _Reference(d, z)
-    for s in members:
-        with h5py.File(vols[s.tag], "r") as h:
-            if h["exchange/data"].shape != shape:
-                raise Refused(
-                    f"scan {s.tag}'s final volume is {h['exchange/data'].shape}; the reference's is {shape}"
-                )
+        reference = _Reference(h["exchange/data"], z)
 
     def one(s: Scan) -> tuple[Registered, np.ndarray]:
         e = Registered(
@@ -755,10 +789,21 @@ def register(ctx: Context, p: RegisterParams) -> RegisterResult:
     return r
 
 
+def _band(project: Project, ref: Scan, volume: Path, depth: int) -> tuple[int, int]:
+    """The slices of reference scan `ref`'s final volume a series is
+    registered in: its group's z band, or all `depth`."""
+    g = scans.group_of(project, ref)
+    if g is None or g.z_band is None:
+        return 0, depth - 1
+    prov = provenance(volume)
+    return units.band_for(g.z_band, prov.get("bin", ref.bin), tilt_of(prov), depth)
+
+
 def registration(project: Project, series: str) -> tuple[RegisterResult, set[str]] | None:
     """Series `series`' registration as `energy.register` last wrote it to
     its default out, and the tags in it it no longer holds for: all when the
-    reference energy's scan changed; one that left the series or changed
+    reference energy's scan changed or its group's z band reads other slices
+    than were registered; one that left the series or changed
     energy, whose final volume is now another file, or whose volume was
     rewritten since. None while there is none."""
     path = project.work_dir / _register_out(RegisterParams(series=series), project)["out"]
@@ -771,9 +816,16 @@ def registration(project: Project, series: str) -> tuple[RegisterResult, set[str
     if next((t for t, s in now.items() if s.energy_ev == ref_ev), None) != r.reference:
         return r, {e.tag for e in r.scans}
     stale = set()
+    try:
+        vol = scans.final_of(project, now[r.reference])
+        with h5py.File(vol, "r") as h:
+            if tuple(_band(project, now[r.reference], vol, h["exchange/data"].shape[0])) != tuple(r.z):
+                return r, {e.tag for e in r.scans}
+    except Refused:  # no final volume, or a band it cannot be read in
+        stale.add(r.reference)
     for e in r.scans:
         try:
-            final = _final(project, e.tag) if e.tag in now else None
+            final = scans.final_of(project, now[e.tag]) if e.tag in now else None
         except Refused:
             final = None
         vol = project.work_dir / e.volume
@@ -824,8 +876,25 @@ def _held(project: Project, series: str) -> tuple[RegisterResult, tuple[int, int
     return r, _stamp(project.work_dir / _register_out(RegisterParams(series=series), project)["out"])
 
 
+def stack_keys(energies_ev: list[float], whose: str) -> list[str]:
+    """Each energy's name under a stack's `reconstructions`, to 0.01 eV;
+    refused where two of `whose` energies take one name."""
+    keys = [f"{e:.2f}" for e in energies_ev]
+    for k in keys:
+        if keys.count(k) > 1:
+            twice = ", ".join(repr(float(e)) for e, n in zip(energies_ev, keys) if n == k)
+            raise Refused(f"{whose} holds {twice} eV: a stack names its energies to 0.01 eV, and these are one, {k}")
+    return keys
+
+
 def _stack_out(p: StackParams, _: Project) -> dict[str, str]:
     return {"out": f"artifacts/{p.series}_stack.h5"}
+
+
+def _bind_stack(p: StackParams, project: Project) -> StackParams:
+    r, _ = _held(project, p.series)
+    stack_keys([e.energy_ev for e in r.scans], f"series {p.series}")
+    return p
 
 
 def _stack_reads(p: StackParams, project: Project) -> list[str]:
@@ -840,8 +909,10 @@ def _stack_reads(p: StackParams, project: Project) -> list[str]:
     params=StackParams,
     result=StackResult,
     default_out=_stack_out,
+    bind=_bind_stack,
     xanes=True,
     reads=_stack_reads,
+    scans=(),
 )
 def stack(ctx: Context, p: StackParams) -> StackResult:
     """Every energy of series `series` read at where its registration
@@ -854,6 +925,7 @@ def stack(ctx: Context, p: StackParams) -> StackResult:
     not hold for a scan of the series, or reads check for one."""
     f = ctx.project.reload()
     r, stamp = _held(ctx.project, p.series)
+    keys = stack_keys([e.energy_ev for e in r.scans], f"series {p.series}")
     reg = ctx.project.work_dir / _register_out(RegisterParams(series=p.series), ctx.project)["out"]
     fields = load_h5(reg)[1]["field"]
     vol = ctx.project.work_dir / next(e.volume for e in r.scans if e.tag == r.reference)
@@ -882,7 +954,7 @@ def stack(ctx: Context, p: StackParams) -> StackResult:
     with written(p.out) as part, h5py.File(part, "w") as out:
         g = out.create_group("reconstructions")
         for i, (e, field) in enumerate(zip(r.scans, fields)):
-            ds = g.create_dataset(f"{e.energy_ev:.2f}", shape, np.float32, compression="lzf", chunks=True)
+            ds = g.create_dataset(keys[i], shape, np.float32, compression="lzf", chunks=True)
             with h5py.File(ctx.project.work_dir / e.volume, "r") as h:
                 d = h["exchange/data"]
                 for a in range(0, shape[0], STACK_ROWS):

@@ -6,14 +6,16 @@ import pytest
 from pydantic import ValidationError
 from test_energy import _blob, _decided, _final, _frames, run
 
-from tomo_pal import Refused
+from tomo_pal import Refused, dispatch
 from tomo_pal.artifacts import save_h5
+from tomo_pal.ops import REGISTRY
 from tomo_pal.ops.chem import (
     FitParams,
     _smoothed,
     _spectra,
     _within,
     dichroic_part,
+    e50,
     fit_holds,
     fits,
     spectrum_path,
@@ -109,7 +111,8 @@ def test_the_fit_finds_each_voxels_white_line_and_e50_over_the_largest_object(st
         v = np.stack([f[f"reconstructions/{e:.2f}"][()][mask] for e in EV])
     E = np.array(EV)
     pre = E < FIT["pre_below_ev"]
-    np.testing.assert_allclose(got["mean_spectrum"], ((v - v[pre].mean(0)) / got["edge_jump"][mask]).mean(1), 1e-5)
+    jump = got["edge_jump"][mask]
+    np.testing.assert_allclose(got["mean_spectrum"], ((v - v[pre].mean(0)) / jump)[:, jump > 0].mean(1, np.float64), 1e-5, 1e-7)
     # Against the noiseless spectra: the white line is their maximum, 0.3 eV above `wl` where the edge still rises.
     inner = (dist > 4.5) & (dist < 9)
     dense = np.arange(8330.0, 8370.0, 0.001)
@@ -139,23 +142,54 @@ def test_the_fit_finds_each_voxels_white_line_and_e50_over_the_largest_object(st
     assert fits(p, "s") == [p.work_dir / f"artifacts/s_chem_fit_wl_{k}.h5" for k in ("quad5", "kernel")]
 
 
+def test_a_mask_voxel_without_a_positive_jump_of_its_own_is_not_fitted_and_not_in_the_mean(stacked, run_job):
+    p, box = stacked
+    # Two holes in the ball's shell, which the mask fills in: one with no jump, one whose spectrum falls.
+    none, falls = ((16 - box[0][0], 32 - box[1][0], x - box[2][0]) for x in (19, 33))
+    with h5py.File(p.work_dir / "artifacts/s_stack.h5", "r+") as f:
+        v = [f[f"reconstructions/{e:.2f}"] for e in EV]
+        fell = [d[falls] for d in v][::-1]
+        for d, value in zip(v, fell):
+            d[none], d[falls] = 0.3, value
+    got, _ = _maps(run_job(p, "chem.fit", {**FIT, "sigma_vox": 0.0}).artifacts[0])
+    mask = got["mask"] > 0
+    assert mask[none] and mask[falls] and got["edge_jump"][none] == 0 and got["edge_jump"][falls] < -0.5
+    for at in (none, falls):
+        assert all(np.isnan(got[k][at]) for k in ("peak_energies", "e50", "concentration"))
+    fitted = mask & (got["edge_jump"] > 0)
+    assert np.isfinite(got["peak_energies"][fitted]).mean() > 0.99
+    with h5py.File(p.work_dir / "artifacts/s_stack.h5", "r") as f:
+        v = np.stack([f[f"reconstructions/{e:.2f}"][()][fitted] for e in EV])
+    pre = np.array(EV) < FIT["pre_below_ev"]
+    mean = ((v - v[pre].mean(0)) / got["edge_jump"][fitted]).mean(1, np.float64)
+    np.testing.assert_allclose(got["mean_spectrum"], mean, 1e-5, 1e-7)
+
+
 def test_the_fit_is_refused_while_the_stack_does_not_hold_or_an_edge_side_has_no_energy(stacked, run_job):
     p, _ = stacked
+    # Refused at its submit, as a job; what the stack's data shows, at its run.
+    op = REGISTRY["chem.fit"]
     with pytest.raises(Refused, match="series s has no energy below pre_below_ev: its energies run 8300..8460 eV"):
-        run_job(p, "chem.fit", {**FIT, "pre_below_ev": 8300.0})
+        dispatch.validate(op, {**FIT, "pre_below_ev": 8300.0}, p)
     with pytest.raises(Refused, match="series s has no energy above post_above_ev"):
-        run_job(p, "chem.fit", {**FIT, "post_above_ev": 8460.0})
+        dispatch.validate(op, {**FIT, "post_above_ev": 8460.0}, p)
+    with pytest.raises(Refused, match=r"series s has no energy in wl_range_ev 8321\.\.8335 eV.*: its energies are 8300, 8320, 8336, "):
+        dispatch.validate(op, {**FIT, "wl_range_ev": (8321.0, 8335.0)}, p)
     with pytest.raises(Refused, match="series s has 20 energies; a window of 21 needs as many"):
-        run_job(p, "chem.fit", {**FIT, "spectrum": "savgol", "width": 21})
+        dispatch.validate(op, {**FIT, "spectrum": "savgol", "width": 21}, p)
+    with pytest.raises(Refused, match=r"box \(\(0, 4\), \(500, 600\), \(0, 4\)\) holds no voxel of series s's stack"):
+        dispatch.validate(op, {**FIT, "box": [(0, 4), (500, 600), (0, 4)]}, p)
+    with pytest.raises(Refused, match=r"box \(\(0, 2\), \(0, 2\), \(0, 2\)\) of series s's stack lies outside what every projection saw"):
+        dispatch.validate(op, {**FIT, "box": [(0, 2), (0, 2), (0, 2)]}, p)
     fit = Path(run_job(p, "chem.fit", FIT).artifacts[0])
     assert fits(p, "s") == [fit] and fit_holds(p, fit)
     run_job(p, "energy.register", {"series": "s", "residual_limit_vox": 5.0, "overwrite": True})
     assert not fit_holds(p, fit)
     with pytest.raises(Refused, match="series s's stack is of an earlier registration: stack it again"):
-        run_job(p, "chem.fit", {**FIT, "overwrite": True})
+        dispatch.validate(op, {**FIT, "overwrite": True}, p)
     _final(p, "e3", np.zeros(SHAPE, "f4"))
     with pytest.raises(Refused, match="series s's registration does not hold for e3: register it again"):
-        run_job(p, "chem.fit", {**FIT, "overwrite": True})
+        dispatch.validate(op, {**FIT, "overwrite": True}, p)
     # Every energy alike: no edge. Two energies each side keep their means exact.
     flat = (_model()[2] + 0.01 * np.random.default_rng(0).standard_normal(SHAPE)).astype("f4")
     for i in range(len(EV)):
@@ -166,7 +200,7 @@ def test_the_fit_is_refused_while_the_stack_does_not_hold_or_an_edge_side_has_no
         run_job(p, "chem.fit", {**FIT, "post_above_ev": 8400.0, "overwrite": True})
     (p.work_dir / "artifacts/s_stack.h5").unlink()
     with pytest.raises(Refused, match="series s has no stack: stack it with energy.stack"):
-        run_job(p, "chem.fit", {**FIT, "overwrite": True})
+        dispatch.validate(op, {**FIT, "overwrite": True}, p)
 
 
 def test_the_fits_ranges_are_ordered_and_its_windows_odd():
@@ -180,6 +214,34 @@ def test_the_fits_ranges_are_ordered_and_its_windows_odd():
     # A fit written when it smoothed one way.
     assert FitParams(**FIT, smooth="gaussian", sigma_vox=2.0) == FitParams(**FIT, sigma_vox=2.0)
     assert FitParams(**FIT, smooth="savgol", width=7) == FitParams(**FIT, sigma_vox=0.0, spectrum="savgol", width=7)
+
+
+def test_e50_is_none_where_under_two_energies_lie_above_the_pre_edge():
+    E = np.arange(8330.0, 8371.0, 5.0)
+    mun = np.linspace(0.0, 1.0, len(E), dtype="f4")[:, None]
+    assert e50(E, mun, 8334.0)[0] == pytest.approx(8350.0)
+    # pre_below_ev between the last two energies, and above the last.
+    assert np.isnan(e50(E, mun, 8367.0)).all() and np.isnan(e50(E, mun, 8380.0)).all()
+
+
+def test_a_quadratic_that_opens_upward_has_no_white_line():
+    E = np.arange(8330.0, 8371.0, 5.0)
+    wl = (8340.0, 8356.0)
+    # A valley at 8346 eV: its largest sample in `wl` is 8355, and the quadratic about it is the valley's.
+    valley, peak = (E - 8346.0) ** 2 / 100, 1 - (E - 8346.0) ** 2 / 100
+    got = white_line_quadratic(E, np.stack([valley, peak], 1), wl, 5)
+    assert np.isnan(got[0]) and got[1] == pytest.approx(8346.0)
+
+
+def test_a_window_cut_to_under_three_energies_has_no_white_line():
+    E = np.arange(8330.0, 8371.0, 5.0)
+    rise = np.linspace(0.0, 1.0, len(E))
+    # The largest sample is the series' last, or its first: the window is one energy, or two.
+    got = white_line_quadratic(E, np.stack([rise, rise[::-1]], 1), (8329.0, 8371.0), 3)
+    assert np.isnan(got).all()
+    # One energy in from the first, two from the last, the window holds three.
+    bump = np.stack([np.exp(-(((E - at) / 6.0) ** 2)) for at in (8336.0, 8359.0)], 1)
+    np.testing.assert_allclose(white_line_quadratic(E, bump, (8329.0, 8371.0), 3), [8336.0, 8359.0], atol=0.5)
 
 
 def test_a_box_fits_one_grain_cut_from_those_it_touches_on_the_stacks_voxels(stacked, run_job):
@@ -278,14 +340,16 @@ def test_a_spectrums_dichroic_part_is_what_follows_the_coefficients_and_a_moved_
 
 def test_the_fit_takes_each_voxels_dichroism_out_by_the_texture_spectrum(stacked, run_job):
     p, box = stacked
+    # Refused at its submit, as a job.
+    op = REGISTRY["chem.fit"]
     with pytest.raises(Refused, match="series s has no texture spectrum: read it with chem.texture_spectrum"):
-        run_job(p, "chem.fit", {**FIT, "dichroism": True})
+        dispatch.validate(op, {**FIT, "dichroism": True}, p)
     save_h5(spectrum_path(p, "s"), {"energies_ev": EV[:-1], "coefficient": [0.0] * (len(EV) - 1)})
     with pytest.raises(Refused, match="series s's texture spectrum is of other energies than its stack"):
-        run_job(p, "chem.fit", {**FIT, "dichroism": True})
+        dispatch.validate(op, {**FIT, "dichroism": True}, p)
     save_h5(spectrum_path(p, "s"), {"energies_ev": EV, "coefficient": [0.0] * len(EV)})
     with pytest.raises(Refused, match="series s's texture spectrum names no dichroism to take out of 20 energies"):
-        run_job(p, "chem.fit", {**FIT, "dichroism": True})
+        dispatch.validate(op, {**FIT, "dichroism": True}, p)
     save_h5(spectrum_path(p, "s"), {"energies_ev": EV, "coefficient": _dichroism(EV).tolist()})
     # A ball of one white line, the dichroism of its upper half the reverse of its lower's: none in the mean.
     z = np.indices(SHAPE)[0]

@@ -15,7 +15,7 @@ import subprocess
 import sys
 from collections import deque
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Callable, Literal
 
 import h5py
 import numpy as np
@@ -24,11 +24,11 @@ from pydantic import AfterValidator, BaseModel, Field, model_validator
 
 import tomo_pal
 from tomo_pal import Refused, TomoPalError, _core, dxchange, locks, scans, units
-from tomo_pal.artifacts import save_h5, scratch, written
+from tomo_pal.artifacts import in_place, put, save_h5, scratch, staged, written
 from tomo_pal.dispatch import Context
 from tomo_pal.ops.align import _decided_center, _digest, _slice, _stem, _tilt
-from tomo_pal.ops.registry import OptOutPath, OutputParams, Params, Result, op
-from tomo_pal.project import Group, Project, Scan
+from tomo_pal.ops.registry import InPath, OptOutPath, OutputParams, Params, Result, op
+from tomo_pal.project import Group, Project, ProjectFile, Scan, Tag, under
 from tomo_pal.render import window
 
 OWNED = ("file_name", "rotation_axis", "lamino_angle", "output", "save_format", "backend")
@@ -179,10 +179,20 @@ class RecipesParams(Setup, Where, OutputParams):
         return self
 
 
+def _inside(r: Rect, shape: tuple[int, ...]) -> None:
+    if r[1] > shape[0] or r[3] > shape[1]:
+        raise Refused(f"rectangle {r} leaves the {shape[0]} x {shape[1]} slice")
+
+
 def _bind_recipes(p: RecipesParams, project: Project) -> RecipesParams:
     p = _bind(p, project)
     for v in p.variants:
         _checked({**p.recipe, **v})
+    if p.signal is not None:
+        with h5py.File(scans.find(project, p.tag)[1], "r") as h:
+            n = h["exchange/data"].shape[2]
+        for r in (p.signal, p.background):
+            _inside(r, (n, n))
     return p
 
 
@@ -219,8 +229,7 @@ def _label(v: dict[str, Any]) -> str:
 
 def _roi(a: np.ndarray, r: Rect) -> np.ndarray:
     y0, y1, x0, x1 = r
-    if y1 > a.shape[0] or x1 > a.shape[1]:
-        raise Refused(f"rectangle {r} leaves the {a.shape[0]} x {a.shape[1]} slice")
+    _inside(r, a.shape)
     return a[y0:y1, x0:x1]
 
 
@@ -232,13 +241,15 @@ def _roi(a: np.ndarray, r: Rect) -> np.ndarray:
     gpu=True,
     default_out=_recipes_out,
     bind=_bind_recipes,
+    scans=("tag",),
 )
 def compare(ctx: Context, p: RecipesParams) -> RecipesResult:
     """Reconstruct scan `tag` once per variant (fields laid over the recipe:
     by default the recipe itself, the shepp and ramp filters and vo-all
     stripe removal) and keep each
     one's slice at z and xz plane at y, to compare by eye. With a signal and
-    a background rectangle of the slice, each variant's CNR = |μs − μb| / σb.
+    a background rectangle of the slice, each variant's CNR = |μs − μb| / σb,
+    none over a background that does not vary.
     Arrays in `out`: `slice` [variant, y, x], `xz` [variant, z, x]."""
     scan, group, stack = _stack(ctx, p.tag)
     z, y, x = _at(stack, scan, group, p, p.z, p.y)
@@ -253,7 +264,8 @@ def compare(ctx: Context, p: RecipesParams) -> RecipesResult:
             stats.update(
                 signal_mean=float(s.mean()), background_mean=float(b.mean()), background_std=float(b.std())
             )
-            stats["cnr"] = abs(stats["signal_mean"] - stats["background_mean"]) / stats["background_std"]
+            if stats["background_std"]:
+                stats["cnr"] = abs(stats["signal_mean"] - stats["background_mean"]) / stats["background_std"]
         variants.append(Variant(label=_label(v), fields=v, window=window(sl), **stats))
         slices.append(sl)
         xzs.append(xz)
@@ -317,22 +329,31 @@ def frc(a: np.ndarray, b: np.ndarray, radius: float) -> tuple[np.ndarray, float]
     return num / np.where(den > 0, den, 1), pearson
 
 
-@op("recon.split", cost="job", params=SplitParams, result=SplitResult, gpu=True, default_out=_split_out, bind=_bind)
+def closing_projection(path: Path) -> int | None:
+    """The last projection of the scan at `path` where it is at first + 360,
+    as a step scan's is, and even as the first is: it repeats the first's
+    angle a turn later, and the even half would hold both. Odd, it is the
+    odd half's own, which holds no other at that angle."""
+    t = scans.turn(path)
+    return t.turn_index if t.turn_index == t.nproj - 1 and t.turn_index % 2 == 0 else None
+
+
+@op("recon.split", cost="job", params=SplitParams, result=SplitResult, gpu=True, default_out=_split_out, bind=_bind, scans=("tag",))
 def split(ctx: Context, p: SplitParams) -> SplitResult:
     """Reconstruct scan `tag` from its even and from its odd projections and
     compare the two slices at z inside the disk every projection saw: what
     both halves show is the sample, what one shows is noise or artifact.
     Reports their Pearson correlation and Fourier ring correlation, with the
     resolution where it falls below 1/7. A step scan's closing projection at
-    first + 360 is left out (`left_out`): it repeats the first's angle a
-    turn later, and both would be even. Kept, it took the 261105 SOC20 step
+    first + 360 is left out (`left_out`) where it is even: it repeats the
+    first's angle a turn later, and both would be even. Kept, it took the 261105 SOC20 step
     scan's even/odd SNR from 124 to 108, with the same resolution against
     other scans of the region. Arrays in `out`: `slice` [half, y, x], `xz`
     [half, z, x], `frc` [ring], ring k at k/n cycles per pixel."""
     scan, group, stack = _stack(ctx, p.tag)
     nproj, nz, n = stack.shape
-    closing = scans.turn(ctx.project.work_dir / scan.h5).turn_index == nproj - 1
-    used = nproj - 1 if closing else nproj
+    closing = closing_projection(ctx.project.work_dir / scan.h5)
+    used = nproj if closing is None else closing
     z, y, x = _at(stack, scan, group, p, p.z, p.y)
     fov = json.loads(_core.valid_fov(n, nz, units.center_for_scan(scan, p.center_px), p.tilt_deg))
     if z >= fov["depth"]:
@@ -357,7 +378,7 @@ def split(ctx: Context, p: SplitParams) -> SplitResult:
         recipe=p.recipe,
         at=(z, y),
         nproj=tuple(counts),
-        left_out=nproj - 1 if closing else None,
+        left_out=closing,
         radius_px=radius,
         correlation=pearson,
         resolution_px=n / (below[0] + 1) if below.size else None,
@@ -428,7 +449,9 @@ def frame_subset(src: Path, dst: Path, frames: str, exclude_deg: list[tuple[floa
     """Copy of DXchange file `src` at `dst` with the projections `frames`
     keeps (all / even / odd) outside the `exclude_deg` windows (from, to:
     upward from the one to the other, through 0 when `to` is the lower), every other
-    dataset and attribute as it is. Returns (kept, of)."""
+    dataset and attribute as it is. The even half is without a step scan's
+    closing projection, as recon.split's is. Returns (kept, of)."""
+    closing = closing_projection(src) if frames == "even" else None
     with h5py.File(src, "r") as a:
         th = a["exchange/theta"][()]
         keep = np.ones(th.size, bool)
@@ -436,6 +459,8 @@ def frame_subset(src: Path, dst: Path, frames: str, exclude_deg: list[tuple[floa
             keep[1::2] = False
         elif frames == "odd":
             keep[0::2] = False
+        if closing is not None:
+            keep[closing] = False
         deg = np.mod(th.astype(np.float64), 360.0)
         for lo, hi in exclude_deg:
             # From `lo` upward to `hi`: one rule for a window through 0 too.
@@ -519,6 +544,22 @@ def _cargo_build(tox: Path, arch: str) -> Path:
     raise TomoPalError("cargo built no tomoxide executable")
 
 
+def _makes_final(p: RunParams) -> str | None:
+    """The scan whose final volume a run makes: one of every slice and the
+    frames `exclude_deg` keeps."""
+    return p.tag if p.depth is None and p.frames == "all" else None
+
+
+def _recorded(tag: str, final: str) -> Callable[[ProjectFile], None]:
+    def record(f: ProjectFile) -> None:
+        s = f.find_scan(tag)
+        if s is None:
+            raise Refused(f"no scan {tag}")
+        s.final = final
+
+    return record
+
+
 def _build_cli(ctx: Context, _: RunParams) -> None:
     ctx.progress(0.0, "building the tomoxide CLI")
     tomoxide_cli()
@@ -533,6 +574,8 @@ def _build_cli(ctx: Context, _: RunParams) -> None:
     default_out=_final_out,
     bind=_bind_run,
     prepare=_build_cli,
+    scans=("tag",),
+    records_final=_makes_final,
 )
 def run(ctx: Context, p: RunParams) -> RunResult:
     """Reconstruct scan `tag` whole with `tomoxide recon` (the CLI built from
@@ -547,11 +590,11 @@ def run(ctx: Context, p: RunParams) -> RunResult:
     even or odd, from that half of the projections only; `exclude_deg`
     leaves out the projections in those angle windows (from, to within
     0..360; through 0 when `to` is the lower). Both
-    read a temporary copy of the scan that keeps only those projections."""
+    read a temporary copy of the scan that keeps only those projections.
+    A volume of every slice and the frames `exclude_deg` keeps is the scan's
+    final volume, which the project records with it."""
     scan, path = scans.find(ctx.project, p.tag)
-    subset = None
-    if p.frames != "all" or p.exclude_deg:
-        subset = Path(p.out).with_name(f".{Path(p.out).stem}_frames.h5")
+    subset = p.frames != "all" or bool(p.exclude_deg)
     exe = tomoxide_cli()
     # The job's out.log names the build that ran.
     sys.stdout.write(subprocess.run([str(exe), "--version"], capture_output=True, encoding="utf-8", check=True).stdout)
@@ -559,12 +602,12 @@ def run(ctx: Context, p: RunParams) -> RunResult:
     tail: deque[str] = deque(maxlen=40)
     done = (0, 1, 0.0)
     # The part ends in .h5, which the CLI keeps instead of appending one.
-    with written(out) as part, scratch(out.with_name(f".{out.stem}.toml")) as config, scratch(subset or out.with_name(f".{out.stem}.none")) as sub:
+    with staged(out) as part, scratch(part.with_suffix(".toml")) as config, scratch(part.with_suffix(".frames.h5")) as sub:
         kept = None
-        if subset is not None:
+        if subset:
             ctx.progress(0.01, f"{p.frames} frames")
             kept = frame_subset(path, sub, p.frames, p.exclude_deg)
-        argv = [str(exe), "--backend", "cuda", "recon", str(sub if subset is not None else path), "--config", str(config)]
+        argv = [str(exe), "--backend", "cuda", "recon", str(sub if subset else path), "--config", str(config)]
         argv += ["--center", repr(units.center_for_scan(scan, p.center_px))]
         if p.tilt_deg is not None:
             argv += ["--lamino_angle", repr(p.tilt_deg)]
@@ -593,7 +636,7 @@ def run(ctx: Context, p: RunParams) -> RunResult:
                 proc.wait()
         if rc != 0:
             raise TomoPalError(f"tomoxide recon exited {rc}:\n" + "\n".join(tail))
-        with h5py.File(part, "r+") as f:
+        with h5py.File(in_place(part), "r+") as f:
             shape = f["exchange/data"].shape
             prov = dxchange.record(f, "provenance", write=True)
             prov.attrs.update(
@@ -614,6 +657,10 @@ def run(ctx: Context, p: RunParams) -> RunResult:
             if kept is not None:
                 prov.attrs.update(frames=p.frames, exclude_deg=json.dumps(p.exclude_deg), projections=json.dumps(kept))
         dxchange.conform_volume(part)
+        if _makes_final(p):
+            ctx.project.commit(_recorded(p.tag, under(out, ctx.project.work_dir)), {out: part})
+        else:
+            put(part, out)
     return RunResult(
         center_px=p.center_px,
         tilt_deg=p.tilt_deg,
@@ -622,3 +669,33 @@ def run(ctx: Context, p: RunParams) -> RunResult:
         secs=done[2],
         artifacts=[p.out],
     )
+
+
+class AdoptFinalParams(Params):
+    tag: Tag
+    volume: InPath
+
+
+class AdoptFinalResult(Result):
+    tag: str
+    final: str
+
+
+@op("recon.adopt", cost="instant", params=AdoptFinalParams, result=AdoptFinalResult)
+def adopt(ctx: Context, p: AdoptFinalParams) -> AdoptFinalResult:
+    """Record `volume`, a whole volume recon.run made of scan `tag` before
+    the project recorded final volumes, as the scan's final volume, which
+    the energy, texture and chemistry ops read: one whose provenance names
+    the scan and its bin, every slice and every frame. Refused while a job
+    writes `volume`: it would record the file that job replaces."""
+    from tomo_pal import jobs
+
+    scan = ctx.project.reload().find_scan(p.tag)
+    if scan is None:
+        raise Refused(f"no scan {p.tag}")
+    with jobs.claimed(ctx.project, f"recon.adopt ({ctx.caller})", {p.volume}, set()):
+        if why := scans.why_not_final(Path(p.volume), scan):
+            raise Refused(f"{p.volume} {why}")
+        final = under(p.volume, ctx.project.work_dir)
+        ctx.project.commit(_recorded(p.tag, final))
+    return AdoptFinalResult(tag=p.tag, final=final)

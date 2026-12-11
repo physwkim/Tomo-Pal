@@ -6,6 +6,8 @@ The job process runs its op through `dispatch.run_job`, pinned to the batch
 GPU picked here: CUDA's device is fixed by TOMOXIDE_CUDA_DEVICES in the
 environment it starts with. A job's pid and GPU are its host's: a work
 directory shared between hosts holds jobs another host checks and runs.
+Its own host ends a job whose process is gone; any other host, one whose
+state went `SILENT_S` without the beat a live job renews every `BEAT_S`.
 """
 
 from __future__ import annotations
@@ -24,15 +26,15 @@ from collections import Counter
 from contextlib import ExitStack, contextmanager
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Iterator, Literal
+from typing import Any, Iterator, Literal, NamedTuple
 
 import psutil
 from pydantic import BaseModel, ValidationError
 
-from tomo_pal import Refused, TomoPalError, _core, artifacts, calls, dispatch, locks
+from tomo_pal import Refused, TomoPalError, _core, artifacts, calls, dispatch, gpus, locks
 from tomo_pal.dispatch import Caller
 from tomo_pal.ops.registry import REGISTRY, _In, _Out
-from tomo_pal.project import Project
+from tomo_pal.project import Project, ProjectFile
 
 Status = Literal["queued", "running", "done", "failed", "cancelled"]
 ACTIVE = ("queued", "running")
@@ -44,6 +46,11 @@ COMMAND = [sys.executable, "-m", "tomo_pal.cli", "job"]
 # cancel only when the call returns.
 CANCEL_GRACE_S = 10.0
 HOST = socket.gethostname()
+# How often a running job renews `beat`, and how long without one another
+# host takes it for gone: long enough for the hosts' clocks to disagree and a
+# file server to stall.
+BEAT_S = 30.0
+SILENT_S = 600.0
 
 
 class JobState(BaseModel):
@@ -64,6 +71,10 @@ class JobState(BaseModel):
     result: dict[str, Any] | None = None
     error: str | None = None
     cancel_sent: str | None = None  # when `cancel` asked the job to stop
+    beat: str | None = None  # its last sign of life; None from a version that gave none
+    # The project file's digest as a done job left it when none but the job
+    # wrote it while it ran; None otherwise, or from a version that kept none.
+    project_left: str | None = None
 
     @property
     def active(self) -> bool:
@@ -92,17 +103,15 @@ def submit(
         with locks.locked(jobs_dir(project) / "submit.lock"):
             # Each job checks its outputs when it starts; two queued at once
             # would both pass and the second overwrite the first.
-            outs = {getattr(p, k) for k in op.path_fields(_Out)}
-            writing = writers(list_(project))
-            clash = outs & writing.keys()
-            if clash:
-                raise Refused(f"job {writing[min(clash)].id} is writing {min(clash)}")
+            refuse_busy(project, dispatch.reads(op, p, project), {getattr(p, k) for k in op.path_fields(_Out)})
             if not op.gpu:
                 gpu = None
             elif gpu is None:
                 gpu = _pick_gpu(project)
             elif gpu not in project.data.gpu.batch:
                 raise Refused(f"{name} runs on a batch GPU {project.data.gpu.batch}; GPU {gpu} is not one")
+            # The job's CUDA counts what this process's does: refused here for a card it is not shown.
+            device = None if gpu is None else gpus.device(gpu)
             now = datetime.now().astimezone()
             jid = f"{now:%Y%m%d-%H%M%S}-{name}-{secrets.token_hex(2)}"
             d = jobs_dir(project) / jid
@@ -116,6 +125,7 @@ def submit(
                 gpu=gpu,
                 # To the microsecond, taken under the lock: jobs sort by it.
                 created=now.isoformat(timespec="microseconds"),
+                beat=_now(),
             )
             # Held from the queued state to the pid: whoever reads an active
             # job under it finds its pid.
@@ -123,7 +133,7 @@ def submit(
             _write(d, st)
         env = dict(os.environ)
         if gpu is not None:
-            env["TOMOXIDE_CUDA_DEVICES"] = str(gpu)
+            env["TOMOXIDE_CUDA_DEVICES"] = str(device)
         try:
             with open(d / "out.log", "wb") as log:
                 proc = subprocess.Popen(
@@ -140,19 +150,37 @@ def submit(
         except OSError as e:
             _write(d, st.model_copy(update={"status": "failed", "error": f"could not start: {e}", "finished": _now()}))
             raise
-        threading.Thread(target=proc.wait, daemon=True).start()
-        st = st.model_copy(update={"pid": proc.pid})
-        _write(d, st)
+        try:
+            threading.Thread(target=_reap, args=(proc, project.path), daemon=True).start()
+            st = st.model_copy(update={"pid": proc.pid})
+            _write(d, st)
+        except BaseException:
+            # Refused here, it must not run: it waits for this lock still.
+            proc.kill()
+            raise
         entry.update(status="queued", job=st.id)
     return st
+
+
+def _reap(proc: subprocess.Popen, path: Path) -> None:
+    """Wait for the job process, and put back at once what one that did not
+    end by itself held: stopped inside a commit or a step, it left files
+    half replaced. Its end is in its state already; a failure here is the
+    next open's to raise."""
+    if proc.wait() != 0:
+        try:
+            Project(path)
+        except Exception:
+            pass
 
 
 def answering(project: Project, name: str, params: dict[str, Any]) -> JobState | None:
     """The done job a submit of job op `name` on `params` would only redo: the
     newest job writing its outputs, which still exist, ran these params but
-    overwrite, and nothing an op reads as it runs, the project file, the
-    stacks, its input files and what its `reads` names, changed after that job
-    was submitted. None when a submit is to start a job or be refused."""
+    overwrite, and nothing an op reads as it runs changed after it: the
+    project file since the job left it, the stacks, its input files and what
+    its `reads` names since it was submitted. None when a submit is to start a
+    job or be refused."""
     try:
         op = dispatch.lookup(name, job=True)
         p = dispatch.resolve(op, params, project)
@@ -166,10 +194,10 @@ def answering(project: Project, name: str, params: dict[str, Any]) -> JobState |
         return None
     if {**last.params, "overwrite": False} != p.model_dump(mode="json"):
         return None
-    reads = {str(project.path), *(getattr(p, k) for k in op.path_fields(_In) if getattr(p, k) is not None)}
+    if last.project_left is None or last.project_left != project.digest():
+        return None
+    reads = set(dispatch.reads(op, p, project))
     reads |= {str(project.work_dir / s.h5) for s in project.reload().scan}
-    if op.reads is not None:
-        reads |= set(op.reads(p, project))
     # File times lag the clock by up to a kernel tick: a write in the second
     # the job was submitted in counts as after it.
     since = int(datetime.fromisoformat(last.created).timestamp())
@@ -184,10 +212,105 @@ def _outs(st: JobState) -> set[str]:
     return {st.params.get(k) for k in o.path_fields(_Out)} if o else set()
 
 
-def writers(states: list[JobState]) -> dict[str, JobState]:
-    """Each path the active jobs of `states` write, to its job: a submit
-    writing one is refused."""
-    return {o: st for st in states if st.active for o in _outs(st)}
+def _reads(st: JobState, project: Project, f: ProjectFile) -> set[str] | None:
+    """`dispatch.reads` of job `st`; None when it cannot tell now: an op or
+    params of another version, a `reads` that fails."""
+    o = REGISTRY.get(st.op)
+    try:
+        return None if o is None else dispatch.reads(o, o.params.model_validate(st.params), project, f)
+    except (TomoPalError, ValueError, OSError):
+        return None
+
+
+def _ins(st: JobState, project: Project, f: ProjectFile) -> set[str]:
+    """The files job `st` reads by their names: `_reads`; where that cannot
+    tell, every scan's file, which it may read, and the input paths its
+    params hold."""
+    r, o = _reads(st, project, f), REGISTRY.get(st.op)
+    if r is not None:
+        return r
+    r = {str((project.work_dir / s.h5).resolve()) for s in f.scan}
+    return r | ({st.params.get(k) for k in o.path_fields(_In)} - {None} if o else set())
+
+
+def held(project: Project, states: list[JobState]) -> tuple[ProjectFile, list[tuple[JobState, set[str], set[str]]]]:
+    """The project's file as it is now, and each active job of `states`
+    with the files it writes and those it reads, told from that file: read
+    once for every call `clash` is asked about."""
+    f = project.reload()
+    return f, [(st, _outs(st), _ins(st, project, f)) for st in states if st.active]
+
+
+def clash(jobs: list[tuple[JobState, set[str], set[str]]], reads: set[str], writes: set[str]) -> Busy | None:
+    """The first of `jobs`, as `held` gives them, that writes one of the
+    files `reads` or `writes`, or reads one of `writes`: a call on them
+    would run on a file other than the one it was checked against."""
+    for st, outs, ins in jobs:
+        if hit := outs & (reads | writes):
+            return Busy(st, "writing", min(hit))
+        if hit := ins & writes:
+            return Busy(st, "reading", min(hit))
+    return None
+
+
+class Busy(NamedTuple):
+    job: JobState
+    doing: Literal["writing", "reading"]
+    path: str
+
+
+def busy(project: Project, states: list[JobState], reads: set[str], writes: set[str]) -> Busy | None:
+    """`clash` of `reads` and `writes` with the active jobs of `states`."""
+    return clash(held(project, states)[1], reads, writes)
+
+
+def refuse_busy(project: Project, reads: set[str], writes: set[str]) -> None:
+    """Refused when a job is `busy` on `reads` or `writes` now, or a call
+    that is no job has `claimed` them."""
+    if b := busy(project, list_(project), reads, writes):
+        raise Refused(f"job {b.job.id} is {b.doing} {b.path}")
+    for what, theirs in _claims(project):
+        if hit := set(theirs["writes"]) & (reads | writes):
+            raise Refused(f"a call of {what} is writing {min(hit)}")
+        if hit := set(theirs["reads"]) & writes:
+            raise Refused(f"a call of {what} is reading {min(hit)}")
+
+
+def _claims(project: Project) -> list[tuple[str, dict[str, list[str]]]]:
+    """What each running call that is no job `claimed`, with what it is. A
+    claim is locked for as long as its call lives: one that can be locked
+    is a dead call's, and removed."""
+    live = []
+    for path in sorted((jobs_dir(project) / "claims").glob("*.json")):
+        try:
+            with locks.locked(path, "r+", wait_s=0) as f:
+                if f is None:
+                    c = json.loads(path.read_text(encoding="utf-8"))
+                    live.append((c["what"], c))
+                    continue
+            path.unlink(missing_ok=True)
+        except FileNotFoundError:
+            pass  # ended since it was listed
+    return live
+
+
+@contextmanager
+def claimed(project: Project, what: str, reads: set[str], writes: set[str]) -> Iterator[None]:
+    """For call `what`, which is no job: `refuse_busy`, and through the
+    block every `refuse_busy` counts the call as reading `reads` and
+    writing `writes`. The submits' lock is held for the check alone."""
+    at = jobs_dir(project) / "claims"
+    at.mkdir(parents=True, exist_ok=True)
+    path = at / f"{os.getpid()}-{secrets.token_hex(4)}.json"
+    with ExitStack() as held:
+        with locks.locked(jobs_dir(project) / "submit.lock"):
+            refuse_busy(project, reads, writes)
+            # Removed once unlocked: Windows removes no open file.
+            held.callback(path.unlink, missing_ok=True)
+            f = held.enter_context(locks.locked(path, "x"))
+            json.dump({"what": what, "reads": sorted(reads - {None}), "writes": sorted(writes - {None})}, f)
+            f.flush()
+        yield
 
 
 def _dir(project: Project, jid: str) -> Path:
@@ -202,7 +325,7 @@ def get(project: Project, jid: str) -> JobState:
     marked failed, or cancelled when the cancel killed it before it ran."""
     d = _dir(project, jid)
     with _lock(d):
-        return _settle(d, _read(d))
+        return _settle(d, _load(d, project))
 
 
 def list_(project: Project) -> list[JobState]:
@@ -231,7 +354,7 @@ def cancel(project: Project, jid: str) -> JobState:
     its pid is checked to still be that job's process."""
     d = _dir(project, jid)
     with _lock(d):
-        st = _settle(d, _read(d))
+        st = _settle(d, _load(d, project))
         if not st.active:
             raise Refused(f"job {jid} is {st.status}")
         if st.status == "queued" and st.host == HOST:
@@ -248,14 +371,26 @@ def cancel(project: Project, jid: str) -> JobState:
 
 def run(d: Path) -> int:
     """The job process: run the op `d`'s state names and record how it ended."""
-    st = _state(d)
-    project = Project(st.project)
     cancel_ = _core.CancelToken()
     signal.signal(signal.SIGTERM, lambda *_: cancel_.cancel())
+    st = _start(d)
+    if st is None:
+        print(f"job {d.name} was ended before it started: nothing run")
+        return 1
+    project = Project(st.project)
     eta = calls.Eta()
 
+    told = False
+
     def progress(frac: float, msg: str) -> None:
-        _update(d, progress=frac, message=msg, eta_s=eta(frac))
+        nonlocal told
+        try:
+            _update(d, progress=frac, message=msg, eta_s=eta(frac))
+        except OSError as e:
+            # Progress is no part of the op's work; the end is written past it.
+            if not told:
+                print(f"progress not recorded ({type(e).__name__}: {e}); the job runs on", flush=True)
+                told = True
 
     end: dict[str, Any] = {}
 
@@ -265,45 +400,116 @@ def run(d: Path) -> int:
                 st.op, st.params, project=project, caller=st.caller, progress=progress, cancel=cancel_
             )
             end.update(status="done", progress=1.0, message="", eta_s=0.0, result=r.model_dump(mode="json"))
+            try:
+                end["project_left"] = project.untouched()
+            except (OSError, TomoPalError) as e:
+                # Only `answering` reads it; the op is done all the same.
+                print(f"project file not read at the end ({type(e).__name__}: {e}): no submit is answered by this job")
         except dispatch.Cancelled:
             end.update(status="cancelled")
-        except Refused as e:
-            end.update(status="failed", error=str(e))
         except BaseException as e:
-            traceback.print_exc()
-            end.update(status="failed", error=f"{type(e).__name__}: {e}")
+            if not isinstance(e, Refused):
+                traceback.print_exc()
+            end.update(status="failed", error=dispatch.message(e))
 
-    _update(d, status="running")
+    artifacts.gate(lambda: _live(d))
     w = threading.Thread(target=work, name=f"job {st.id}")
     w.start()
-    deadline = None
-    while w.is_alive():
-        w.join(0.2)
-        if deadline is None and (cancel_.is_cancelled() or _state(d).cancel_sent is not None):
-            # The token first: an op whose child dies under it is cancelled.
-            cancel_.cancel()
-            _stop_children()
-            deadline = time.monotonic() + CANCEL_GRACE_S
-        if deadline is not None and w.is_alive() and time.monotonic() >= deadline:
-            dispatch.abandon("cancelled", "stopped inside a call")
-            artifacts.discard()
-            _update(d, status="cancelled", message="stopped inside a call", finished=_now())
-            sys.stdout.flush()
-            os._exit(128 + signal.SIGTERM)
-    # Into out.log before the end is told: a follower reads it to there.
-    sys.stdout.flush()
-    sys.stderr.flush()
-    _update(d, **end, finished=_now())
+    deadline, beaten = None, time.monotonic()
+    try:
+        while w.is_alive():
+            w.join(0.2)
+            if time.monotonic() - beaten >= BEAT_S:
+                _beat(d)
+                beaten = time.monotonic()
+            if deadline is None and (cancel_.is_cancelled() or _cancel_asked(d)):
+                # The token first: an op whose child dies under it is cancelled.
+                cancel_.cancel()
+                _stop_children()
+                deadline = time.monotonic() + CANCEL_GRACE_S
+            if deadline is not None and w.is_alive() and time.monotonic() >= deadline:
+                dispatch.abandon("cancelled", "stopped inside a call")
+                artifacts.discard()
+                _update(d, status="cancelled", message="stopped inside a call", finished=_now())
+                sys.stdout.flush()
+                os._exit(128 + signal.SIGTERM)
+    finally:
+        # However the watch ended, the op runs on to its end, which is the job's.
+        w.join()
+        artifacts.gate()
+        # Into out.log before the end is told: a follower reads it to there.
+        sys.stdout.flush()
+        sys.stderr.flush()
+        st = _update(d, **end, finished=_now())
+    if st.status != end["status"]:
+        print(f"job {d.name} was ended as {st.status} ({st.error}) while it ran: its end, {end['status']}, is not recorded")
+        return 1
     return {"done": 0, "cancelled": 128 + signal.SIGTERM}.get(end["status"], 1)
+
+
+@contextmanager
+def _live(d: Path) -> Iterator[None]:
+    """Held across each file `d`'s job puts: under the state's lock, so one
+    that ends the job has it put no file from then on, and gives its files
+    to another."""
+    with _lock(d):
+        st = _read(d)
+        if not st.active:
+            raise Refused(f"job {d.name} was ended as {st.status}: its files are another's to write now, and it puts none")
+        yield
+
+
+def _start(d: Path) -> JobState | None:
+    """The state of `d`'s job marked running under this process's pid, the
+    one place a job starts; None for a job ended already (its submit failed,
+    or it was taken for dead), which must not run after all."""
+    with _lock(d):
+        st = _read(d)
+        if not st.active:
+            return None
+        st = st.model_copy(update={"status": "running", "pid": os.getpid(), "beat": _now()})
+        _write(d, st)
+        return st
+
+
+def _beat(d: Path) -> None:
+    """Renew the sign of life of `d`'s job; a write that fails is left to
+    the next."""
+    try:
+        _update(d, beat=_now())
+    except (OSError, ValueError):
+        pass
+
+
+def _cancel_asked(d: Path) -> bool:
+    """Whether the job of `d` is to stop: `cancel` asked it to, or another
+    ended it, and its files are no longer kept for it. A read that fails (a
+    stale handle, an I/O error) is no cancel: the next one asks again."""
+    try:
+        st = _state(d)
+        return st.cancel_sent is not None or not st.active
+    except (OSError, ValueError):
+        return False
 
 
 def _settle(d: Path, st: JobState) -> JobState:
     """`st`, read under `d`'s lock, ended if its process is gone. Only its
-    own host can tell."""
-    if not st.active or st.host != HOST or _alive(st):
+    own host can tell that; another ends it once it gave no sign of life
+    for `SILENT_S`: a host that died or changed its name ends none."""
+    if not st.active:
         return st
-    if st.pid is None:
-        # `submit` holds the lock until the pid is written.
+    if st.host != HOST:
+        if st.beat is None:
+            return st
+        silent = time.time() - datetime.fromisoformat(st.beat).timestamp()
+        if silent < SILENT_S:
+            return st
+        end = {"status": "failed", "error": f"no sign of the job from host {st.host} for {silent:.0f} s"}
+    elif _alive(st):
+        return st
+    elif st.pid is None:
+        # `submit` holds the lock until the pid is written; a process it
+        # left behind finds this end in `_start` and runs nothing.
         end = {"status": "failed", "error": "the submitting process ended before starting the job"}
     elif st.status == "queued" and st.cancel_sent is not None:
         # The process records every end it lives through, but `cancel`
@@ -319,9 +525,11 @@ def _settle(d: Path, st: JobState) -> JobState:
 def _pick_gpu(project: Project) -> int:
     """A batch GPU free now and with no job of this project on this host
     waiting for it, else the one with the fewest such jobs."""
-    batch = project.data.gpu.batch
-    if not batch:
+    if not project.data.gpu.batch:
         raise Refused("the project has no batch GPU (gpu.batch)")
+    batch = [n for n in project.data.gpu.batch if gpus.shown(n)]
+    if not batch:
+        raise Refused(f"CUDA shows this process none of the batch GPUs {project.data.gpu.batch} (gpu.batch)")
     queued = Counter(s.gpu for s in list_(project) if s.active and s.host == HOST)
     return min(batch, key=lambda n: (queued[n] > 0 or dispatch.gpu_busy(n), queued[n], n))
 
@@ -366,14 +574,55 @@ def _read(d: Path) -> JobState:
     return JobState.model_validate_json((d / "state.json").read_text(encoding="utf-8"))
 
 
+def _load(d: Path, project: Project) -> JobState:
+    """`d`'s state as one outside the job reads it: a state that is none
+    (cut short by a power loss, another version's, removed) is a failed job
+    naming the file, so one such job does not hide the others. The file is
+    left as it is. A read that fails otherwise is raised: the job may be
+    running, and its files are not to be given to another."""
+    try:
+        return _read(d)
+    except (FileNotFoundError, ValueError) as e:
+        path = d / "state.json"
+        # <date>-<time>-<op>-<token>, as `submit` names it.
+        parts = d.name.split("-")
+        try:
+            at = path.stat().st_mtime
+        except OSError:
+            at = time.time()
+        at = datetime.fromtimestamp(at).astimezone().isoformat(timespec="microseconds")
+        why = "; ".join(str(e).splitlines()[:2])
+        return JobState(
+            id=d.name,
+            project=str(project.path),
+            op="-".join(parts[2:-1]) if len(parts) > 3 else d.name,
+            params={},
+            caller="cli",  # unknown
+            gpu=None,
+            status="failed",
+            created=at,
+            finished=at,
+            error=f"{path} is unreadable ({type(e).__name__}: {why}); remove {d} to forget the job",
+        )
+
+
 def _write(d: Path, st: JobState) -> None:
     tmp = d / f".state.{os.getpid()}.{threading.get_ident()}.tmp"
-    tmp.write_text(json.dumps(st.model_dump(mode="json"), indent=1), encoding="utf-8")
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(json.dumps(st.model_dump(mode="json"), indent=1))
+        # Before the rename: a power loss must not leave the name on no bytes.
+        f.flush()
+        os.fsync(f.fileno())
     locks.replace(tmp, d / "state.json")
 
 
 def _update(d: Path, **fields: Any) -> JobState:
+    """The job's own write of its state `d`, `fields` changed; an ended
+    state is final, and returned as it is: another ended the job (`_settle`,
+    which took it for gone)."""
     with _lock(d):
-        st = _read(d).model_copy(update=fields)
-        _write(d, st)
+        st = _read(d)
+        if st.active:
+            st = st.model_copy(update=fields)
+            _write(d, st)
         return st

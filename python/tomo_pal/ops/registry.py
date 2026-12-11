@@ -10,9 +10,10 @@ import importlib
 import pkgutil
 import re
 from dataclasses import dataclass
-from typing import Annotated, Any, Callable, Literal, get_args, get_origin
+from pathlib import Path
+from typing import Annotated, Any, Callable, Iterable, Literal, get_args, get_origin
 
-from pydantic import BaseModel, ConfigDict, PrivateAttr
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, PrivateAttr
 
 from tomo_pal.project import Kind, ProjectFile
 
@@ -33,8 +34,8 @@ class _In:
 
 
 # Resolved against the work directory; the dispatcher refuses one outside it,
-# under the raw root, existing without `overwrite`, or a scan's file the op
-# does not write (`writes_scan`).
+# under the raw root, existing without `overwrite`, or a scan's file or final
+# volume the op does not write (`writes_scan`, `records_final`).
 OutPath = Annotated[str, _Out]
 # An `OutPath` the caller may omit (`= None`); the op's `default_out` names it.
 # Not `OutPath | None`: pydantic drops a marker inside a Union arm, which
@@ -44,6 +45,23 @@ OptOutPath = Annotated[str | None, _Out]
 InPath = Annotated[str, _In]
 # An `InPath` the caller may omit (`= None`): the op does without it.
 OptInPath = Annotated[str | None, _In]
+
+
+def _range(z: tuple[int, int]) -> tuple[int, int]:
+    if not 0 <= z[0] < z[1]:
+        raise ValueError(f"z {z} is not [z0, z1) with 0 <= z0 < z1")
+    return z
+
+
+def _rows(z: tuple[int, int]) -> tuple[int, int]:
+    if not 0 <= z[0] <= z[1]:
+        raise ValueError(f"slices {z} are not (first, last) with 0 <= first <= last")
+    return z
+
+
+# Every op's range of a volume's slices is one of the two.
+ZRange = Annotated[tuple[int, int], AfterValidator(_range), Field(description="slices [z0, z1)")]
+Rows = Annotated[tuple[int, int], AfterValidator(_rows), Field(description="slices first to last, inclusive")]
 
 
 class Params(BaseModel):
@@ -84,14 +102,21 @@ class Op:
     # (params, project) -> params with the defaults the project decides filled
     # in. It runs at validation, so a job runs with the values it was
     # submitted with and `default_out` names the file from them. It must
-    # leave filled params as they are: the job validates them again.
+    # leave filled params as they are: the job validates them again. What
+    # the op refuses by its params and the project alone it refuses here: a
+    # job at its submit.
     bind: Callable[[Any, Any], Any] | None = None
     # (ctx, params) -> None: the op's work that needs no GPU, which the
     # dispatcher runs before waiting for one, so the GPU stays free through it.
     prepare: Callable[[Any, Any], None] | None = None
-    # The params field naming the scan this op writes: the one scan whose
-    # file its outputs may replace.
+    # The params field naming the scan this op writes: with the scans
+    # `also_writes` names, the scans whose file and final volume its outputs
+    # may replace.
     writes_scan: str | None = None
+    # (params, project) -> the scans and the files the op writes besides its
+    # output paths and `writes_scan`'s scan: validation refuses each that
+    # exists without overwrite, as it does those, so a job at its submit.
+    also_writes: Callable[[Any, Any], tuple[list[str], list[Path]]] | None = None
     # The dispatcher refuses the op in a project of another kind.
     kinds: Kinds = BOTH
     # The dispatcher refuses the op in a project whose scans form no energy
@@ -100,6 +125,13 @@ class Op:
     # (params, project) -> the files the op reads beyond its input-path
     # params and the scan files: `jobs.answering` checks them as it does those.
     reads: Callable[[Any, Any], list[str]] | None = None
+    # The scans whose files the op reads, and no other scan's: the params
+    # fields naming them (a tag, or a list of them), or (params, project) ->
+    # their tags where no field names them. A job op states it.
+    scans: tuple[str, ...] | Callable[[Any, Any], Iterable[str]] = ()
+    # params -> the scan whose final volume the call makes and records, or
+    # None: the one scan whose recorded final its outputs may replace.
+    records_final: Callable[[Any], str | None] | None = None
 
     def refusal(self, f: ProjectFile) -> str | None:
         """Why the dispatcher refuses this op in project file `f`; None if not."""
@@ -143,9 +175,12 @@ def build(
     bind: Callable[[Any, Any], Any] | None = None,
     prepare: Callable[[Any, Any], None] | None = None,
     writes_scan: str | None = None,
+    also_writes: Callable[[Any, Any], tuple[list[str], list[Path]]] | None = None,
     kinds: Kinds = BOTH,
     xanes: bool = False,
     reads: Callable[[Any, Any], list[str]] | None = None,
+    scans: tuple[str, ...] | Callable[[Any, Any], Iterable[str]] | None = None,
+    records_final: Callable[[Any], str | None] | None = None,
 ) -> Op:
     if not _NAME.match(name):
         raise ValueError(f"op name {name!r} is not `area.verb`")
@@ -157,8 +192,14 @@ def build(
         for m in (_Out, _In):
             if m not in f.metadata and _buried(f.annotation, m):
                 raise TypeError(f"op {name}: {k} hides its path marker from the dispatcher")
-    o = Op(name, cost, params, result, fn, gpu, default_out, bind, prepare, writes_scan, kinds, xanes, reads)
-    if o.path_fields(_Out) and not issubclass(params, OutputParams):
+    if scans is None:
+        if cost == "job":
+            raise TypeError(f"op {name}: a job op states the scans it reads (scans)")
+        scans = ()
+    o = Op(name, cost, params, result, fn, gpu, default_out, bind, prepare, writes_scan, also_writes, kinds, xanes, reads, scans, records_final)
+    if unknown := set(() if callable(scans) else scans) - set(params.model_fields):
+        raise TypeError(f"op {name}: scans names no params field {sorted(unknown)}")
+    if (o.path_fields(_Out) or also_writes) and not issubclass(params, OutputParams):
         raise TypeError(f"op {name} writes files; its params must derive OutputParams")
     optional = [k for k in o.path_fields(_Out) if not params.model_fields[k].is_required()]
     if optional and default_out is None:
@@ -177,9 +218,12 @@ def op(
     bind: Callable[[Any, Any], Any] | None = None,
     prepare: Callable[[Any, Any], None] | None = None,
     writes_scan: str | None = None,
+    also_writes: Callable[[Any, Any], tuple[list[str], list[Path]]] | None = None,
     kinds: Kinds = BOTH,
     xanes: bool = False,
     reads: Callable[[Any, Any], list[str]] | None = None,
+    scans: tuple[str, ...] | Callable[[Any, Any], Iterable[str]] | None = None,
+    records_final: Callable[[Any], str | None] | None = None,
 ) -> Callable[[Callable[..., Result]], Callable[..., Result]]:
     def register(fn: Callable[..., Result]) -> Callable[..., Result]:
         if name in REGISTRY:
@@ -195,9 +239,12 @@ def op(
             bind=bind,
             prepare=prepare,
             writes_scan=writes_scan,
+            also_writes=also_writes,
             kinds=kinds,
             xanes=xanes,
             reads=reads,
+            scans=scans,
+            records_final=records_final,
         )
         return fn
 

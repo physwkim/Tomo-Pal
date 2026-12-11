@@ -7,6 +7,7 @@ from __future__ import annotations
 import itertools
 import math
 from functools import partial
+from pathlib import Path
 from typing import Any, Callable
 
 from matplotlib import rcParams
@@ -16,6 +17,7 @@ from silx import config
 from silx.gui import qt
 from silx.gui.plot import Plot1D, PlotWidget
 
+from tomo_pal.artifacts import load_h5
 from tomo_pal.gui import prompts
 from tomo_pal.gui.actions import figure_name, job_figure, save_figure
 from tomo_pal.gui.runner import by_hand
@@ -64,9 +66,22 @@ def _hold_plot(p: PlotWidget, e: DrawEvent) -> None:
     p.setMinimumHeight(p.height() - b.height() + math.ceil(text * ppi) + PLOT_LEAST)
 
 
-def _blank(p: PlotWidget, clear: Callable[[], None], empty: str) -> None:
+def _caption_plot(p: PlotWidget, e: DrawEvent) -> None:
+    """A graph's caption over its plot, as drawn. No layout's: one would
+    give the graph the caption's least size."""
+    if e.canvas.is_saving():
+        return
+    b = p.getBackend()
+    box, r = b.ax.bbox, b.device_pixel_ratio
+    y = b.fig.bbox.height - box.y1
+    p.caption.setGeometry(*(round(v / r) for v in (box.x0, y, box.width, box.height)))
+
+
+def _blank(p: PlotWidget, clear: Callable[[], None], name: str, empty: str) -> None:
     clear()
-    p.setGraphTitle(empty)
+    p.setGraphTitle(name)
+    p.caption.setText(empty)
+    p.caption.show()
     p.resetZoom()
 
 
@@ -125,6 +140,15 @@ def floats(text: str) -> list[float]:
     return [float(x) for x in text.replace(",", " ").split()]
 
 
+def owner(params: dict[str, Any]) -> tuple[str, str] | None:
+    """Whose `params` are: ("tag", its scan) or, naming no scan, ("volume",
+    its volume); None when they name neither."""
+    for what in ("tag", "volume"):
+        if params.get(what) is not None:
+            return what, params[what]
+    return None
+
+
 class Tab(qt.QWidget):
     NAME = ""
     default_op: str | None = None
@@ -139,7 +163,10 @@ class Tab(qt.QWidget):
         self.viewers: list[Viewer] = []
         self.graphs: dict[str, PlotWidget] = {}
         self._shows: dict[str, tuple[Callable[[dict[str, Any], Result], None], str]] = {}
+        self._ends: dict[str, Callable[[JobState], None]] = {}
+        self._kept: dict[str, tuple[dict[str, Any], Any]] = {}  # what: its params, a result shown
         self._gates: list[tuple[Callable[[bool], None], Fits]] = []
+        self._steps: list[tuple[qt.QGroupBox, str]] = []
 
     def heightForWidth(self, w: int) -> int:
         # Read by the _Page scrolling the tab as its least height; a layout's
@@ -147,12 +174,16 @@ class Tab(qt.QWidget):
         # scroll at any window size.
         return self.layout().totalMinimumHeightForWidth(w)
 
-    def section(self, title: str, *ops: str) -> qt.QFormLayout:
+    def section(self, title: str, *ops: str, step: bool = False) -> qt.QFormLayout:
         """A titled form in the parameters panel; given the `ops` it runs, shown
-        only in a project that offers one of them."""
+        only in a project that offers one of them. A `step` is numbered among
+        the steps shown."""
         box = qt.QGroupBox(title)
         form = qt.QFormLayout(box)
         self.panel.addWidget(box)
+        if step:
+            self._steps.append((box, title))
+            box.setTitle(f"{len(self._steps)}. {title}")
         if ops:
             self.gate(box.setVisible, offers(*ops))
         return form
@@ -177,6 +208,9 @@ class Tab(qt.QWidget):
         """Show what project file `f` offers, and hide the rest."""
         for show, fits in self._gates:
             show(fits(f))
+        shown = [(box, title) for box, title in self._steps if not box.isHidden()]
+        for n, (box, title) in enumerate(shown, 1):
+            box.setTitle(f"{n}. {title}")
 
     def viewer(self, title: str, docked: bool = True) -> Viewer:
         """A viewer of this tab; a docked one's layer list and controls show
@@ -188,8 +222,9 @@ class Tab(qt.QWidget):
         return v
 
     def graph(self, title: str, x: str, y: str, cls: type[PlotWidget] = Plot1D, empty: str = "") -> PlotWidget:
-        """A graph of this tab with axes `x` and `y`, named `title` to an agent,
-        and titled `empty`, what draws it, while cleared."""
+        """A graph of this tab with axes `x` and `y`, named `title` to an agent
+        and, while cleared, to the user: `empty`, what draws it, is then its
+        caption, in a label's type over the plot."""
         p = cls()
         p.getXAxis().setLabel(x)
         p.getYAxis().setLabel(y)
@@ -204,8 +239,12 @@ class Tab(qt.QWidget):
         b.ax.title.set_wrap(True)
         b.ax.title._get_wrap_line_width = partial(_wrap_width, b.ax.title)
         b.mpl_connect("draw_event", partial(_hold_plot, p))
+        p.caption = qt.QLabel(b, wordWrap=True, alignment=qt.Qt.AlignCenter)
+        p.caption.setAttribute(qt.Qt.WA_TransparentForMouseEvents)
+        b.mpl_connect("draw_event", partial(_caption_plot, p))
+        p.sigItemAdded.connect(lambda _: p.caption.hide())
         # silx's clear keeps the title and limits, of a result no longer shown.
-        p.clear = partial(_blank, p, p.clear, empty)
+        p.clear = partial(_blank, p, p.clear, title, empty)
         p.clear()
         self.graphs[title] = p
         return p
@@ -215,7 +254,7 @@ class Tab(qt.QWidget):
             v.close_canvas()
 
     def say(self, text: str, secs: int = 20) -> None:
-        self.win.statusBar().showMessage(text, secs * 1000)
+        self.win.say(self, text, secs * 1000)
 
     def free_tag(self, stem: str, free: Callable[[str], bool] | None = None) -> str:
         """The first of `stem`, `stem`2, `stem`3, … that `free` passes: by
@@ -238,10 +277,57 @@ class Tab(qt.QWidget):
             self.say(f"{self.NAME}: pick {noun} in the project tree")
         return v
 
+    def in_view(self, params: dict[str, Any]) -> bool:
+        """Whether `params` are of the scan in view or, naming no scan, of the
+        volume in view; they are when they name neither."""
+        match owner(params):
+            case ("tag", tag):
+                return tag == self.win.tag
+            case ("volume", vol):
+                named, root = self.win.volume, self.project.work_dir
+                return named is not None and under(vol, root) == under(named, root)
+        return True
+
+    def load(self, path: str | Path, read: Callable[[Any], Any] = load_h5) -> Any:
+        """`read(path)` of a file a result or the view names; None, the user
+        told, when it is gone or cannot be read."""
+        try:
+            return read(path)
+        except OSError as e:
+            name = under(path, self.project.work_dir)
+            self.say(f"{self.NAME}: {name} " + ("is gone" if not Path(path).exists() else f"cannot be read: {e}"))
+            return None
+
+    def volume_file(self) -> tuple | None:
+        """The file of the volume in view, as `ops.volume.data` keys it: one
+        rewritten at its path is another."""
+        vol = self.win.volume
+        if vol is None:
+            return None
+        try:
+            st = (self.project.work_dir / vol).stat()
+        except OSError:
+            return (vol,)
+        return (vol, st.st_mtime_ns, st.st_size, st.st_ino)
+
     def on_result(self, op: str, show: Callable[[dict[str, Any], Result], None], channel: str | None = None) -> None:
         """`show(params, r)` shows op `op`'s result `r` on `params`, of this
-        tab's calls on `channel` (default: the op) and another process's."""
+        tab's calls on `channel` (default: the op) and another process's, while
+        `params` are in view."""
         self._shows[op] = (show, channel or op)
+
+    def on_done(self, op: str, show: Callable[[JobState], None]) -> None:
+        """`show(st)` shows job op `op`'s done job `st`, while its params are in view."""
+        self._ends[op] = show
+
+    def keep(self, what: str, params: dict[str, Any], value: Any) -> None:
+        """`value`, shown of `params`, kept as `what` for a later press to act on."""
+        self._kept[what] = (params, value)
+
+    def kept(self, what: str) -> Any:
+        """What was kept as `what`; None once its params left the view."""
+        params, value = self._kept.get(what, ({}, None))
+        return value if self.in_view(params) else None
 
     def shows(self, op: str) -> bool:
         return op in self._shows
@@ -250,8 +336,9 @@ class Tab(qt.QWidget):
         """Another process's result `r` of op `op` on `params` shown, and the
         call of this tab's on its channel dropped: it would replace it."""
         show, channel = self._shows[op]
-        self.runner.supersede(channel)
-        show(params, r)
+        if self.in_view(params):
+            self.runner.supersede(channel)
+            show(params, r)
 
     def run(
         self,
@@ -262,11 +349,16 @@ class Tab(qt.QWidget):
         failed: Callable[[str], None] | None = None,
     ) -> None:
         """Run op `op`, its result to `done` on `channel`; without `done`, to
-        its `on_result` show, on that one's channel."""
+        its `on_result` show, on that one's channel, and its failure to
+        `failed`, while `params` are in view."""
         if done is None:
             show, channel = self._shows[op]
-            done = partial(show, params)
+            done = self._while_in_view(params, partial(show, params))
+            failed = failed and self._while_in_view(params, failed)
         self.runner.run(op, params, done, channel=channel, failed=failed)
+
+    def _while_in_view(self, params: dict[str, Any], tell: Callable[[Any], None]) -> Callable[[Any], None]:
+        return lambda x: tell(x) if self.in_view(params) else None
 
     def submit(self, op: str, params: dict[str, Any]) -> JobState | None:
         st = self.runner.submit(op, params)
@@ -286,9 +378,12 @@ class Tab(qt.QWidget):
         fig = job_figure(self.project, st)
         return None if fig is None else fig[0]
 
-    def decide(self, field: str, value: Any, evidence: list[str | None], method: Method) -> None:
+    def decide(
+        self, field: str, value: Any, evidence: list[str | None], method: Method, group: str | None = None
+    ) -> None:
         """Decide as the user `field` of the project's geometry (tilt_deg,
-        roll_deg), of the scan in view (center_px) or of the current group."""
+        roll_deg), of the scan in view (center_px) or of `group` (default:
+        the current one)."""
         params = {"field": field, "value": value, "evidence": [e for e in evidence if e], "method": method}
         if field in ("tilt_deg", "roll_deg"):
             op, whose = "geometry.decide", "project"
@@ -298,17 +393,21 @@ class Tab(qt.QWidget):
                 return
             params["tag"] = whose
         else:
-            op, whose = "group.decide", self.need("group")
+            op, whose = "group.decide", group or self.need("group")
             if whose is None:
                 return
             params["group"] = whose
         if not params["evidence"]:
             self.say(f"{field}: no figure to cite; run the op that shows it first")
             return
-        self.run(op, params, lambda r: self.say(f"{whose}: {field} decided ({method})", 10))
+        # A channel a field of an owner: latest-wins must not drop another's decision.
+        said = f"{whose}: {field} decided ({method})"
+        self.run(op, params, lambda r: self.say(said, 10), channel=f"decide-{whose}-{field}")
 
     def on_context(self) -> None:
-        """The group, scan or volume in view changed."""
+        """The group, scan or volume in view changed: what was kept of
+        another is dropped."""
+        self._kept = {k: v for k, v in self._kept.items() if self.in_view(v[0])}
 
     def on_turn(self, r: Result) -> None:
         """What the scan in view's angles cover, `raw.range_check`'s, is known."""
@@ -317,5 +416,19 @@ class Tab(qt.QWidget):
         """project.toml or the work directory changed."""
 
     def on_job(self, st: JobState) -> None:
-        """A job ended, or the artifact of one of this tab's jobs was picked:
-        every tab hears every job, and acts on the ops it shows."""
+        """A job ended: every tab hears every job, and shows a done one of an
+        `on_done` op whose params are in view."""
+        show = self._ends.get(st.op)
+        if show is None or st.status != "done":
+            return
+        if self.in_view(st.params):
+            show(st)
+            return
+        what, name = owner(st.params)
+        whose = f"{'scan' if what == 'tag' else what} {name}"
+        self.say(f"{self.NAME}: {st.op} job {st.id} is {whose}'s, not in view: pick that, then the job's artifact")
+
+    def on_pick(self, st: JobState) -> None:
+        """The artifact of this tab's job `st` was picked: shown as its end is,
+        unless the tab shows what is asked for otherwise."""
+        self.on_job(st)

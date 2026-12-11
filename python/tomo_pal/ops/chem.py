@@ -15,11 +15,11 @@ from pydantic import Field, model_validator
 from scipy import ndimage, signal
 from scipy.interpolate import CubicSpline
 
-from tomo_pal import Refused, _core
+from tomo_pal import Refused, _core, scans
 from tomo_pal.artifacts import load_h5, written
 from tomo_pal.dispatch import Context
 from tomo_pal.ops import cap
-from tomo_pal.ops.energy import StackParams, _final, _stack_out, _stack_reads, _stamp, stacked
+from tomo_pal.ops.energy import StackParams, _stack_out, _stack_reads, _stamp, stack_keys, stacked
 from tomo_pal.ops.registry import OptOutPath, OutputParams, Result, op
 from tomo_pal.ops.volume import seen
 from tomo_pal.project import Project, Tag
@@ -145,23 +145,26 @@ def dichroic_part(E: np.ndarray, mean: np.ndarray, g: np.ndarray) -> np.ndarray:
 def e50(E: np.ndarray, mun: np.ndarray, pre_below: float) -> np.ndarray:
     """[nE, N] normalised spectra -> where each first rises through 0.5 above
     `pre_below`, linear between the bracketing energies; NaN for none."""
+    out = np.full(mun.shape[1], np.nan, np.float32)
     k0 = int(np.searchsorted(E, pre_below))
     above = mun[k0:] >= 0.5
+    if not len(above):
+        return out
     k = np.argmax(above, 0) + k0
-    ok = above.any(0) & (k > k0)
-    cols = np.arange(mun.shape[1])
-    kk = np.where(ok, k, k0 + 1)
+    cols = np.flatnonzero(above.any(0) & (k > k0))
+    kk = k[cols]
     a, b = mun[kk - 1, cols], mun[kk, cols]
-    out = E[kk - 1] + (0.5 - a) * (E[kk] - E[kk - 1]) / np.where(b > a, b - a, np.nan)
-    return np.where(ok, out, np.nan).astype(np.float32)
+    out[cols] = E[kk - 1] + (0.5 - a) * (E[kk] - E[kk - 1]) / np.where(b > a, b - a, np.nan)
+    return out
 
 
 def white_line_quadratic(E: np.ndarray, mu: np.ndarray, wl: tuple[float, float], points: int) -> np.ndarray:
     """Vertex of the least-squares quadratic through each spectrum's maximum
     in `wl` and `points` // 2 energies each side, the window cut at the first
-    energy and before the last (xanes_tools quadfit_mc_3d); NaN outside `wl`.
-    Energies are taken from the maximum's, which keeps the system well
-    conditioned."""
+    energy and before the last (xanes_tools quadfit_mc_3d); NaN outside `wl`,
+    where the quadratic has no maximum and where the cut window holds under
+    three energies. Energies are taken from the maximum's, which keeps the
+    system well conditioned."""
     i0, i1 = np.searchsorted(E, wl)
     h = points // 2
     k = i0 + np.argmax(mu[i0:i1], 0)
@@ -169,9 +172,12 @@ def white_line_quadratic(E: np.ndarray, mu: np.ndarray, wl: tuple[float, float],
     for kk in np.unique(k):
         sel = k == kk
         w = slice(max(kk - h, 0), min(kk + h + 1, len(E) - 1))
+        if w.stop - w.start < 3:
+            continue  # two energies fit any vertex
         x = E[w] - E[kk]
         a, b, _ = np.linalg.pinv(np.c_[x * x, x, np.ones_like(x)]) @ mu[w][:, sel].astype(np.float64)
-        out[sel] = E[kk] - b / (2 * a)
+        # Opening upward, its vertex is a minimum: no white line.
+        out[sel] = E[kk] - np.divide(b, 2 * a, out=np.full_like(b, np.nan), where=a < 0)
     return np.where((out >= wl[0]) & (out <= wl[1]), out, np.nan).astype(np.float32)
 
 
@@ -324,14 +330,55 @@ def _spread(v: np.ndarray) -> tuple[float, float, float] | None:
     return None if v.size == 0 else tuple(float(x) for x in np.percentile(v, (1, 50, 99)))
 
 
+def _to_fit(
+    project: Project, p: FitParams
+) -> tuple[Path, np.ndarray, list[tuple[int, int]], np.ndarray, np.ndarray | None]:
+    """Series `series`' stack, its energies, the box of it fitted, which of
+    the box's voxels every projection saw and the dichroism's coefficients
+    (with `dichroism`); refused while the stack does not hold or the params
+    ask what it cannot give: at chem.fit's submit and again at its run."""
+    stack, path = stacked(project, p.series)
+    with h5py.File(path, "r") as h:
+        E = h["energies"][()]
+        full = h[f"reconstructions/{stack_keys(E.tolist(), path.name)[0]}"].shape
+    box = [(0, n) if p.box is None else (ab[0], min(n, ab[1])) for n, ab in zip(full, p.box or full)]
+    if any(b <= a for a, b in box):
+        raise Refused(f"box {p.box} holds no voxel of series {p.series}'s stack, {full}")
+    # The box alone, in the reference's final volume: a submit reads no more of it than the fit does.
+    disk = seen(project, scans.final(project, stack.reference), [(o + a, o + b) for (o, _), (a, b) in zip(stack.box, box)])
+    if not disk.any():
+        of = f"series {p.series}'s stack" if p.box is None else f"box {p.box} of series {p.series}'s stack"
+        raise Refused(f"{of} lies outside what every projection saw")
+    pre, post = E < p.pre_below_ev, E > p.post_above_ev
+    if not pre.any() or not post.any():
+        side = "below pre_below_ev" if not pre.any() else "above post_above_ev"
+        raise Refused(f"series {p.series} has no energy {side}: its energies run {E[0]:g}..{E[-1]:g} eV")
+    if p.wl == "quadratic" and not ((E >= p.wl_range_ev[0]) & (E < p.wl_range_ev[1])).any():
+        lo, hi = p.wl_range_ev
+        raise Refused(
+            f"series {p.series} has no energy in wl_range_ev {lo:g}..{hi:g} eV, where a quadratic is fitted about"
+            f" the largest: its energies are {', '.join(f'{e:g}' for e in E)} eV"
+        )
+    if p.spectrum != "none" and len(E) < p.width:
+        raise Refused(f"series {p.series} has {len(E)} energies; a window of {p.width} needs as many")
+    return path, E, box, disk, _coefficients(project, p.series, E) if p.dichroism else None
+
+
+def _bind_fit(p: FitParams, project: Project) -> FitParams:
+    _to_fit(project, p)
+    return p
+
+
 @op(
     "chem.fit",
     cost="job",
     params=FitParams,
     result=FitResult,
     default_out=_fit_out,
+    bind=_bind_fit,
     xanes=True,
     reads=_fit_reads,
+    scans=(),
 )
 def fit(ctx: Context, p: FitParams) -> FitResult:
     """Per voxel of series `series`' stack: the edge jump J (post-edge mean
@@ -347,7 +394,9 @@ def fit(ctx: Context, p: FitParams) -> FitResult:
     on the stack's voxels. The mask is found in the
     energies smoothed among every voxel, and that J is the one written; the
     spectra fitted are smoothed among the mask's voxels alone and normalised
-    by their own jump. With `dichroism`, each voxel's spectrum, smoothed in
+    by their own jump; a voxel of the mask whose own jump is not positive (a
+    hole filled in) has no spectrum to normalise: its maps are NaN and the
+    mean spectrum is without it. With `dichroism`, each voxel's spectrum, smoothed in
     space and less its pre-edge, first loses the part that follows
     chem.texture_spectrum's coefficients: its amplitude by least squares
     beside the mask's mean spectrum and that one's slope along energy, so
@@ -357,33 +406,18 @@ def fit(ctx: Context, p: FitParams) -> FitResult:
     and the mask's mean normalised spectrum. Refused while the stack does
     not hold."""
     ctx.project.reload()
-    stack, path = stacked(ctx.project, p.series)
+    path, E, box, disk, g = _to_fit(ctx.project, p)
     stamp = _stamp(path)
-    disk = seen(ctx.project, _final(ctx.project, stack.reference), stack.box)
-    if not disk.any():
-        raise Refused(f"series {p.series}'s stack lies outside what every projection saw")
     with h5py.File(path, "r") as h:
-        E = h["energies"][()]
-        whole = [h[f"reconstructions/{e:.2f}"] for e in E]
+        whole = [h[f"reconstructions/{k}"] for k in stack_keys(E.tolist(), path.name)]
         full = whole[0].shape
-        box = [(0, n) if p.box is None else (ab[0], min(n, ab[1])) for n, ab in zip(full, p.box or full)]
-        if any(b <= a for a, b in box):
-            raise Refused(f"box {p.box} holds no voxel of series {p.series}'s stack, {full}")
         cut = tuple(slice(a, b) for a, b in box)
-        disk = disk[cut]
-        if not disk.any():
-            raise Refused(f"box {p.box} of series {p.series}'s stack lies outside what every projection saw")
         # The box and the smoothing's reach about it: the box's voxels come out as the whole stack's would.
         wide = [(max(0, a - _reach(p)), min(n, b + _reach(p))) for (a, b), n in zip(box, full)]
         own = tuple(slice(a - w, b - w) for (a, b), (w, _) in zip(box, wide))
         W = [_Part(d, wide) for d in whole]
         V = [_Part(d, box) for d in whole]
         pre, post = E < p.pre_below_ev, E > p.post_above_ev
-        if not pre.any() or not post.any():
-            side = "below pre_below_ev" if not pre.any() else "above post_above_ev"
-            raise Refused(f"series {p.series} has no energy {side}: its energies run {E[0]:g}..{E[-1]:g} eV")
-        if p.spectrum != "none" and len(E) < p.width:
-            raise Refused(f"series {p.series} has {len(E)} energies; a window of {p.width} needs as many")
         shape = V[0].shape
         rows = max(1, BUDGET // (4 * len(E) * shape[1] * shape[2]))
         J = np.empty(W[0].shape, np.float32)
@@ -405,8 +439,7 @@ def fit(ctx: Context, p: FitParams) -> FitResult:
             if not mask.any():
                 raise Refused(f"no object of series {p.series} is {2 * p.neck_vox + 1} voxels thick: lower neck_vox")
         amplitude = None
-        if p.dichroism:
-            g = _coefficients(ctx.project, p.series, E)
+        if g is not None:
             cuts = range(0, shape[0], rows)
             m = np.array([sum(float(d[a : a + rows][mask[a : a + rows]].sum()) for a in cuts) for d in V])
             mean = (m - m[pre].mean()) / (m[post].mean() - m[pre].mean())
@@ -425,7 +458,7 @@ def fit(ctx: Context, p: FitParams) -> FitResult:
             found = {"e50": [], "peak_energies": []}
             lo, hi = p.wl_range_ev
             hist = np.zeros(HIST_BINS, np.int64)
-            total = np.zeros(len(E))
+            total, fitted = np.zeros(len(E)), 0
             for a in range(0, shape[0], rows):
                 b = min(shape[0], a + rows)
                 idx = np.flatnonzero(mask[a:b])
@@ -435,8 +468,11 @@ def fit(ctx: Context, p: FitParams) -> FitResult:
                         v -= np.outer(g, amplitude @ (v - v[pre].mean(0))).astype(np.float32)
                     v = _spectra(v, p)
                     base = v[pre].mean(0)
+                    own_jump = v[post].mean(0) - base
+                    # Over no jump, or a negative one, a spectrum is not normalised: inf, or upside down.
+                    idx, v, base, own_jump = (x[..., own_jump > 0] for x in (idx, v, base, own_jump))
                     with np.errstate(divide="ignore", invalid="ignore"):
-                        mun = (v - base) / (v[post].mean(0) - base)
+                        mun = (v - base) / own_jump
                         got = {
                             "e50": e50(E, mun, p.pre_below_ev),
                             "peak_energies": white_line_quadratic(E, mun, p.wl_range_ev, p.points)
@@ -447,6 +483,7 @@ def fit(ctx: Context, p: FitParams) -> FitResult:
                     wl = got["peak_energies"]
                     hist += np.histogram(wl[np.isfinite(wl)], HIST_BINS, p.wl_range_ev)[0]
                     total += mun.sum(1, np.float64)
+                    fitted += idx.size
                     for k, x in got.items():
                         m = np.full((b - a) * shape[1] * shape[2], np.nan, np.float32)
                         m[idx] = x
@@ -501,7 +538,7 @@ def fit(ctx: Context, p: FitParams) -> FitResult:
             )
             out["histogram"] = hist
             out["histogram_edges"] = np.linspace(lo, hi, HIST_BINS + 1)
-            out["mean_spectrum"] = total / res.voxels
+            out["mean_spectrum"] = total / fitted if fitted else np.full(len(E), np.nan)
             out.attrs.update(
                 pre_max=p.pre_below_ev,
                 post_min=p.post_above_ev,

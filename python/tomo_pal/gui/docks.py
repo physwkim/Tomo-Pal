@@ -38,8 +38,14 @@ class JobsWidget(qt.QWidget):
         super().__init__(parent)
         self.project = project
         # The ended jobs whose end is told, or was before the window: one
-        # that runs between two polls is told too.
-        self._told = {st.id for st in jobs.list_(project) if not st.active}
+        # that runs between two polls is told too. None until they list.
+        self._told: set[str] | None = None
+        self._tracked: set[str] = set()  # before they listed
+        self._said = ""  # why they do not list, said once
+        try:
+            self._seed(jobs.list_(project))
+        except (OSError, ValueError):
+            pass  # poll says so
         self._calls: set[str] = set()  # the ids of the call rows shown
         self.table = qt.QTableWidget(0, len(COLUMNS))
         self.table.setHorizontalHeaderLabels(COLUMNS)
@@ -66,20 +72,36 @@ class JobsWidget(qt.QWidget):
         h = rows + 2 * t.frameWidth() + self.layout().spacing() + self.cancel.sizeHint().height()
         return qt.QSize(super().sizeHint().width(), h)
 
+    def _seed(self, states: list[JobState]) -> None:
+        self._told = {st.id for st in states if not st.active} - self._tracked
+
     def track(self, st: JobState) -> None:
-        self._told.discard(st.id)
+        if self._told is None:
+            self._tracked.add(st.id)
+        else:
+            self._told.discard(st.id)
         # After the submitter has its id: a done job ends on this poll.
         qt.QTimer.singleShot(0, self.poll)
 
     def poll(self) -> None:
-        live = calls.list_(self.project)[::-1]
+        try:
+            live = calls.list_(self.project)[::-1]
+            states = jobs.list_(self.project)[::-1]
+        except (OSError, ValueError) as e:
+            # The table stays as last listed; the next poll tries again.
+            if self._said != (said := f"Jobs: {message(e)}"):
+                self._said = said
+                self.window().statusBar().showMessage(said)
+            return
+        self._said = ""
+        if self._told is None:
+            self._seed(states)
         self._calls = {c.id for c in live}
         rows = []
         for c in live:
             gpu = "" if c.gpu is None else str(c.gpu)
             cells = (c.id, "running", f"{c.progress:.0%}", _eta(c.eta_s), gpu, c.message)
             rows.append([qt.QTableWidgetItem(text) for text in cells])
-        states = jobs.list_(self.project)[::-1]
         for st in states:
             cells = (
                 f"{st.id}",
@@ -97,7 +119,10 @@ class JobsWidget(qt.QWidget):
         self.polled.emit(states)
 
     def _cancel(self) -> None:
-        for idx in self.table.selectionModel().selectedRows():
+        rows = self.table.selectionModel().selectedRows()
+        if not rows:
+            self.window().statusBar().showMessage("Jobs: select a job to cancel", 10000)
+        for idx in rows:
             jid = self.table.item(idx.row(), 0).text()
             try:
                 if jid in self._calls:
@@ -115,16 +140,38 @@ def _line(e: dict) -> str:
     return f"{head}  {e.get('elapsed_s', 0):.2f} s  {tail}".rstrip()
 
 
+def _tail(f, lines: int) -> int:
+    """Where the last `lines` whole lines of `f` start, read from its end."""
+    pos = f.seek(0, 2)
+    need = lines + 1  # newlines: one more ends the line before them
+    while pos > 0:
+        step = min(1 << 16, pos)
+        pos -= step
+        f.seek(pos)
+        block = f.read(step)
+        n = block.count(b"\n")
+        if n >= need:
+            i = len(block)
+            for _ in range(need):
+                i = block.rfind(b"\n", 0, i)
+            return pos + i + 1
+        need -= n
+    return 0
+
+
 class LogWidget(qt.QPlainTextEdit):
-    """log.jsonl's entries, one line each, followed from where it was read."""
+    """log.jsonl's last entries, one line each, followed from where it was
+    read."""
+
+    KEEP = 2000
 
     def __init__(self, project: Project, parent: qt.QWidget | None = None):
         super().__init__(parent)
         self.setReadOnly(True)
-        self.setMaximumBlockCount(2000)
+        self.setMaximumBlockCount(self.KEEP)
         self.setLineWrapMode(qt.QPlainTextEdit.NoWrap)
         self.path = dispatch.log_path(project)
-        self._offset = 0
+        self._offset: int | None = None  # None: not read yet
         self.timer = qt.QTimer(self)
         self.timer.timeout.connect(self.poll)
         self.timer.start(POLL_MS)
@@ -139,6 +186,8 @@ class LogWidget(qt.QPlainTextEdit):
         if not self.path.exists():
             return
         with open(self.path, "rb") as f:
+            if self._offset is None:
+                self._offset = _tail(f, self.KEEP)
             f.seek(self._offset)
             chunk = f.read()
         end = chunk.rfind(b"\n") + 1  # a line still being written waits

@@ -28,7 +28,7 @@ from mcp.server.mcpserver.exceptions import ResourceError, ToolError
 from mcp.server.mcpserver.tools.base import Tool
 from mcp.server.mcpserver.utilities.func_metadata import ArgModelBase, FuncMetadata
 from mcp_types import CallToolResult, ContentBlock, ImageContent, TextContent
-from pydantic import ConfigDict, Field, ValidationError
+from pydantic import ConfigDict, Field
 
 from tomo_pal import TomoPalError, dispatch, jobs, launch, remote
 from tomo_pal.artifacts import load_h5
@@ -74,10 +74,8 @@ def _errors() -> Iterator[None]:
         yield
     except ToolError:
         raise
-    except (TomoPalError, ValidationError) as e:
-        raise ToolError(str(e)) from e
     except Exception as e:
-        raise ToolError(f"{type(e).__name__}: {e}") from e
+        raise ToolError(dispatch.message(e)) from e
 
 
 class _Raw(ArgModelBase):
@@ -573,7 +571,7 @@ def main(argv: list[str] | None = None) -> None:
     a = ap.parse_args(argv)
     try:
         project = launch.open_or_pin(a.project)
-    except (OSError, ValueError) as e:
-        ap.error(f"cannot read project {a.project}: {e}")
+    except (TomoPalError, OSError, ValueError) as e:
+        ap.error(f"cannot read project {a.project}: {dispatch.message(e)}")
     load_all()
     build(project).run("stdio")

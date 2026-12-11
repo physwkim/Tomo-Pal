@@ -102,7 +102,7 @@ def test_a_volume_held_open_past_the_wait_is_left_as_it_was(project, monkeypatch
             with written(path) as part:
                 _volume(part, np.ones((4, 8, 8), np.float32))
     assert run(project, "volume.slice", volume=path).arrays["slice"].max() == 0
-    assert not list(project.work_dir.glob(".v.part*"))
+    assert not list(project.work_dir.glob(".v.*part*"))
 
 
 def test_a_file_without_a_volume_is_refused(project):

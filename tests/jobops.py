@@ -1,6 +1,7 @@
 """Job ops for test_jobs, registered in the test process by its fixture and
 in the job process by job_main.py."""
 
+import hashlib
 import subprocess
 import sys
 import time
@@ -8,8 +9,9 @@ from pathlib import Path
 
 from pydantic import Field
 
-from tomo_pal.artifacts import written
-from tomo_pal.ops.registry import OptOutPath, OutputParams, Result, build
+from tomo_pal import project
+from tomo_pal.artifacts import staged, written
+from tomo_pal.ops.registry import OptInPath, OptOutPath, OutputParams, Params, Result, build
 
 
 class StepsParams(OutputParams):
@@ -20,6 +22,8 @@ class StepsParams(OutputParams):
     child_step: bool = False  # first wait on SLEEP, failing if it fails; its pid in out.child
     reserved: float = 0.0  # a share reported at once before the steps, as recon ops reserve one
     say: str = ""  # printed to out.log first
+    note: bool = False  # commit the project file once the steps are done
+    src: OptInPath = None  # a file it is to read
     out: OptOutPath = None
 
 
@@ -55,7 +59,29 @@ def _steps(ctx, p):
             time.sleep(p.dt)
             ctx.progress(p.reserved + (1 - p.reserved) * (i + 1) / p.n, f"step {i + 1}")
         part.write_text(str(p.n))
+    if p.note:
+        ctx.project.commit(lambda f: None)
     return StepsResult(n=p.n, gpu=ctx.gpu, child=child, artifacts=[p.out])
+
+
+def _held(ctx, p):
+    """Replace `out` in a commit that sleeps before it writes its record."""
+    project._write = lambda *_: time.sleep(60)
+    with staged(p.out) as part:
+        part.write_text("new")
+        ctx.project.commit(lambda f: None, {Path(p.out): part})
+    return StepsResult(n=p.n, gpu=ctx.gpu, child=None, artifacts=[p.out])
+
+
+class BusyParams(Params):
+    n: int  # rounds of a hash: no signal is handled inside it
+
+
+def _busy(ctx, p):
+    """Hash `n` rounds in one native call."""
+    ctx.progress(0.0, "busy")
+    hashlib.pbkdf2_hmac("sha256", b"", b"", p.n)
+    return Result()
 
 
 def _out(p, _):
@@ -63,7 +89,9 @@ def _out(p, _):
 
 
 OPS = [
-    build("test.steps", cost="job", params=StepsParams, result=StepsResult, fn=_steps, default_out=_out),
+    build("test.steps", cost="job", params=StepsParams, result=StepsResult, fn=_steps, default_out=_out, scans=()),
+    build("test.held", cost="job", params=StepsParams, result=StepsResult, fn=_held, default_out=_out, scans=()),
     build("test.gpu_steps", cost="job", params=StepsParams, result=StepsResult, fn=_steps, gpu=True,
-          default_out=_out),
+          default_out=_out, scans=()),
+    build("test.busy", cost="interactive", params=BusyParams, result=Result, fn=_busy, scans=()),
 ]

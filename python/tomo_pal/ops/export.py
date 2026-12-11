@@ -19,7 +19,7 @@ from pydantic import AfterValidator, Field
 from tomo_pal import Refused, dxchange, scans, units
 from tomo_pal.artifacts import save_h5, written
 from tomo_pal.dispatch import Context
-from tomo_pal.ops.registry import InPath, OptOutPath, OutputParams, Params, Result, op
+from tomo_pal.ops.registry import InPath, OptOutPath, OutputParams, Params, Result, ZRange, op
 from tomo_pal.ops.volume import data, provenance, tilt_of
 from tomo_pal.project import Project
 
@@ -28,25 +28,20 @@ SAMPLE = 8  # every SAMPLE-th slice sets the window, as export_tiff.py
 HIST_BINS = 256
 
 
-def _range(z: tuple[int, int]) -> tuple[int, int]:
-    if not 0 <= z[0] < z[1]:
-        raise ValueError(f"z {z} is not [z0, z1) with 0 <= z0 < z1")
-    return z
-
-
-ZRange = Annotated[tuple[int, int], AfterValidator(_range), Field(description="slices [z0, z1)")]
-
-
 class RangeParams(Params):
     volume: InPath  # h5 with exchange/data [z, y, x]
     z: ZRange | None = None  # default: the group's z_band
 
 
 def _bind_z(p: RangeParams, project: Project) -> RangeParams:
-    """`z` from the z_band of the group of the scan `volume` was made from."""
+    """`z` from the z_band of the group of the scan `volume` was made from;
+    one given is refused outside the volume."""
     path = project.work_dir / p.volume
-    if p.z is not None or not path.exists():
+    if not path.exists():
         # The dispatcher refuses a missing volume.
+        return p
+    if p.z is not None:
+        _within(p.z, data(path).shape[0])
         return p
     prov = provenance(path)
     if "tag" not in prov:
@@ -119,7 +114,7 @@ def _tiff_out(p: TiffParams, _: Project) -> dict[str, str]:
     return {"out": f"{Path(p.volume).stem}_z{p.z[0]}-{p.z[1]}_16bit.tif"}
 
 
-@op("export.tiff16", cost="job", params=TiffParams, result=TiffResult, default_out=_tiff_out, bind=_bind_z)
+@op("export.tiff16", cost="job", params=TiffParams, result=TiffResult, default_out=_tiff_out, bind=_bind_z, scans=())
 def tiff16(ctx: Context, p: TiffParams) -> TiffResult:
     """Slices [z0, z1) of volume `volume` as one 16-bit BigTIFF stack `out`,
     the window (`export.window`) mapped to 0–65535 and clipped, as
@@ -185,7 +180,7 @@ def _binned(
         ctx.progress(b / nz, f"slice {b}/{nz}")
 
 
-@op("export.bin", cost="job", params=BinParams, result=BinResult, default_out=_bin_out)
+@op("export.bin", cost="job", params=BinParams, result=BinResult, default_out=_bin_out, scans=())
 def bin_(ctx: Context, p: BinParams) -> BinResult:
     """Volume `volume` 2×2×2 mean binned, an odd extent's last slice, row or
     column dropped, into `out`. Of an h5 volume, a float32 h5 volume: the
@@ -226,14 +221,14 @@ class MipParams(RangeParams, OutputParams):
 
 class MipResult(Result):
     z: tuple[int, int]
-    shape: tuple[int, int, int]  # of the volume
+    shape: tuple[int, int, int]  # of the slices projected
 
 
 def _mip_out(p: MipParams, _: Project) -> dict[str, str]:
     return {"out": f"artifacts/{Path(p.volume).stem}_z{p.z[0]}-{p.z[1]}_mip.h5"}
 
 
-@op("export.mip", cost="job", params=MipParams, result=MipResult, default_out=_mip_out, bind=_bind_z)
+@op("export.mip", cost="job", params=MipParams, result=MipResult, default_out=_mip_out, bind=_bind_z, scans=())
 def mip(ctx: Context, p: MipParams) -> MipResult:
     """The maximum intensity projection of slices [z0, z1) of volume `volume`
     along each axis, saved to h5 `out`. Arrays: `z` [y, x] down the stack,
@@ -250,6 +245,6 @@ def mip(ctx: Context, p: MipParams) -> MipResult:
         np.maximum(mz, v.max(0), out=mz)
         my[a - z0 : b - z0], mx[a - z0 : b - z0] = v.max(1), v.max(2)
         ctx.progress((b - z0) / (z1 - z0), f"slice {b - z0}/{z1 - z0}")
-    r = MipResult(z=p.z, shape=d.shape, artifacts=[p.out])
+    r = MipResult(z=p.z, shape=(z1 - z0, ny, nx), artifacts=[p.out])
     save_h5(p.out, r.model_dump(mode="json", exclude={"artifacts"}), z=mz, y=my, x=mx)
     return r.with_arrays(z=mz, y=my, x=mx)

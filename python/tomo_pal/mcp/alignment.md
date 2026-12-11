@@ -168,8 +168,9 @@ at, and `xz`, the band's rows through the middle row, the last of each from
 the band `band_focus` is of. A later band's pair is of the row that shows
 round 0's layer, moved back onto it (meta `slice`, `shift_px`, `match`): a
 low `match` is a layer not found, not a round that blurred. They are the bands' back-projections, not
-slices of `volume_out`, and a loop that stops early leaves those of the
-rounds it began. `job_result` of the loop shows the first, the last and
+slices of `volume_out`. A loop that fails or is cancelled leaves none of
+them: `new_tag`, `volume_out` and the rounds' files are as it found them,
+and the same call again needs no `overwrite`. `job_result` of the loop shows the first, the last and
 three between.
 With `roll_deg` the loop turns the frames by it about their middle before
 round 0, as `align_curve_apply` turns them: every round's band is of the
@@ -308,7 +309,8 @@ stage, another detector or an unconverged loop. A converged loop's last curve
 kept with `align_stage_keep(curve)` goes on a shelf outside the project;
 `align_stage_shelf()` lists the shelf's curves with their scan, project and
 date, and their paths there go in `align_stage_curve`'s `curves` from any
-later project.
+later project; a file there it cannot read as a whole turn's curve is not
+listed, and `left_out` names it with the reason.
 
 Check the result before deciding from it: a curve measured on the odd frames
 should sharpen the even frames and reversed should blur them, and 0.8× and

@@ -1,13 +1,17 @@
 import json
+import os
+import re
 import subprocess
 import sys
+import tempfile
 import threading
 
 import pytest
+from conftest import GPU
 from pydantic import ValidationError
 from test_jobs import until
 
-from tomo_pal import Refused, TomoPalError, _core, calls, dispatch, locks, remote
+from tomo_pal import Refused, TomoPalError, _core, calls, dispatch, gpus, locks, remote
 from tomo_pal.ops.registry import (
     LAMINO,
     REGISTRY,
@@ -72,6 +76,27 @@ def test_output_paths_resolve_under_the_work_dir(project, write_op):
     with pytest.raises(Refused, match="exists"):
         dispatch.run("test.write", {"out": "m.txt"}, project=project, caller="cli")
     dispatch.run("test.write", {"out": "m.txt", "overwrite": True}, project=project, caller="cli")
+
+
+@pytest.mark.parametrize(
+    "out, what",
+    [
+        ("project.toml", "the project file"),
+        ("a/../project.toml.lock", "the project file's lock"),
+        ("log.jsonl", "the call log"),
+        (".import.lock", "the import lock"),
+        ("jobs/x/state.json", "in the jobs' directory"),
+        ("jobs", "in the jobs' directory"),
+        ("calls/x.json", "in the calls' directory"),
+    ],
+)
+def test_the_programs_own_records_are_no_ops_output(project, write_op, out, what):
+    before = project.path.read_bytes()
+    for overwrite in (False, True):
+        with pytest.raises(Refused, match=f"out: .* is {what}$"):
+            dispatch.run("test.write", {"out": out, "overwrite": overwrite}, project=project, caller="cli")
+    assert project.path.read_bytes() == before and not (project.work_dir / "jobs").exists()
+    assert [e["status"] for e in _log(project)] == ["refused"] * 2
 
 
 def test_raw_root_inside_work_dir_is_still_read_only(tmp_path, write_op):
@@ -173,6 +198,17 @@ def test_registration_requires_default_out_for_an_optional_output():
         build("test.bad", cost="instant", params=NamedParams, result=Result, fn=_write)
 
 
+def test_registration_refuses_scans_naming_no_params_field():
+    with pytest.raises(TypeError, match=r"scans names no params field \['tag'\]"):
+        build("test.bad", cost="instant", params=Params, result=Result, fn=_write, scans=("tag",))
+
+
+def test_registration_refuses_a_job_op_that_does_not_state_the_scans_it_reads():
+    with pytest.raises(TypeError, match="a job op states the scans it reads"):
+        build("test.bad", cost="job", params=Params, result=Result, fn=_write)
+    assert all(o.scans is not None for o in REGISTRY.values())
+
+
 def test_registration_refuses_a_path_marker_inside_a_union():
     class P(OutputParams):
         out: OutPath | None = None
@@ -205,7 +241,7 @@ def test_gpu_lock_is_exclusive():
 
 
 def test_gpu_slots_let_that_many_hold_a_gpu():
-    slots = locks.runtime_dir() / "gpu3.slots"
+    slots = locks.gpu_dir() / "gpu3.slots"
     slots.write_text("2\n", encoding="utf-8")
     with dispatch.gpu_lock(3, 0.1), dispatch.gpu_lock(3, 0.1):
         assert dispatch.gpu_busy(3)
@@ -219,6 +255,85 @@ def test_gpu_slots_let_that_many_hold_a_gpu():
         with pytest.raises(Refused, match="GPU 3 is busy"):
             with dispatch.gpu_lock(3, 0.1):
                 pass
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX owners and modes")
+def test_the_runtime_dir_is_this_users_alone(project, tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    d = tmp_path / "tomo-pal"
+    # One made open by an older version is closed.
+    d.mkdir(mode=0o777)
+    d.chmod(0o777)
+    assert locks.runtime_dir() == d and d.stat().st_mode & 0o777 == 0o700
+    # Another user's, as in a shared /tmp.
+    with monkeypatch.context() as m:
+        m.setattr(os, "getuid", lambda: d.stat().st_uid + 1)
+        with pytest.raises(TomoPalError, match="tomo-pal is not a directory of this user's"):
+            locks.runtime_dir()
+        remote.show(project, "x", {}, None)  # nothing shown, nothing raised
+    d.rmdir()
+    d.symlink_to(tmp_path / "elsewhere", target_is_directory=True)
+    (tmp_path / "elsewhere").mkdir()
+    with pytest.raises(TomoPalError, match="tomo-pal is not a directory of this user's"):
+        locks.runtime_dir()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX owners")
+def test_the_runtime_dir_in_a_shared_tmp_is_each_users_own(tmp_path, monkeypatch):
+    monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    # The first user's.
+    mine = locks.runtime_dir()
+    assert mine.parent == tmp_path and mine.stat().st_mode & 0o777 == 0o700
+    # A second user is not sent to it: only a directory of their own name made by another is refused.
+    other = os.getuid() + 1
+    monkeypatch.setattr(os, "getuid", lambda: other)
+    (tmp_path / f"tomo-pal-{other}").mkdir()
+    with pytest.raises(TomoPalError, match=rf"tomo-pal-{other} is not a directory of this user's"):
+        locks.runtime_dir()
+    assert mine.name != f"tomo-pal-{other}"
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="POSIX modes, as a user they bind")
+def test_a_gpu_lock_directory_this_user_may_not_make_is_refused_saying_who_makes_it(tmp_path, monkeypatch):
+    theirs = tmp_path / "lock"
+    theirs.mkdir(mode=0o555)
+    d = theirs / "tomo-pal"
+    monkeypatch.setenv("TOMO_PAL_GPU_LOCK_DIR", str(d))
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    said = rf"{d} cannot be made \(Permission denied\).*`install -d -m 1777 {d}`.*`d {d} 1777 root root -`.*TOMO_PAL_GPU_LOCK_DIR"
+    # Every way to the locks says it; none falls to a directory of this user's or to one slot.
+    for ask in (locks.gpu_dir, lambda: dispatch.gpu_slots(1), lambda: dispatch.gpu_busy(1)):
+        with pytest.raises(TomoPalError, match=said):
+            ask()
+    with pytest.raises(TomoPalError, match=said):
+        with dispatch.gpu_lock(1, 0.1):
+            pass
+    assert os.listdir(tmp_path) == ["lock"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX modes and links")
+def test_the_gpu_locks_are_the_machines_and_follow_no_link(tmp_path, monkeypatch):
+    d = locks.gpu_dir()
+    # Not where a logout removes them under a detached job, nor one per session.
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    assert locks.gpu_dir() == d and d.stat().st_mode & 0o1777 == 0o1777
+    assert locks.GPU_DIR == "/var/lock/tomo-pal"
+    old = os.umask(0o077)
+    try:
+        with dispatch.gpu_lock(3, 0.1):
+            assert (d / "gpu3.lock").stat().st_mode & 0o777 == 0o666
+    finally:
+        os.umask(old)
+    # Every user writes in it: a lock may be a link another planted.
+    victim = tmp_path / "victim"
+    victim.write_text("kept")
+    (d / "gpu3.lock").unlink()
+    (d / "gpu3.lock").symlink_to(victim)
+    with pytest.raises(TomoPalError, match="gpu3.lock is a link, not a lock"):
+        with dispatch.gpu_lock(3, 0.1):
+            pass
+    assert victim.read_text() == "kept"
 
 
 def _gpu(ctx, p):
@@ -266,11 +381,51 @@ def test_a_gpu_op_runs_only_on_the_gpu_this_process_is_pinned_to(project, monkey
         "test.gpu", {}, project=project, caller="cli", progress=lambda f, m: seen.append(m)
     )
     run()
-    assert seen == ["0"]
-    project.commit(lambda f: setattr(f.gpu, "interactive", 2))
-    with pytest.raises(Refused, match="interactive GPU 2; this process's CUDA runs on GPU 0"):
+    assert seen == [str(GPU)]
+    project.commit(lambda f: setattr(f.gpu, "interactive", GPU + 2))
+    with pytest.raises(Refused, match=f"interactive GPU {GPU + 2}; this process's CUDA runs on GPU {GPU}"):
         run()
-    assert seen == ["0"]
+    assert seen == [str(GPU)]
+
+
+def test_a_gpu_is_the_machines_card_whatever_cuda_numbers_it(project, masked, monkeypatch):
+    # What a lock and the project's numbers name: the card, not CUDA's index.
+    assert dispatch.process_gpu() == 2
+    assert [gpus.card(d) for d in range(3)] == [2, 0, None]
+    assert (gpus.device(2), gpus.device(0)) == (0, 1)
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "2,0")
+    with pytest.raises(Refused, match="GPU 1 is hidden from this process by CUDA_VISIBLE_DEVICES=2,0"):
+        gpus.device(1)
+    with pytest.raises(Refused, match=r"no GPU 3: this machine's are \[0, 1, 2\]"):
+        gpus.device(3)
+    seen, locked = [], []
+
+    def fn(ctx, p):
+        """Record the GPU it ran under and the locks held."""
+        locked.append(sorted(x.name for x in locks.gpu_dir().iterdir()))
+        return _gpu(ctx, p)
+
+    o = build("test.gpu", cost="interactive", params=Params, result=Result, fn=fn, gpu=True)
+    monkeypatch.setitem(REGISTRY, "test.gpu", o)
+    project.commit(lambda f: setattr(f.gpu, "interactive", 2))
+    dispatch.run("test.gpu", {}, project=project, caller="cli", progress=lambda f, m: seen.append(m))
+    assert (seen, locked) == (["2"], [["gpu2.lock"]])
+    project.commit(lambda f: setattr(f.gpu, "interactive", 0))
+    with pytest.raises(Refused, match="interactive GPU 0; this process's CUDA runs on GPU 2"):
+        dispatch.run("test.gpu", {}, project=project, caller="cli")
+
+
+@pytest.mark.gpu
+def test_a_process_under_a_mask_names_the_card_it_runs_on():
+    """Each card alone, then all in reverse: the driver's answer, in a child."""
+    n = len(gpus.cards())
+    code = "from tomo_pal import dispatch; print(dispatch.process_gpu())"
+    env = {k: v for k, v in os.environ.items() if k not in ("TOMOXIDE_CUDA_DEVICES", "CUDA_VISIBLE_DEVICES")}
+    masks = [(str(i), "0", i) for i in range(n)] + [(",".join(map(str, reversed(range(n)))), "0", n - 1)]
+    for mask, device, card in masks:
+        e = {**env, "CUDA_VISIBLE_DEVICES": mask, "TOMOXIDE_CUDA_DEVICES": device}
+        out = subprocess.run([sys.executable, "-c", code], env=e, capture_output=True, text=True, check=True).stdout
+        assert out.strip() == str(card), mask
 
 
 def test_an_mcp_or_cli_interactive_call_is_listed_while_it_runs(project, held, monkeypatch):
@@ -332,11 +487,35 @@ def _nothing(ctx, p):
     return Result()
 
 
+def test_reads_refuses_naming_the_file_its_op_could_not_tell_its_reads_from(project):
+    from tomo_pal.project import Scan
+
+    project.commit(lambda f: f.scan.append(Scan(tag="f", kind="fly", raw="fly/F", h5="h5/f_bin2.h5", bin=2)))
+    o = REGISTRY["energy.apply"]
+    p = o.params.model_construct(tag="f", new_tag="n")
+    # The scan's file is gone, then cut short.
+    path = project.work_dir / "h5/f_bin2.h5"
+    with pytest.raises(Refused, match=rf"scan f: {re.escape(str(path))} does not exist"):
+        dispatch.reads(o, p, project)
+    path.parent.mkdir()
+    path.write_bytes(b"\x89HDF\r\n\x1a\n")
+    with pytest.raises(Refused, match=rf"{re.escape(str(path))} is not a scan's h5 file \(.*Unable to"):
+        dispatch.reads(o, p, project)
+
+    def fn(p, project):
+        return {}["exchange/theta"]
+
+    for told in ({"reads": fn, "scans": ()}, {"scans": fn}):
+        o = build("test.reads", cost="job", params=Params, result=Result, fn=_nothing, **told)
+        with pytest.raises(Refused, match=r"test.reads: what it reads cannot be told \(KeyError: 'exchange/theta'\)"):
+            dispatch.reads(o, Params(), project)
+
+
 def test_a_short_call_from_elsewhere_than_the_gui_is_shown_on_it(project, monkeypatch, run_job):
     shown = []
     monkeypatch.setattr(remote, "show", lambda project, op, params, r: shown.append((op, params)))
     for cost in ("instant", "interactive", "job"):
-        o = build(f"test.{cost}", cost=cost, params=Params, result=Result, fn=_nothing)
+        o = build(f"test.{cost}", cost=cost, params=Params, result=Result, fn=_nothing, scans=())
         monkeypatch.setitem(REGISTRY, o.name, o)
     for caller in ("gui", "mcp", "cli"):
         for cost in ("instant", "interactive"):

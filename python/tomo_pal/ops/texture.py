@@ -23,13 +23,13 @@ from scipy import ndimage
 from skimage.feature import peak_local_max
 from skimage.segmentation import watershed
 
-from tomo_pal import Refused, _core, scans, units
+from tomo_pal import Exists, Refused, _core, scans, units
 from tomo_pal.artifacts import save_h5, written
-from tomo_pal.dispatch import Context
+from tomo_pal.dispatch import Context, validate
 from tomo_pal.ops.chem import Box, FitParams, fit_holds, fits, spectrum_path
 from tomo_pal.ops.curve import _refuse_part, _within
-from tomo_pal.ops.energy import _final, _stamp, stacked
-from tomo_pal.ops.registry import OptOutPath, OutputParams, Result, op
+from tomo_pal.ops.energy import _stamp, off_reference, stacked
+from tomo_pal.ops.registry import REGISTRY, OptOutPath, OutputParams, Result, ZRange, op
 from tomo_pal.ops.volume import provenance, seen, tilt_of
 from tomo_pal.project import Project, Scan, Tag
 
@@ -68,14 +68,14 @@ def _reference(project: Project, series: str) -> tuple[Scan, Path]:
     ref = next((s for s in _members(project, series) if s.energy_ev == e.ref_ev), None)
     if ref is None:
         raise Refused(f"series {series} does not hold the reference energy {e.ref_ev:g} eV")
-    return ref, _final(project, ref.tag)
+    return ref, scans.final_of(project, ref)
 
 
 class ParticlesParams(OutputParams):
     series: Tag
     # Slices [start, stop) of the reference's final volume. Default: its
     # group's sample band and 80 full-resolution voxels each side.
-    z: tuple[int, int] | None = None
+    z: ZRange | None = None
     out: OptOutPath = None  # default artifacts/<series>_particles.h5
 
 
@@ -101,6 +101,11 @@ def _particles_out(p: Any, project: Project) -> dict[str, str]:
 
 def _spectrum_out(p: Any, project: Project) -> dict[str, str]:
     return {"out": spectrum_path(project, p.series).relative_to(project.work_dir).as_posix()}
+
+
+def _series_scans(p: Any, project: Project) -> list[str]:
+    """The series' scans: its frames are read."""
+    return [s.tag for s in project.reload().scan if s.series == p.series]
 
 
 def _reference_reads(p: Any, project: Project) -> list[str]:
@@ -143,31 +148,18 @@ def _density(volume: Path, z: tuple[int, int], floor: float) -> np.ndarray:
     return s
 
 
-@op(
-    "chem.particles",
-    cost="job",
-    params=ParticlesParams,
-    result=ParticlesResult,
-    default_out=_particles_out,
-    xanes=True,
-    reads=_reference_reads,
-)
-def particles(ctx: Context, p: ParticlesParams) -> ParticlesResult:
-    """Cut the reference energy's final volume of series `series`, over
-    slices `z`, into its particles: the voxels above 0.2 of the 99.9th percentile of
-    its group's sample band (of `z` where it has none), parted at the saddles of their depth below the surface
-    (a watershed from that depth's peaks, 5 voxels apart at least). Each
-    particle's middle is its deepest voxel and its radius that depth: what
-    chem.texture_spectrum takes the direction along the radius from. Kept are
-    the particles whole within what every projection saw (volume.valid_fov)."""
-    ref, vol = _reference(ctx.project, p.series)
+def _cut(project: Project, p: ParticlesParams) -> tuple[Scan, Path, int, tuple[int, int] | None, tuple[int, int]]:
+    """Series `series`' reference scan, its final volume and that one's bin,
+    its group's sample band there (slices [start, stop); None with none) and
+    the slices chem.particles cuts: `z`, refused outside the volume."""
+    ref, vol = _reference(project, p.series)
     prov = provenance(vol)
     _refuse_part(str(vol), prov)
     b = prov.get("bin", ref.bin)
     with h5py.File(vol, "r") as h:
         depth = h["exchange/data"].shape[0]
-    g = scans.group_of(ctx.project, ref)
-    band = None  # the sample's slices [start, stop): the level is taken there
+    g = scans.group_of(project, ref)
+    band = None
     if g is not None and g.z_band is not None:
         lo, hi = units.band_for(g.z_band, b, tilt_of(prov), depth)
         band = (lo, hi + 1)
@@ -177,6 +169,33 @@ def particles(ctx: Context, p: ParticlesParams) -> ParticlesResult:
         z = (0, depth) if band is None else (max(0, band[0] - m), min(depth, band[1] + m))
     if not 0 <= z[0] < z[1] <= depth:
         raise Refused(f"z: {z[0]}-{z[1]} is not slices of the volume's {depth}")
+    return ref, vol, b, band, z
+
+
+def _bind_particles(p: ParticlesParams, project: Project) -> ParticlesParams:
+    return p.model_copy(update={"z": _cut(project, p)[4]})
+
+
+@op(
+    "chem.particles",
+    cost="job",
+    params=ParticlesParams,
+    result=ParticlesResult,
+    default_out=_particles_out,
+    bind=_bind_particles,
+    xanes=True,
+    reads=_reference_reads,
+    scans=(),
+)
+def particles(ctx: Context, p: ParticlesParams) -> ParticlesResult:
+    """Cut the reference energy's final volume of series `series`, over
+    slices `z`, into its particles: the voxels above 0.2 of the 99.9th percentile of
+    its group's sample band (of `z` where it has none), parted at the saddles of their depth below the surface
+    (a watershed from that depth's peaks, 5 voxels apart at least). Each
+    particle's middle is its deepest voxel and its radius that depth: what
+    chem.texture_spectrum takes the direction along the radius from. Kept are
+    the particles whole within what every projection saw (volume.valid_fov)."""
+    ref, vol, b, band, z = _cut(ctx.project, p)
     if band is None or not z[0] <= band[0] < band[1] <= z[1]:
         band = z
     stamp = _stamp(vol)
@@ -215,13 +234,18 @@ def particles(ctx: Context, p: ParticlesParams) -> ParticlesResult:
 
 def _found(project: Project, series: str) -> tuple[Path, Scan, Path] | None:
     """Series `series`' particles file, its reference scan and that one's
-    final volume; None while there are no particles of that volume as it stands."""
+    final volume; None while there are no particles of that volume as it
+    stands. Refused where the file is another op's: particles.table's
+    default out had this name."""
     path = _left(project, series, "particles")
     ref, vol = _reference(project, series)
     if not path.is_file():
         return None
     with h5py.File(path, "r") as f:
-        meta = ParticlesResult.model_validate_json(f.attrs["meta"])
+        held = json.loads(f.attrs.get("meta", "{}"))
+        if not {"reference", "volume", "floor"} <= held.keys() or "center" not in f:
+            raise Refused(f"{path.name} is not chem.particles' file: move it away, then find the particles")
+        meta = ParticlesResult.model_validate(held)
     return (path, ref, vol) if meta.volume == _stamp(vol) and meta.reference == ref.tag else None
 
 
@@ -428,6 +452,33 @@ def _particles_reads(p: Any, project: Project) -> list[str]:
     return [str(project.work_dir / _particles_out(p, project)["out"]), *_reference_reads(p, project)]
 
 
+def _frames(project: Project, series: str) -> tuple[list[Scan], list[Path], tuple[int, int, int], np.ndarray]:
+    """Series `series`' scans in energy order, their files, and the frames'
+    shape and angles they share; refused while one is not at the reference's
+    magnification or its frames or angles differ: at chem.texture_spectrum's
+    submit and again at its run. Its particles are not asked for here: chem.texture
+    submits it before they are made."""
+    members = _members(project, series)
+    off = off_reference(project, series)
+    if off:
+        raise Refused(
+            f"{', '.join(off)} of series {series} are not at the reference's magnification:"
+            " write their frames at it with energy.apply"
+        )
+    paths = [scans.find(project, s.tag)[1] for s in members]
+    shape = _rows(paths[0])
+    theta = scans.theta_deg(paths[0])
+    for s, q in zip(members, paths):
+        if _rows(q) != shape or not np.array_equal(scans.theta_deg(q), theta):
+            raise Refused(f"scan {s.tag}'s frames or angles are not those of {members[0].tag}")
+    return members, paths, shape, theta
+
+
+def _bind_spectrum(p: SpectrumParams, project: Project) -> SpectrumParams:
+    _frames(project, p.series)
+    return p
+
+
 @op(
     "chem.texture_spectrum",
     cost="job",
@@ -435,8 +486,10 @@ def _particles_reads(p: Any, project: Project) -> list[str]:
     result=SpectrumResult,
     gpu=True,
     default_out=_spectrum_out,
+    bind=_bind_spectrum,
     xanes=True,
     reads=_particles_reads,
+    scans=_series_scans,
 )
 def spectrum(ctx: Context, p: SpectrumParams) -> SpectrumResult:
     """Read the dichroism's coefficient at each energy of series `series`
@@ -450,15 +503,10 @@ def spectrum(ctx: Context, p: SpectrumParams) -> SpectrumResult:
     full-resolution pixels and averaged over every `stride`th angle, is the
     coefficient. It is 0 at the lowest and highest energy by construction: a
     dichroism in proportion to the edge jump moves no white line. The frames
-    are those at the reference's magnification (energy.apply's)."""
-    members = _members(ctx.project, p.series)
+    are those at the reference's magnification (energy.apply's): with the
+    magnification stated, refused while a scan's are not."""
+    members, paths, shape, theta = _frames(ctx.project, p.series)
     parts = _parts(ctx.project, p.series)
-    paths = [scans.find(ctx.project, s.tag)[1] for s in members]
-    shape = _rows(paths[0])
-    theta = scans.theta_deg(paths[0])
-    for s, q in zip(members, paths):
-        if _rows(q) != shape or not np.array_equal(scans.theta_deg(q), theta):
-            raise Refused(f"scan {s.tag}'s frames or angles are not those of {members[0].tag}")
     index = list(range(0, shape[0], p.stride))
     ctx.progress(0.0, "the unit texture's lines")
     s = parts.density()
@@ -550,7 +598,30 @@ class TextureResult(Result):
     after_ev: list[float | None]  # and of the fit with the dichroism out
 
 
-@op("chem.texture", cost="job", params=TextureParams, result=TextureResult, gpu=True, xanes=True)
+def _bind_texture(p: TextureParams, project: Project) -> TextureParams:
+    """Refused as its chem.particles and chem.texture_spectrum are: a file
+    of theirs that exists is replaced only with `overwrite`."""
+    _base_fit(project, p.series)
+    for name in ("chem.particles", "chem.texture_spectrum"):
+        try:
+            validate(REGISTRY[name], {"series": p.series, "overwrite": p.overwrite}, project)
+        except Exists as e:
+            raise Exists(e.what, name) from e
+        except Refused as e:
+            raise Refused(f"{name}: {e}") from e
+    return p
+
+
+@op(
+    "chem.texture",
+    cost="job",
+    params=TextureParams,
+    result=TextureResult,
+    gpu=True,
+    bind=_bind_texture,
+    xanes=True,
+    scans=_series_scans,
+)
 def texture(ctx: Context, p: TextureParams) -> TextureResult:
     """Take the dichroism of radially textured particles out of series
     `series`' fit: chem.particles, then chem.texture_spectrum, then a

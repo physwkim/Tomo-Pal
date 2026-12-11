@@ -9,9 +9,9 @@ from conftest import DATA, band_at
 from test_align import _group
 from test_recon import _scan, run
 
-from tomo_pal import Refused, artifacts
+from tomo_pal import Refused, artifacts, dispatch, jobs
 from tomo_pal.dispatch import Cancelled
-from tomo_pal.ops import export
+from tomo_pal.ops import REGISTRY, export
 from tomo_pal.project import ZBand
 
 
@@ -82,8 +82,17 @@ def test_z_defaults_to_the_group_band_of_the_volumes_scan(project, run_job):
     bare, _ = _volume(project, name="b.h5")
     with pytest.raises(Refused, match="b.h5 has no provenance naming its scan: pass z"):
         run_job(project, "export.mip", {"volume": bare})
-    with pytest.raises(Refused, match=r"slices \[30, 40\) are outside the 37-slice volume"):
-        run(project, "export.window", volume=bare, z=(30, 40))
+    for name in ("export.window", "export.mip", "export.tiff16"):
+        with pytest.raises(Refused, match=r"slices \[30, 40\) are outside the 37-slice volume"):
+            dispatch.validate(REGISTRY[name], {"volume": bare, "z": (30, 40)}, project)
+
+
+@pytest.mark.parametrize("name", ["export.tiff16", "export.mip"])
+def test_a_missing_volume_is_refused_before_its_output_is_named(project, run_job, name):
+    # No volume, no z_band to read: the default name has no slices to state.
+    with pytest.raises(Refused, match="volume: .*nope.h5 does not exist"):
+        run_job(project, name, {"volume": "nope.h5"})
+    assert jobs.answering(project, name, {"volume": "nope.h5"}) is None
 
 
 def test_bin_means_each_2x2x2_cube_and_drops_an_odd_edge(project, run_job, small_bands):
@@ -128,7 +137,7 @@ def test_mip_takes_each_axis_maximum(project, run_job, small_bands):
     v = vol[2:33]
     for k, axis in [("z", 0), ("y", 1), ("x", 2)]:
         np.testing.assert_array_equal(a[k], v.max(axis))
-    assert meta == {"z": [2, 33], "shape": [37, 12, 10]}
+    assert meta == {"z": [2, 33], "shape": [31, 12, 10]}
 
 
 @pytest.mark.golden

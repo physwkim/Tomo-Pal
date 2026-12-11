@@ -19,10 +19,62 @@ def find(project: Project, tag: str) -> tuple[Scan, Path]:
     s = project.reload().find_scan(tag)
     if s is None:
         raise Refused(f"no scan {tag}")
+    return s, file(project, s)
+
+
+def file(project: Project, s: Scan) -> Path:
+    """Scan `s`'s h5, which every op that opens one takes from here: refused
+    where the file is gone."""
     path = project.work_dir / s.h5
     if not path.exists():
-        raise Refused(f"scan {tag}: {path} does not exist")
-    return s, path
+        raise Refused(f"scan {s.tag}: {path} does not exist")
+    return path
+
+
+def final(project: Project, tag: str) -> Path:
+    """Scan `tag`'s final volume as the project file names it now."""
+    s = project.reload().find_scan(tag)
+    if s is None:
+        raise Refused(f"no scan {tag}")
+    return final_of(project, s)
+
+
+def final_of(project: Project, s: Scan) -> Path:
+    """Scan `s`'s final volume, which every reader of one takes from here:
+    refused while it names none, or the file is gone or no longer one."""
+    if s.final is None:
+        raise Refused(f"scan {s.tag} has no final volume: make it with recon.run, or name one with recon.adopt")
+    path = project.work_dir / s.final
+    if not path.is_file():
+        raise Refused(f"scan {s.tag}'s final volume {path} does not exist")
+    if why := why_not_final(path, s):
+        raise Refused(f"scan {s.tag}'s final volume {path} {why}: make it again with recon.run, or name one with recon.adopt")
+    return path.resolve()
+
+
+def why_not_final(path: Path, s: Scan) -> str | None:
+    """Why volume `path` is not one recon.run made of scan `s` whole, which
+    is what a final volume is: its provenance names the scan and its bin,
+    every slice and every frame. None when it is."""
+    from tomo_pal.ops.volume import provenance  # it imports this module
+
+    try:
+        with h5py.File(path, "r") as f:
+            d = f.get("exchange/data")
+            if not isinstance(d, h5py.Dataset) or d.ndim != 3:
+                return "holds no 3D exchange/data"
+            depth = d.shape[0]
+        prov = provenance(path)
+    except OSError as e:
+        return f"does not read: {e}"
+    if prov.get("tag") != s.tag or prov.get("bin") != s.bin:
+        made = f"scan {prov['tag']} at bin {prov.get('bin')}" if "tag" in prov else "no scan its provenance names"
+        return f"is of {made}, not scan {s.tag} at bin {s.bin}"
+    if "z0" in prov:
+        return f"holds {depth} of the volume's {prov['whole_depth']} slices"
+    if prov.get("frames", "all") != "all":
+        return f"is of the {prov['frames']} frames only"
+    return None
 
 
 def group_of(project: Project, scan: Scan) -> Group | None:

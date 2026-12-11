@@ -30,7 +30,7 @@ import numpy as np
 import PySide6.QtCore  # noqa: F401  # silx takes the binding napari's qtpy is pinned to
 import pytest
 import shiboken6
-from conftest import band_at, pump
+from conftest import GPU, band_at, pump
 from napari._vispy.canvas import VispyCanvas
 from napari._vispy.utils.visual import create_vispy_overlay
 from napari.layers import Image
@@ -46,9 +46,9 @@ from test_scan import _frames
 from vispy.app.canvas import MouseEvent
 from vispy.gloo.gl import _gl2
 
-from tomo_pal import TomoPalError, _core, dispatch, jobs, remote
-from tomo_pal.artifacts import save_h5
-from tomo_pal.gui import status
+from tomo_pal import Exists, TomoPalError, _core, dispatch, jobs, remote
+from tomo_pal.artifacts import load_h5, save_h5
+from tomo_pal.gui import prompts, status
 from tomo_pal.gui.actions import ACTIONS, RunOpDialog
 from tomo_pal.gui.form import ParamsForm
 from tomo_pal.gui.runner import Runner, by_hand
@@ -63,6 +63,7 @@ from tomo_pal.gui.tree import _key
 from tomo_pal.gui.viewer import Viewer
 from tomo_pal.gui.workflow import WORKFLOWS, NewProjectDialog, detect
 from tomo_pal.jobs import JobState
+from tomo_pal.launch import ENV
 from tomo_pal.ops import REGISTRY, volume
 from tomo_pal.ops.align import Rival, SweepResult, Verdict
 from tomo_pal.ops.raw import RangeResult, TiltFlowResult
@@ -102,7 +103,7 @@ def scene(project):
     dispatch.run("scan.assign_group", {"tags": ["s"], "group": "m"}, project=project, caller="cli")
 
     def decide(f):
-        f.gpu.batch = [0]
+        f.gpu.batch = [GPU]
         f.find_scan("s").center_px, f.geometry.tilt_deg = 64.5, 20.0
 
     project.commit(decide)
@@ -211,7 +212,7 @@ def test_a_click_asks_whether_to_cancel_the_call_running_on_its_channel(app, pro
     runner.run(name, {"i": 1}, done.append, channel="c", failed=failed.append)
     assert started.wait(10)
     by_hand(lambda: runner.run(name, {"i": 2}, done.append, channel="c", failed=failed.append))
-    assert asked == [name] and tokens[0].is_cancelled() == answer
+    assert asked == [f"{name} is still running. Cancel it?"] and tokens[0].is_cancelled() == answer
     gate.set()
     assert pump(app, 10, lambda: done)
     pump(app, 0.2)
@@ -242,7 +243,117 @@ def test_a_call_the_question_starts_does_not_ask(app, project, monkeypatch):
     assert pump(app, 10, lambda: done)
     pump(app, 0.2)
     runner.shutdown()
-    assert asked == [name] and ran == [1, 3] and done == [3]
+    assert asked == [f"{name} is still running. Cancel it?"] and ran == [1, 3] and done == [3]
+
+
+def _existing_unless_overwrite(ran):
+    """A dispatch.run whose call 1 is refused for the file it would write
+    unless it passes overwrite."""
+
+    def run(name, params, **kw):
+        ran.append(params)
+        if params["i"] == 1 and not params.get("overwrite"):
+            raise Exists("v.png", "out")
+        return params["i"]
+
+    return run
+
+
+@pytest.mark.parametrize("answer", [True, False])
+def test_a_call_refused_for_what_exists_runs_again_with_overwrite_on_a_yes(app, project, monkeypatch, answer):
+    ran, done, failed, asked = [], [], [], []
+    monkeypatch.setattr(dispatch, "run", _existing_unless_overwrite(ran))
+    runner = Runner(project, lambda q: asked.append(q) or answer)
+    name = next(n for n, o in REGISTRY.items() if o.cost != "job")
+    runner.run(name, {"i": 1}, done.append, channel="c", failed=failed.append)
+    assert pump(app, 10, lambda: done or failed)
+    pump(app, 0.2)
+    runner.shutdown()
+    assert asked == ["v.png exists. Replace it?"]
+    if answer:
+        assert (ran, done, failed) == ([{"i": 1}, {"i": 1, "overwrite": True}], [1], [])
+    else:
+        assert (ran, done, failed) == ([{"i": 1}], [], ["out: v.png exists; pass overwrite to replace it"])
+
+
+def test_a_call_started_as_the_replace_question_is_up_supersedes_the_refused_one(app, project, monkeypatch):
+    ran, done = [], []
+    monkeypatch.setattr(dispatch, "run", _existing_unless_overwrite(ran))
+    name = next(n for n, o in REGISTRY.items() if o.cost != "job")
+
+    def ask(q):
+        # A slider moved while the question is up.
+        runner.run(name, {"i": 2}, done.append, channel="c")
+        return True
+
+    runner = Runner(project, ask)
+    runner.run(name, {"i": 1}, done.append, channel="c")
+    assert pump(app, 10, lambda: done)
+    pump(app, 0.2)
+    runner.shutdown()
+    assert ran == [{"i": 1}, {"i": 2}] and done == [2]
+
+
+@pytest.mark.parametrize("answer", [True, False])
+def test_a_job_refused_for_what_exists_is_submitted_again_with_overwrite_on_a_yes(app, project, monkeypatch, answer):
+    sent, failed, asked = [], [], []
+
+    def submit(project, name, params, caller):
+        sent.append(params)
+        if not params.get("overwrite"):
+            raise Exists("v_bin2.h5", "out")
+        return "the job"
+
+    monkeypatch.setattr(jobs, "answering", lambda *a: None)
+    monkeypatch.setattr(jobs, "submit", submit)
+    runner = Runner(project, lambda q: asked.append(q) or answer)
+    runner.failed.connect(lambda op, m: failed.append(m))
+    got = runner.submit("export.bin", {"volume": "v.h5"})
+    assert asked == ["v_bin2.h5 exists. Replace it?"]
+    if answer:
+        assert (got, sent, failed) == ("the job", [{"volume": "v.h5"}, {"volume": "v.h5", "overwrite": True}], [])
+    else:
+        assert (got, sent, failed) == (None, [{"volume": "v.h5"}], ["out: v_bin2.h5 exists; pass overwrite to replace it"])
+
+
+def test_shutdown_cancels_the_call_running_and_nothing_is_told_after(app, project, monkeypatch):
+    started, gate, ran, tokens, done, failed, ended = threading.Event(), threading.Event(), [], [], [], [], []
+    monkeypatch.setattr(dispatch, "run", _blocking_run(started, gate, ran, tokens))
+    runner = Runner(project, lambda op: True)
+    runner.failed.connect(lambda op, text: failed.append(text))
+    runner.ended.connect(ended.append)
+    name = next(n for n, o in REGISTRY.items() if o.gpu and o.cost != "job")
+    runner.run(name, {"i": 1}, done.append, channel="c", failed=failed.append)
+    runner.run(name, {"i": 2}, done.append, channel="d")
+    assert started.wait(10)
+    runner.shutdown()
+    cancelled = tokens[0].is_cancelled()
+    gate.set()
+    pump(app, 0.5)
+    assert cancelled and runner.running() == []
+    assert (ran, done, failed, ended) == ([1], [], [], [])
+
+
+def test_a_decision_is_not_dropped_by_one_of_another_field_made_before_it_started(app, win, monkeypatch):
+    gate, ran = threading.Event(), []
+
+    def run(name, params, **kw):
+        gate.wait(10)
+        ran.append((name, params.get("field")))
+
+    pump(app, 0.5)
+    monkeypatch.setattr(dispatch, "run", run)
+    cpu = next(n for n, o in REGISTRY.items() if not o.gpu and o.cost != "job")
+    for ch in ("a", "b"):  # every worker busy: the decisions queue
+        win.runner.run(cpu, {}, lambda r: None, channel=ch)
+    at = win.tabs["Align"]
+    at.decide("tilt_deg", 20.0, ["fig.png"], "eye")
+    at.decide("roll_deg", 0.1, ["fig.png"], "eye")
+    gate.set()
+    # The two run on two workers, in either order, among what else the window runs.
+    fields = lambda: sorted(f for n, f in ran if n == "geometry.decide")
+    assert pump(app, 10, lambda: len(fields()) == 2)
+    assert fields() == ["roll_deg", "tilt_deg"]
 
 
 def test_a_calls_progress_line_stays_until_the_call_ends(app, win, monkeypatch):
@@ -264,6 +375,34 @@ def test_a_calls_progress_line_stays_until_the_call_ends(app, win, monkeypatch):
     assert win.statusBar().currentMessage() == line
     gate.set()
     assert pump(app, 10, lambda: win.statusBar().currentMessage() == "")
+
+
+def test_what_a_tab_said_leaves_the_status_bar_with_the_tab(app, win, monkeypatch):
+    bar = win.statusBar()
+    win.show_tab("Data")
+    # Its own by who said it, whatever it starts with.
+    for said in ("Data: name the group", "recon.run: job j1 queued"):
+        win.show_tab("Data")
+        win.tabs["Data"].say(said)
+        win.show_tab("Align")
+        assert bar.currentMessage() == ""
+    # What is not the tab left's stays: the tab's shown now, the window's since, a call's progress.
+    win.tabs["Batch"].say("Batch: skipped s: see the state column")
+    win.show_tab("Batch")
+    assert bar.currentMessage() == "Batch: skipped s: see the state column"
+    bar.showMessage("Data: recon.run job j1 failed: no GPU")
+    win.show_tab("Align")
+    assert bar.currentMessage() == "Data: recon.run job j1 failed: no GPU"
+    win.tabs["Align"].say("Align: sweeping")
+    win._progress("c", 0.3, "49 candidates")
+    win.show_tab("Batch")
+    assert bar.currentMessage() == "c: 30% 49 candidates"
+    # What the window says of a tab's hook is that tab's.
+    monkeypatch.setattr(win.tabs["Batch"], "on_turn", lambda r: {}["gone"])
+    win._tell(win.tabs["Batch"], "on_turn", None)
+    assert bar.currentMessage() == "Batch: KeyError: 'gone'"
+    win.show_tab("Align")
+    assert bar.currentMessage() == ""
 
 
 def _elsewhere(app, fn):
@@ -304,8 +443,8 @@ def test_another_processs_short_call_shows_in_its_tab_as_the_guis_own_does(app, 
     r = _mcp(app, win, "volume.focus_by_z", volume="v.h5")
     vt = win.tabs["Volume"]
     assert win.current_tab() is vt and win.volume == "v.h5"
-    assert vt._focus.model_dump() == r.model_dump()
-    np.testing.assert_array_equal(vt._focus.arrays["focus"], r.arrays["focus"])
+    assert vt.kept("focus").model_dump() == r.model_dump()
+    np.testing.assert_array_equal(vt.kept("focus").arrays["focus"], r.arrays["focus"])
     # An op no tab shows leaves the window as it is.
     _mcp(app, win, "log.tail")
     assert win.current_tab() is vt and win.show_call("log.tail", {}, r) is False
@@ -335,6 +474,51 @@ def test_another_processs_result_drops_the_tabs_own_call_on_its_channel(app, win
     assert pump(app, 10, own_ended)
     pump(app, 0.3)
     np.testing.assert_array_equal(raw.view.model.layers["mean"].data, r.arrays["mean"])
+
+
+def test_a_result_is_shown_and_kept_only_while_its_scan_or_volume_is_in_view(app, win, monkeypatch):
+    at, ex, vt = (win.tabs[n] for n in ("Align", "Export", "Volume"))
+    _scan(win.project, "t", shape=(32, 64))
+    calls, submitted = [], []
+    monkeypatch.setattr(
+        win.runner, "run", lambda op, p, done, channel=None, failed=None: calls.append((op, done, failed))
+    )
+    monkeypatch.setattr(at, "submit", lambda op, p: submitted.append((op, p)))
+    win.show_tab("Align")
+    win.set_context(tag="s")
+    at.sweep()
+    op, done, failed = calls[-1]
+    assert op == "align.center_sweep"
+    r = _sweep_result()
+    # Its call ends, and another process's and a job's arrive, with another scan in view.
+    win.set_context(tag="t")
+    done(r)
+    failed("refused")
+    at.show_result("align.center_sweep", {"tag": "s"}, r)
+    at.on_job(_job("align.tilt_scan", {"tag": "s"}, {"artifacts": ["gone.h5"]}, "j1"))
+    assert at.mode is None and at.verdict.text() == "" and at.kept("sweep") is None
+    assert "align.tilt_scan job j1 is scan s's, not in view" in win.statusBar().currentMessage()
+    win.set_context(tag="s")
+    done(r)
+    assert at.mode == "sweep"
+    at.compare()
+    assert submitted == [("align.center_compare", {"tag": "s", "centers_px": [65.0, 63.0], "tilt_deg": 20.0})]
+    # Scan s's sweep is not compared, widened or decided by on t, nor on s once it left the view.
+    for tag in ("t", "s"):
+        win.set_context(tag=tag)
+        at.compare()
+        at._widen()
+        at.decide_center()
+        assert len(submitted) == 1
+        assert [c[0] for c in calls if c[0] in ("align.center_sweep", "scan.decide")] == ["align.center_sweep"]
+    win.set_context(volume="v.h5")
+    focus = FocusResult(shape=(150, 8, 8), step=1, peak_z=70, peak_focus=1.0, band=(70, 149), air=[], wrap=None)
+    focus = focus.with_arrays(focus=np.ones(150))
+    vt.show_result("volume.focus_by_z", {"volume": "w.h5"}, focus)
+    ex.on_job(_job("export.tiff16", {"volume": "w.h5"}, {"artifacts": ["w.tif"], "window": [0, 1], "shape": [1, 1, 1]}))
+    assert vt.kept("focus") is None and ex.exported.text() == ""
+    vt.show_result("volume.focus_by_z", {"volume": "v.h5"}, focus)
+    assert vt.kept("focus") is focus
 
 
 def test_each_tab_shows_ops_whose_action_is_on_it(win):
@@ -384,6 +568,16 @@ def test_a_tomo_project_hides_what_only_a_tilted_axis_has_and_empties_its_tilts(
     assert not energy & set(RunOpDialog(win, None)._names)
     dispatch.run("project.workflow", {"kind": "lamino", "xanes": True}, project=win.project, caller="gui")
     assert energy <= set(RunOpDialog(win, None)._names)
+
+
+def test_aligns_sections_are_numbered_in_the_order_shown(app, win):
+    align = win.tabs["Align"]
+    boxes = align.method.parentWidget().parentWidget().findChildren(qt.QGroupBox)
+    titles = lambda: [b.title() for b in boxes if not b.isHidden()]
+    assert titles() == ["1. Center estimate", "2. Center sweep", "3. Tilt", "4. Shift curve"]
+    dispatch.run("project.workflow", {"kind": "tomo", "xanes": False}, project=win.project, caller="gui")
+    win.on_project()
+    assert titles() == ["1. Center estimate", "2. Center sweep", "3. Shift curve"]
 
 
 def test_a_xanes_project_puts_scans_in_a_series_in_data_and_picks_the_reference_in_energy(app, win):
@@ -515,6 +709,32 @@ def chem_win(app, stacked):
     pump(app, 0.2)
 
 
+def test_chemistry_save_puts_a_new_file_and_leaves_the_one_there_as_its_other_name_keeps_it(
+    app, win, monkeypatch, tmp_path
+):
+    from tomo_pal.gui import prompts
+
+    ch = win.tabs["Chemistry"]
+    fit, dest, kept = tmp_path / "fit" / "fit.h5", tmp_path / "saved" / "fit.h5", tmp_path / "kept.h5"
+    fit.parent.mkdir()
+    dest.parent.mkdir()
+    with h5py.File(fit, "w") as h:
+        h.attrs["input_file"] = "stack.h5"
+    with h5py.File(dest, "w") as h:
+        h.attrs["input_file"] = "the one before"
+    os.link(dest, kept)
+    ch.path, ch.attrs = fit, {"input_file": "stack.h5"}
+    monkeypatch.setattr(prompts, "save_file", lambda *a: str(dest))
+    ch.save()
+    ch.path = None
+    assert win.statusBar().currentMessage() == f"Chemistry: saved {dest}"
+    with h5py.File(dest, "r") as h:
+        assert h.attrs["input_file"] == os.path.join("..", "fit", "stack.h5")
+    with h5py.File(kept, "r") as h:
+        assert h.attrs["input_file"] == "the one before"
+    assert os.listdir(dest.parent) == ["fit.h5"]
+
+
 def test_chemistry_fits_a_series_and_shows_its_maps_a_clicked_spectrum_and_the_white_line_split(
     app, chem_win, monkeypatch, tmp_path
 ):
@@ -562,7 +782,8 @@ def test_chemistry_fits_a_series_and_shows_its_maps_a_clicked_spectrum_and_the_w
 
     def split(at):
         below = np.interp(at, edges, cum) / cum[-1]
-        return f"{below:.0%} below {at:.1f} eV, {1 - below:.0%} above, of the mask's {cum[-1]} voxels with a white line"
+        said = f"{below:.0%} below {at:.1f} eV, {1 - below:.0%} above, of the mask's {cum[-1]} voxels with a white line"
+        return f"{said}\nDrag the lines: start and stop color the white-line map, split divides it."
 
     assert ch.split.text() == split(mid) and ch.split.text().startswith("50% below")
     def drag(label, at):
@@ -602,6 +823,7 @@ def test_chemistry_fits_a_series_and_shows_its_maps_a_clicked_spectrum_and_the_w
     assert layers["e50"].visible and layers["e50"].contrast_limits == [8340.0, 8342.25]
     ch.z.setValue(z)
     # A click: the stack's spectrum about it, normalised by its own edge jump.
+    assert ch.spectrum.caption.text() == "A click on the map draws the spectrum there"
     ys, xs = np.nonzero(np.isfinite(wl))
     y, x = ys[len(ys) // 2], xs[len(xs) // 2]
 
@@ -660,6 +882,28 @@ def test_chemistry_fits_a_series_and_shows_its_maps_a_clicked_spectrum_and_the_w
     assert ch.path == fit and "dichroism" not in ch.info.text()
     by_hand(ch.swap)
     assert ch.path == out
+
+
+def test_chemistry_shows_a_fit_with_no_e50_and_says_why(app, chem_win):
+    win = chem_win
+    ch = win.tabs["Chemistry"]
+    win.on_project()
+    # Every voxel is past half at 8348 eV, the first energy above this pre-edge.
+    ch.pre.setText("8347")
+    ch.post.setText("8370")
+    ch.wl_range.setText("8344, 8356")
+    ended = []
+    win.jobs.ended.connect(ended.append)
+    by_hand(ch.fit)
+    assert pump(app, 60, lambda: ended) and ended[0].status == "done", ended and ended[0].error
+    assert ended[0].result["e50_ev"] is None
+    said = "No voxel has an e50: none rises through half between two energies above the pre-edge, 8347 eV."
+    assert pump(app, 5, lambda: ch.info.text().endswith(f"<br>{said}"))
+    e50 = ch.view.model.layers["e50"]
+    assert np.isnan(e50.data).all() and e50.contrast_limits == [-0.5, 0.5]
+    # No e50 to color: picked, the layer offers no range.
+    ch.view.model.layers.selection.active = e50
+    assert not ch.range.isVisible()
 
 
 def test_chemistry_steps_the_slice_median_through_sizes_the_fit_takes(app, chem_win):
@@ -724,6 +968,66 @@ def test_chemistry_finds_grains_and_fits_the_box_of_the_one_picked(app, chem_win
     assert np.isfinite(ch.view.model.layers["White-line energy"].data).any()
 
 
+def test_an_artifact_that_does_not_read_is_said_by_its_tab_and_the_rest_are_told(app, chem_win, monkeypatch):
+    win = chem_win
+    p, g, says = win.project, win.project.data.group[0], win.statusBar().currentMessage
+    win.on_project()
+    heard = []
+    for name in ("Volume", "Export"):
+        monkeypatch.setattr(win.tabs[name], "on_project", lambda name=name: heard.append(name))
+    bad = p.work_dir / "artifacts" / "s_chem_fit_wl_quad5.h5"
+    bad.write_bytes(b"cut short")
+    # No fit that holds, to the status; the tab that shows fits says why, the tabs after it hear.
+    assert not status.fitted(p, g)
+    win.on_project()
+    assert says().startswith("Chemistry: OSError: ") and heard == ["Volume", "Export"]
+    assert win.shown("Export") and win.tabs["Chemistry"].path is None
+    monkeypatch.setattr(status, "registration", lambda *a: load_h5(bad))
+    assert not status.registered(p, g)
+    # Each of a tab's hooks alike.
+    told = {"on_context": (), "on_job": (_job("recon.run", {}, {}),), "on_turn": (None,)}
+    for tab in win.tabs.values():
+        monkeypatch.setattr(tab, "on_turn", lambda r: None)
+    for hook in told:
+        monkeypatch.setattr(win.tabs["Raw"], hook, lambda *a, hook=hook: {}[hook])
+        monkeypatch.setattr(win.tabs["Export"], hook, lambda *a, hook=hook: heard.append(hook))
+    win.set_context(group=None if win.group else g.name)
+    win._job_ended(told["on_job"][0])
+    win.turned(None)
+    assert heard[2:] == list(told) and says() == "Raw: KeyError: 'on_turn'"
+
+
+def test_a_parameter_edited_since_it_was_filled_keeps_the_edit_as_the_tab_fills_again(app, chem_win):
+    win = chem_win
+    ch, energy = win.tabs["Chemistry"], win.tabs["Energy"]
+    win.on_project()
+    p = REGISTRY["chem.fit"].params(series="s", pre_below_ev=8334, post_above_ev=8370, wl_range_ev=(8344, 8356))
+    ch._fill(p)
+    assert (ch.pre.text(), ch.points.value(), ch.cap.isChecked()) == ("8334", p.points, p.cap)
+    # Another fit shown, or this one again: what the user changed since stays, the rest follow.
+    ch.pre.setText("8330")
+    ch.points.setValue(p.points + 2)
+    ch.cap.setChecked(not p.cap)
+    ch.smooth.setCurrentText("Median")
+    ch._fill(p.model_copy(update={"post_above_ev": 8372.0, "pre_below_ev": 8336.0}))
+    assert (ch.pre.text(), ch.post.text(), ch.points.value(), ch.cap.isChecked(), ch.smooth.currentText()) == (
+        "8330", "8372", p.points + 2, not p.cap, "Median",
+    )
+    # Run with, they are the fit's, and the next one shown fills them.
+    ch._filled.settle()
+    ch._fill(p)
+    assert (ch.pre.text(), ch.points.value(), ch.smooth.currentText()) == ("8334", p.points, "None")
+    # The optics typed and not yet stated outlast another change of the project.
+    energy.magnification.setText("26")
+    win.on_project()
+    assert energy.magnification.text() == "26"
+    by_hand(energy.state_optics)
+    assert pump(app, 10, lambda: win.statusBar().currentMessage() == "Energy: optics stated")
+    dispatch.run("energy.optics", {"magnification": 30.0, "optical_axis_px": None}, project=win.project, caller="cli")
+    win.on_project()
+    assert energy.magnification.text() == "30"
+
+
 def test_chemistry_shows_a_fits_box_in_3d_coloured_as_its_map(app, chem_win):
     win = chem_win
     ch, says = win.tabs["Chemistry"], win.statusBar().currentMessage
@@ -761,6 +1065,21 @@ def test_chemistry_shows_a_fits_box_in_3d_coloured_as_its_map(app, chem_win):
     ch.hist.sigPlotSignal.emit(prepareMarkerSignal("markerMoved", "left", "start", "marker", True, False, (lo, 0)))
     assert (v.lo, v.hi) == (lo, ch.marks[2])
     drawn_as_the_marks()
+    # Close together the lines' names would overlap on the plot: the title names them by color.
+    assert [m.getText() for m in ch.hist.getItems() if isinstance(m, MarkerBase)] == [""] * 3
+    assert ch.hist.getGraphTitle() == "start and stop (blue), split (black)"
+    # Start stays below stop, dragged past it or not, and stop above start: a range the other way is none.
+    stop = ch.marks[2]
+    start = next(m for m in ch.hist.getItems() if isinstance(m, MarkerBase) and m.getName() == "start")
+    assert start.getConstraint()(stop + 5, 0) == (pytest.approx(stop - 0.01), 0)
+    ch.hist.sigPlotSignal.emit(prepareMarkerSignal("markerMoved", "left", "start", "marker", True, False, (stop + 5, 0)))
+    assert ch.marks[0] == pytest.approx(stop - 0.01) and (v.lo, v.hi) == (ch.marks[0], stop)
+    ch.hist.sigPlotSignal.emit(prepareMarkerSignal("markerMoved", "left", "stop", "marker", True, False, (lo - 5, 0)))
+    assert ch.marks[2] == pytest.approx(ch.marks[0] + 0.01)
+    assert tuple(win.tabs["Chemistry"].view.model.layers["White-line energy"].contrast_limits) == (ch.marks[0], ch.marks[2])
+    for name, x in (("start", lo), ("stop", stop)):
+        ch.hist.sigPlotSignal.emit(prepareMarkerSignal("markerMoved", "left", name, "marker", True, False, (x, 0)))
+    drawn_as_the_marks()
     v.cut.setCurrentText("above a z slice")
     assert v.at.value() == 14 and v.volume.clipping_planes.tolist() == [[[0.0, 0.0, 6.0], [0.0, 0.0, 1.0]]]
     v.map.setCurrentText("e50")
@@ -769,6 +1088,57 @@ def test_chemistry_shows_a_fits_box_in_3d_coloured_as_its_map(app, chem_win):
     by_hand(ch.view3d)
     pump(app, 0.2)
     assert ch.volume is not v and ch.volume.isVisible() and not v.isVisible()
+
+
+def _fit_of(path, box, shape):
+    """A chem.fit artifact of `box`, its white line 8350 eV everywhere."""
+    from tomo_pal.ops.chem import FitResult
+
+    meta = FitResult(series="x", energies_ev=[], stack=(0, 0), box=box, voxels=0, objects=0, white_line_ev=None, e50_ev=None)
+    with h5py.File(path, "w") as h:
+        h.attrs["meta"] = meta.model_dump_json()
+        for key in ("peak_energies", "e50"):
+            h[key] = np.full(shape, 8350.0, np.float32)
+    return path
+
+
+def test_a_fits_box_thinner_than_its_3d_views_cubes_is_drawn_whole(app, tmp_path):
+    from tomo_pal.gui.charge3d import Charge3D
+
+    v = Charge3D(_fit_of(tmp_path / "fit.h5", ((2, 3), (0, 600), (10, 610)), (4, 600, 610)), 8340.0, 8360.0)
+    v.show()
+    pump(app, 0.2)
+    # One slice, not binned away with the 600 either side of it.
+    assert v.bin == 3 and np.asarray(v.volume._last_data).shape == (1, 200, 200)
+    assert np.asarray(v.volume._last_data) == pytest.approx(0.55)
+    # A cut is at its slice of each side as that side is drawn.
+    v.cut.setCurrentText("left of an x slice")
+    assert v.at.value() == 310 and v.volume.clipping_planes.tolist() == [[[100.0, 0.0, 0.0], [1.0, 0.0, 0.0]]]
+    v.cut.setCurrentText("above a z slice")
+    assert v.at.value() == 2 and v.volume.clipping_planes.tolist() == [[[0.0, 0.0, 0.0], [0.0, 0.0, 1.0]]]
+    # Drawn as thick as it is: a third of a cube.
+    assert v.volume.transform.scale[:3].tolist() == [1.0, 1.0, pytest.approx(1 / 3)]
+    v.close_canvas()
+
+
+def test_the_3d_views_screenshot_is_a_png_whatever_its_name_and_a_failed_save_is_said(app, tmp_path, monkeypatch):
+    from tomo_pal.gui import prompts
+    from tomo_pal.gui.charge3d import Charge3D
+
+    v = Charge3D(_fit_of(tmp_path / "fit.h5", ((0, 2), (0, 2), (0, 2)), (2, 2, 2)), 8340.0, 8360.0)
+    v.show()
+    pump(app, 0.2)
+    for name in ("shot", "shot.v2"):
+        monkeypatch.setattr(prompts, "save_file", lambda *a, name=name: str(tmp_path / name))
+        v._save()
+        assert (tmp_path / f"{name}.png").read_bytes()[:4] == b"\x89PNG" and v.said.text() == f"Saved {tmp_path / name}.png."
+    monkeypatch.setattr(prompts, "save_file", lambda *a: str(tmp_path / "none" / "shot.png"))
+    v._save()
+    assert v.said.text() == f"Not saved: {tmp_path / 'none' / 'shot.png'} could not be written."
+    # The next draw says the view again.
+    v.map.setCurrentText("e50")
+    assert v.said.text().startswith("e50, ")
+    v.close_canvas()
 
 
 def test_the_center_estimate_offers_the_kinds_methods_and_its_center_starts_the_sweep(app, win):
@@ -835,6 +1205,20 @@ def test_a_closed_window_is_deleted_as_app_exec_returns(app, scene):
     assert not shiboken6.isValid(w)
 
 
+def test_a_project_that_does_not_load_is_said_in_a_dialog_and_the_window_stays(app, win, monkeypatch, tmp_path):
+    from tomo_pal.gui import prompts, window
+
+    bad = tmp_path / "bad" / "project.toml"
+    bad.parent.mkdir()
+    bad.write_text("[project\n")
+    said, again = [], []
+    monkeypatch.setattr(prompts, "open_file", lambda *a: str(bad))
+    monkeypatch.setattr(qt.QMessageBox, "warning", lambda parent, title, text: said.append(text))
+    monkeypatch.setattr(window, "_relaunch", again.append)
+    win._open()
+    assert len(said) == 1 and said[0].startswith(f"{bad}: ") and not again and win.isVisible()
+
+
 def test_an_agent_shows_a_tab_and_zooms_a_viewer_and_a_graph(app, win):
     st = _remote(app, win, "state")
     assert st["tab"] == win.current_tab().NAME
@@ -897,6 +1281,13 @@ def test_an_agent_selects_a_tree_item_as_a_click_does(app, win):
         _remote(app, win, "select", kind="volume", value="w.h5")
 
 
+def test_a_tree_name_too_long_for_the_dock_is_cut_in_its_middle_and_whole_in_its_tooltip(win):
+    """Volumes of one scan differ at their names' ends."""
+    assert win.treeProject.textElideMode() == qt.Qt.ElideMiddle
+    items = [i for i in win.tree._items() if _key(i) is not None]
+    assert items and all(i.toolTip(0) == i.text(0) for i in items)
+
+
 def test_an_agent_is_refused_a_viewer_or_graph_that_shows_nothing(app, win):
     with pytest.raises(TomoPalError, match="^Align's viewer align shows nothing yet$"):
         _remote(app, win, "view", tab="Align", viewer="align", zoom=2.0)
@@ -936,6 +1327,19 @@ def test_status_names_how_each_field_was_decided_and_the_next_tab_and_why(scene)
     assert (st.next_tab, st.next_why) == ("Align", "decide scan s's center and tilt")
 
 
+def test_a_groups_finals_are_the_volumes_the_project_records_for_its_scans(scene):
+    g = scene.data.group[0]
+    assert status.finals(scene, g) == (0, 1)
+    dispatch.run("recon.adopt", {"tag": "s", "volume": "v.h5"}, project=scene, caller="cli")
+    assert status.finals(scene, g) == (1, 1)
+    assert (status.status(scene, g).next_tab, status.status(scene, g).next_why) == ("Volume", "read the z band")
+    # Another center leaves it the scan's final until one is made at it.
+    scene.commit(lambda f: setattr(f.find_scan("s"), "center_px", 65.0))
+    assert status.finals(scene, g) == (1, 1)
+    (scene.work_dir / "v.h5").unlink()
+    assert status.finals(scene, g) == (0, 1)
+
+
 def test_the_status_bar_shows_the_projects_roll_and_confirm_decides_it_again(app, win, monkeypatch):
     win.set_context(tag="s")
     win._status()
@@ -960,6 +1364,22 @@ def test_the_scan_in_view_has_its_range_checked_once_for_every_tab(app, win, mon
     raw, align = win.tabs["Raw"], win.tabs["Align"]
     assert pump(app, 10, lambda: raw.range.text() and align._turn is not None)
     assert ran.count("raw.range_check") == 1 and f"{align._turn} turn: " in raw.range.text()
+
+
+def test_a_scan_gone_from_the_project_leaves_the_view_as_every_tab_is_told(app, win, monkeypatch):
+    win.set_context(tag="s")
+    heard, dropped = [], []
+    for tab in win.tabs.values():
+        monkeypatch.setattr(tab, "on_context", lambda tab=tab: heard.append((tab.NAME, win.tag)))
+    monkeypatch.setattr(win.runner, "supersede", dropped.append)
+    # A result or an artifact of a scan the project has no more leaves the scan in view.
+    win.set_context(tag="gone")
+    assert (win.group, win.tag) == ("m", "s") and not heard
+    win.project.commit(lambda f: f.scan.clear())
+    win.on_project()
+    assert (win.group, win.tag) == ("m", None)
+    # Each once as the view changes; Batch's again as the project does.
+    assert heard[: len(win.tabs)] == [(name, None) for name in win.tabs] and "raw-range" in dropped
 
 
 def test_a_measured_angle_that_rounds_to_zero_reads_unsigned(win):
@@ -992,6 +1412,88 @@ def test_an_instant_op_shows_its_figure_and_a_job_its_end(app, win):
     t = win.jobs.table
     assert t.columnWidth(0) >= t.sizeHintForColumn(0) > t.horizontalHeader().defaultSectionSize()
     dialog.close()
+
+
+def test_the_op_dialog_opens_on_its_first_op_when_the_project_refuses_the_one_asked(app, win):
+    assert REGISTRY["chem.fit"].refusal(win.project.data) is not None
+    dialog = RunOpDialog(win, win.tabs["Chemistry"].default_op)
+    assert dialog.combo.currentIndex() == 0 and dialog.doc.text() == REGISTRY[dialog._names[0]].doc.strip()
+    dialog.close()
+
+
+def test_an_op_dialog_closed_is_deleted_and_hears_no_more_jobs(app, win):
+    heard = lambda: win.jobs.receivers(qt.SIGNAL("ended(PyObject)"))  # noqa: E731
+    before = heard()
+    dialog = RunOpDialog(win, None)
+    dialog.show()
+    assert heard() == before + 1
+    dialog.close()
+    app.sendPostedEvents(None, qt.QEvent.Type.DeferredDelete)
+    assert not shiboken6.isValid(dialog) and heard() == before
+    # A call it left running answers no one.
+    dialog._show("volume.focus_by_z", FocusResult(shape=(1, 1, 1), step=1, peak_z=0, peak_focus=1.0, band=(0, 0), air=[], wrap=None))
+
+
+def test_the_log_dock_reads_only_the_lines_it_keeps_of_a_long_log(app, scene, monkeypatch):
+    from tomo_pal.gui import docks
+
+    path = dispatch.log_path(scene)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    entry = lambda i: json.dumps({"ts": "2026-01-01T00:00:00.000", "caller": "cli", "op": f"op{i}", "status": "ok"})  # noqa: E731
+    path.write_text("".join(entry(i) + "\n" for i in range(20000)) + '{"op": "half')
+    read = []
+
+    class Counted(io.FileIO):
+        def read(self, n=-1):
+            read.append(len(b := super().read(n)))
+            return b
+
+    monkeypatch.setattr(docks, "open", lambda p, mode: Counted(p), raising=False)
+    log = docks.LogWidget(scene)
+    lines = log.toPlainText().splitlines()
+    assert len(lines) == 2000 and " op18000 " in lines[0] and " op19999 " in lines[-1]
+    assert sum(read) < path.stat().st_size / 3  # the tenth it keeps, found then read
+    # It follows from there: the line being written shows once whole.
+    with open(path, "a") as f:
+        f.write('"}\n')
+    log.poll()
+    assert log.toPlainText().splitlines()[-1].split()[0] == "half"
+
+
+def test_the_jobs_dock_says_once_that_the_jobs_do_not_list_and_tells_none_old_once_they_do(app, win, monkeypatch):
+    from tomo_pal.gui.docks import JobsWidget
+
+    old, new = _job("recon.run", {}, {}, id="old"), _job("recon.run", {}, {}, id="new")
+    listed = [old]
+
+    def list_(project):
+        if listed is None:
+            raise OSError("state.json: unreadable")
+        return list(listed)
+
+    monkeypatch.setattr(jobs, "list_", list_)
+    bar, heard = win.statusBar(), []
+    win.jobs.poll()
+    listed = None
+    win.jobs.poll()
+    assert bar.currentMessage() == "Jobs: OSError: state.json: unreadable"
+    bar.clearMessage()
+    win.jobs.poll()
+    assert bar.currentMessage() == ""
+    # A dock made while they do not list tells no job that ended before it could.
+    late = JobsWidget(win.project, win)
+    late.timer.stop()
+    late.ended.connect(heard.append)
+    listed = [old]
+    late.poll()
+    listed = [old, new]
+    late.poll()
+    assert [st.id for st in heard] == ["new"]
+    # Said again when they stop listing again.
+    win.jobs.poll()
+    listed = None
+    win.jobs.poll()
+    assert bar.currentMessage() == "Jobs: OSError: state.json: unreadable"
 
 
 def test_the_jobs_dock_shows_an_mcp_call_while_it_runs_and_cancels_it(app, win, project, held):
@@ -1034,8 +1536,11 @@ def test_a_job_resubmitted_on_a_done_jobs_params_shows_that_job_until_its_input_
     os.utime(win.project.work_dir / "v.h5")
     failed = []
     win.runner.failed.connect(lambda op, m: failed.append(m))
-    assert win.runner.submit("export.bin", {"volume": "v.h5"}) is None
-    assert "exists; pass overwrite to replace it" in failed[0]
+    out = jobs.list_(win.project)[0].params["out"]
+    with prompts.answering([False]) as asked:
+        assert win.runner.submit("export.bin", {"volume": "v.h5"}) is None
+    assert [q["question"] for q in asked] == [f"{out} exists. Replace it?"]
+    assert failed == [f"out: {out} exists; pass overwrite to replace it"]
     dialog.close()
 
 
@@ -1088,6 +1593,96 @@ def test_a_batch_row_whose_final_a_job_is_writing_reads_that_jobs_status(app, wi
     assert pump(app, 3, lambda: tab.table.item(0, 6).text() == "to make")
 
 
+def test_a_batch_row_a_submit_would_be_refused_for_names_the_job_reading_its_final(app, win):
+    win.set_context(tag="s")
+    win.show_tab("Batch")
+    tab = win.tabs["Batch"]
+    pump(app, 0.1)
+    out = dispatch.resolve(REGISTRY["recon.run"], {"tag": "s"}, win.project).out
+    at = {"project": str(win.project.path), "caller": "mcp", "gpu": None, "created": ""}
+    reader = JobState(id="j", op="export.bin", params={"volume": out, "out": out + ".bin.h5"}, status="queued", **at)
+    tab._jobs([reader])
+    assert tab.table.item(0, 6).text() == f"job j is reading {os.path.basename(out)}"
+    tab._jobs([reader.model_copy(update={"status": "done"})])
+    assert tab.table.item(0, 6).text() == "to make"
+
+
+def test_a_batch_refresh_reads_the_project_once_and_says_what_it_could_not_read(app, win, monkeypatch):
+    win.set_context(tag="s")
+    win.show_tab("Batch")
+    tab = win.tabs["Batch"]
+    pump(app, 0.1)
+    out = dispatch.resolve(REGISTRY["recon.run"], {"tag": "s"}, win.project).out
+    at = {"project": str(win.project.path), "caller": "mcp", "gpu": None, "created": ""}
+    # Jobs whose reads are told from the project's file: its scan's.
+    readers = [
+        JobState(id=f"j{i}", op="recon.run", params={"tag": "s", "out": f"{out}.{i}.h5"}, status="queued", **at)
+        for i in range(3)
+    ]
+    reload, n = type(win.project).reload, []
+    monkeypatch.setattr(type(win.project), "reload", lambda self: n.append(1) or reload(self))
+    tab.refresh()
+    # One read of it for the row, its defaults and its output's name.
+    assert len(n) == 1
+    del n[:]
+    tab._jobs(readers)
+    # No more for the jobs or the row's clash with them.
+    assert len(n) == 1 and tab.table.item(0, 6).text() == "to make"
+    # A refresh the jobs' poll asked for says what it could not read, as any.
+    monkeypatch.setattr(jobs, "held", lambda *_: (_ for _ in ()).throw(OSError("Stale file handle")))
+    tab._jobs([])
+    assert win.statusBar().currentMessage() == "Batch: OSError: Stale file handle"
+
+
+def test_a_batch_row_names_a_whole_volume_the_project_does_not_record_and_adopt_records_it(app, win):
+    win.set_context(tag="s")
+    win.show_tab("Batch")
+    tab, says = win.tabs["Batch"], win.statusBar().currentMessage
+    pump(app, 0.1)
+    out = dispatch.resolve(REGISTRY["recon.run"], {"tag": "s"}, win.project).out
+    name, g = os.path.basename(out), win.find_group()
+    # Scan s's volume made before finals were recorded, but of another bin: no final, nothing to adopt.
+    with open(out, "wb") as f:
+        f.write((win.project.work_dir / "v.h5").read_bytes())
+    with h5py.File(out, "r+") as f:
+        f["tomo_pal/provenance"].attrs["bin"] = 4
+    tab.refresh()
+    assert tab.table.item(0, 6).text() == "not a final volume: is of scan s at bin 4, not scan s at bin 2"
+    tab.table.selectRow(0)
+    by_hand(tab.adopt_selected)
+    assert says() == "Batch: skipped s: see the state column"
+    with h5py.File(out, "r+") as f:
+        f["tomo_pal/provenance"].attrs["bin"] = 2
+    tab.refresh()
+    assert tab.table.item(0, 6).text() == "not recorded" and status.finals(win.project, g) == (0, 1)
+    tab.table.selectRow(0)
+    by_hand(tab.adopt_selected)
+    assert pump(app, 5, lambda: tab.table.item(0, 6).text() == "exists")
+    assert says() == f"Batch: {name} recorded as scan s's final volume" and status.finals(win.project, g) == (1, 1)
+    # The record changed outside the app: no final, and why.
+    with h5py.File(out, "r+") as f:
+        depth = f["exchange/data"].shape[0]
+        f["tomo_pal/provenance"].attrs.update(z0=1, whole_depth=depth + 2)
+    tab.refresh()
+    assert tab.table.item(0, 6).text() == f"not a final volume: holds {depth} of the volume's {depth + 2} slices"
+    assert status.finals(win.project, g) == (0, 1)
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="POSIX modes, as a user they bind")
+def test_batch_says_on_its_gpu_badge_that_the_gpu_locks_have_no_place(app, win, tmp_path, monkeypatch):
+    win.set_context(tag="s")
+    win.show_tab("Batch")
+    tab = win.tabs["Batch"]
+    pump(app, 0.1)
+    theirs = tmp_path / "lock"
+    theirs.mkdir(mode=0o555)
+    monkeypatch.setenv("TOMO_PAL_GPU_LOCK_DIR", str(theirs / "tomo-pal"))
+    # As its timer calls it: nothing leaves the slot.
+    tab._locks()
+    assert f"batch GPUs: {theirs / 'tomo-pal'} cannot be made (Permission denied)" in tab.gpus.text()
+    assert "install -d -m 1777" in tab.gpus.text()
+
+
 def test_the_batch_state_column_still_fills_the_table_after_a_refresh(app, win):
     win.set_context(tag="s")
     win.show_tab("Batch")
@@ -1098,6 +1693,31 @@ def test_the_batch_state_column_still_fills_the_table_after_a_refresh(app, win):
     h = tab.table.horizontalHeader()
     state = h.count() - 1
     assert h.sectionViewportPosition(state) + h.sectionSize(state) == tab.table.viewport().width()
+
+
+def test_batch_says_when_no_scan_is_selected_and_copies_no_command_without_a_gpu(app, win):
+    win.set_context(tag="s")
+    win.show_tab("Batch")
+    tab, says, clip = win.tabs["Batch"], win.statusBar().currentMessage, qt.QApplication.clipboard()
+    pump(app, 0.1)
+    clip.setText("before")
+    for press in (tab.run_selected, tab.copy):
+        win.statusBar().clearMessage()
+        by_hand(press)
+        assert says() == "Batch: select scans"
+    win.jobs.table.clearSelection()
+    win.jobs.cancel.click()
+    assert says() == "Jobs: select a job to cancel"
+    tab.table.selectRow(0)
+    by_hand(tab.copy)
+    assert says() == f"Batch: 1 commands for GPU {GPU} copied" and f" {ENV}={GPU} tomo-pal run " in clip.text()
+    # gpu.batch emptied: no GPU to name, and a command naming none would run on none.
+    win.project.commit(lambda f: setattr(f.gpu, "batch", []))
+    win.on_project()
+    clip.setText("before")
+    tab.table.selectRow(0)
+    by_hand(tab.copy)
+    assert says() == "Batch: no batch GPU to copy commands for: gpu.batch is empty" and clip.text() == "before"
 
 
 def selected(table: qt.QTableWidget) -> list[str]:
@@ -1132,10 +1752,82 @@ def test_the_data_table_keeps_its_selected_folder_as_it_is_filled_again_sorted(a
     assert [r[0] for r in tab._rows()] == ["b"]
 
 
-def _ambiguous_sweep(app, win):
-    """Align showing a sweep of four 8×8 candidates, 65 best and 63 its rival."""
+def _found(raw, tag, imported=()):
+    """A folder as scan.discover lists it."""
+    keys = ("kind", "n", "frames_per_angle", "n_flat", "range_deg", "speed_dps", "exptime_s", "energy_ev")
+    return {**dict.fromkeys(keys), "raw": raw, "tag": tag, "imported": list(imported)}
+
+
+def _pressed(tab, text):
+    next(b for b in tab.controls.findChildren(qt.QPushButton) if b.text() == text).click()
+
+
+def test_assign_selected_without_a_group_named_asks_its_name_and_ungroups_nothing(app, win, monkeypatch):
+    tab, ran = win.tabs["Data"], []
+    monkeypatch.setattr(tab, "run", lambda op, params, done=None, **kw: ran.append((op, params)))
+    tab._found = [_found("a", "s", ["s"])]
+    tab._fill()
+    tab.table.selectRow(0)
+    tab.group.setText(" ")
+    _pressed(tab, "Assign selected")
+    assert not ran and win.statusBar().currentMessage() == "Data: name the group"
+    tab.group.setText(" m2 ")
+    _pressed(tab, "Assign selected")
+    _pressed(tab, "Ungroup selected")
+    assert ran == [("scan.assign_group", {"tags": ["s"], "group": g}) for g in ("m2", None)]
+
+
+def test_a_tag_typed_for_a_folder_stays_as_the_data_table_is_filled_again(app, win):
+    import PySide6.QtTest
+
+    tab = win.tabs["Data"]
+    win.show_tab("Data")
+    pump(app, 0.5)
+
+    def tags():
+        return {tab.table.item(r, 0).text(): tab.table.item(r, 1).text() for r in range(tab.table.rowCount())}
+
+    def cell(raw):
+        return next(tab.table.item(r, 1) for r in range(tab.table.rowCount()) if tab.table.item(r, 0).text() == raw)
+
+    tab._found = [_found("a", "a"), _found("b", "b", ["s"])]
+    tab._fill()
+    cell("a").setText("mine")
+    # The project changes, or another folder's import ends and the folders are listed again.
+    tab.on_project()
+    tab._found = [_found("a", "a"), _found("b", "b", ["s"]), _found("c", "c")]
+    tab._fill()
+    assert tags() == {"a": "mine", "b": "s", "c": "c"}
+    # A cell being edited keeps its editor: the table is filled once it closes.
+    tab.table.editItem(cell("c"))
+    editor = tab.table.viewport().findChild(qt.QLineEdit)
+    editor.setText("typing")
+    tab._found = [_found("a", "a", ["other"]), _found("b", "b", ["s"]), _found("c", "c")]
+    tab.on_project()
+    assert shiboken6.isValid(editor) and editor.isVisible() and tags()["a"] == "mine"
+    PySide6.QtTest.QTest.keyClick(editor, qt.Qt.Key_Return)
+    pump(app, 0.1)
+    # Imported, a folder shows the tag it was imported under.
+    assert tags() == {"a": "other", "b": "s", "c": "typing"}
+
+
+def test_a_folder_imported_under_several_tags_is_grouped_and_put_in_series_with_all_of_them(app, win, monkeypatch):
+    tab, ran = win.tabs["Data"], []
+    monkeypatch.setattr(tab, "run", lambda op, params, done=None, **kw: ran.append((op, params)))
+    tab._found = [_found("a", "a", ["s", "s_bin4"]), _found("b", "b", ["t"]), _found("c", "c")]
+    tab._fill()
+    tab.table.sortByColumn(0, qt.Qt.AscendingOrder)
+    tab.table.selectAll()
+    tab.assign("m2")
+    tab.in_series("e")
+    tags = ["s", "s_bin4", "t"]
+    assert ran == [("scan.assign_group", {"tags": tags, "group": "m2"}), ("energy.series", {"tags": tags, "series": "e"})]
+
+
+def _sweep_result():
+    """A sweep of four 8×8 candidates, 65 best and 63 its rival."""
     rival = Rival(index=0, center_px=63.0, prominence=1.0, deficit=0.01)
-    r = SweepResult(
+    return SweepResult(
         center_from="params",
         tilt_deg=20.0,
         slice=3,
@@ -1145,9 +1837,14 @@ def _ambiguous_sweep(app, win):
         focus=[1.0, 0.5, 1.01, 0.9],
         verdict=Verdict(kind="ambiguous", index=2, center_px=65.0, rivals=[rival]),
     ).with_arrays(frames=np.random.default_rng(0).random((4, 8, 8), dtype="f4"))
+
+
+def _ambiguous_sweep(app, win):
+    """Align showing `_sweep_result`, of the scan in view."""
+    r = _sweep_result()
     win.show_tab("Align")
     at = win.tabs["Align"]
-    at._show_sweep(r)
+    at._show_sweep({"tag": win.tag}, r)
     pump(app, 0.1)
     return at, r.arrays["frames"]
 
@@ -1196,7 +1893,7 @@ def test_a_graphs_markers_are_named_in_its_title_not_on_the_plot_where_close_one
     at, _ = _ambiguous_sweep(app, win)
     vt = win.tabs["Volume"]
     r = FocusResult(shape=(150, 8, 8), step=1, peak_z=70, peak_focus=1.0, band=(70, 149), air=[], wrap=None)
-    vt._show_focus(r.with_arrays(focus=np.ones(150)))
+    vt._show_focus({"volume": win.volume}, r.with_arrays(focus=np.ones(150)))
     # best and picked both at 65, the peak and z0 both at 70.
     texts = {p: [m.getText() for m in p.getItems() if isinstance(m, MarkerBase)] for p in (at.plot, vt.plot)}
     assert texts == {at.plot: [""] * 3, vt.plot: [""] * 3}
@@ -1225,7 +1922,7 @@ def test_a_curve_s_peaks_and_ends_sit_inside_its_graph_s_frame(win):
 
 
 def test_a_graph_at_its_least_size_wraps_its_title_and_keeps_a_plot(app, win):
-    from tomo_pal.gui.tabs.align import PICKED, TILT_FOCUS
+    from tomo_pal.gui.tabs.align import PICKED
     from tomo_pal.gui.tabs.base import GRAPH_SIZE, PLOT_LEAST
     from tomo_pal.mcp import figures
 
@@ -1237,7 +1934,7 @@ def test_a_graph_at_its_least_size_wraps_its_title_and_keeps_a_plot(app, win):
     marks = "peak (gray line), first and last slice (blue lines, draggable)"
     window = "slices [372, 1089), every 8th: window [-0.00012, 0.00034] → 0–65535"
     b = p.getBackend()
-    for title in ("", f"{TILT_FOCUS}; {PICKED}", f"{key}\n{marks}", window, "a long failure " * 30):
+    for title in ("", f"each cycle's roll scan, the last black; the scan's roll (green); {PICKED}", f"{key}\n{marks}", window, "a long failure " * 30):
         p.setGraphTitle(title)
         # Drawn, its least height takes its title; drawn again at that size.
         for _ in range(2):
@@ -1260,7 +1957,7 @@ def _every_tab_shown(win) -> None:
 
 
 def test_a_graph_at_the_windows_least_size_draws_all_its_text_and_a_plot(app, win):
-    from tomo_pal.gui.tabs.align import PICKED, TILT_FOCUS
+    from tomo_pal.gui.tabs.align import PICKED
     from tomo_pal.ops.export import WindowResult
 
     rng = np.random.default_rng(0)
@@ -1268,13 +1965,13 @@ def test_a_graph_at_the_windows_least_size_draws_all_its_text_and_a_plot(app, wi
     at, _ = _ambiguous_sweep(app, win)
     # Values that take a ×10ⁿ offset, under the longest title.
     at.plot.addCurve([63, 64, 65, 66], [6.5e-8, 6.0e-8, 6.6e-8, 6.2e-8], legend="focus")
-    at.plot.setGraphTitle(f"{TILT_FOCUS}; {PICKED}")
+    at.plot.setGraphTitle(f"each cycle's roll scan, the last black; the scan's roll (green); {PICKED}")
     vt = win.tabs["Volume"]
     f = rng.random(1090) * 1e-7
     r = FocusResult(
         shape=(1090, 8, 8), step=1, peak_z=397, peak_focus=1.0, band=(372, 1089), air=[(116, 371)], wrap=(0, 115)
     )
-    vt._show_focus(r.with_arrays(focus=f))
+    vt._show_focus({"volume": win.volume}, r.with_arrays(focus=f))
     et = win.tabs["Export"]
     hist = list((1e5 * np.exp(-np.linspace(-3, 3, 256) ** 2)).astype(int))
     et._show_window(WindowResult(z=(372, 1089), window=(-1.2e-4, 3.4e-4), span=(-3.5e-4, 5.7e-4), hist=hist))
@@ -1317,6 +2014,8 @@ def test_a_tilt_scan_shows_each_tilts_xz_plane_over_its_depth_under_its_slice(ap
     at.on_job(st)
     pump(app, 0.1)
     assert names(at.view) == ["tilts", "frames", "labels"]
+    # What its focus is worth is said in the verdict's type, the title left to the graph's marker.
+    assert at.plot.getGraphTitle() == "picked (blue)" and at.verdict.text().endswith("no basis to decide")
     # Slices in the top row, their xz planes under them.
     assert at._tiles == [(0, 0, 8, 8), (0, 12, 8, 8), (12, 0, 7, 8), (12, 12, 9, 8)]
     assert at._values == [19, 21, 19, 21]
@@ -1382,6 +2081,7 @@ def test_auto_curve_submits_the_picked_method_on_the_volume_in_view_under_a_free
 
 
 def test_a_loop_that_ended_another_way_than_its_change_rule_says_which(app, win):
+    win.set_context(tag="s")
     at = win.tabs["Align"]
     win.show_tab("Align")
     rounds = [{"center_px": 64.0, "band_focus": 1.0, "gain": g, "cc_median": 0.9, "mean_dx_px": 0.0,
@@ -1409,6 +2109,7 @@ def test_a_loop_that_ended_another_way_than_its_change_rule_says_which(app, win)
 
 
 def test_a_stage_curve_is_picked_shown_and_made_of_curves_kept_on_the_shelf(app, win, monkeypatch, shelf_dir):
+    win.set_context(tag="s")
     at, wd = win.tabs["Align"], win.project.work_dir
     win.show_tab("Align")
     t = np.radians(np.arange(600) * 0.6)
@@ -1463,6 +2164,11 @@ def test_a_stage_curve_is_picked_shown_and_made_of_curves_kept_on_the_shelf(app,
     assert d.dx.getCurve("mean") is not None
     d.table.item(row["c"], 0).setCheckState(qt.Qt.Unchecked)
     assert d.table.item(row["c"], 1).text() == "" and d.dx.getCurve(f"curve {row['c']}") is None
+    # A shelf file that is no curve is left out of the rows, and named with why.
+    (shelf_dir / "cut.h5").write_bytes(b"cut short")
+    d.refresh()
+    assert pump(app, 10, lambda: "\n1 file left out: cut.h5: " in d.where.text())
+    assert d.where.text().startswith("3 curves kept on the shelf") and d.table.rowCount() == 3
     # Make writes their stage curve into the project and puts it in the field.
     d._make()
     assert pump(app, 10, lambda: at.seed.text().startswith("artifacts/stage_curve_"))
@@ -1526,6 +2232,7 @@ def _climbed(curve, converged=True, railed=(), message="CONVERGENCE: REL_REDUCTI
 
 
 def test_a_curve_climb_shows_each_levels_focus_and_its_curve_feeds_the_roll_scan(app, win, monkeypatch):
+    win.set_context(tag="s")
     at, submitted = win.tabs["Align"], []
     monkeypatch.setattr(win.runner, "submit", lambda op, p: submitted.append((op, p)))
     at.roll_scan()
@@ -1572,6 +2279,7 @@ def test_a_curve_climb_shows_each_levels_focus_and_its_curve_feeds_the_roll_scan
 
 
 def test_a_curve_loop_shows_each_rounds_focus_and_its_last_curve_feeds_the_roll_scan(app, win, monkeypatch):
+    win.set_context(tag="s")
     at, submitted = win.tabs["Align"], []
     monkeypatch.setattr(win.runner, "submit", lambda op, p: submitted.append((op, p)))
     at.roll_scan()
@@ -1676,6 +2384,7 @@ def test_decide_roll_takes_the_picked_tile_else_the_found_one(app, win, monkeypa
 
 
 def test_a_geometry_loop_shows_its_last_roll_scan_and_gives_the_roll_and_the_curve(app, win, monkeypatch):
+    win.set_context(tag="s")
     at, ran, submitted = win.tabs["Align"], [], []
     monkeypatch.setattr(win.runner, "run", lambda op, p, done, channel=None, failed=None: ran.append((op, p)))
     monkeypatch.setattr(win.runner, "submit", lambda op, p: submitted.append((op, p)))
@@ -1726,7 +2435,46 @@ def test_a_geometry_loop_shows_its_last_roll_scan_and_gives_the_roll_and_the_cur
     assert len(ran) == n and "keep a converged loop's curve only" in win.statusBar().currentMessage()
 
 
+def test_a_result_whose_file_is_gone_is_said_not_raised(app, win, monkeypatch):
+    at, pt, ex, vt = (win.tabs[n] for n in ("Align", "Preview", "Export", "Volume"))
+    wd, submitted = win.project.work_dir, []
+    gone = str(wd / "artifacts" / "gone.h5")
+    said = win.statusBar().currentMessage
+    win.set_context(tag="s")
+    win.set_context(volume="v.h5")
+    for tab, op, result in (
+        (at, "align.tilt_scan", {"artifacts": [gone]}),
+        (at, "align.roll_scan", {"artifacts": [gone]}),
+        (at, "align.geometry_loop", {"cycles": [{"roll": {"artifact": gone}}]}),
+        (pt, "recon.compare", {"artifacts": [gone]}),
+        (pt, "recon.split", {"artifacts": [gone]}),
+        (ex, "export.mip", {"artifacts": [gone], "z": [0, 4]}),
+    ):
+        win.statusBar().clearMessage()
+        tab.on_job(_job(op, {"volume": "v.h5"} if tab is ex else {"tag": "s"}, result))
+        assert said() == f"{tab.NAME}: artifacts/gone.h5 is gone", op
+    assert at.kept("job") is None and at._loop is None and ex.exported.text() == ""
+    # The loop's rounds are shown without the planes it kept.
+    rnd = {"center_px": 64.0, "band_focus": 1.0, "gain": None, "cc_median": 0.9, "mean_dx_px": 0.0,
+           "next_center_px": 64.0, "change_px": 0.1, "curve": "c.h5"}
+    loop = {"tag": "s", "new_tag": "s_curve", "volume_out": str(wd / "v.h5"), "max_rounds": 12}
+    at.on_job(_job("align.curve_loop", loop, {"rounds": [rnd], "converged": True, "curve": "c.h5", "planes": gone}))
+    assert at.mode == "loop" and at._loop is not None
+    # The volume in view deleted under the tabs.
+    r = FocusResult(shape=vt.shape, step=1, peak_z=1, peak_focus=1.0, band=None, air=[], wrap=None)
+    vt._show_focus({"volume": "v.h5"}, r.with_arrays(focus=np.ones(vt.shape[0])))
+    os.remove(wd / "v.h5")
+    monkeypatch.setattr(at, "submit", lambda op, p: submitted.append(op))
+    win.project.commit(lambda f: setattr(f.geometry, "roll_deg", 0.1))
+    for tab, press in ((vt, vt.decide_band), (vt, vt._load3d), (at, at.apply_roll)):
+        win.statusBar().clearMessage()
+        press()
+        assert said() == f"{tab.NAME}: v.h5 is gone", press
+    assert submitted == []
+
+
 def test_apply_roll_moves_turns_and_reconstructs_the_loops_frames_in_one_job(win, monkeypatch):
+    win.set_context(tag="s")
     at, submitted = win.tabs["Align"], []
 
     def submit(op, p):
@@ -1765,6 +2513,63 @@ def test_apply_roll_moves_turns_and_reconstructs_the_loops_frames_in_one_job(win
     _scan(win.project, "s_curve_roll")
     at.apply_roll()
     assert submitted[-1][1]["new_tag"] == "s_curve_roll2"
+
+
+def test_the_recipe_rows_are_named_plainly_and_set_tomoxides_fields(win):
+    pt = win.tabs["Preview"]
+    win.set_context(tag="s")
+    form = pt.extra.parentWidget().layout()
+    rows = {form.labelForField(c).text(): k for k, c in pt.combos.items()}
+    assert rows == {"algorithm": "algorithm", "filter": "filter_name", "stripe removal": "remove_stripe_method",
+                    "phase retrieval": "retrieve_phase_method"}
+    assert pt.combos["filter_name"].toolTip() == "recipe field filter_name"
+    for k, value in (("filter_name", "shepp"), ("remove_stripe_method", "fw"), ("retrieve_phase_method", "paganin")):
+        pt.combos[k].setCurrentText(value)
+    recipe = pt.setup()["recipe"]
+    assert (recipe["filter_name"], recipe["remove_stripe_method"], recipe["retrieve_phase_method"]) == (
+        "shepp", "fw", "paganin",
+    )
+
+
+@pytest.mark.parametrize("text", ["10", "[1]", "null", '[["num_iter", 10]]'])
+def test_more_fields_that_are_no_json_object_are_said_not_raised(win, text):
+    pt = win.tabs["Preview"]
+    win.set_context(tag="s")
+    pt.extra.setText(text)
+    assert pt.setup() is None
+    assert win.statusBar().currentMessage() == "Preview: more fields: not a JSON object"
+
+
+def test_compare_is_not_submitted_on_an_roi_layer_short_of_its_two_rectangles(app, win, monkeypatch):
+    pt, submitted = win.tabs["Preview"], []
+    monkeypatch.setattr(pt, "submit", lambda op, p: submitted.append(p))
+    win.set_context(tag="s")
+    pt._roi_layer()
+    roi = pt.view.model.layers["ROI"]
+    for n in (0, 1):
+        pt.compare()
+        assert submitted == [] and f"the ROI layer has {n} of its two rectangles" in win.statusBar().currentMessage()
+        roi.add([[n, n], [n, n + 4], [n + 4, n + 4], [n + 4, n]], shape_type="rectangle")
+    pt.compare()
+    assert [(p["signal"], p["background"]) for p in submitted] == [((0, 4, 0, 4), (1, 5, 1, 5))]
+
+
+def test_a_compare_and_a_split_shown_take_the_others_layers_away(app, win):
+    pt, wd, rng = win.tabs["Preview"], win.project.work_dir, np.random.default_rng(0)
+    win.set_context(tag="s")
+    save_h5(wd / "cmp.h5", {}, slice=rng.random((2, 8, 8), dtype="f4"), xz=rng.random((2, 4, 8), dtype="f4"))
+    save_h5(wd / "split.h5", {}, slice=rng.random((2, 8, 8), dtype="f4"), frc=np.linspace(1, 0, 16))
+    variant = {"label": "a", "signal_mean": None, "background_mean": None, "background_std": None, "cnr": None,
+               "window": [0.0, 1.0]}
+    compared = {"artifacts": [str(wd / "cmp.h5")], "variants": [variant, variant | {"label": "b"}], "at": [1, 2, 3]}
+    halved = {"artifacts": [str(wd / "split.h5")], "nproj": [8, 8], "at": [1, 2, 3], "correlation": 0.9,
+              "resolution_px": None}
+    pt.on_job(_job("recon.compare", {"tag": "s"}, compared))
+    assert names(pt.view) == ["variant slice", "variant xz"]
+    pt.on_job(_job("recon.split", {"tag": "s"}, halved))
+    assert names(pt.view) == ["half even", "half odd"]
+    pt.on_job(_job("recon.compare", {"tag": "s"}, compared))
+    assert names(pt.view) == ["variant slice", "variant xz"]
 
 
 @pytest.mark.gpu
@@ -1960,6 +2765,7 @@ def test_a_job_another_process_submits_shows_its_end_in_its_tab(app, win, projec
     ex = win.tabs["Export"]
     ended = []
     win.jobs.ended.connect(ended.append)
+    win._select("volume", "v.h5")
     # Ended before a poll sees it running: told all the same.
     st = jobs.wait(project, jobs.submit(project, "export.mip", {"volume": "v.h5", "z": [0, 4]}, "mcp").id, 60)
     assert st.status == "done"
@@ -1969,9 +2775,60 @@ def test_a_job_another_process_submits_shows_its_end_in_its_tab(app, win, projec
     assert len(ended) == 1
 
 
+def test_a_volumes_jobs_artifact_picked_shows_with_its_volume_brought_into_view(app, win, project):
+    ex = win.tabs["Export"]
+    st = jobs.wait(project, jobs.submit(project, "export.mip", {"volume": "v.h5", "z": [0, 4]}, "mcp").id, 60)
+    assert st.status == "done"
+    pump(app, 1.5)
+    assert win.volume is None and ex.exported.text() == ""
+    win._select("artifact", "artifacts/" + os.path.basename(st.result["artifacts"][0]))
+    assert win.current_tab() is ex and (win.volume, win.tag) == ("v.h5", "s")
+    assert ex.exported.text().startswith(f"job {st.id}: MIPs of slices [0, 4)")
+
+
+def test_a_picked_artifact_is_told_to_its_tabs_on_pick_which_shows_it_as_a_jobs_end(win, monkeypatch):
+    ex, heard = win.tabs["Export"], []
+    result = {"artifacts": [str(win.project.work_dir / "v.tif")], "window": [0, 1], "shape": [1, 1, 1]}
+    st = _job("export.tiff16", {"volume": "v.h5"}, result)
+    monkeypatch.setattr(jobs, "list_", lambda *a, **kw: [st])
+    monkeypatch.setattr(ex, "on_job", heard.append)
+    win._artifact("v.tif")
+    assert heard == [st]
+    monkeypatch.setattr(ex, "on_pick", lambda st: heard.append("picked"))
+    win._artifact("v.tif")
+    assert heard == [st, "picked"]
+
+
+def test_save_the_view_says_why_it_saves_nothing(win):
+    vt = win.tabs["Volume"]
+    vt.snapshot()
+    assert win.statusBar().currentMessage() == "Volume: pick a volume in the project tree"
+    (win.project.work_dir / "bad.h5").write_bytes(b"")
+    win.set_context(volume="bad.h5")
+    vt.snapshot()
+    assert win.statusBar().currentMessage() == "Volume: bad.h5 could not be read: there is no view to save"
+    assert not (win.project.work_dir / "artifacts" / "figures").exists()
+
+
 def test_the_volume_header_reads_its_provenance_in_units(win):
     win._select("volume", "v.h5")
     assert win.tabs["Volume"].info.text().endswith("; tag s, bin 2, center 64.50 px, tilt 20°")
+
+
+def test_a_volume_rewritten_at_its_path_is_loaded_again(app, win):
+    vt, path = win.tabs["Volume"], win.project.work_dir / "v.h5"
+    win._select("volume", "v.h5")
+    nz = vt.shape[0]
+    r = FocusResult(shape=vt.shape, step=1, peak_z=1, peak_focus=1.0, band=None, air=[], wrap=None)
+    vt._show_focus({"volume": "v.h5"}, r.with_arrays(focus=np.ones(nz)))
+    new = path.with_name("new.h5")
+    with h5py.File(new, "w") as f:
+        f["exchange/data"] = np.random.default_rng(1).random((nz + 2, 8, 8), dtype="f4")
+    os.replace(new, path)
+    win.on_project()
+    # The focus by z was the old file's.
+    assert vt.shape == (nz + 2, 8, 8) and vt.kept("focus") is None
+    assert vt.info.text().endswith("; no provenance")
 
 
 def test_the_volume_tab_shows_the_band_carried_to_the_volumes_tilt(app, win):
@@ -1996,12 +2853,50 @@ def test_the_volume_tab_shows_the_band_carried_to_the_volumes_tilt(app, win):
     assert lo > 0 and (vt.z0.value(), vt.z1.value()) == (0, d30 // 2 - 1)
 
 
+def test_the_volumes_band_is_its_scans_groups_whatever_group_is_in_view(app, win, monkeypatch):
+    vt, wd, ran = win.tabs["Volume"], win.project.work_dir, []
+    (wd / "fig.png").write_bytes(b"")
+    depth = _core.lamino_depth(32, 20.0)
+    band = {"z": [2, 20], "bin": 2, "tilt_deg": 20.0, "depth": depth}
+    decide = {"group": "m", "field": "z_band", "value": band, "evidence": ["fig.png"], "method": "eye"}
+
+    def elsewhere():
+        dispatch.run("group.decide", decide, project=win.project, caller="cli")
+        _scan(win.project, "t", shape=(32, 64))
+        dispatch.run("scan.assign_group", {"tags": ["t"], "group": "n"}, project=win.project, caller="cli")
+
+    _elsewhere(app, elsewhere)
+    with h5py.File(wd / "o.h5", "w") as f:
+        f["exchange/data"] = np.random.default_rng(0).random((depth, 8, 8), dtype="f4")
+        f.require_group("tomo_pal/provenance").attrs.update(tag="gone", center_px=64.5, tilt_deg=20.0, bin=2)
+    monkeypatch.setattr(vt, "figure", lambda op, r: "fig.png")
+    r = FocusResult(shape=(depth, 8, 8), step=1, peak_z=5, peak_focus=1.0, band=None, air=[], wrap=None)
+    r.with_arrays(focus=np.ones(depth))
+    # Group n in view, the volume of a scan of group m: m's band, and m's to decide.
+    win.set_context(tag="t")
+    win.set_context(volume="v.h5")
+    assert win.group == "n" and (vt.z0.value(), vt.z1.value()) == (2, 20)
+    monkeypatch.setattr(win.runner, "run", lambda op, p, done, channel=None, failed=None: ran.append((op, p)))
+    vt._show_focus({"volume": "v.h5"}, r)
+    vt.z0.setValue(3)
+    vt.decide_band()
+    assert [(op, p["group"], p["value"]["z"]) for op, p in ran if op == "group.decide"] == [("group.decide", "m", [3, 20])]
+    # A volume of a scan the project does not have is no group's.
+    win.set_context(tag="s")
+    win.set_context(volume="o.h5")
+    assert win.group == "m" and (vt.z0.value(), vt.z1.value()) == (0, depth - 1)
+    vt._show_focus({"volume": "o.h5"}, r)
+    vt.decide_band()
+    assert len([op for op, _ in ran if op == "group.decide"]) == 1
+    assert "scan gone is not in the project" in win.statusBar().currentMessage()
+
+
 def test_the_focus_curve_shades_the_band_air_and_z_wrap(app, win):
     vt = win.tabs["Volume"]
     f = [0.3] * 30 + [0.01] * 40 + [1.0] * 80
     r = FocusResult(shape=(150, 8, 8), step=1, peak_z=70, peak_focus=1.0, band=(70, 149), air=[(30, 69)], wrap=(0, 29))
     r.with_arrays(focus=np.array(f))
-    vt._show_focus(r)
+    vt._show_focus({"volume": win.volume}, r)
     x = {s.getName(): s.getPoints()[:, 0] for s in vt.plot.getItems() if isinstance(s, Shape)}
     shapes = {k: (v.min(), v.max()) for k, v in x.items()}
     assert shapes == {"suggested band 0": (70, 149), "air 0": (30, 69), "z wrap 0": (0, 29)}
@@ -2012,20 +2907,26 @@ def test_the_focus_curve_shades_the_band_air_and_z_wrap(app, win):
 
 def test_a_graph_shown_empty_names_the_button_that_draws_it(app, win):
     """Made, or cleared as a volume change clears Volume's and Export's, a
-    graph shown with nothing says what draws it: silx's clear keeps the last
-    result's title. Preview's FRC is hidden while empty."""
+    graph shown with nothing says what draws it, in a caption of a label's
+    type under its name alone for a title: silx's clear keeps the last
+    result's title. Drawn, it has no caption. Preview's FRC is hidden while
+    empty."""
     from tomo_pal.ops.export import WindowResult
 
     win._select("volume", "v.h5")
     r = FocusResult(shape=(150, 8, 8), step=1, peak_z=70, peak_focus=1.0, band=(70, 149), air=[(30, 69)], wrap=(0, 29))
-    win.tabs["Volume"]._show_focus(r.with_arrays(focus=np.ones(150)))
+    win.tabs["Volume"]._show_focus({"volume": win.volume}, r.with_arrays(focus=np.ones(150)))
     win.tabs["Export"]._show_window(WindowResult(z=(0, 8), window=(0.1, 0.9), span=(0.0, 1.0), hist=[1, 2, 3]))
+    drawn = (win.tabs["Volume"].plot, win.tabs["Export"].hist)
+    assert not any(p.caption.isVisibleTo(p) for p in drawn)
     win.set_context(volume=None)
     for tab in win.tabs.values():
         buttons = [b.text() for b in tab.controls.findChildren(qt.QPushButton)]
         for name, p in tab.graphs.items():
             if p.isVisibleTo(tab):
-                assert any(b in p.getGraphTitle() for b in buttons), (tab.NAME, name, p.getGraphTitle())
+                assert p.getGraphTitle() == name and p.caption.isVisibleTo(p), (tab.NAME, name)
+                assert p.caption.font() == tab.font() and p.caption.wordWrap(), (tab.NAME, name)
+                assert any(b in p.caption.text() for b in buttons), (tab.NAME, name, p.caption.text())
 
 
 def test_a_graph_cleared_shows_the_range_it_was_made_with(app, win):
@@ -2039,7 +2940,7 @@ def test_a_graph_cleared_shows_the_range_it_was_made_with(app, win):
     made = limits()
     win._select("volume", "v.h5")
     r = FocusResult(shape=(150, 8, 8), step=1, peak_z=70, peak_focus=1.0, band=(70, 149), air=[(30, 69)], wrap=(0, 29))
-    win.tabs["Volume"]._show_focus(r.with_arrays(focus=np.full(150, 1e-7)))
+    win.tabs["Volume"]._show_focus({"volume": win.volume}, r.with_arrays(focus=np.full(150, 1e-7)))
     win.tabs["Export"]._show_window(WindowResult(z=(0, 8), window=(0.1, 0.9), span=(0.0, 1.0), hist=[1, 2, 3]))
     assert limits() != made
     win.set_context(volume=None)
@@ -2361,6 +3262,89 @@ def test_a_tab_scrolls_only_when_shorter_than_its_least_height(app, win):
     assert vt.height() == vt.layout().totalMinimumHeightForWidth(vt.width()) > vt.parentWidget().height()
 
 
+def test_a_right_column_too_short_for_its_docks_scrolls_each_to_its_last_control(app, win):
+    """Align's parameters and a layer's controls ask more than a laptop's
+    height: each dock scrolls over all of its widget, the Shift curve
+    section's last row too."""
+    win._select("scan", "s")
+    at, _ = _ambiguous_sweep(app, win)
+    for size in ((1100, 700), (1, 1)):
+        win.resize(*size)
+        fitted(app, win)
+        docks = [
+            d for d in win.findChildren(qt.QDockWidget)
+            if d.isVisible() and win.dockWidgetArea(d) == qt.Qt.RightDockWidgetArea
+        ]
+        assert len(docks) == 3
+        for d in docks:
+            scroll = win.stackParams.currentWidget() if d is win.dockParams else d.widget()
+            bar, inner = scroll.verticalScrollBar(), scroll.widget()
+            assert inner.height() >= inner.minimumSizeHint().height(), (size, d.windowTitle())
+            assert scroll.viewport().height() + bar.maximum() == inner.height(), (size, d.windowTitle())
+        scroll = win.stackParams.currentWidget()
+        assert scroll.widget() is at.controls and scroll.verticalScrollBar().maximum() > 0, size
+        (last,) = [b for b in at.controls.findChildren(qt.QPushButton) if b.text() == "Apply roll"]
+        scroll.ensureWidgetVisible(last, 0, 0)
+        pump(app, 0.1)
+        assert scroll.viewport().rect().contains(qt.QRect(last.mapTo(scroll.viewport(), qt.QPoint(0, 0)), last.size()))
+
+
+def test_a_column_too_short_for_its_docks_whole_has_the_layer_docks_as_tabs(app, win):
+    """One px under the height that shows the parameters, layer controls and
+    layer list whole, the two layer docks are tabs of one another, the
+    controls in front; at it they are apart again, the list last. The height
+    alone decides: shrunk, grown and shrunk, the column is as it was."""
+    win._select("scan", "s")
+    at, _ = _ambiguous_sweep(app, win)
+    fitted(app, win)
+    qv = at.view.qt_viewer
+    params, controls, layers = win.dockParams, qv.dockLayerControls, qv.dockLayerList
+    gap = win.style().pixelMetric(qt.QStyle.PM_DockWidgetSeparatorExtent, None, win)
+    whole = 2 * gap
+    for d in (params, controls, layers):
+        scroll = win.stackParams.currentWidget() if d is params else d.widget()
+        whole += d.minimumSizeHint().height() - d.widget().minimumSizeHint().height() + scroll.want(barred=True)
+    # The window's height over its column's.
+    least = whole + win.height() - (win.statusBar().y() - params.y())
+
+    def column(height):
+        win.resize(win.width(), height)
+        fitted(app, win)
+        shown = [d for d in (params, controls, layers) if d.isVisible() and win.rect().contains(d.geometry())]
+        return [(d.windowTitle(), d.geometry()) for d in sorted(shown, key=lambda d: d.y())]
+
+    def tabbed():
+        return layers in win.tabifiedDockWidgets(controls)
+
+    short = column(least - 1)
+    assert tabbed() and [name for name, _ in short] == ["Parameters", "layer controls"]
+    apart = column(least)
+    assert not tabbed() and [name for name, _ in apart] == ["Parameters", "layer controls", "layer list"]
+    assert all(d.widget().verticalScrollBar().maximum() == 0 for d in (controls, layers))
+    assert column(least - 1) == short and tabbed()
+    assert column(700) == column(700) and tabbed()
+    # Each with the room of both, where a dock of three had its least.
+    both = controls.minimumSizeHint().height() + layers.minimumSizeHint().height() + gap
+    assert win.statusBar().y() - controls.y() == both and params.height() < whole - both
+    assert column(least) == apart and not tabbed()
+    # The list the user picked stays in front, apart and tabbed again.
+    column(700)
+    layers.raise_()
+    assert [name for name, _ in column(700)] == ["Parameters", "layer list"]
+    column(least)
+    assert [name for name, _ in column(700)] == ["Parameters", "layer list"] and tabbed()
+    controls.raise_()
+    # A tab with no layer docks keeps its column; a dock the user floated is left where it is.
+    win.show_tab("Data")
+    assert [name for name, _ in column(700)] == ["Parameters"]
+    win.show_tab("Align")
+    column(700)
+    controls.setFloating(True)
+    column(least)
+    column(700)
+    assert controls.isFloating() and not tabbed() and layers.isVisible() and not layers.isFloating()
+
+
 def test_a_preview_result_and_the_focus_plot_leave_the_views_their_height(app, win):
     win.resize(1600, 1000)
     pt, vt = win.tabs["Preview"], win.tabs["Volume"]
@@ -2391,6 +3375,12 @@ def test_the_right_columns_docks_show_their_contents_whole_and_the_layer_list_th
     qv = win.tabs["Raw"].view.qt_viewer
     assert qv.dockLayerControls.widget().verticalScrollBar().maximum() == 0
     assert qv.dockLayerList.height() > qv.dockLayerList.minimumSizeHint().height()
+
+
+def test_the_jobs_and_log_docks_stay_out_of_the_right_column_whose_docks_are_fitted(win):
+    # The column's fit asks each of its docks its contents' height, which only a dock made for it answers.
+    for dock in (win.dockJobs, win.dockLog):
+        assert dock.allowedAreas() == qt.Qt.BottomDockWidgetArea
 
 
 def test_a_viewer_makes_its_canvas_when_first_shown_and_shows_its_docks_while_it_is(app, win):
@@ -2584,7 +3574,7 @@ def test_an_agent_works_a_viewer_and_a_graph_with_its_users_mouse(app, win):
     _remote(app, win, "set", scope="Volume", control="pages", value="Slices")
     # A draggable marker is dragged; another is not.
     r = FocusResult(shape=(150, 8, 8), step=1, peak_z=70, peak_focus=1.0, band=(70, 149), air=[], wrap=None)
-    vt._show_focus(r.with_arrays(focus=np.ones(150)))
+    vt._show_focus({"volume": win.volume}, r.with_arrays(focus=np.ones(150)))
     (focus,) = [n for n, g in vt.graphs.items() if g is vt.plot]
     marks = _remote(app, win, "graph_marker", tab="Volume", graph=focus, marker="z0", x=5)["markers"]
     assert vt.z0.value() == 5 and {"name": "z0", "x": 5.0, "draggable": True} in marks

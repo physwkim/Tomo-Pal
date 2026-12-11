@@ -10,13 +10,14 @@ from pathlib import Path
 from pydantic import ValidationError
 from silx.gui import qt
 
-from tomo_pal import TomoPalError, _core, dispatch, jobs
+from tomo_pal import TomoPalError, _core, dispatch, jobs, scans
 from tomo_pal.gui.runner import message
 from tomo_pal.gui.table import fill
-from tomo_pal.gui.tabs.base import BAD, GOOD, Tab, badge, button, tilted
+from tomo_pal.gui.tabs.base import BAD, GOOD, WARN, Tab, badge, button, tilted
 from tomo_pal.jobs import JobState
 from tomo_pal.launch import ENV
 from tomo_pal.ops.registry import REGISTRY
+from tomo_pal.project import Project, ProjectFile
 
 COLUMNS = ("scan", "center px", "tilt °", "algorithm", "filter", "output", "state")
 
@@ -44,7 +45,8 @@ class BatchTab(Tab):
         layout.addWidget(self.table, 1)
         layout.addWidget(self.gpus)
         self._params: dict[str, dict] = {}  # tag -> the params that bind
-        self._writing: dict[str, str] = {}  # path -> the status of the job writing it
+        self._unrecorded: dict[str, str] = {}  # tag -> its whole volume the project does not record
+        self._active: list[JobState] = []  # as last polled
         win.jobs.polled.connect(self._jobs)
 
         run = self.section("Run")
@@ -55,6 +57,7 @@ class BatchTab(Tab):
         self.gpu = qt.QComboBox()
         run.addRow("copy for GPU", self.gpu)
         run.addRow(button("Copy commands", self.copy, "shell commands for the selected scans, to run elsewhere"))
+        run.addRow(button("Adopt selected", self.adopt_selected, "record the selected not recorded volumes as their scans' final volumes"))
         self.panel.addStretch(1)
         self.timer = qt.QTimer(self, interval=2000)
         self.timer.timeout.connect(self._locks)
@@ -76,11 +79,11 @@ class BatchTab(Tab):
         self.on_context()
 
     def _jobs(self, states: list[JobState]) -> None:
-        """Refreshed as a job, of this window or not, starts or stops writing."""
-        writing = {o: st.status for o, st in jobs.writers(states).items()}
-        if writing != self._writing:
-            self._writing = writing
-            self.on_context()
+        """Refreshed as a job, of this window or not, starts, runs or ends."""
+        active = [st for st in states if st.active]
+        if [(st.id, st.status) for st in active] != [(st.id, st.status) for st in self._active]:
+            self._active = active
+            self.win._tell(self, "on_context")
 
     def refresh(self) -> None:
         g = self.win.find_group()
@@ -91,6 +94,7 @@ class BatchTab(Tab):
         self._locks()
         tags = self.win.group_tags()
         self._params.clear()
+        self._unrecorded.clear()
         if g is None:
             fill(self.table, [])
             self.head.setText("Pick a group in the project tree.")
@@ -99,11 +103,14 @@ class BatchTab(Tab):
         fields = ", ".join(f"{k} = {v!r}" for k, v in recipe.items()) or "tomoxide's defaults"
         self.head.setText(f"group <b>{g.name}</b>: recipe [recon] {fields}")
         op = REGISTRY["recon.run"]
+        # The project's file and the jobs' files read once for every row.
+        project = self.project.as_read()
+        f, held = jobs.held(project, self._active)
         rows = []
         for tag in tags:
             params = {"tag": tag, "overwrite": self.overwrite.isChecked()}
             try:
-                p = dispatch.resolve(op, params, self.project)
+                p = dispatch.resolve(op, params, project)
             except (TomoPalError, ValidationError) as e:
                 cells = [tag, "", "", "", "", "", message(e)]
                 color = BAD
@@ -111,6 +118,8 @@ class BatchTab(Tab):
                 self._params[tag] = params
                 out = Path(p.out)
                 c = json.loads(_core.recipe_config(json.dumps(p.recipe)))
+                busy = self._busy(held, dispatch.reads(op, p, project, f), p.out)
+                state, color = (busy, None) if busy else self._made(project, f, tag, out)
                 cells = [
                     tag,
                     f"{p.center_px:.2f}",
@@ -118,9 +127,8 @@ class BatchTab(Tab):
                     c["algorithm"],
                     c["filter_name"],
                     out.name,
-                    self._writing.get(p.out) or ("exists" if out.exists() else "to make"),
+                    state,
                 ]
-                color = GOOD if cells[-1] == "exists" else None
             items = []
             for col, text in enumerate(cells):
                 item = qt.QTableWidgetItem(text)
@@ -131,22 +139,60 @@ class BatchTab(Tab):
             rows.append(items)
         fill(self.table, rows)
 
+    def _made(self, project: Project, f: ProjectFile, tag: str, out: Path) -> tuple[str, str | None]:
+        """What of scan `tag`'s volume `out` there is, and its color: none,
+        the final volume `f` records, a whole one it does not (made before
+        finals were recorded: Adopt records it), or a file that is not one,
+        and why."""
+        if not out.exists():
+            return "to make", None
+        s = f.find_scan(tag)
+        if why := scans.why_not_final(out, s):
+            return f"not a final volume: {why}", BAD
+        if s.final is not None and (project.work_dir / s.final).resolve() == out.resolve():
+            return "exists", GOOD
+        self._unrecorded[tag] = str(out)
+        return "not recorded", WARN
+
+    def _busy(self, held: list, reads: set[str], out: str) -> str | None:
+        """What a submit of the row reading `reads` into `out` would be
+        refused for among the jobs `held` (`jobs.clash`): the status of the
+        job writing its volume, else that job and what it does."""
+        b = jobs.clash(held, reads, {out})
+        if b is None:
+            return None
+        if (b.doing, b.path) == ("writing", out):
+            return b.job.status
+        return f"job {b.job.id} is {b.doing} {Path(b.path).name}"
+
     def _locks(self) -> None:
-        held = [f"GPU {n} {'busy' if dispatch.gpu_busy(n) else 'free'}" for n in self.project.data.gpu.batch]
+        try:
+            held = [f"GPU {n} {'busy' if dispatch.gpu_busy(n) else 'free'}" for n in self.project.data.gpu.batch]
+        except TomoPalError as e:  # no place for the locks: what a submit is refused with
+            badge(self.gpus, f"batch GPUs: {e}", BAD)
+            return
         badge(self.gpus, "batch GPUs: " + (", ".join(held) or "none (gpu.batch is empty)"))
 
-    def _selected(self) -> list[str]:
-        """The selected scans that bind; the others named on the status bar."""
+    def _selected(self, among: dict[str, object]) -> list[str]:
+        """The selected scans in `among`; the others, or that none is
+        selected, said on the status bar."""
         rows = sorted({i.row() for i in self.table.selectedIndexes()})
         tags = [self.table.item(r, 0).text() for r in rows]
-        bad = [t for t in tags if t not in self._params]
-        if bad:
+        bad = [t for t in tags if t not in among]
+        if not tags:
+            self.say("Batch: select scans")
+        elif bad:
             self.say(f"Batch: skipped {', '.join(bad)}: see the state column")
-        return [t for t in tags if t in self._params]
+        return [t for t in tags if t in among]
 
     def run_selected(self) -> None:
-        for tag in self._selected():
+        for tag in self._selected(self._params):
             self.submit("recon.run", self._params[tag])
+
+    def adopt_selected(self) -> None:
+        for tag in self._selected(self._unrecorded):
+            said = f"Batch: {Path(self._unrecorded[tag]).name} recorded as scan {tag}'s final volume"
+            self.run("recon.adopt", {"tag": tag, "volume": self._unrecorded[tag]}, lambda r, said=said: self.say(said, 10), channel=f"adopt-{tag}")
 
     def commands(self, tags: list[str], gpu: str) -> str:
         project = shlex.quote(str(self.project.path))
@@ -157,7 +203,10 @@ class BatchTab(Tab):
         return "\n".join(lines)
 
     def copy(self) -> None:
-        tags = self._selected()
-        if tags:
+        tags = self._selected(self._params)
+        if tags and not self.gpu.currentText():
+            # Named empty, the variable still pins the run: to no GPU.
+            self.say("Batch: no batch GPU to copy commands for: gpu.batch is empty")
+        elif tags:
             qt.QApplication.clipboard().setText(self.commands(tags, self.gpu.currentText()))
             self.say(f"Batch: {len(tags)} commands for GPU {self.gpu.currentText()} copied", 10)

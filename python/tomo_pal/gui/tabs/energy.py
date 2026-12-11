@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from silx.gui import qt
 
+from tomo_pal.gui.filled import Filled
 from tomo_pal.gui.table import fill
 from tomo_pal.gui.tabs.base import BAD, GOOD, WARN, Tab, badge, button, floats, refill
 from tomo_pal.jobs import JobState
@@ -59,6 +60,7 @@ class EnergyTab(Tab):
         self.axis = qt.QLineEdit(placeholderText="detector middle")
         self.axis.setToolTip("x, y where the optical axis meets the detector, full-resolution px")
         opt.addRow("optical axis px", self.axis)
+        self._filled = Filled(self.magnification, self.axis)
         tip = "the focal length grows with energy: each energy is scaled about the axis to the reference's"
         opt.addRow(button("State the optics", self.state_optics, tip))
 
@@ -158,6 +160,7 @@ class EnergyTab(Tab):
         except ValueError as e:
             self.say(f"Energy: {e}")
             return
+        self._filled.settle()
         self.run("energy.optics", params, lambda r: self.say("Energy: optics stated", 10))
 
     def correct(self) -> None:
@@ -206,9 +209,10 @@ class EnergyTab(Tab):
             self._fill()
 
     def on_project(self) -> None:
+        # The project's optics, but in a field edited and not yet stated.
         e = self.project.data.energy
-        self.magnification.setText("" if e is None or e.magnification is None else f"{e.magnification:g}")
+        self._filled.put(self.magnification, "" if e is None or e.magnification is None else f"{e.magnification:g}")
         xy = None if e is None else e.optical_axis_px
-        self.axis.setText("" if xy is None else f"{xy[0]:g}, {xy[1]:g}")
+        self._filled.put(self.axis, "" if xy is None else f"{xy[0]:g}, {xy[1]:g}")
         refill(self.series, sorted({s.series for s in self.project.data.scan if s.series is not None}))
         self._fill()

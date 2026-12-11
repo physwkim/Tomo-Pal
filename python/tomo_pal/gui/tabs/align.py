@@ -61,9 +61,17 @@ class AlignTab(Tab):
 
     def __init__(self, win):
         super().__init__(win)
-        self.on_result("align.rings", lambda p, r: self._show_rings(p["tag"], r))
+        self.on_result("align.rings", self._show_rings)
         self.on_result("align.center_estimate", lambda p, r: self._show_estimate(r))
-        self.on_result("align.center_sweep", lambda p, r: self._show_sweep(r), channel="align-sweep")
+        self.on_result("align.center_sweep", self._show_sweep, channel="align-sweep")
+        for op in ("align.tilt_scan", "align.center_compare"):
+            self.on_done(op, self._show_scan)
+        self.on_done("align.center_halves", self._show_halves)
+        self.on_done("align.curve_loop", self._show_rounds)
+        self.on_done("align.curve_climb", self._show_climb)
+        self.on_done("align.geometry_loop", self._show_geometry)
+        self.on_done("align.curve_holdout", self._show_holdout)
+        self.on_done("align.roll_scan", self._show_rolls)
         self.view = self.viewer("align")
         self.plot = self.graph(
             "focus",
@@ -92,16 +100,17 @@ class AlignTab(Tab):
         self._key: str | None = None
         self._pick: float | None = None
         self._tiles: list[tuple[int, int, int, int]] = []
-        self._rings: Result | None = None
-        self._sweep: Result | None = None
-        self._job: JobState | None = None  # the tilt scan, center compare or roll scan shown
-        # The curve or geometry loop shown last: Roll scan and Apply roll apply its curve.
+        # Kept: "rings" and "sweep", those results; "job", the tilt scan,
+        # center compare or roll scan shown.
+        # The curve or geometry loop shown last: Roll scan and Apply roll apply
+        # its curve to its own scan, whichever is in view.
         self._loop: JobState | None = None
         self._stage: StageDialog | None = None
         self._tag: str | None = None
         self._turn: str | None = None  # the scan in view's, `raw.range_check`
 
-        self.estimates = self.section("1. Center estimate", "align.rings", "align.center_estimate", "align.center_halves")
+        estimate_ops = ("align.rings", "align.center_estimate", "align.center_halves")
+        self.estimates = self.section("Center estimate", *estimate_ops, step=True)
         self.estimator = qt.QComboBox()
         self.estimator.setToolTip(
             "Vo: the sinogram's Fourier symmetry; entropy: the slice's least entropy; phase correlation: the first"
@@ -120,7 +129,7 @@ class AlignTab(Tab):
         self.estimates.addRow(self.estimate_out)
         self.estimator.currentTextChanged.connect(self._estimator)
 
-        sweep = self.section("2. Center sweep")
+        sweep = self.section("Center sweep", step=True)
         self.center = qt.QLineEdit()
         self.half = dspin(0, 2000, 24, 1)
         self.cstep = dspin(0.05, 100, 1, 2, 0.5)
@@ -147,13 +156,13 @@ class AlignTab(Tab):
             button("Decide selected center", self.decide_center),
         )
 
-        tilt = self.section("3. Tilt", "align.tilt_scan")
+        tilt = self.section("Tilt", "align.tilt_scan", step=True)
         self.tilts = qt.QLineEdit("16 18 20 22 24")
         tilt.addRow("tilts °", self.tilts)
         tip = "each tilt's band-middle slice, by the scan's center (job)"
         tilt.addRow(button("Tilt scan", self.tilt_scan, tip), button("Decide selected tilt", self.decide_tilt))
 
-        curve = self.section("4. Shift curve", *CURVE_METHODS.values())
+        curve = self.section("Shift curve", *CURVE_METHODS.values(), step=True)
         self.new_tag = qt.QLineEdit(placeholderText="<scan>_curve, the first free")
         self.rounds = spin(1, 100, 12)
         self.rounds.setPrefix("at most ")
@@ -259,6 +268,7 @@ class AlignTab(Tab):
         self.center.setPlaceholderText(f"scan's, else {names[0]}")
 
     def on_context(self) -> None:
+        super().on_context()
         if self.win.tag == self._tag:
             return
         self._tag = self.win.tag
@@ -406,8 +416,6 @@ class AlignTab(Tab):
         self.center.setText(f"{r.center_px:.2f}")
 
     def _show_halves(self, st: JobState) -> None:
-        if st.params["tag"] != self.win.tag:
-            return  # the center field is the scan in view's
         r = st.result
         at = f"{r['center_px']:.2f} px on slices {r['slices'][0]}–{r['slices'][1]}"
         if not r["trustworthy"]:
@@ -417,11 +425,11 @@ class AlignTab(Tab):
         badge(self.estimate_out, f"Half turns: center {at}, the sweep's center", GOOD)
         self.center.setText(f"{r['center_px']:.2f}")
 
-    def _show_rings(self, tag: str, r: Result) -> None:
-        self._rings = r
+    def _show_rings(self, p: dict, r: Result) -> None:
+        self.keep("rings", p, r)
         self._show_mode("rings")
         mean = r.arrays["mean"]
-        scan, _ = scans.find(self.project, tag)
+        scan, _ = scans.find(self.project, p["tag"])
         col = units.center_for_scan(scan, r.center_px)
         h = mean.shape[0]
         self.view.model.add_image(mean, name="mean", contrast_limits=window(mean), colormap="gray")
@@ -447,7 +455,7 @@ class AlignTab(Tab):
         self.center.setText(f"{r.center_px:.2f}")
 
     def decide_rings(self) -> None:
-        r = self._rings
+        r = self.kept("rings")
         if r is None:
             self.say("Align: run Rings first")
             return
@@ -474,8 +482,8 @@ class AlignTab(Tab):
         self.verdict.setText(f"sweeping {tag} …")
         self.run("align.center_sweep", params, failed=self.verdict.setText)
 
-    def _show_sweep(self, r: Result) -> None:
-        self._sweep = r
+    def _show_sweep(self, p: dict, r: Result) -> None:
+        self.keep("sweep", p, r)
         self._show_mode("sweep")
         v = r.verdict
         model = self.view.model
@@ -518,12 +526,12 @@ class AlignTab(Tab):
             self._choose(min(self._values, key=lambda v: abs(v - event["x"])))
 
     def _widen(self) -> None:
-        r = self._sweep
+        r = self.kept("sweep")
         if r is not None:
             self.sweep(center=r.verdict.center_px, half=r.candidates_px[-1] - r.candidates_px[0])
 
     def compare(self) -> None:
-        r = self._sweep
+        r = self.kept("sweep")
         tag = self.need("tag")
         if r is None or not tag:
             self.say("Align: sweep first")
@@ -538,18 +546,18 @@ class AlignTab(Tab):
         self.submit("align.center_compare", {"tag": tag, "centers_px": centers, "tilt_deg": r.tilt_deg})
 
     def decide_center(self) -> None:
-        if self.mode == "sweep" and self._sweep is not None:
+        r, st = self.kept("sweep"), self.kept("job")
+        if self.mode == "sweep" and r is not None:
             c = self._picked("center_px")
             if c is None:
                 return
-            r = self._sweep
             method = "sweep" if r.verdict.kind == "resolved" and c == r.verdict.center_px else "eye"
             evidence = [self.figure("align.center_sweep", r), self._candidate(c)]
             self.decide("center_px", c, evidence, method)
-        elif self.mode == "centers" and self._job is not None:
+        elif self.mode == "centers" and st is not None:
             c = self._picked("center_px")
             if c is not None:
-                self.decide("center_px", c, [self.job_figure(self._job)], "eye")
+                self.decide("center_px", c, [self.job_figure(st)], "eye")
         else:
             self.say("Align: sweep or compare first, then pick a center")
 
@@ -573,27 +581,12 @@ class AlignTab(Tab):
             return
         self.submit("align.tilt_scan", {"tag": tag, "tilts_deg": tilts})
 
-    def on_job(self, st: JobState) -> None:
-        if st.status != "done":
-            return
-        if st.op in ("align.tilt_scan", "align.center_compare"):
-            self._show_scan(st)
-        elif st.op == "align.center_halves":
-            self._show_halves(st)
-        elif st.op == "align.curve_loop":
-            self._show_rounds(st)
-        elif st.op == "align.curve_climb":
-            self._show_climb(st)
-        elif st.op == "align.geometry_loop":
-            self._show_geometry(st)
-        elif st.op == "align.curve_holdout":
-            self._show_holdout(st)
-        elif st.op == "align.roll_scan":
-            self._show_rolls(st)
-
     def _show_scan(self, st: JobState) -> None:
-        self._job = st
-        _, arrays = load_h5(st.result["artifacts"][0])
+        got = self.load(st.result["artifacts"][0])
+        if got is None:
+            return
+        self.keep("job", st.params, st)
+        arrays = got[1]
         layer = arrays["layer"]
         if st.op == "align.tilt_scan":
             self._show_mode("tilts")
@@ -608,11 +601,11 @@ class AlignTab(Tab):
             )
             x = [t["tilt_deg"] for t in rows]
             self.plot.addCurve(x, [t["focus"] for t in rows], legend="focus", symbol="o", color="gray")
-            self.plot.setGraphTitle(f"{TILT_FOCUS}; {PICKED}")
+            self.plot.setGraphTitle(PICKED)
             self.plot.getXAxis().setLabel("tilt °")
             self.verdict.setText(
                 f"job {st.id}: each tilt's band-middle slice at center {st.result['center_px']:.2f} px,"
-                " its xz plane below"
+                f" its xz plane below. The focus is {TILT_FOCUS}"
             )
         else:
             self._show_mode("centers")
@@ -625,12 +618,13 @@ class AlignTab(Tab):
             self.verdict.setText(f"job {st.id}: each center's band-middle slice, {units.beam(st.result['tilt_deg'])}")
 
     def decide_tilt(self) -> None:
-        if self.mode != "tilts" or self._job is None:
+        st = self.kept("job")
+        if self.mode != "tilts" or st is None:
             self.say("Align: run a tilt scan, then click a tilt tile")
             return
         t = self._picked("tilt_deg")
         if t is not None:
-            self.decide("tilt_deg", t, [self.job_figure(self._job)], "eye")
+            self.decide("tilt_deg", t, [self.job_figure(st)], "eye")
 
     # Shift curve -----------------------------------------------------------
 
@@ -669,8 +663,9 @@ class AlignTab(Tab):
         self.plot.getXAxis().setLabel("round")
         # The bands' layers in one row, their xz planes in the row below, if the loop kept them and the file is there.
         planes = st.result.get("planes")
-        if planes and Path(planes).exists():
-            _, arrays = load_h5(planes)
+        got = planes and self.load(planes)
+        if got:
+            arrays = got[1]
             self._montage(
                 [
                     [(a, k, f"round {k}") for k, a in enumerate(arrays["layer"])],
@@ -731,12 +726,16 @@ class AlignTab(Tab):
     def _show_geometry(self, st: JobState) -> None:
         """The last cycle's roll scan as a roll scan shows, every cycle's on
         the plot: the loop is the curve to keep and the roll to decide."""
-        self._loop = self._job = st
-        self._show_mode("geometry")
         r = st.result
         cycles = r["cycles"]
         last = cycles[-1]["roll"]
-        _, arrays = load_h5(last["artifact"])
+        got = self.load(last["artifact"])
+        if got is None:
+            return
+        arrays = got[1]
+        self._loop = st
+        self.keep("job", st.params, st)
+        self._show_mode("geometry")
         self._roll_tiles(last["values_deg"], arrays)
         for i, c in enumerate(cycles):
             # The last cycle black, the ones before it lighter.
@@ -873,9 +872,12 @@ class AlignTab(Tab):
         self.submit("align.roll_scan", {"tag": st.params["tag"], "curve": st.result["curve"], "rolls_deg": rolls})
 
     def _show_rolls(self, st: JobState) -> None:
-        self._job = st
         r = st.result
-        _, arrays = load_h5(r["artifacts"][0])
+        got = self.load(r["artifacts"][0])
+        if got is None:
+            return
+        arrays = got[1]
+        self.keep("job", st.params, st)
         self._show_mode("rolls")
         rolls = r["rolls"]
         self._roll_tiles([x["roll_deg"] for x in rolls], arrays)
@@ -906,7 +908,7 @@ class AlignTab(Tab):
         )
 
     def decide_roll(self) -> None:
-        st = self._job
+        st = self.kept("job")
         if self.mode not in ("rolls", "geometry") or st is None:
             self.say("Align: run a roll scan, then click a roll tile or take the roll it found")
             return
@@ -934,7 +936,10 @@ class AlignTab(Tab):
             return
         new = self.free_tag(f"{st.params['new_tag']}_roll")
         params = {"tag": st.params["tag"], "curve": st.result["curve"], "new_tag": new}
-        prov = provenance(st.params["volume_out"])
+        # Its recipe is the loop's volume's: without the file, the project's would be taken for it.
+        prov = self.load(st.params["volume_out"], provenance)
+        if prov is None:
+            return
         if "recipe" in prov:
             params["recipe"] = json.loads(prov["recipe"])
         self.submit("align.roll_apply", params)
@@ -994,7 +999,9 @@ class StageDialog(qt.QDialog):
     def _fill(self, r: Result) -> None:
         was = {self._shelf.curves[i].curve for i in self.checked()} if self._shelf is not None else set()
         self._shelf = r
-        self.where.setText(f"{len(r.curves)} curves kept on the shelf, {r.shelf}")
+        n = len(r.left_out)
+        left_out = f"\n{n} file{'s' if n > 1 else ''} left out: {'; '.join(r.left_out)}" if n else ""
+        self.where.setText(f"{len(r.curves)} curves kept on the shelf, {r.shelf}{left_out}")
         self.table.blockSignals(True)
         self.table.setRowCount(len(r.curves))
         for i, c in enumerate(r.curves):

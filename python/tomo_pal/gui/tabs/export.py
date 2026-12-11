@@ -10,7 +10,6 @@ from silx.gui.colors import Colormap
 from silx.gui.plot import Plot2D
 
 from tomo_pal import TomoPalError, dispatch
-from tomo_pal.artifacts import load_h5
 from tomo_pal.gui.runner import message
 from tomo_pal.gui.tabs.base import Tab, button, spin
 from tomo_pal.jobs import JobState
@@ -28,6 +27,8 @@ class ExportTab(Tab):
     def __init__(self, win):
         super().__init__(win)
         self.on_result("export.window", lambda p, r: self._show_window(r), channel="export-window")
+        for op in ("export.mip", "export.tiff16"):
+            self.on_done(op, self._show_job)
         self.info = qt.QLabel(wordWrap=True)
         # What the last export job wrote; the line above is the volume's alone.
         self.exported = qt.QLabel(wordWrap=True)
@@ -50,6 +51,7 @@ class ExportTab(Tab):
         layout.addWidget(self.exported)
         layout.addWidget(split, 1)
         self._vol: str | None = None
+        self._file: tuple | None = None  # `volume_file` of the one shown
         self._z: tuple | None = None  # the default z range last set, with its reason
 
         rng = self.section("Slices [z0, z1)")
@@ -63,8 +65,9 @@ class ExportTab(Tab):
         self.panel.addStretch(1)
 
     def on_context(self) -> None:
-        if self.win.volume != self._vol:
-            self._vol = self.win.volume
+        super().on_context()
+        if self.volume_file() != self._file:
+            self._vol, self._file = self.win.volume, self.volume_file()
             self._z = None
             self.exported.clear()
             self.hist.clear()
@@ -130,13 +133,14 @@ class ExportTab(Tab):
         if p is not None:
             self.submit(op, p)
 
-    def on_job(self, st: JobState) -> None:
-        if st.status != "done" or st.op not in ("export.mip", "export.tiff16"):
-            return
+    def _show_job(self, st: JobState) -> None:
         r = st.result
         out = r["artifacts"][0]
         if st.op == "export.mip":
-            _, a = load_h5(out)
+            got = self.load(out)
+            if got is None:
+                return
+            a = got[1]
             for k, title in MIPS:
                 p = self.mips[k]
                 lo, hi = window(a[k])

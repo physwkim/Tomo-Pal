@@ -7,7 +7,8 @@ import pytest
 from scipy import ndimage
 from test_chem import FIT, _model, _speck, stacked  # noqa: F401  (the stacked fixture)
 
-from tomo_pal import Refused
+from tomo_pal import Refused, dispatch
+from tomo_pal.ops import REGISTRY
 from tomo_pal.ops import particles as P
 from tomo_pal.ops.recon import frame_subset
 
@@ -92,6 +93,16 @@ def test_the_common_deformation_is_taken_out_and_a_lone_mover_stays():
     assert np.median(own[ok]) < 0.05 and own[7] > 0.4
 
 
+def test_a_segmentation_is_read_where_the_stacks_box_lies_in_its_volume():
+    # Balls of the volume's far corner, where the stack's box is; others fill the corner at its origin.
+    far, near = [(12, 62, 60), (12, 80, 84), (12, 64, 82)], [(12, 14, 30), (12, 34, 12), (12, 30, 36)]
+    lab = ndimage.label(_balls((24, 96, 96), far + near, [7, 6, 5, 6, 7, 5]))[0].astype(np.int32)
+    box = (slice(None), slice(48, 96), slice(48, 96))
+    got, solid, reg = P.labels_on({}, {"labels": lab, "solid": lab > 0}, lab[box] > 0, (48, 48), 1, 0.2, None)
+    assert reg["overlap"][1] > 0.95 and (got == lab[box]).mean() > 0.99
+    np.testing.assert_array_equal(solid, got > 0)
+
+
 def test_the_jump_is_judged_against_particles_of_the_same_size():
     d = np.r_[np.full(20, 5.0), np.full(20, 10.0)]
     jump = np.r_[np.full(19, 1.0), 0.2, np.full(20, 8.0)]
@@ -112,6 +123,16 @@ def test_even_odd_and_excluded_frames(tmp_path):
     with h5py.File(tmp_path / "e.h5", "r") as f:
         assert f["exchange/theta"][1] == 1.0 and f["exchange/data"][1, 0, 0] == 2 and f["exchange/data_white"].shape == (1, 2, 3)
         assert f["tomo_pal"].attrs["binning"] == 4
+    # A step scan closes at first + 360: that projection is in neither half, as recon.split has it.
+    step = tmp_path / "step.h5"
+    with h5py.File(step, "w") as f:
+        f["exchange/data"] = np.zeros((17, 2, 3), "u2")
+        f["exchange/theta"] = np.arange(17) * 22.5
+    assert frame_subset(step, tmp_path / "se.h5", "even", []) == (8, 17)
+    assert frame_subset(step, tmp_path / "so.h5", "odd", []) == (8, 17)
+    assert frame_subset(step, tmp_path / "sa.h5", "all", []) == (17, 17)
+    with h5py.File(tmp_path / "se.h5", "r") as f:
+        assert f["exchange/theta"][-1] == 315.0
     kept, _ = frame_subset(src, tmp_path / "x.h5", "all", [(54.0, 68.0), (150.0, 163.0)])
     with h5py.File(tmp_path / "x.h5", "r") as f:
         t = f["exchange/theta"][()]
@@ -137,10 +158,17 @@ def test_the_ops_follow_the_particles_of_a_series_into_itself(stacked, run_job):
     assert seg.particles == 2 and seg.hollow == 1
     tab = run_job(p, "particles.table", {"series": "s", "segmentation": seg.artifacts[0], "voxel_um": VX, "bg_um": 3.0})
     assert tab.particles == 2 and tab.overlap > 0.8
+    # Not s_particles.h5, which is chem.particles'.
+    assert tab.artifacts == [str(p.work_dir / "artifacts/s_particle_table.h5")]
+    with pytest.raises(Refused, match="structure_particles.h5 is not a table of particles.table"):
+        run_job(p, "particles.pair", {"table": seg.artifacts[0], "series_b": "s"})
     with h5py.File(tab.artifacts[0], "r") as f:
         assert f["labels"].shape == f["ncm"].shape and set(np.unique(f["labels"][()])) == {0, 1, 2}
     pr = run_job(p, "particles.pair", {"table": tab.artifacts[0], "series_b": "s", "turn_max_deg": 0.5})
-    assert pr.same_region and pr.particles == tab.ncm
+    assert pr.same_region and pr.particles == tab.ncm and pr.artifacts == [str(p.work_dir / "artifacts/s_s_pair.h5")]
+    old = p.work_dir / "artifacts/s_particles.h5"
+    shutil.copy(tab.artifacts[0], old)
+    assert P._pair_out(P.PairParams(table=str(old), series_b="s"), p) == {"out": "artifacts/s_s_pair.h5"}
     assert abs(pr.d_index_median) < 1e-3
     if pr.motion_median_um is not None:
         assert pr.motion_median_um < 0.02
@@ -160,8 +188,19 @@ def test_a_pair_is_refused_on_other_energies_or_a_table_of_an_earlier_stack(stac
         meta = json.loads(f.attrs["meta"])
         meta["energies"][0] += 1.0
         f.attrs["meta"] = json.dumps(meta)
+    # Refused at its submit, as a job.
+    op = REGISTRY["particles.pair"]
     with pytest.raises(Refused, match="series s's energies are not series s's"):
-        run_job(p, "particles.pair", {"table": str(other), "series_b": "s"})
+        dispatch.validate(op, {"table": str(other), "series_b": "s"}, p)
+    with h5py.File(other, "a") as f:
+        f["ok"][...] = False
+    with pytest.raises(Refused, match="other.h5 has no NCM particle to follow"):
+        dispatch.validate(op, {"table": str(other), "series_b": "s"}, p)
+    with pytest.raises(Refused, match="series t has no stack: stack it with energy.stack"):
+        dispatch.validate(op, {"table": tab, "series_b": "t"}, p)
     run_job(p, "energy.stack", {"series": "s", "overwrite": True})
     with pytest.raises(Refused, match="is of an earlier stack of series s: table it again with particles.table"):
-        run_job(p, "particles.pair", {"table": tab, "series_b": "s"})
+        dispatch.validate(op, {"table": tab, "series_b": "s"}, p)
+    (p.work_dir / "artifacts/s_stack.h5").unlink()
+    with pytest.raises(Refused, match="series s has no stack: stack it with energy.stack"):
+        dispatch.validate(REGISTRY["particles.table"], {"series": "s", "segmentation": seg.artifacts[0], "voxel_um": VX, "overwrite": True}, p)

@@ -6,8 +6,9 @@ import pytest
 from test_chem import EV, FIT, SHAPE, _mu
 from test_energy import _blob, _decided, _final, _frames, run
 
-from tomo_pal import Refused
+from tomo_pal import Exists, Refused, dispatch, scans
 from tomo_pal.artifacts import save_h5
+from tomo_pal.ops import REGISTRY
 from tomo_pal.ops import texture as T
 from tomo_pal.ops.energy import stacked
 
@@ -153,6 +154,14 @@ def test_a_particle_with_a_voxel_off_what_every_projection_saw_is_left_out():
 def test_the_particles_are_those_of_the_references_volume_as_it_stands(fitted, run_job):
     p = fitted
     assert T.grains(p, "s") is None
+    # A table particles.table left at this name by default, as it did.
+    table = p.work_dir / "artifacts/s_particles.h5"
+    save_h5(table, {"series": "s", "stack": [1, 2], "energies": EV}, ok=np.ones(2, bool), labels=np.zeros(SHAPE, "i4"))
+    with pytest.raises(Refused, match="s_particles.h5 is not chem.particles' file: move it away"):
+        T.grains(p, "s")
+    with pytest.raises(Refused, match="s_particles.h5 is not chem.particles' file"):
+        T._parts(p, "s")
+    table.unlink()
     r = run_job(p, "chem.particles", {"series": "s"})
     assert (r.reference, r.bin, r.z, r.particles) == ("e9", 2, (0, SHAPE[0]), 1)
     assert r.artifacts == [str(p.work_dir / "artifacts/s_particles.h5")]
@@ -169,7 +178,11 @@ def test_the_particles_are_those_of_the_references_volume_as_it_stands(fitted, r
     assert T.grains(p, "s") == [(tuple(ends), len(at), pytest.approx(float(parts.radius[0])))]
     assert T.grains(p, "s", count=0) == []
     with pytest.raises(Refused, match="z: 4-40 is not slices of the volume's 32"):
-        run_job(p, "chem.particles", {"series": "s", "z": (4, 40), "overwrite": True})
+        dispatch.validate(REGISTRY["chem.particles"], {"series": "s", "z": (4, 40), "overwrite": True}, p)
+    # chem.texture writes them again: refused as that is, before its job.
+    with pytest.raises(Exists, match=r"chem.particles: .*s_particles.h5 exists; pass overwrite to replace it"):
+        dispatch.validate(REGISTRY["chem.texture"], {"series": "s"}, p)
+    dispatch.validate(REGISTRY["chem.texture"], {"series": "s", "overwrite": True}, p)
     with pytest.raises(Refused, match="no series t"):
         run_job(p, "chem.particles", {"series": "t"})
     with pytest.raises(Refused, match="names no center: its lines cannot be drawn"):
@@ -177,6 +190,24 @@ def test_the_particles_are_those_of_the_references_volume_as_it_stands(fitted, r
     _final(p, "e9", _ball().astype("f4"))
     with pytest.raises(Refused, match="series s's particles are of another reference volume: find them again"):
         T._parts(p, "s")
+
+
+def test_the_texture_spectrum_is_refused_frames_not_at_the_references_magnification(fitted):
+    p = fitted
+    # Refused at its submit, as a job; its particles are not asked for: chem.texture makes them first.
+    op = REGISTRY["chem.texture_spectrum"]
+    assert not (p.work_dir / "artifacts/s_particles.h5").exists()
+    dispatch.validate(op, {"series": "s"}, p)
+    dispatch.validate(REGISTRY["chem.texture"], {"series": "s"}, p)
+    with h5py.File(scans.find(p, "e3")[1], "r+") as f:
+        f["exchange/theta"][0] += 1.0
+    with pytest.raises(Refused, match="scan e3's frames or angles are not those of e0"):
+        dispatch.validate(op, {"series": "s"}, p)
+    run(p, "energy.optics", magnification=25.0, optical_axis_px=None)
+    # Every energy but the reference's, e9: none was written by energy.apply.
+    off = ", ".join(sorted(f"e{i}" for i in range(len(EV)) if i != 9))
+    with pytest.raises(Refused, match=f"^{off} of series s are not at the reference's magnification: .* energy.apply"):
+        dispatch.validate(op, {"series": "s"}, p)
 
 
 def test_the_correction_starts_from_the_newest_fit_that_left_the_dichroism_in(fitted, run_job):
