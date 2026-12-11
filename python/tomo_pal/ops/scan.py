@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from contextlib import ExitStack, contextmanager
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator, Literal
 
@@ -89,9 +89,8 @@ def _relative(ctx: Context, path: str) -> str:
 def _import_lock(ctx: Context, raw: str) -> Iterator[None]:
     """One import per project at a time, from its checks through its commit:
     an import's output path and tag cannot change hands while it runs."""
-    with ExitStack() as held:
-        with ctx.waiting("another import", f"importing {raw}"):
-            held.enter_context(locks.locked(import_lock_path(ctx.project)))
+    with locks.locked(import_lock_path(ctx.project), waiting=ctx.waiting("another import")):
+        ctx.progress(0.0, f"importing {raw}")
         yield
 
 

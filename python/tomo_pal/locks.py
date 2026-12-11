@@ -148,12 +148,18 @@ def locked(
     wait_s: float | None = None,
     encoding: str = "utf-8",
     opener: Callable[[str, int], int] | None = None,
+    waiting: Callable[[], None] | None = None,
 ) -> Iterator[IO | None]:
     """`path` open in `mode` and locked: waited for for good with None, else
-    None once `wait_s` passes with another holding it."""
+    None once `wait_s` passes with another holding it. `waiting` is called
+    before a wait for good, and not where the lock is free."""
     with open(path, mode, encoding=encoding, opener=opener) as f:
         if wait_s is None:
-            _wait(f)
+            if waiting is None:
+                _wait(f)
+            elif not _try(f):
+                waiting()
+                _wait(f)
         else:
             deadline = time.monotonic() + wait_s
             while not _try(f):

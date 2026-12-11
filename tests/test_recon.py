@@ -379,9 +379,8 @@ def test_run_writes_the_volume_with_its_provenance_and_leaves_nothing_else(
     out = Path(r.artifacts[0])
     assert out.name == "final_s_bin2_c64p5_t20_fourierrec_parzen.h5"
     assert (r.shape, r.secs) == ((8, 4, 4), 4.0)
-    assert seen[:4] == [
+    assert seen[:3] == [
         (0.0, "building the tomoxide CLI"),
-        (0.0, f"waiting for GPU {GPU}"),
         (0.0, f"on GPU {GPU}"),
         (0.05, "reconstructing"),
     ]

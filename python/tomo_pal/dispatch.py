@@ -9,7 +9,7 @@ import errno
 import json
 import os
 import time
-from contextlib import ExitStack, contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager
 from functools import cache
 from dataclasses import dataclass
 from datetime import datetime
@@ -82,13 +82,10 @@ class Context:
     cancel: _core.CancelToken  # for a tomoxide call that takes one
     gpu: int | None = None
 
-    @contextmanager
-    def waiting(self, what: str, then: str) -> Iterator[None]:
-        """Report waiting for `what` through the block, then `then`: a wait's
-        message must not outlive the wait."""
-        self.progress(0.0, f"waiting for {what}")
-        yield
-        self.progress(0.0, then)
+    def waiting(self, what: str) -> Callable[[], None]:
+        """What a lock calls once another holds it: reports waiting for
+        `what`. The message the op reports with the lock held ends it."""
+        return lambda: self.progress(0.0, f"waiting for {what}")
 
 
 def run(
@@ -163,8 +160,9 @@ def _run(
                         f"{name} runs on {which} {gpus if job else gpus[0]}; this process's "
                         f"CUDA runs on {on} (start it with TOMOXIDE_CUDA_DEVICES set to one)"
                     )
-                with ctx.waiting(f"GPU {gpu}", f"on GPU {gpu}") if gpu_wait_s is None else nullcontext():
-                    ctx.gpu = held.enter_context(gpu_lock(gpu, gpu_wait_s))
+                ctx.gpu = held.enter_context(gpu_lock(gpu, gpu_wait_s, ctx.waiting(f"GPU {gpu}")))
+                if gpu_wait_s is None:
+                    ctx.progress(0.0, f"on GPU {gpu}")
             r = op.fn(ctx, p)
         if not isinstance(r, op.result):
             raise TypeError(f"{name} returned {type(r).__name__}, not {op.result.__name__}")
@@ -397,9 +395,10 @@ def gpu_busy(n: int) -> bool:
 
 
 @contextmanager
-def gpu_lock(n: int, wait_s: float | None) -> Iterator[int]:
+def gpu_lock(n: int, wait_s: float | None, waiting: Callable[[], None] | None = None) -> Iterator[int]:
     """Hold a slot of GPU `n` across processes (one slot unless `gpu_slots`
-    says more); refuse after `wait_s`, or wait for good with None."""
+    says more); refuse after `wait_s`, or wait for good with None, `waiting`
+    called before that wait."""
     deadline = None if wait_s is None else time.monotonic() + wait_s
     slots, read_at = gpu_slots(n), time.monotonic()
     while True:
@@ -415,6 +414,9 @@ def gpu_lock(n: int, wait_s: float | None) -> Iterator[int]:
         if deadline is not None and time.monotonic() >= deadline:
             holder = gpu_lock_path(n).read_text(encoding="utf-8").strip() or "holder unknown"
             raise Refused(f"GPU {n} is busy ({holder})")
+        if waiting is not None and wait_s is None:
+            waiting()
+            waiting = None
         time.sleep(0.05)
         if time.monotonic() - read_at > 2.0:
             slots, read_at = gpu_slots(n), time.monotonic()

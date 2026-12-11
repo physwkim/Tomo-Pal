@@ -1,13 +1,15 @@
 import json
 import unicodedata
+from contextlib import ExitStack
 
 import h5py
 import numpy as np
 import pytest
 import tifffile
 
-from tomo_pal import Refused, TomoPalError, _core, dispatch, dxchange, jobs
+from tomo_pal import Refused, TomoPalError, _core, dispatch, dxchange, jobs, locks
 from tomo_pal import project as project_file
+from tomo_pal.dispatch import import_lock_path
 from tomo_pal.ops import REGISTRY
 from tomo_pal.project import Energy, Project, Scan
 
@@ -314,7 +316,7 @@ def test_reimport_needs_overwrite_and_keeps_the_group(project, raw, run_job):
     with pytest.raises(Refused, match="scan s exists"):
         REGISTRY["scan.import"].fn(dispatch.Context(project, "cli", lambda f, m: seen.append(m), _core.CancelToken()), late)
     # Refused before reading a frame.
-    assert seen == ["waiting for another import", f"importing {STEP_RAW}"]
+    assert seen == [f"importing {STEP_RAW}"]
     assert not (project.work_dir / "b.h5").exists()
     run_job(project, "scan.import", {"raw": FLY_RAW, "tag": "s", "bin": 1, "overwrite": True})
     (s,) = Project(project.path).data.scan
@@ -388,10 +390,21 @@ def test_an_import_whose_commit_fails_leaves_the_scan_it_was_to_replace(project,
         assert [f.name for f in out.parent.iterdir()] == ["s_bin2.h5"]
 
 
-def test_a_failed_import_ends_its_wait_message(project, raw, run_job):
-    seen = []
+def test_an_import_reports_a_wait_only_for_another_import_and_ends_it(project, raw, run_job):
+    seen, params = [], {"raw": "missing/S_proj", "tag": "s"}
     with pytest.raises(TomoPalError):
-        run_job(project, "scan.import", {"raw": "missing/S_proj", "tag": "s"}, lambda f, m: seen.append((f, m)))
+        run_job(project, "scan.import", params, lambda f, m: seen.append((f, m)))
+    assert seen == [(0.0, "importing missing/S_proj")]
+    seen.clear()
+    other = ExitStack()
+    other.enter_context(locks.locked(import_lock_path(project)))
+
+    def progress(f, m):
+        seen.append((f, m))
+        other.close()
+
+    with pytest.raises(TomoPalError):
+        run_job(project, "scan.import", params, progress)
     assert seen == [(0.0, "waiting for another import"), (0.0, "importing missing/S_proj")]
 
 
