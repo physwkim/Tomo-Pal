@@ -235,11 +235,18 @@ def test_a_tomo_center_compare_scores_only_the_bands_rows_in_parallel_beam(proje
         assert c.focus == pytest.approx(by_z[2:6].mean()) and c.z_peak == 2 + int(np.argmax(by_z[2:6]))
 
 
-@pytest.mark.gpu
-def test_tilt_scan_needs_a_decided_center(project, run_job):
+def test_tilt_scan_without_a_center_and_a_tomo_compare_at_a_tilt_are_refused_at_submit(project):
     _scan(project, "s", [0, 90, 180, 270])
     with pytest.raises(Refused, match="s has no decided center"):
-        run_job(project, "align.tilt_scan", {"tag": "s"})
+        jobs.submit(project, "align.tilt_scan", {"tag": "s"}, caller="cli")
+    # Queued without them, the center and tilt are read as the job runs.
+    project.commit(lambda f: setattr(f.find_scan("s"), "center_px", 31.0))
+    assert dispatch.validate(REGISTRY["align.tilt_scan"], {"tag": "s"}, project).center_px is None
+    assert dispatch.validate(REGISTRY["align.center_compare"], {"tag": "s", "centers_px": [31.0, 32.0]}, project).tilt_deg is None
+    run(project, "project.workflow", kind="tomo", xanes=False)
+    with pytest.raises(Refused, match="a tomo project reconstructs in parallel beam: drop tilt_deg"):
+        jobs.submit(project, "align.center_compare", {"tag": "s", "centers_px": [31.0, 32.0], "tilt_deg": 20.0}, caller="cli")
+    assert jobs.list_(project) == []
 
 
 @pytest.mark.gpu

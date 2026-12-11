@@ -464,6 +464,12 @@ def _tilt_scan_out(p: TiltScanParams, _: Project) -> dict[str, str]:
     return {"out": f"artifacts/{p.tag}_tilts_c{c}_t{_stem(min(t))}-{_stem(max(t))}_{_digest(p)}.h5"}
 
 
+def _bind_tilt_scan(p: TiltScanParams, project: Project) -> TiltScanParams:
+    # p keeps center_px None: the run reads the center decided by then.
+    _decided_center(scans.find(project, p.tag)[0], p.center_px)
+    return p
+
+
 @op(
     "align.tilt_scan",
     cost="job",
@@ -471,6 +477,7 @@ def _tilt_scan_out(p: TiltScanParams, _: Project) -> dict[str, str]:
     result=TiltScanResult,
     gpu=True,
     default_out=_tilt_scan_out,
+    bind=_bind_tilt_scan,
     kinds=LAMINO,
     scans=("tag",),
 )
@@ -570,6 +577,12 @@ def _parallel_focus(
     return f, z, layer
 
 
+def _bind_compare(p: CompareParams, project: Project) -> CompareParams:
+    # p keeps tilt_deg None: the run reads the tilt decided by then.
+    _tilt(project, p.tilt_deg)
+    return p
+
+
 @op(
     "align.center_compare",
     cost="job",
@@ -577,6 +590,7 @@ def _parallel_focus(
     result=CompareResult,
     gpu=True,
     default_out=_compare_out,
+    bind=_bind_compare,
     scans=("tag",),
 )
 def center_compare(ctx: Context, p: CompareParams) -> CompareResult:
