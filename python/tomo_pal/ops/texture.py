@@ -25,11 +25,11 @@ from skimage.segmentation import watershed
 
 from tomo_pal import Refused, _core, scans, units
 from tomo_pal.artifacts import save_h5, written
-from tomo_pal.dispatch import Context
+from tomo_pal.dispatch import Context, validate
 from tomo_pal.ops.chem import Box, FitParams, fit_holds, fits, spectrum_path
 from tomo_pal.ops.curve import _refuse_part, _within
 from tomo_pal.ops.energy import _final, _stamp, off_reference, stacked
-from tomo_pal.ops.registry import OptOutPath, OutputParams, Result, ZRange, op
+from tomo_pal.ops.registry import REGISTRY, OptOutPath, OutputParams, Result, ZRange, op
 from tomo_pal.ops.volume import provenance, seen, tilt_of
 from tomo_pal.project import Project, Scan, Tag
 
@@ -582,12 +582,25 @@ class TextureResult(Result):
     after_ev: list[float | None]  # and of the fit with the dichroism out
 
 
+def _bind_texture(p: TextureParams, project: Project) -> TextureParams:
+    """Refused as its chem.particles and chem.texture_spectrum are: a file
+    of theirs that exists is replaced only with `overwrite`."""
+    _base_fit(project, p.series)
+    for name in ("chem.particles", "chem.texture_spectrum"):
+        try:
+            validate(REGISTRY[name], {"series": p.series, "overwrite": p.overwrite}, project)
+        except Refused as e:
+            raise Refused(f"{name}: {e}") from e
+    return p
+
+
 @op(
     "chem.texture",
     cost="job",
     params=TextureParams,
     result=TextureResult,
     gpu=True,
+    bind=_bind_texture,
     xanes=True,
     scans=_series_scans,
 )

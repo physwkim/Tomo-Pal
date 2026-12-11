@@ -179,6 +179,10 @@ def test_the_particles_are_those_of_the_references_volume_as_it_stands(fitted, r
     assert T.grains(p, "s", count=0) == []
     with pytest.raises(Refused, match="z: 4-40 is not slices of the volume's 32"):
         dispatch.validate(REGISTRY["chem.particles"], {"series": "s", "z": (4, 40), "overwrite": True}, p)
+    # chem.texture writes them again: refused as that is, before its job.
+    with pytest.raises(Refused, match=r"chem.particles: out: .*s_particles.h5 exists; pass overwrite to replace it"):
+        dispatch.validate(REGISTRY["chem.texture"], {"series": "s"}, p)
+    dispatch.validate(REGISTRY["chem.texture"], {"series": "s", "overwrite": True}, p)
     with pytest.raises(Refused, match="no series t"):
         run_job(p, "chem.particles", {"series": "t"})
     with pytest.raises(Refused, match="names no center: its lines cannot be drawn"):
