@@ -471,10 +471,9 @@ def test_frame_shifts_bridge_a_failed_frame_instead_of_smoothing_it_into_its_nei
 def test_frame_shifts_read_a_scans_first_and_last_frame_against_their_neighbours():
     th = np.arange(360.0)
     slow = np.column_stack([6 * np.sin(np.radians(2 * th)), 8 * np.cos(np.radians(3 * th))])
-    # A whole turn, where the last frame is the first one's neighbour, and half of one, which ends.
+    # A whole turn and half of one: both end, at the first frame taken and the last.
     for n in (360, 180):
         clean = curve.frame_shifts(th[:n], slow[:n], 4.0, 10.0)[1]
-        assert curve._closed(th[:n]) == (n == 360)
         for at in (0, 100, n - 1):
             m = slow[:n].copy()
             m[at, 1] += 300.0
@@ -486,6 +485,26 @@ def test_frame_shifts_read_a_scans_first_and_last_frame_against_their_neighbours
     odd[::2, 1] = 100.0
     assert (~curve.frame_shifts(th, odd, 0.0, 5.0)[2]).sum() == 1
     assert not curve.frame_shifts(th[:1], slow[:1], 4.0, 10.0)[2].any()
+
+
+def test_a_whole_turns_first_frames_are_read_against_the_frames_taken_after_them_not_its_last():
+    # As the 261031 tape scan: over its turn the stage drifted 19 px in dy and -49 px in dx, so its
+    # first and last frames, at one angle, sat that far apart.
+    th = np.arange(601) * 0.6
+    slow, m = _slow(th)
+    drift = np.linspace(0.0, 1.0, th.size)[:, None] * (19.0, -49.0)
+    own, smooth, far = curve.frame_shifts(th, m + drift, 1 / 0.6, 5.0)
+    assert not far.any()
+    want = slow + drift - (m + drift).mean(axis=0)
+    assert np.abs(smooth - want).max() < 1.0
+    np.testing.assert_allclose(own, m + drift - (m + drift).mean(axis=0))
+    # Failed registrations at the turn's end, which see the object alike, are one run; they are
+    # bridged from the frames taken next to them.
+    cc = np.full(th.size, 0.8)
+    cc[[0, 1, 599, 600]] = 0.2
+    own, smooth, far = curve.frame_shifts(th, m + drift, 1 / 0.6, 5.0, cc, 0.5)
+    assert np.flatnonzero(far).tolist() == [0, 1, 599, 600]
+    assert np.abs(smooth - (slow + drift - (m + drift)[~far].mean(axis=0))).max() < 1.0
 
 
 def test_register_gives_a_blank_pair_no_correlation():

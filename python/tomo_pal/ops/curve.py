@@ -182,7 +182,7 @@ def _runs(low: np.ndarray, least: int, closed: bool = False) -> np.ndarray:
 
 def _closed(th: np.ndarray) -> bool:
     """Whether angles `th` go once round the turn and leave no gap: the last
-    frame is then the first one's neighbour."""
+    frame then sees the object as the first one does."""
     if th.size < 3:
         return False
     step = float(np.median(np.diff(th)))
@@ -194,12 +194,14 @@ def _window(sigma: float) -> int:
     return max(3, 2 * int(np.ceil(2 * sigma)) + 1)
 
 
-def _far(measured: np.ndarray, among: np.ndarray, w: int, far_px: float, closed: bool) -> np.ndarray:
+def _far(measured: np.ndarray, among: np.ndarray, w: int, far_px: float) -> np.ndarray:
     """Which frames' shifts `measured` are over `far_px`, in dy or dx, off
-    the median of the `w` frames of `among` about them: `closed`, round the
-    turn's end; else beyond an end the frames as far inside it, so that an
-    end frame is read against its neighbours and not against itself."""
-    about = ndimage.median_filter(among, size=(w, 1), mode="wrap" if closed else "mirror")
+    the median of the `w` frames of `among` taken about them: beyond an end
+    the frames as far inside it, so that an end frame is read against its
+    neighbours and not against itself. A whole turn's last frame is no
+    neighbour of its first: the stage drifts in between, 49 px in dx on
+    the 261031 tape scan."""
+    about = ndimage.median_filter(among, size=(w, 1), mode="mirror")
     off = np.abs(measured - about).max(axis=1)
     far = off > far_px
     if far.all():
@@ -208,20 +210,18 @@ def _far(measured: np.ndarray, among: np.ndarray, w: int, far_px: float, closed:
     return far
 
 
-def _bridged(th: np.ndarray, measured: np.ndarray, keep: np.ndarray, closed: bool) -> np.ndarray:
+def _bridged(th: np.ndarray, measured: np.ndarray, keep: np.ndarray) -> np.ndarray:
     """`measured` with the frames not in `keep` on lines between those that
-    are; `closed`, round the turn's end too."""
-    period = 360.0 if closed else None
-    return np.column_stack([np.interp(th, th[keep], measured[keep, i], period=period) for i in (0, 1)])
+    are, and beyond the first and last of them at theirs."""
+    return np.column_stack([np.interp(th, th[keep], measured[keep, i]) for i in (0, 1)])
 
 
-def _beside(on: np.ndarray, reach: int, closed: bool) -> np.ndarray:
+def _beside(on: np.ndarray, reach: int) -> np.ndarray:
     """Which frames not `on` are within `reach` frames of one that is."""
     out = np.zeros_like(on)
     for k in range(1, reach + 1):
         after, before = np.roll(on, k), np.roll(on, -k)
-        if not closed:
-            after[:k] = before[-k:] = False
+        after[:k] = before[-k:] = False
         out |= after | before
     return out & ~on
 
@@ -244,19 +244,21 @@ def failed_runs(
     all the same: on the 261109 SOC100 scan at 8340 eV two of them, cc
     0.56, were 181 and 100 px off, where their own neighbours' median, the
     run's, passed them, and the curve through them was 166 px off. On a
-    scan of a whole turn a run goes on from the last frame to the first.
-    Frames `known` to have failed, a loop's in its rounds before, are
-    failed whatever they measure now, and runs grow from them too."""
-    w, closed = _window(sigma), _closed(th)
-    failed = _runs(cc < fail_cc, FAIL_RUN, closed)
+    scan of a whole turn a run of correlations goes on from the last frame
+    to the first, which see the object alike; it grows by shifts read in
+    the order the frames were taken (`_far`). Frames `known` to have
+    failed, a loop's in its rounds before, are failed whatever they
+    measure now, and runs grow from them too."""
+    w = _window(sigma)
+    failed = _runs(cc < fail_cc, FAIL_RUN, _closed(th))
     if known is not None:
         failed = failed | known
     while failed.any():
-        near = _beside(failed, w // 2, closed)
+        near = _beside(failed, w // 2)
         if (failed | near).all():
             break
-        off = _far(measured, _bridged(th, measured, ~(failed | near), closed), w, far_px, closed)
-        more = off & _beside(failed, 1, closed)
+        off = _far(measured, _bridged(th, measured, ~(failed | near)), w, far_px)
+        more = off & _beside(failed, 1)
         if not more.any():
             break
         failed |= more
@@ -272,8 +274,8 @@ def frame_shifts(
     fail_cc: float | None = None,
     known: np.ndarray | None = None,
 ) -> tuple[np.ndarray, ...]:
-    """Shifts `measured` [n, 2] (dy, dx) of frames at increasing angles
-    `th`: each frame's own and the smooth curve through them (gaussian sigma
+    """Shifts `measured` [n, 2] (dy, dx) of frames taken in turn at
+    increasing angles `th`: each frame's own and the smooth curve through them (gaussian sigma
     `sigma` frames), both less the mean, and which frames are far. A frame
     over `far_px` off the median of its neighbours (within 2 sigma, three
     frames at least) in either failed to register. It is left out of the
@@ -284,15 +286,15 @@ def frame_shifts(
     which `far_px` then takes for the curve. The others are then read
     against their neighbours with those runs bridged. `known` is
     `failed_runs`'s."""
-    w, closed = _window(sigma), _closed(th)
+    w = _window(sigma)
     if cc is None or fail_cc is None:
-        far = _far(measured, measured, w, far_px, closed)
+        far = _far(measured, measured, w, far_px)
     else:
         failed = failed_runs(th, measured, sigma, far_px, cc, fail_cc, known)
-        far = failed | _far(measured, _bridged(th, measured, ~failed, closed), w, far_px, closed)
+        far = failed | _far(measured, _bridged(th, measured, ~failed), w, far_px)
     keep = ~far
     mean = measured[keep].mean(axis=0)
-    bridged = _bridged(th, measured, keep, closed) - mean
+    bridged = _bridged(th, measured, keep) - mean
     smooth = ndimage.gaussian_filter1d(bridged, sigma, axis=0, mode="nearest") if sigma else bridged
     return np.where(far[:, None], smooth, measured - mean), smooth, far
 
@@ -574,8 +576,12 @@ def curve_measure(ctx: Context, p: MeasureParams) -> MeasureResult:
     correlation under 0.5, up to 521 px off with a curve drawn through
     them). A run takes in the frames at its ends that sit over `far_px`
     off the line between the frames beyond them, whatever their
-    correlation, and on a scan of a whole turn it goes on from the last
-    frame to the first. The curve bridges a run like any failed frame,
+    correlation, and on a scan of a whole turn a run of correlations goes
+    on from the last frame to the first, which see the object alike. A
+    shift is read only against the frames taken before and after it: the
+    stage drifts over a turn, 49 px in dx on the 261031 tape scan, whose
+    first five frames, read against its last, the curve moved up to 32 px
+    wrong. The curve bridges a run like any failed frame,
     `n_failed` counts the scan's frames in runs and `out` holds them as
     `failed`, one flag a frame. There is no default: a good band's
     correlations are 0.72-0.84 on the 261031 scan and 0.16-0.22 on the
@@ -2257,8 +2263,10 @@ def curve_holdout(ctx: Context, p: HoldoutParams) -> HoldoutResult:
             theta = scans.theta_deg(files[k])
 
             def at(c: float, by: dict[str, np.ndarray] | None = None) -> float:
-                """The band's focus at center `c`, the frames moved by curve `by`."""
-                dy, dx = (_turn(by["theta_deg"], by[a], theta) / scan.bin if by else np.zeros(theta.size) for a in ("dy_px", "dx_px"))
+                """The band's focus at center `c`, the frames moved by curve `by`,
+                read between the frames taken before and after: not round the turn,
+                over which the stage drifts."""
+                dy, dx = (np.interp(theta, by["theta_deg"], by[a]) / scan.bin if by else np.zeros(theta.size) for a in ("dy_px", "dx_px"))
                 return float(np.mean(bf.profile(dy.tolist(), dx.tolist(), units.center_for_scan(scan, c))))
 
             (_, mine, own), (_, others, other) = runs[k], runs[1 - k]
