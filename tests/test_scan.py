@@ -171,6 +171,11 @@ def test_conform_brings_an_older_file_to_what_an_import_writes(project, raw, run
     assert path.stat().st_mtime_ns == was
     with pytest.raises(Refused, match="no scan"):
         dispatch.run("scan.conform", {"tags": ["none"]}, project=project, caller="cli")
+    # A scan whose file is gone is refused as every op refuses it, all scans or named.
+    path.unlink()
+    for params in ({}, {"tags": ["f"]}):
+        with pytest.raises(Refused, match=r"scan f: .*f_bin2\.h5 does not exist"):
+            dispatch.run("scan.conform", params, project=project, caller="cli")
 
 
 def test_conform_is_refused_under_a_job_that_reads_the_file_or_may(project, raw, run_job):

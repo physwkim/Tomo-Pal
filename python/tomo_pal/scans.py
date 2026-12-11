@@ -19,10 +19,16 @@ def find(project: Project, tag: str) -> tuple[Scan, Path]:
     s = project.reload().find_scan(tag)
     if s is None:
         raise Refused(f"no scan {tag}")
+    return s, file(project, s)
+
+
+def file(project: Project, s: Scan) -> Path:
+    """Scan `s`'s h5, which every op that opens one takes from here: refused
+    where the file is gone."""
     path = project.work_dir / s.h5
     if not path.exists():
-        raise Refused(f"scan {tag}: {path} does not exist")
-    return s, path
+        raise Refused(f"scan {s.tag}: {path} does not exist")
+    return path
 
 
 def group_of(project: Project, scan: Scan) -> Group | None:

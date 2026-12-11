@@ -16,6 +16,7 @@ from tomo_pal.artifacts import staged
 from tomo_pal.dispatch import Context, import_lock_path, refuse_scan_file
 from tomo_pal.ops.registry import InPath, OptOutPath, OutputParams, Params, Result, op
 from tomo_pal.project import Group, ProjectFile, Scan, Tag, is_under
+from tomo_pal.scans import file as scan_file
 
 
 class RawScan(BaseModel):
@@ -335,7 +336,7 @@ def conform(ctx: Context, p: ConformParams) -> ConformResult:
             "exptime_s": raw.get("exptime_s"),
             "speed_dps": raw.get("speed_dps"),
         }
-        todo[ctx.project.work_dir / s.h5] = {k: v for k, v in known.items() if v is not None}
+        todo[scan_file(ctx.project, s)] = {k: v for k, v in known.items() if v is not None}
     stale = {str(path.resolve()) for path, known in todo.items() if not dxchange.conforms(path, known)}
     if stale:
         with jobs.claimed(ctx.project, f"scan.conform ({ctx.caller})", set(), stale):

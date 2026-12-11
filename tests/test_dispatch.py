@@ -454,10 +454,12 @@ def test_reads_refuses_naming_the_file_its_op_could_not_tell_its_reads_from(proj
     p = o.params.model_construct(tag="f", new_tag="n")
     # The scan's file is gone, then cut short.
     path = project.work_dir / "h5/f_bin2.h5"
-    for make in (lambda: None, lambda: (path.parent.mkdir(), path.write_bytes(b"\x89HDF\r\n\x1a\n"))):
-        make()
-        with pytest.raises(Refused, match=rf"{re.escape(str(path))} is not a scan's h5 file \(.*Unable to"):
-            dispatch.reads(o, p, project)
+    with pytest.raises(Refused, match=rf"scan f: {re.escape(str(path))} does not exist"):
+        dispatch.reads(o, p, project)
+    path.parent.mkdir()
+    path.write_bytes(b"\x89HDF\r\n\x1a\n")
+    with pytest.raises(Refused, match=rf"{re.escape(str(path))} is not a scan's h5 file \(.*Unable to"):
+        dispatch.reads(o, p, project)
 
     def fn(p, project):
         return {}["exchange/theta"]

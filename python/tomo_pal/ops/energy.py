@@ -213,7 +213,7 @@ def _scale(f: ProjectFile, scan: Scan) -> float:
 def _apply_scans(p: Any, project: Project) -> list[str]:
     """`tag`, and the scan its frames were moved from: output o reads that one's."""
     scan = project.reload().find_scan(p.tag)
-    return [p.tag] if scan is None else [p.tag, _moved_from(project.work_dir / scan.h5) or p.tag]
+    return [p.tag] if scan is None else [p.tag, _moved_from(scans.file(project, scan)) or p.tag]
 
 
 @op(
