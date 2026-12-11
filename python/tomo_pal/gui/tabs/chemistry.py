@@ -23,7 +23,7 @@ from tomo_pal.jobs import JobState
 from tomo_pal.ops.chem import FitParams, FitResult, fit_holds, fit_params, fits
 from tomo_pal.ops.energy import _stamp, stack_keys, stacked
 from tomo_pal.ops.texture import grains
-from tomo_pal.render import window
+from tomo_pal.render import opened, window
 
 # The viewer's layers, bottom to top: the stack at one energy, then each map's
 # dataset in the fit.
@@ -295,6 +295,7 @@ class ChemistryTab(Tab):
             f"<b>{path.name}</b>: {len(m.energies_ev)} energies; white line by {how}, in {lo:g}–{hi:g} eV; "
             f"{m.voxels} voxels in the mask, of {m.objects} object{'s' if m.objects != 1 else ''}; "
             "its white line and e50 transparent out of it"
+            + ("" if m.e50_ev else f"<br>{self._no_e50(p.pre_below_ev)}")
         )
         self._badge()
         self.energy.blockSignals(True)
@@ -305,10 +306,22 @@ class ChemistryTab(Tab):
         self.z.setRange(0, self.shape[0] - 1)
         self.z.setValue(sum(m.box[0]) // 2 if p.box else self.shape[0] // 2)
         self.z.blockSignals(False)
-        self.marks = list(m.white_line_ev) if m.white_line_ev else [lo, (lo + hi) / 2, hi]
-        self.e50 = (m.e50_ev[0], m.e50_ev[2]) if m.e50_ev else None
+        start, split, stop = m.white_line_ev or (lo, (lo + hi) / 2, hi)
+        start, stop = opened(start, stop)
+        self.marks = [start, split, stop]
+        self.e50 = opened(m.e50_ev[0], m.e50_ev[2]) if m.e50_ev else None
         self._draw(levels=True)
         self._draw_hist()
+
+    def _no_e50(self, pre_below: float) -> str:
+        """Why the fit found no voxel's e50: where its energies miss the edge."""
+        E, k = self.E, int(np.searchsorted(self.E, pre_below))
+        if 0 < k < len(E) and self.mean[k - 1] < 0.5 <= self.mean[k]:
+            return (
+                f"No voxel has an e50 at these energies: the mask's mean is under half at {E[k - 1]:.1f} eV "
+                f"and past it at {E[k]:.1f} eV, the first above the pre-edge; e50 needs an energy measured between."
+            )
+        return f"No voxel has an e50: none rises through half between two energies above the pre-edge, {pre_below:g} eV."
 
     def _fill(self, p: FitParams) -> None:
         """The parameters as fit `p` was run with, but those edited since

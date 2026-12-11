@@ -532,7 +532,9 @@ stack or registration: Run fit again`(주황)이면 다시 돌려야 한다. 파
   layer controls에서 정한다. **z** 슬라이더로 slice를 옮긴다. mask 밖의 white
   line과 e50은 투명하다. layer list에서 White-line energy나 e50을 고르면
   **range**에 `from, to` eV를 적어 그 layer의 색 범위를 정한다(layer controls의
-  contrast limits와 같은 값이다).
+  contrast limits와 같은 값이다). e50이 있는 voxel이 하나도 없으면(측정한
+  energy가 edge의 절반 지점을 건너뛰면) e50 layer는 비고, fit 정보 줄에 그
+  까닭이 적힌다.
 - **spectrum**: map을 클릭하면 그 둘레 3×3×3 voxel의 평균 스펙트럼(검정)이
   mask 평균(회색 점선), 그 voxel의 white line(빨강)과 함께 나온다. 제목에 그
   자리의 white line과 e50이 적힌다.

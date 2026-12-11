@@ -12,6 +12,7 @@ from tomo_pal import _core, units
 from tomo_pal.gui.tabs.base import Tab, button, spin
 from tomo_pal.jobs import JobState
 from tomo_pal.ops.registry import Result
+from tomo_pal.render import window
 
 # tomoxide's names; its CUDA laminography takes these three algorithms only.
 CHOICES = {
@@ -327,7 +328,7 @@ class PreviewTab(Tab):
             self.frc.addYMarker(1 / 7, legend="1/7", text="1/7", color="gray")
             self._result(self.frc)
             for i, half in enumerate(("even", "odd")):
-                w = (float(np.percentile(a["slice"][i], 0.5)), float(np.percentile(a["slice"][i], 99.5)))
+                w = window(a["slice"][i])
                 self.view.replace(f"half {half}", a["slice"][i], contrast_limits=w, colormap="gray", visible=i == 0)
             res = "none below 1/7" if r["resolution_px"] is None else f"{r['resolution_px']:.1f} px"
             self.info.setText(

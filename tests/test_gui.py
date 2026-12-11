@@ -884,6 +884,28 @@ def test_chemistry_fits_a_series_and_shows_its_maps_a_clicked_spectrum_and_the_w
     assert ch.path == out
 
 
+def test_chemistry_shows_a_fit_with_no_e50_and_says_why(app, chem_win):
+    win = chem_win
+    ch = win.tabs["Chemistry"]
+    win.on_project()
+    # Every voxel is past half at 8348 eV, the first energy above this pre-edge.
+    ch.pre.setText("8347")
+    ch.post.setText("8370")
+    ch.wl_range.setText("8344, 8356")
+    ended = []
+    win.jobs.ended.connect(ended.append)
+    by_hand(ch.fit)
+    assert pump(app, 60, lambda: ended) and ended[0].status == "done", ended and ended[0].error
+    assert ended[0].result["e50_ev"] is None
+    said = "No voxel has an e50: none rises through half between two energies above the pre-edge, 8347 eV."
+    assert pump(app, 5, lambda: ch.info.text().endswith(f"<br>{said}"))
+    e50 = ch.view.model.layers["e50"]
+    assert np.isnan(e50.data).all() and e50.contrast_limits == [-0.5, 0.5]
+    # No e50 to color: picked, the layer offers no range.
+    ch.view.model.layers.selection.active = e50
+    assert not ch.range.isVisible()
+
+
 def test_chemistry_steps_the_slice_median_through_sizes_the_fit_takes(app, chem_win):
     from tomo_pal.ops.chem import FitParams
 

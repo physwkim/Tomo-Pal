@@ -13,12 +13,18 @@ GAP = 4  # px of white between tiles
 
 
 def window(a: np.ndarray, lo: float = 0.5, hi: float = 99.5) -> tuple[float, float]:
-    """The `lo`-`hi` percentile window of the finite values of `a`."""
+    """The `lo`-`hi` percentile window of the finite values of `a`, opened."""
     f = a[np.isfinite(a)]
     if f.size == 0:
-        return 0.0, 0.0
+        return opened(0.0, 0.0)
     w = np.percentile(f, [lo, hi])
-    return float(w[0]), float(w[1])
+    return opened(float(w[0]), float(w[1]))
+
+
+def opened(lo: float, hi: float) -> tuple[float, float]:
+    """Window `lo`..`hi`, or one unit about `lo` when `hi` is not above it:
+    a viewer refuses a window of no width."""
+    return (lo, hi) if lo < hi else (lo - 0.5, lo + 0.5)
 
 
 def to_u8(a: np.ndarray, w: tuple[float, float]) -> np.ndarray:
