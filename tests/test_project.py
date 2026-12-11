@@ -213,6 +213,26 @@ def test_a_whole_step_that_does_not_end_leaves_the_scans_and_files_it_found(proj
     assert project.reload().project.revision == at
 
 
+def test_a_scans_file_replaced_under_another_name_goes_with_the_commit_and_is_back_with_its_step(project):
+    scan = lambda h5: Scan(tag="a", kind="fly", h5=h5, bin=2)
+    a, b = project.work_dir / "a.h5", project.work_dir / "b.h5"
+    a.write_bytes(b"old")
+    project.commit(lambda f: f.scan.append(scan("a.h5")))
+
+    def replace(to, part=project.work_dir / "part"):
+        part.write_bytes(to.name.encode())
+        project.commit(lambda f: f.scan.__setitem__(0, scan(to.name)), {to: part})
+
+    with pytest.raises(KeyError), project.whole(["a"], [b]):
+        replace(b)
+        assert not a.exists()
+        raise KeyError
+    assert a.read_bytes() == b"old" and not b.exists() and project.reload().scan[0].h5 == "a.h5"
+    replace(b)
+    assert not a.exists() and b.read_bytes() == b"b.h5"
+    assert sorted(x.name for x in project.work_dir.iterdir() if x.name != "project.toml.lock") == ["b.h5", "project.toml"]
+
+
 # A process that replaces a.h5 and makes n.h5, with the scans that name them, and is killed at `sys.argv[2]`.
 _KILLED = """
 import os, sys

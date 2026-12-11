@@ -319,6 +319,8 @@ def test_reimport_needs_overwrite_and_keeps_the_group(project, raw, run_job):
     run_job(project, "scan.import", {"raw": FLY_RAW, "tag": "s", "bin": 1, "overwrite": True})
     (s,) = Project(project.path).data.scan
     assert (s.raw, s.bin, s.h5, s.group) == (FLY_RAW, 1, "h5/s_bin1.h5", "m1")
+    # The file it replaced went with the entry that named it.
+    assert sorted(f.name for f in (project.work_dir / "h5").iterdir()) == ["s_bin1.h5"]
 
 
 def test_only_the_op_writing_a_scan_replaces_its_file(project, raw, run_job):
@@ -378,7 +380,7 @@ def test_an_import_whose_commit_fails_leaves_the_scan_it_was_to_replace(project,
 
     # The project file's write is a commit's last step.
     monkeypatch.setattr(project_file, "_write", full)
-    for more in ({"tag": "s", "overwrite": True}, {"tag": "n"}):
+    for more in ({"tag": "s", "overwrite": True}, {"tag": "s", "overwrite": True, "bin": 1}, {"tag": "n"}):
         with pytest.raises(OSError, match="disk full"):
             run_job(project, op, params | more)
         assert out.read_bytes() == frames

@@ -289,6 +289,22 @@ def _refuse_one_file(before: ProjectFile, after: ProjectFile, work_dir: Path) ->
             raise Refused(f"scan {new}: {path} is scan {next(t for t in tags if t != new)}'s file")
 
 
+def _replaced(before: ProjectFile, after: ProjectFile, work_dir: Path, put_: Iterable[Path]) -> list[Path]:
+    """The scan files the change from `before` to `after` leaves no scan's,
+    of the scans it gives one of the files `put_`, in the work directory:
+    a scan's file its commit replaced under another name."""
+    new = {os.path.abspath(p) for p in put_}
+    still = {os.path.abspath(work_dir / s.h5) for s in after.scan}
+    gone = []
+    for old in before.scan:
+        s, at = after.find_scan(old.tag), work_dir / old.h5
+        if s is None or os.path.abspath(work_dir / s.h5) not in new or os.path.abspath(at) in still:
+            continue
+        if is_under(at, work_dir) and at.is_file():
+            gone.append(at)
+    return gone
+
+
 def _of_center(group: dict[str, Any]) -> list[Any]:
     return [d for d in group.get("decisions", []) if isinstance(d, dict) and d.get("field") == "center_px"]
 
@@ -388,11 +404,15 @@ class Project:
         _refuse_one_name(was, new)
         _refuse_one_file(was, new, self.work_dir)
         _refuse_band(was, new)
+        gone = _replaced(was, new, self.work_dir, files)
         with ExitStack() as held:
             if files:
-                held.enter_context(restored(self.path, files, self._recover, {"revision": new.project.revision}))
+                keep = [*files, *gone]
+                held.enter_context(restored(self.path, keep, self._recover, {"revision": new.project.revision}))
             for path, part in files.items():
                 put(part, path)
+            for path in gone:
+                path.unlink()
             for step in self._steps:
                 # Before it is written: a step killed in between wrote it or not.
                 if (scans := _scans(new, step[0])) != step[2]:
@@ -410,7 +430,9 @@ class Project:
         written since the step last did is left as that one wrote it."""
         tags = list(tags)
         found = _scans(self.reload(), tags)
-        with restored(self.path, files, self.reload, {"scans": found}) as note:
+        # A commit of the step may replace a scan's file under another name.
+        theirs = [self.work_dir / s["h5"] for s in found.values() if s is not None]
+        with restored(self.path, [*files, *theirs], self.reload, {"scans": found}) as note:
             step = [tags, note, found]
             self._steps.append(step)
             try:
