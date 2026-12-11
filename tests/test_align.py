@@ -930,7 +930,7 @@ def test_curve_climb_in_a_tomo_project_climbs_in_parallel_beam(project, run_job)
     r = run_job(project, "align.curve_climb", {"tag": "m", "volume": v, "new_tag": "m2"})
     assert r.converged and r.end_focus > 1.1 * r.start_focus and r.center_px == pytest.approx(c, abs=0.5)
     meta, a = load_h5(r.curve)
-    assert meta["tilt_deg"] == 0.0
+    assert meta["tilt_deg"] is None
     for axis, want in (("dy", dy), ("dx", dx)):
         assert np.sqrt(np.mean((a[f"{axis}_px"] - (want - want.mean())) ** 2)) < 0.2
     with h5py.File(r.artifacts[1]) as f:
@@ -947,12 +947,22 @@ def test_curve_loop_in_a_tomo_project_rounds_in_parallel_beam(project, run_job):
     r = run_job(project, "align.curve_loop", {"tag": "m", "volume": v, "new_tag": "m2"})
     assert r.converged and r.center_px == pytest.approx(c, abs=0.5)
     meta, a = load_h5(r.curve)
-    assert meta["tilt_deg"] == 0.0
+    assert meta["tilt_deg"] is None
     for axis, want in (("dy", dy), ("dx", dx)):
         assert np.sqrt(np.mean((a[f"{axis}_px"] - (want - want.mean())) ** 2)) < 0.5
     with h5py.File(r.artifacts[1]) as f:
         prov = f["tomo_pal/provenance"].attrs
         assert (prov["tag"], prov["kind"], "tilt_deg" in prov) == ("m2", "tomo", False)
+
+
+@pytest.mark.gpu
+def test_curve_loop_in_a_tomo_project_takes_a_volume_of_odd_rows(project, run_job):
+    # Parallel beam reconstructs every row, where tilt 0 rounds an odd count up.
+    _, c, _, _, _, _ = _curve_scan(project, size=127, tilt=0.0)
+    run(project, "project.workflow", kind="tomo", xanes=False)
+    v = run_job(project, "recon.run", {"tag": "m", "center_px": c}).artifacts[0]
+    r = run_job(project, "align.curve_loop", {"tag": "m", "volume": v, "new_tag": "m2", "max_rounds": 1})
+    assert load_h5(r.curve)[0]["tilt_deg"] is None
 
 
 @pytest.mark.gpu

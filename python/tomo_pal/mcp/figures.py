@@ -265,7 +265,7 @@ def _curve(r: dict[str, Any], a: Arrays) -> tuple[np.ndarray, str]:
     else:
         moved = "The frames are moved by the curve."
     return np.asarray(canvas.buffer_rgba())[..., :3].copy(), (
-        f"Frame shift against the reprojection at center {r['center_px']:g}, tilt {r['tilt_deg']:g}, "
+        f"Frame shift against the reprojection at center {r['center_px']:g}, {units.beam(r['tilt_deg'])}, "
         f"slices {r['z'][0]}-{r['z'][1]}: measured (gray, mean removed), smooth curve (black), correlation. "
         f"{moved} Median correlation {r['cc_median']:.2f}; next center {r['next_center_px']:.2f}."
     )

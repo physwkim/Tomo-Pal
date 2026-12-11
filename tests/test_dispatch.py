@@ -189,6 +189,7 @@ def test_an_op_of_one_kind_is_refused_in_a_project_of_the_other(project, monkeyp
         "align.tilt_scan",
         "align.roll_apply",
         "align.roll_scan",
+        "align.geometry_loop",
     }
     assert {n for n, o in REGISTRY.items() if o.kinds == TOMO} == {"align.center_estimate", "align.center_halves"}
 

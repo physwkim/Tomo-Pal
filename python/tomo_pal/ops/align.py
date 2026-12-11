@@ -399,9 +399,8 @@ def center_sweep(ctx: Context, p: SweepParams) -> SweepResult:
     s = stack.default_slice(tilt, z) if p.slice is None else p.slice
     lo, hi = z or (s, s)
     ctx.progress(0.3, f"{len(cands)} candidates on slices {lo}..{hi}")
-    unit = "slice" if tilt is None else "candidate"
     frames, focus, scored = stack.center_sweep(
-        tilt, s, z, cands, ctx.cancel, lambda done, of: ctx.progress(0.3 + 0.7 * done / of, f"{unit} {done}/{of}")
+        tilt, s, z, cands, ctx.cancel, lambda done, of: ctx.progress(0.3 + 0.7 * done / of, f"candidate {done}/{of}")
     )
     return SweepResult(
         center_from=src,
