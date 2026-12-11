@@ -28,7 +28,7 @@ from tomo_pal.artifacts import save_h5, written
 from tomo_pal.dispatch import Context, validate
 from tomo_pal.ops.chem import Box, FitParams, fit_holds, fits, spectrum_path
 from tomo_pal.ops.curve import _refuse_part, _within
-from tomo_pal.ops.energy import _final, _stamp, off_reference, stacked
+from tomo_pal.ops.energy import _stamp, off_reference, stacked
 from tomo_pal.ops.registry import REGISTRY, OptOutPath, OutputParams, Result, ZRange, op
 from tomo_pal.ops.volume import provenance, seen, tilt_of
 from tomo_pal.project import Project, Scan, Tag
@@ -68,7 +68,7 @@ def _reference(project: Project, series: str) -> tuple[Scan, Path]:
     ref = next((s for s in _members(project, series) if s.energy_ev == e.ref_ev), None)
     if ref is None:
         raise Refused(f"series {series} does not hold the reference energy {e.ref_ev:g} eV")
-    return ref, _final(project, ref.tag)
+    return ref, scans.final_of(project, ref)
 
 
 class ParticlesParams(OutputParams):

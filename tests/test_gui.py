@@ -1305,6 +1305,19 @@ def test_status_names_how_each_field_was_decided_and_the_next_tab_and_why(scene)
     assert (st.next_tab, st.next_why) == ("Align", "decide scan s's center and tilt")
 
 
+def test_a_groups_finals_are_the_volumes_the_project_records_for_its_scans(scene):
+    g = scene.data.group[0]
+    assert status.finals(scene, g) == (0, 1)
+    dispatch.run("recon.adopt", {"tag": "s", "volume": "v.h5"}, project=scene, caller="cli")
+    assert status.finals(scene, g) == (1, 1)
+    assert (status.status(scene, g).next_tab, status.status(scene, g).next_why) == ("Volume", "read the z band")
+    # Another center leaves it the scan's final until one is made at it.
+    scene.commit(lambda f: setattr(f.find_scan("s"), "center_px", 65.0))
+    assert status.finals(scene, g) == (1, 1)
+    (scene.work_dir / "v.h5").unlink()
+    assert status.finals(scene, g) == (0, 1)
+
+
 def test_the_status_bar_shows_the_projects_roll_and_confirm_decides_it_again(app, win, monkeypatch):
     win.set_context(tag="s")
     win._status()

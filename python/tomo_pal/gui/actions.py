@@ -68,6 +68,7 @@ ACTIONS = {
     "recon.compare": "Preview",
     "recon.split": "Preview",
     "recon.run": "Batch",
+    "recon.adopt": "Batch",
     "volume.slice": "Volume",
     "volume.ortho": "Volume",
     "volume.focus_by_z": "Volume",

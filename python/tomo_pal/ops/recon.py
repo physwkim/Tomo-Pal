@@ -15,7 +15,7 @@ import subprocess
 import sys
 from collections import deque
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Callable, Literal
 
 import h5py
 import numpy as np
@@ -24,11 +24,12 @@ from pydantic import AfterValidator, BaseModel, Field, model_validator
 
 import tomo_pal
 from tomo_pal import Refused, TomoPalError, _core, dxchange, locks, scans, units
-from tomo_pal.artifacts import in_place, save_h5, scratch, written
+from tomo_pal.artifacts import in_place, put, save_h5, scratch, staged, written
 from tomo_pal.dispatch import Context
 from tomo_pal.ops.align import _decided_center, _digest, _slice, _stem, _tilt
-from tomo_pal.ops.registry import OptOutPath, OutputParams, Params, Result, op
-from tomo_pal.project import Group, Project, Scan
+from tomo_pal.ops.registry import InPath, OptOutPath, OutputParams, Params, Result, op
+from tomo_pal.ops.volume import provenance
+from tomo_pal.project import Group, Project, ProjectFile, Scan, Tag, under
 from tomo_pal.render import window
 
 OWNED = ("file_name", "rotation_axis", "lamino_angle", "output", "save_format", "backend")
@@ -544,6 +545,16 @@ def _cargo_build(tox: Path, arch: str) -> Path:
     raise TomoPalError("cargo built no tomoxide executable")
 
 
+def _recorded(tag: str, final: str) -> Callable[[ProjectFile], None]:
+    def record(f: ProjectFile) -> None:
+        s = f.find_scan(tag)
+        if s is None:
+            raise Refused(f"no scan {tag}")
+        s.final = final
+
+    return record
+
+
 def _build_cli(ctx: Context, _: RunParams) -> None:
     ctx.progress(0.0, "building the tomoxide CLI")
     tomoxide_cli()
@@ -573,7 +584,9 @@ def run(ctx: Context, p: RunParams) -> RunResult:
     even or odd, from that half of the projections only; `exclude_deg`
     leaves out the projections in those angle windows (from, to within
     0..360; through 0 when `to` is the lower). Both
-    read a temporary copy of the scan that keeps only those projections."""
+    read a temporary copy of the scan that keeps only those projections.
+    A volume of every slice and the frames `exclude_deg` keeps is the scan's
+    final volume, which the project records with it."""
     scan, path = scans.find(ctx.project, p.tag)
     subset = p.frames != "all" or bool(p.exclude_deg)
     exe = tomoxide_cli()
@@ -583,7 +596,7 @@ def run(ctx: Context, p: RunParams) -> RunResult:
     tail: deque[str] = deque(maxlen=40)
     done = (0, 1, 0.0)
     # The part ends in .h5, which the CLI keeps instead of appending one.
-    with written(out) as part, scratch(part.with_suffix(".toml")) as config, scratch(part.with_suffix(".frames.h5")) as sub:
+    with staged(out) as part, scratch(part.with_suffix(".toml")) as config, scratch(part.with_suffix(".frames.h5")) as sub:
         kept = None
         if subset:
             ctx.progress(0.01, f"{p.frames} frames")
@@ -638,6 +651,10 @@ def run(ctx: Context, p: RunParams) -> RunResult:
             if kept is not None:
                 prov.attrs.update(frames=p.frames, exclude_deg=json.dumps(p.exclude_deg), projections=json.dumps(kept))
         dxchange.conform_volume(part)
+        if p.depth is None and p.frames == "all":
+            ctx.project.commit(_recorded(p.tag, under(out, ctx.project.work_dir)), {out: part})
+        else:
+            put(part, out)
     return RunResult(
         center_px=p.center_px,
         tilt_deg=p.tilt_deg,
@@ -646,3 +663,40 @@ def run(ctx: Context, p: RunParams) -> RunResult:
         secs=done[2],
         artifacts=[p.out],
     )
+
+
+class AdoptFinalParams(Params):
+    tag: Tag
+    volume: InPath
+
+
+class AdoptFinalResult(Result):
+    tag: str
+    final: str
+
+
+@op("recon.adopt", cost="instant", params=AdoptFinalParams, result=AdoptFinalResult)
+def adopt(ctx: Context, p: AdoptFinalParams) -> AdoptFinalResult:
+    """Record `volume`, a whole volume recon.run made of scan `tag` before
+    the project recorded final volumes, as the scan's final volume, which
+    the energy, texture and chemistry ops read: one whose provenance names
+    the scan and its bin, every slice and every frame."""
+    with h5py.File(p.volume, "r") as f:
+        d = f.get("exchange/data")
+        if not isinstance(d, h5py.Dataset) or d.ndim != 3:
+            raise Refused(f"{p.volume} holds no 3D exchange/data")
+        depth = d.shape[0]
+    prov = provenance(p.volume)
+    scan = ctx.project.reload().find_scan(p.tag)
+    if scan is None:
+        raise Refused(f"no scan {p.tag}")
+    if prov.get("tag") != p.tag or prov.get("bin") != scan.bin:
+        made = f"scan {prov['tag']} at bin {prov.get('bin')}" if "tag" in prov else "no scan its provenance names"
+        raise Refused(f"{p.volume} is of {made}, not scan {p.tag} at bin {scan.bin}")
+    if "z0" in prov:
+        raise Refused(f"{p.volume} holds {depth} of the volume's {prov['whole_depth']} slices")
+    if prov.get("frames", "all") != "all":
+        raise Refused(f"{p.volume} is of the {prov['frames']} frames only")
+    final = under(p.volume, ctx.project.work_dir)
+    ctx.project.commit(_recorded(p.tag, final))
+    return AdoptFinalResult(tag=p.tag, final=final)

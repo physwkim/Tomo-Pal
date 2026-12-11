@@ -824,7 +824,7 @@ def test_curve_climb_climbs_the_curve_the_frames_were_moved_by(project, run_job)
     # focus's top, and whether it finds a step higher is the focus's rounding.
     assert all(0 <= kept <= own < 1e-3 for kept, own in zip(r.kept_px, r.own_px))
     assert [Path(x).name for x in r.artifacts] == ["m2_bin2.h5", "final_m2_bin2.h5", "m2_curve.h5"]
-    assert [s.tag for s in project.reload().scan] == ["m", "m2"]
+    assert [(s.tag, s.final) for s in project.reload().scan] == [("m", Path(v).name), ("m2", "final_m2_bin2.h5")]
     with h5py.File(r.artifacts[0]) as f:
         assert json.loads(f["tomo_pal"].attrs["curve"])["curve"] == "artifacts/m2_curve.h5"
     with h5py.File(r.artifacts[1]) as f:

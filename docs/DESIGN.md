@@ -247,9 +247,11 @@ progress, eta, result)에 있다. pid 재사용은 그 프로세스의 마지막
 params와 출력 경로는 제출할 때 검사하고, 대기 중인 job과 같은 출력도 그때 거절한다.
 GUI는 있는 출력을 덮어쓰지 않는 제출에 그 출력을 마지막으로 쓴 job이 답할 수 있으면
 새 job 대신 그 job을 보인다(`jobs.answering`). 그러려면 그 job이 done이고, params가
-overwrite만 빼고 같고, op가 돌며 읽는 것(project 파일, scan stack, 입력 파일)이 그
-job 제출 뒤에 바뀌지 않았어야 한다. job은 group의 z_band 같은 값을 돌 때 읽기
-때문이다. job은 마이크로초까지 적은 `created` 순서로 정렬된다.
+overwrite만 빼고 같고, op가 돌며 읽는 것이 바뀌지 않았어야 한다: project 파일은 그
+job이 끝나며 남긴 그대로(`project_left`, 도는 동안 그 job 말고 아무도 쓰지 않았을
+때만 적힌다), scan stack과 입력 파일은 그 job 제출 뒤로. job은 group의 z_band 같은
+값을 돌 때 읽기 때문이다. job이 project 파일에 자기 결과를 적어도(`recon.run`의
+최종 volume) 그 job은 답한다. job은 마이크로초까지 적은 `created` 순서로 정렬된다.
 
 - `recon.run`은 submodule에서 빌드한 `tomoxide` 바이너리를 절대 경로로 실행한다
   (`--config` = `[recon]`, `--center` = `units.center_for_scan`, `--lamino_angle`,
@@ -283,6 +285,11 @@ MCP 서버와 `tomo-pal run`의 interactive 호출은 도는 동안 `work_dir/ca
   상관없이 full-res `center_px`이다(`c1008p5`). `recon.run`에 `depth`를 주면
   전체 volume의 가운데 그만큼의 slice만 재구성한다(`--lamino_rh`): 이름은
   `_t<tilt>` 뒤에 `_d<depth>`가 붙고, provenance에 `z0`와 `whole_depth`를 적는다.
+- slice 전부와 `exclude_deg`가 남긴 frame 전부로 만든 volume은 그 scan의 최종
+  volume이고, project가 scan 기록(`final`)에 그 경로를 적는다. 에너지 정합·texture·
+  chemistry는 이 기록만 읽는다(`scans.final_of`). 기록 전에 만든 volume은
+  `recon.adopt`로 한 번 적어 준다. scan 파일을 다시 쓰면 새 기록이라 최종 volume이
+  없다. center나 tilt를 바꿔도 새 volume을 만들 때까지 기록은 그대로다.
 
 **GPU.** GPU마다 `/var/lock/tomo-pal/gpu<N>.lock`을 exclusive flock으로
 잡는다(logout에도 남고 machine의 모든 사용자가 같이 쓴다; `/var/lock`이 없으면

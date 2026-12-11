@@ -327,14 +327,15 @@ def _grains(shift=(0.0, 0.0, 0.0), scale=1.0, seed=0, turn_deg=0.0):
     return _seen(balls, 0, shift, scale, seed, SHAPE, turn_deg)
 
 
-def _final(project, tag, vol):
-    """`vol` as scan `tag`'s final volume, where recon.run names it, made
-    about column 54.5 at 20°."""
-    out = dispatch.resolve(REGISTRY["recon.run"], {"tag": tag}, project).out
+def _final(project, tag, vol, name=None):
+    """`vol` as scan `tag`'s final volume, made about column 54.5 at 20° and
+    recorded as recon.run records it: at `name`, by default recon.run's."""
+    out = str(project.work_dir / name) if name else dispatch.resolve(REGISTRY["recon.run"], {"tag": tag}, project).out
     with h5py.File(out, "w") as f:
         f["exchange/data"] = vol
         made = {"bin": 2, "tilt_deg": 20.0, "tag": tag, "center_px": 54.5}
         f.create_group("tomo_pal/provenance").attrs.update(made)
+    project.commit(lambda f: setattr(f.find_scan(tag), "final", os.path.basename(out)))
     return out
 
 
@@ -350,10 +351,11 @@ def _decided(project):
 def test_each_energys_final_volume_registers_to_the_references_moved_turned_and_magnified(energies, run_job):
     p = energies
     run(p, "energy.reference", ref_ev=6000.0)
-    with pytest.raises(Refused, match="scan lo has no final volume: .*lo has no decided center"):
+    with pytest.raises(Refused, match="scan lo has no final volume: make it with recon.run, or name one with recon.adopt"):
         run_job(p, "energy.register", {"series": "s"})
     _decided(p)
-    with pytest.raises(Refused, match=r"scan lo has no final volume final_lo_\S+\.h5: reconstruct it with recon.run"):
+    os.remove(_final(p, "lo", _sample(seed=1)))
+    with pytest.raises(Refused, match=r"scan lo's final volume \S+/final_lo_\S+\.h5 does not exist"):
         run_job(p, "energy.register", {"series": "s"})
     _final(p, "lo", _sample(seed=1))
     _final(p, "hi", _sample((1.33, -2.71, 4.18), seed=2))
@@ -400,10 +402,14 @@ def test_each_energys_final_volume_registers_to_the_references_moved_turned_and_
     assert registration(p, "s")[1] == set()
     r = run_job(p, "energy.register", {"series": "s", "residual_limit_vox": 1e-6, "overwrite": True})
     assert r.scans[1].state == "check"
-    # Another center names other final volumes: none of it holds.
+    # Another center leaves the final volumes the project records as they are.
     p.commit(lambda f: [setattr(s, "center_px", 55.0) for s in f.scan])
-    assert registration(p, "s")[1] == {"lo", "hi"}
-    p.commit(lambda f: [setattr(s, "center_px", 54.5) for s in f.scan])
+    assert registration(p, "s")[1] == set()
+    # Another volume recorded as hi's, though it holds the same: hi's does not hold.
+    made = p.data.find_scan("hi").final
+    _final(p, "hi", _grains((1.33, -2.71, 4.18), scale=1.03, turn_deg=1.0, seed=2), "hi_climb.h5")
+    assert registration(p, "s")[1] == {"hi"}
+    run(p, "recon.adopt", tag="hi", volume=made)
     assert registration(p, "s")[1] == set()
     # Another reference energy: none of it holds.
     run(p, "energy.reference", ref_ev=7000.0)
@@ -464,7 +470,7 @@ def test_a_done_registration_answers_its_params_again_until_a_final_volume_chang
     _decided(p)
     finals = [_final(p, "lo", _sample(seed=1)), _final(p, "hi", _sample((0.5, 0.0, 0.0), seed=2))]
     old = time.time() - 60
-    for f in [p.path, *finals, *(p.work_dir / s.h5 for s in p.data.scan)]:
+    for f in [*finals, *(p.work_dir / s.h5 for s in p.data.scan)]:
         os.utime(f, (old, old))
     done = jobs.wait(p, jobs.submit(p, "energy.register", {"series": "s"}, "cli").id, 30)
     assert done.status == "done"

@@ -12,15 +12,15 @@ from typing import Any, Literal
 
 import h5py
 import numpy as np
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field
 from scipy import fft as sfft
 from scipy import ndimage
 
-from tomo_pal import Exists, Refused, TomoPalError, _core, dispatch, dxchange, scans, units
+from tomo_pal import Exists, Refused, _core, dxchange, scans, units
 from tomo_pal.artifacts import load_h5, save_h5, staged, written
 from tomo_pal.dispatch import Context, refuse_scan_file
 from tomo_pal.ops.curve import CORRECTED, _apply_out, _centered, _moved_from, _refuse_corrected, _shifts, _write_moved
-from tomo_pal.ops.registry import REGISTRY, OptInPath, OptOutPath, OutputParams, Params, Result, op
+from tomo_pal.ops.registry import OptInPath, OptOutPath, OutputParams, Params, Result, op
 from tomo_pal.ops.scan import _import_lock, _put, _relative
 from tomo_pal.ops.volume import provenance, tilt_of
 from tomo_pal.project import Project, ProjectFile, Scan, Tag
@@ -418,26 +418,13 @@ def _register_out(p: RegisterParams, _: Project) -> dict[str, str]:
     return {"out": f"artifacts/{p.series}_register.h5"}
 
 
-def _final(project: Project, tag: str) -> Path:
-    """Scan `tag`'s final volume as `recon.run` names it now; refused when it
-    names none or the volume is not made."""
-    try:
-        out = Path(dispatch.resolve(REGISTRY["recon.run"], {"tag": tag}, project).out)
-    except (TomoPalError, ValidationError) as e:
-        why = e.errors()[0]["msg"] if isinstance(e, ValidationError) else str(e)
-        raise Refused(f"scan {tag} has no final volume: {why}") from e
-    if not out.is_file():
-        raise Refused(f"scan {tag} has no final volume {out.name}: reconstruct it with recon.run")
-    return out
-
-
 def _register_reads(p: RegisterParams, project: Project) -> list[str]:
     """The final volumes of series `series` there are now."""
     out = []
     for s in project.data.scan:
         if s.series == p.series:
             try:
-                out.append(str(_final(project, s.tag)))
+                out.append(str(scans.final_of(project, s)))
             except Refused:
                 pass  # its submit is refused
     return out
@@ -734,7 +721,7 @@ def register(ctx: Context, p: RegisterParams) -> RegisterResult:
     ref = next((s for s in members if s.energy_ev == f.energy.ref_ev), None)
     if ref is None:
         raise Refused(f"series {p.series} does not hold the reference energy {f.energy.ref_ev:g} eV")
-    vols = {s.tag: _final(ctx.project, s.tag) for s in members}
+    vols = {s.tag: scans.final_of(ctx.project, s) for s in members}
     stamps = {t: _stamp(v) for t, v in vols.items()}
     with h5py.File(vols[ref.tag], "r") as h:
         d = h["exchange/data"]
@@ -816,7 +803,7 @@ def registration(project: Project, series: str) -> tuple[RegisterResult, set[str
         return r, {e.tag for e in r.scans}
     stale = set()
     try:
-        vol = _final(project, r.reference)
+        vol = scans.final_of(project, now[r.reference])
         with h5py.File(vol, "r") as h:
             if tuple(_band(project, now[r.reference], vol, h["exchange/data"].shape[0])) != tuple(r.z):
                 return r, {e.tag for e in r.scans}
@@ -824,7 +811,7 @@ def registration(project: Project, series: str) -> tuple[RegisterResult, set[str
         stale.add(r.reference)
     for e in r.scans:
         try:
-            final = _final(project, e.tag) if e.tag in now else None
+            final = scans.final_of(project, now[e.tag]) if e.tag in now else None
         except Refused:
             final = None
         vol = project.work_dir / e.volume

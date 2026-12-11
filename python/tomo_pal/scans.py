@@ -31,6 +31,25 @@ def file(project: Project, s: Scan) -> Path:
     return path
 
 
+def final(project: Project, tag: str) -> Path:
+    """Scan `tag`'s final volume as the project file names it now."""
+    s = project.reload().find_scan(tag)
+    if s is None:
+        raise Refused(f"no scan {tag}")
+    return final_of(project, s)
+
+
+def final_of(project: Project, s: Scan) -> Path:
+    """Scan `s`'s final volume, which every reader of one takes from here:
+    refused while it names none or the file is gone."""
+    if s.final is None:
+        raise Refused(f"scan {s.tag} has no final volume: make it with recon.run, or name one with recon.adopt")
+    path = project.work_dir / s.final
+    if not path.is_file():
+        raise Refused(f"scan {s.tag}'s final volume {path} does not exist")
+    return path.resolve()
+
+
 def group_of(project: Project, scan: Scan) -> Group | None:
     return next((g for g in project.data.group if g.name == scan.group), None)
 

@@ -15,11 +15,11 @@ from pydantic import Field, model_validator
 from scipy import ndimage, signal
 from scipy.interpolate import CubicSpline
 
-from tomo_pal import Refused, _core
+from tomo_pal import Refused, _core, scans
 from tomo_pal.artifacts import load_h5, written
 from tomo_pal.dispatch import Context
 from tomo_pal.ops import cap
-from tomo_pal.ops.energy import StackParams, _final, _stack_out, _stack_reads, _stamp, stack_keys, stacked
+from tomo_pal.ops.energy import StackParams, _stack_out, _stack_reads, _stamp, stack_keys, stacked
 from tomo_pal.ops.registry import OptOutPath, OutputParams, Result, op
 from tomo_pal.ops.volume import seen
 from tomo_pal.project import Project, Tag
@@ -368,7 +368,7 @@ def fit(ctx: Context, p: FitParams) -> FitResult:
     ctx.project.reload()
     stack, path = stacked(ctx.project, p.series)
     stamp = _stamp(path)
-    disk = seen(ctx.project, _final(ctx.project, stack.reference), stack.box)
+    disk = seen(ctx.project, scans.final(ctx.project, stack.reference), stack.box)
     if not disk.any():
         raise Refused(f"series {p.series}'s stack lies outside what every projection saw")
     with h5py.File(path, "r") as h:

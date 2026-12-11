@@ -7,6 +7,7 @@ Every write goes through `Project.commit`.
 from __future__ import annotations
 
 import glob
+import hashlib
 import os
 import tomllib
 from contextlib import ExitStack, contextmanager
@@ -139,6 +140,10 @@ class Scan(_Model):
     # its own frames: no scan takes another's.
     center_px: float | None = None
     decisions: list[CenterDecision] = []
+    # Its final volume, resolved against the work directory: the whole
+    # volume recon.run last made of `h5`, or the one recon.adopt named. A
+    # scan whose file is written again is a new entry, without one.
+    final: str | None = None
 
 
 # A new project's [recon]: the recipe the 261003 test settled on. tomoxide's
@@ -330,7 +335,12 @@ class Project:
         record(self.path)
         # The open `whole` blocks: each one's tags, its journal's note and the scans it last noted.
         self._steps: list[list[Any]] = []
-        self.reload()
+        with self._lock():
+            raw = self.path.read_bytes()
+        self.data = _parse(raw)
+        # The file as this object first read it, then as each of its commits
+        # wrote it; None once another writer has been in between.
+        self._own: str | None = _digest(raw)
 
     @classmethod
     def create(
@@ -393,7 +403,20 @@ class Project:
         there is back if it is not written.
         """
         with self._lock():
-            return self._commit(mutation, files or {})
+            before = self.digest()
+            new = self._commit(mutation, files or {})
+            self._own = self.digest() if self._own == before else None
+            return new
+
+    def digest(self) -> str:
+        """The project file's content now, as a digest."""
+        return _digest(self.path.read_bytes())
+
+    def untouched(self) -> str | None:
+        """The file's digest when none but this object has written it since
+        it first read it; None when another has."""
+        with self._lock():
+            return self._own if self.digest() == self._own else None
 
     def _commit(self, mutation: Callable[[ProjectFile], None], files: Mapping[Path, Path]) -> ProjectFile:
         cur = self._read()
@@ -478,8 +501,7 @@ class Project:
             self._commit(back, {})
 
     def _read(self) -> ProjectFile:
-        with open(self.path, "rb") as f:
-            return ProjectFile.model_validate(tomllib.load(f))
+        return _parse(self.path.read_bytes())
 
     @contextmanager
     def _lock(self) -> Iterator[None]:
@@ -505,6 +527,14 @@ class _AsRead(Project):
 def _scans(f: ProjectFile, tags: Iterable[str]) -> dict[str, dict[str, Any] | None]:
     """Each of scans `tags` as a journal notes it, None for none."""
     return {t: (s := f.find_scan(t)) and s.model_dump(mode="json") for t in tags}
+
+
+def _parse(raw: bytes) -> ProjectFile:
+    return ProjectFile.model_validate(tomllib.loads(raw.decode()))
+
+
+def _digest(raw: bytes) -> str:
+    return hashlib.sha256(raw).hexdigest()
 
 
 def _write(path: Path, data: ProjectFile) -> None:

@@ -22,6 +22,7 @@ class StepsParams(OutputParams):
     child_step: bool = False  # first wait on SLEEP, failing if it fails; its pid in out.child
     reserved: float = 0.0  # a share reported at once before the steps, as recon ops reserve one
     say: str = ""  # printed to out.log first
+    note: bool = False  # commit the project file once the steps are done
     src: OptInPath = None  # a file it is to read
     out: OptOutPath = None
 
@@ -58,6 +59,8 @@ def _steps(ctx, p):
             time.sleep(p.dt)
             ctx.progress(p.reserved + (1 - p.reserved) * (i + 1) / p.n, f"step {i + 1}")
         part.write_text(str(p.n))
+    if p.note:
+        ctx.project.commit(lambda f: None)
     return StepsResult(n=p.n, gpu=ctx.gpu, child=child, artifacts=[p.out])
 
 

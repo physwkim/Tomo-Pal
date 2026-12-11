@@ -12,7 +12,7 @@ import pytest
 from conftest import DATA, GPU, band_at
 from pydantic import ValidationError
 
-from tomo_pal import Refused, TomoPalError, _core, dispatch
+from tomo_pal import Refused, TomoPalError, _core, dispatch, scans
 from tomo_pal.artifacts import load_h5
 from tomo_pal.ops import REGISTRY, recon
 from tomo_pal.project import RECIPE, ZBand
@@ -401,6 +401,7 @@ def test_run_writes_the_volume_with_its_provenance_and_leaves_nothing_else(
     assert setup == {"rotation_center": 32.0, "reconstruction_slice_start": 0, "reconstruction_slice_end": 7}
     assert [p.name for p in out.parent.iterdir() if p.name.startswith(f".{out.stem}")] == []
     assert capsys.readouterr().out.startswith("tomoxide 0.0.0 (fake)\n")
+    assert project.reload().find_scan("s").final == out.name
 
 
 @pytest.mark.gpu
@@ -447,6 +448,57 @@ def test_a_failed_run_says_why_and_leaves_nothing(project, run_job, tmp_path, mo
     with pytest.raises(TomoPalError, match="(?s)exited 3:.*Error: out of memory"):
         run_job(project, "recon.run", {"tag": "s"})
     assert [p.name for p in project.work_dir.iterdir() if "final_s" in p.name] == []
+    assert project.reload().find_scan("s").final is None
+
+
+@pytest.mark.gpu
+def test_only_a_run_of_every_slice_and_frame_is_recorded_as_the_scans_final(project, run_job, tmp_path, monkeypatch):
+    _scan(project, "s")
+    _decide(project, "s", center_px=64.5, tilt_deg=20.0)
+    monkeypatch.setattr(recon, "tomoxide_cli", lambda: _fake_cli(tmp_path, FAKE_RECON))
+    final = lambda: project.reload().find_scan("s").final  # noqa: E731
+    for part in ({"depth": 6}, {"frames": "even"}):
+        run_job(project, "recon.run", {"tag": "s", **part})
+        assert final() is None
+    r = run_job(project, "recon.run", {"tag": "s", "exclude_deg": [(0.0, 30.0)]})
+    assert final() == Path(r.artifacts[0]).name
+    run_job(project, "recon.run", {"tag": "s", "out": "elsewhere/v.h5"})
+    assert final() == "elsewhere/v.h5"
+
+
+def _volume(project, name, data=np.zeros((8, 4, 4), "f4"), **prov):
+    path = project.work_dir / name
+    with h5py.File(path, "w") as f:
+        f["exchange/data"] = data
+        if prov:
+            f.create_group("tomo_pal/provenance").attrs.update(prov)
+    return path
+
+
+def test_adopt_records_a_whole_volume_of_the_scan_as_its_final_until_its_file_is_written_again(project):
+    _scan(project, "s")
+    whole = {"tag": "s", "bin": 2}
+    with pytest.raises(Refused, match="no scan u"):
+        run(project, "recon.adopt", tag="u", volume=str(_volume(project, "u.h5", tag="u", bin=2)))
+    with pytest.raises(Refused, match=r"flat\.h5 holds no 3D exchange/data"):
+        run(project, "recon.adopt", tag="s", volume=str(_volume(project, "flat.h5", np.zeros((4, 4), "f4"), **whole)))
+    for name, prov, why in [
+        ("bare.h5", {}, "is of no scan its provenance names, not scan s at bin 2"),
+        ("t.h5", {"tag": "t", "bin": 2}, "is of scan t at bin 2, not scan s at bin 2"),
+        ("b4.h5", {"tag": "s", "bin": 4}, "is of scan s at bin 4, not scan s at bin 2"),
+        ("d.h5", {**whole, "z0": 2, "whole_depth": 12}, "holds 8 of the volume's 12 slices"),
+        ("even.h5", {**whole, "frames": "even"}, "is of the even frames only"),
+    ]:
+        with pytest.raises(Refused, match=re.escape(f"{name} {why}")):
+            run(project, "recon.adopt", tag="s", volume=str(_volume(project, name, **prov)))
+    assert project.reload().find_scan("s").final is None
+    v = _volume(project, "x.h5", **whole, frames="all", exclude_deg="[[0, 30]]")
+    assert run(project, "recon.adopt", tag="s", volume=str(v)).final == "x.h5"
+    assert scans.final(project, "s") == v
+    # The scan's file written again is a new scan, of which the volume is not.
+    run(project, "scan.adopt", tag="s", h5=str(project.work_dir / "s.h5"), bin=2, kind="step", overwrite=True)
+    with pytest.raises(Refused, match="scan s has no final volume: make it with recon.run, or name one with recon.adopt"):
+        scans.final(project, "s")
 
 
 def test_the_cli_is_built_only_from_the_cores_own_commit_and_arches_and_kept(tmp_path, monkeypatch):

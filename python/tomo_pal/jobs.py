@@ -72,6 +72,9 @@ class JobState(BaseModel):
     error: str | None = None
     cancel_sent: str | None = None  # when `cancel` asked the job to stop
     beat: str | None = None  # its last sign of life; None from a version that gave none
+    # The project file's digest as a done job left it when none but the job
+    # wrote it while it ran; None otherwise, or from a version that kept none.
+    project_left: str | None = None
 
     @property
     def active(self) -> bool:
@@ -174,9 +177,10 @@ def _reap(proc: subprocess.Popen, path: Path) -> None:
 def answering(project: Project, name: str, params: dict[str, Any]) -> JobState | None:
     """The done job a submit of job op `name` on `params` would only redo: the
     newest job writing its outputs, which still exist, ran these params but
-    overwrite, and nothing an op reads as it runs, the project file, the
-    stacks, its input files and what its `reads` names, changed after that job
-    was submitted. None when a submit is to start a job or be refused."""
+    overwrite, and nothing an op reads as it runs changed after it: the
+    project file since the job left it, the stacks, its input files and what
+    its `reads` names since it was submitted. None when a submit is to start a
+    job or be refused."""
     try:
         op = dispatch.lookup(name, job=True)
         p = dispatch.resolve(op, params, project)
@@ -190,7 +194,9 @@ def answering(project: Project, name: str, params: dict[str, Any]) -> JobState |
         return None
     if {**last.params, "overwrite": False} != p.model_dump(mode="json"):
         return None
-    reads = {str(project.path), *dispatch.reads(op, p, project)}
+    if last.project_left is None or last.project_left != project.digest():
+        return None
+    reads = set(dispatch.reads(op, p, project))
     reads |= {str(project.work_dir / s.h5) for s in project.reload().scan}
     # File times lag the clock by up to a kernel tick: a write in the second
     # the job was submitted in counts as after it.
@@ -394,6 +400,11 @@ def run(d: Path) -> int:
                 st.op, st.params, project=project, caller=st.caller, progress=progress, cancel=cancel_
             )
             end.update(status="done", progress=1.0, message="", eta_s=0.0, result=r.model_dump(mode="json"))
+            try:
+                end["project_left"] = project.untouched()
+            except (OSError, TomoPalError) as e:
+                # Only `answering` reads it; the op is done all the same.
+                print(f"project file not read at the end ({type(e).__name__}: {e}): no submit is answered by this job")
         except dispatch.Cancelled:
             end.update(status="cancelled")
         except BaseException as e:

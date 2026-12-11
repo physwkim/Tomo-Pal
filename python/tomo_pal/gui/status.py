@@ -3,15 +3,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from pathlib import Path
 
-from pydantic import ValidationError
-
-from tomo_pal import TomoPalError, dispatch
+from tomo_pal import Refused
 from tomo_pal.ops.chem import fit_holds, fits
 from tomo_pal.ops.energy import registration
-from tomo_pal.ops.registry import REGISTRY
 from tomo_pal.project import TILTED, Decision, Geometry, Group, Project, Scan
+from tomo_pal.scans import final_of
 
 def latest(owner: Group | Geometry | Scan, field: str) -> Decision | None:
     return next((d for d in reversed(owner.decisions) if d.field == field), None)
@@ -39,17 +36,16 @@ def unconfirmed(owner: Group | Geometry | Scan) -> list[Decision]:
 
 
 def finals(project: Project, group: Group) -> tuple[int, int]:
-    """How many of the group's scans have their final volume, of how many: a
-    scan `recon.run` refuses to name one for has none."""
-    tags = [s.tag for s in project.data.scan if s.group == group.name]
+    """How many of the group's scans have their final volume, of how many."""
+    members = [s for s in project.data.scan if s.group == group.name]
     done = 0
-    for t in tags:
+    for s in members:
         try:
-            p = dispatch.resolve(REGISTRY["recon.run"], {"tag": t}, project)
-        except (TomoPalError, ValidationError):
+            final_of(project, s)
+        except Refused:
             continue
-        done += Path(p.out).exists()
-    return done, len(tags)
+        done += 1
+    return done, len(members)
 
 
 def registered(project: Project, group: Group) -> bool:

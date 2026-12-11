@@ -174,8 +174,6 @@ def test_busy_names_the_active_job_on_a_file_from_states_already_read(project):
 
 
 def test_a_done_job_answers_a_submit_of_its_params_until_what_it_read_changes(project):
-    old = time.time() - 60
-    os.utime(project.path, (old, old))
     first = jobs.wait(project, jobs.submit(project, "test.steps", {"n": 2}, "cli").id, 20)
     assert jobs.answering(project, "test.steps", {"n": 2, "overwrite": False}).id == first.id
     assert jobs.answering(project, "test.steps", {"n": 2, "overwrite": True}) is None
@@ -186,12 +184,32 @@ def test_a_done_job_answers_a_submit_of_its_params_until_what_it_read_changes(pr
     assert jobs.wait(project, second.id, 20).status == "done"
     assert jobs.answering(project, "test.steps", {"n": 2}) is None
     assert jobs.answering(project, "test.steps", {"n": 2, "dt": 0.01}).id == second.id
+    out = project.work_dir / "artifacts/steps2.txt"
+    kept = out.read_bytes()
+    out.unlink()
+    assert jobs.answering(project, "test.steps", {"n": 2, "dt": 0.01}) is None
+    out.write_bytes(kept)
+    # The project file counts by what it holds, not by its time.
+    os.utime(project.path)
+    assert jobs.answering(project, "test.steps", {"n": 2, "dt": 0.01}).id == second.id
     project.commit(lambda f: setattr(f.gpu, "batch", [1]))
     assert jobs.answering(project, "test.steps", {"n": 2, "dt": 0.01}) is None
-    os.utime(project.path, (old, old))
-    assert jobs.answering(project, "test.steps", {"n": 2, "dt": 0.01}).id == second.id
-    (project.work_dir / "artifacts/steps2.txt").unlink()
-    assert jobs.answering(project, "test.steps", {"n": 2, "dt": 0.01}) is None
+
+
+def test_a_done_job_answers_after_its_own_commit_and_not_after_anothers_while_it_ran(project):
+    mine = {"n": 2, "note": True}
+    st = jobs.wait(project, jobs.submit(project, "test.steps", mine, "cli").id, 20)
+    assert st.status == "done" and st.project_left == project.digest()
+    assert jobs.answering(project, "test.steps", mine).id == st.id
+    slow = {"n": 4, "dt": 0.5, "note": True}
+    jid = jobs.submit(project, "test.steps", slow | {"overwrite": True}, "cli").id
+    deadline = time.monotonic() + 20
+    while not jobs.get(project, jid).message.startswith("step") and time.monotonic() < deadline:
+        time.sleep(0.05)
+    project.commit(lambda f: None)
+    st = jobs.wait(project, jid, 20)
+    assert st.status == "done" and st.project_left is None
+    assert jobs.answering(project, "test.steps", slow) is None
 
 
 def test_the_eta_leaves_out_a_share_reported_at_once(project):

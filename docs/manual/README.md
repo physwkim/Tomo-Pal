@@ -352,6 +352,11 @@ Replace it?`라고 물어 Yes면 그 결과 파일을 덮어쓰며 다시 돌린
 
    ![완료](22-batch-done.png)
 
+   만든 volume은 project에 그 scan의 최종 volume으로 적히고, 에너지 정합,
+   texture, chemistry는 이 기록만 읽는다. 기록이 생기기 전에 만든 volume은
+   `exists`로 보여도 `finals`에 세지 않으므로, **Tools ▸ Run op…**의
+   `recon.adopt`에 tag와 그 volume을 주어 한 번 적는다.
+
 4. 다른 컴퓨터에서 돌리려면 **copy for GPU**를 고르고 **Copy commands**로 셸
    명령을 복사한다.
 
