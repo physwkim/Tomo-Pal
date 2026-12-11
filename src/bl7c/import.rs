@@ -13,7 +13,7 @@ use tiff::decoder::{Decoder, DecodingResult};
 use tiff::ColorType;
 
 use super::bin::bin_mean;
-use super::{h5, open, Error, Frame, Layout, Scan};
+use super::{h5, h5_dims, open, Error, Frame, Layout, Scan};
 
 /// Frames decoded in parallel per h5 write, cut to whole angles (at least one).
 const BATCH: usize = 32;
@@ -101,7 +101,7 @@ fn write(
     // Contiguous, so each batch is one `write_slice`.
     let data = ex
         .new_dataset::<u16>()
-        .shape([n, bh, bw])
+        .shape(h5_dims([n, bh, bw]))
         .create("data")
         .map_err(h5)?;
     let mut saturated = 0;
@@ -110,7 +110,7 @@ fn write(
         let k = batch.min(n - i0);
         let (slab, sat) = binned(&lay.proj[i0 * per..(i0 + k) * per], per, (h, w), bin)?;
         saturated += sat;
-        data.write_slice(&[i0, 0, 0], &[k, bh, bw], &slab)
+        data.write_slice(&h5_dims([i0, 0, 0]), &h5_dims([k, bh, bw]), &slab)
             .map_err(h5)?;
         if !progress((i0 + k) * per, total) {
             return Err(Error::Aborted);
@@ -118,22 +118,22 @@ fn write(
     }
     let (white, _) = binned(&lay.flat, 1, (h, w), bin)?;
     ex.new_dataset::<u16>()
-        .shape([lay.flat.len(), bh, bw])
+        .shape(h5_dims([lay.flat.len(), bh, bw]))
         .create("data_white")
         .and_then(|d| d.write_raw(&white))
         .map_err(h5)?;
     ex.new_dataset::<f32>()
-        .shape([lay.theta_white.len()])
+        .shape(h5_dims([lay.theta_white.len()]))
         .create("theta_white")
         .and_then(|d| d.write_raw(&lay.theta_white))
         .map_err(h5)?;
     ex.new_dataset::<u16>()
-        .shape([1, bh, bw])
+        .shape(h5_dims([1, bh, bw]))
         .create("data_dark")
         .and_then(|d| d.write_raw(&vec![0u16; bh * bw]))
         .map_err(h5)?;
     ex.new_dataset::<f32>()
-        .shape([n])
+        .shape(h5_dims([n]))
         .create("theta")
         .and_then(|d| d.write_raw(&lay.theta))
         .map_err(h5)?;
@@ -283,9 +283,9 @@ mod tests {
         tif(&d.join("FF_00000.tif"), 5, 4, |_| 7);
     }
 
-    fn read<T: rust_hdf5::H5Type>(f: &H5File, name: &str) -> (Vec<usize>, Vec<T>) {
+    fn read<T: rust_hdf5::H5Type>(f: &H5File, name: &str) -> (Vec<u64>, Vec<T>) {
         let d = f.dataset(name).unwrap();
-        (d.shape(), d.read_raw().unwrap())
+        (d.shape().unwrap(), d.read_raw().unwrap())
     }
 
     fn attr<T: rust_hdf5::H5Type>(g: &rust_hdf5::H5Group, name: &str) -> T {
@@ -445,7 +445,7 @@ mod tests {
             .and_then(|g| g.create_group("data"))
             .and_then(|g| {
                 g.new_dataset::<u16>()
-                    .shape([n, 5, 4])
+                    .shape([n as u64, 5, 4])
                     .chunk(&[1, 5, 4])
                     .max_shape(&[None, Some(5), Some(4)])
                     .create("data")

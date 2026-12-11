@@ -6,7 +6,7 @@ use std::path::Path;
 
 use rust_hdf5::{DatatypeMessage, FileLocking, H5Dataset, H5File};
 
-use super::Error;
+use super::{h5_dims, Error};
 
 pub(crate) const DATA: &str = "entry/data/data";
 
@@ -35,7 +35,8 @@ pub(crate) fn read(
             format!("{fh}x{fw}, not {h}x{w} as the first projection"),
         ));
     }
-    ds.read_slice::<u16>(&[i0, 0, 0], &[k, h, w]).map_err(h5)
+    ds.read_slice::<u16>(&h5_dims([i0, 0, 0]), &h5_dims([k, h, w]))
+        .map_err(h5)
 }
 
 /// Read only, and not refused where the file system takes no lock (a NAS):
@@ -49,7 +50,7 @@ fn open(path: &Path) -> Result<H5File, Error> {
 
 fn shape(path: &Path, ds: &H5Dataset) -> Result<(usize, usize, usize), Error> {
     let format = |why: String| Error::Format(path.to_owned(), why);
-    let s = ds.shape();
+    let s = ds.shape().map_err(|e| Error::H5(path.to_owned(), e))?;
     let [n, h, w] = s[..] else {
         return Err(format(format!(
             "{DATA} is {:?}, not frames x rows x columns",
@@ -61,7 +62,7 @@ fn shape(path: &Path, ds: &H5Dataset) -> Result<(usize, usize, usize), Error> {
             size: 2,
             signed: false,
             ..
-        } => Ok((n, h, w)),
+        } => Ok((n as usize, h as usize, w as usize)),
         t => Err(format(format!("{DATA} holds {t}, not 16-bit unsigned"))),
     }
 }
