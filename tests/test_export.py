@@ -136,7 +136,7 @@ def test_mip_takes_each_axis_maximum(project, run_job, small_bands):
     v = vol[2:33]
     for k, axis in [("z", 0), ("y", 1), ("x", 2)]:
         np.testing.assert_array_equal(a[k], v.max(axis))
-    assert meta == {"z": [2, 33], "shape": [37, 12, 10]}
+    assert meta == {"z": [2, 33], "shape": [31, 12, 10]}
 
 
 @pytest.mark.golden

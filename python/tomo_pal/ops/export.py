@@ -217,7 +217,7 @@ class MipParams(RangeParams, OutputParams):
 
 class MipResult(Result):
     z: tuple[int, int]
-    shape: tuple[int, int, int]  # of the volume
+    shape: tuple[int, int, int]  # of the slices projected
 
 
 def _mip_out(p: MipParams, _: Project) -> dict[str, str]:
@@ -241,6 +241,6 @@ def mip(ctx: Context, p: MipParams) -> MipResult:
         np.maximum(mz, v.max(0), out=mz)
         my[a - z0 : b - z0], mx[a - z0 : b - z0] = v.max(1), v.max(2)
         ctx.progress((b - z0) / (z1 - z0), f"slice {b - z0}/{z1 - z0}")
-    r = MipResult(z=p.z, shape=d.shape, artifacts=[p.out])
+    r = MipResult(z=p.z, shape=(z1 - z0, ny, nx), artifacts=[p.out])
     save_h5(p.out, r.model_dump(mode="json", exclude={"artifacts"}), z=mz, y=my, x=mx)
     return r.with_arrays(z=mz, y=my, x=mx)
