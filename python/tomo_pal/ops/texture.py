@@ -29,7 +29,7 @@ from tomo_pal.dispatch import Context
 from tomo_pal.ops.chem import Box, FitParams, fit_holds, fits, spectrum_path
 from tomo_pal.ops.curve import _refuse_part, _within
 from tomo_pal.ops.energy import _final, _stamp, off_reference, stacked
-from tomo_pal.ops.registry import OptOutPath, OutputParams, Result, op
+from tomo_pal.ops.registry import OptOutPath, OutputParams, Result, ZRange, op
 from tomo_pal.ops.volume import provenance, seen, tilt_of
 from tomo_pal.project import Project, Scan, Tag
 
@@ -75,7 +75,7 @@ class ParticlesParams(OutputParams):
     series: Tag
     # Slices [start, stop) of the reference's final volume. Default: its
     # group's sample band and 80 full-resolution voxels each side.
-    z: tuple[int, int] | None = None
+    z: ZRange | None = None
     out: OptOutPath = None  # default artifacts/<series>_particles.h5
 
 

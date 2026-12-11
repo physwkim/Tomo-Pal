@@ -34,7 +34,7 @@ from tomo_pal.artifacts import in_place, load_h5, save_h5, staged
 from tomo_pal.dispatch import Context, refuse_scan_file, validate
 from tomo_pal.ops.align import TiltFocus, TiltScanResult, _band_as_read, _digest, _padded, _stem
 from tomo_pal.ops.recon import Recipe, _build_cli, _checked
-from tomo_pal.ops.registry import LAMINO, REGISTRY, InPath, OptInPath, OptOutPath, OutputParams, Params, Result, op
+from tomo_pal.ops.registry import LAMINO, REGISTRY, InPath, OptInPath, OptOutPath, OutputParams, Params, Result, ZRange, op
 from tomo_pal.ops.scan import _import_lock, _put, _relative
 from tomo_pal.ops.volume import provenance
 from tomo_pal.project import CenterDecision, Project, Scan, Tag
@@ -136,7 +136,7 @@ class MeasureParams(OutputParams):
     volume: InPath  # a reconstruction of this scan or of one moved from it
     center_px: float | None = None  # the volume's; default: its provenance
     tilt_deg: float | None = None  # the volume's; default: its provenance
-    z: tuple[int, int] | None = None  # [z0, z1) of the volume; default: of its 200-slice bands every 100, the best matched
+    z: ZRange | None = None  # [z0, z1) of the volume; default: of its 200-slice bands every 100, the best matched
     per_frame: bool = False  # every frame measured and moved by its own shift; default: by the smooth curve
     step_deg: float = Field(0.5, gt=0)  # without per_frame: the spacing of the measured frames
     smooth_deg: float = Field(1.0, ge=0)  # gaussian sigma of the smooth curve
@@ -766,7 +766,7 @@ class LoopParams(OutputParams):
     tag: str  # the scan with the original frames
     volume: InPath  # a reconstruction of it: the center, tilt and recipe the rounds start at
     new_tag: Tag  # the frames moved by the rounds' curve
-    z: tuple[int, int] | None = None  # [z0, z1) every round measures; default: the band round 0 picks
+    z: ZRange | None = None  # [z0, z1) every round measures; default: the band round 0 picks
     max_rounds: int = Field(12, ge=1)
     max_change_px: float = Field(0.1, gt=0)  # stop once a round moves the smooth curve by less; stop_rule curve does not read it
     stop_rule: StopRule = "change"  # change: max_change_px; curve: the curve rule, for a 3D-XANES map energy
@@ -1744,7 +1744,7 @@ class ClimbParams(OutputParams):
     tag: str  # the scan with the original frames
     volume: InPath  # a reconstruction of it, or of a scan moved from it: the center, tilt and recipe the climb starts at
     new_tag: Tag  # the frames moved by the climbed curve
-    z: tuple[int, int] | None = None  # [z0, z1) of `volume` the climb sharpens; default: align.curve_measure's band
+    z: ZRange | None = None  # [z0, z1) of `volume` the climb sharpens; default: align.curve_measure's band
     seed: OptInPath = None  # an `align.stage_curve`, or any scan's curve, that the climbed harmonics add to
     frames_on_gpu: bool = True  # the whole stack on the GPU; off: in host memory, a chunk of angles uploaded at a time
     roll_deg: float = 0.0  # the frames turned by this before the climb, as align.curve_apply turns them
@@ -2104,7 +2104,7 @@ class HoldoutParams(OutputParams):
     new_tag: Tag  # names the scans it writes: <new_tag>_even, <new_tag>_odd and each one's <half>_moved
     method: Literal["climb", "loop"] = "climb"  # each half through align.curve_climb or align.curve_loop
     per_frame: bool = False  # the loop's
-    z: tuple[int, int] | None = None  # [z0, z1) both halves align and are scored on; default: the even half's pick
+    z: ZRange | None = None  # [z0, z1) both halves align and are scored on; default: the even half's pick
     frames_on_gpu: bool = True  # the halves' alignment's, and the scoring's
 
 
@@ -2455,7 +2455,7 @@ class GeometryParams(OutputParams):
     volume: InPath  # a reconstruction of it turned by `roll_deg`: the center, tilt and recipe cycle 1 starts at
     new_tag: Tag  # the frames moved by the newest cycle's curve and turned by its roll
     method: Literal["climb", "rounds"] = "climb"  # each cycle's curve: align.curve_climb's or align.curve_loop's
-    z: tuple[int, int] | None = None  # [z0, z1) of `volume` every cycle's curve sharpens; default: the band cycle 1 picks
+    z: ZRange | None = None  # [z0, z1) of `volume` every cycle's curve sharpens; default: the band cycle 1 picks
     roll_deg: float = 0.0  # the roll cycle 1 runs at
     max_cycles: int = Field(4, ge=1)
     max_rounds: int = Field(12, ge=1)  # align.curve_loop's, as the next two: only method rounds reads them

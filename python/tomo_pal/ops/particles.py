@@ -31,7 +31,7 @@ from tomo_pal import Refused
 from tomo_pal.artifacts import load_h5, save_h5
 from tomo_pal.dispatch import Context
 from tomo_pal.ops.energy import StackParams, _stack_out, _stack_reads, _stamp, stack_keys, stacked
-from tomo_pal.ops.registry import InPath, OptOutPath, OutputParams, Result, op
+from tomo_pal.ops.registry import InPath, OptOutPath, OutputParams, Result, ZRange, op
 from tomo_pal.project import Project, Tag
 
 SIZE_EDGES_UM = (0, 3, 4, 5, 6, 7.5, 8.5, 10, 1e9)  # size classes of the jump_rel median
@@ -406,7 +406,7 @@ def collective(pos: np.ndarray, disp: np.ndarray, good: np.ndarray, sigma: float
 class SegmentParams(OutputParams):
     volume: InPath  # a reconstruction (exchange/data [z, y, x]); below the edge, particles brightest
     voxel_um: float = Field(gt=0)  # its voxel
-    z: tuple[int, int] | None = None  # slices [start, stop); default: the particle layer (texture) +- 8 um
+    z: ZRange | None = None  # slices [start, stop); default: the particle layer (texture) +- 8 um
     field_frac: float = Field(0.84, gt=0, le=1)  # disc of this fraction of the half width, about the volume's middle
     h: float = Field(0.6, gt=0)  # voxels: distance-transform maxima at least this high split particles
     hole_um2: float = Field(6.0, ge=0)  # holes this small in a slice are filled (a hollow core); larger ones are the space between particles

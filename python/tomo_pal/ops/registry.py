@@ -12,7 +12,7 @@ import re
 from dataclasses import dataclass
 from typing import Annotated, Any, Callable, Iterable, Literal, get_args, get_origin
 
-from pydantic import BaseModel, ConfigDict, PrivateAttr
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, PrivateAttr
 
 from tomo_pal.project import Kind, ProjectFile
 
@@ -44,6 +44,23 @@ OptOutPath = Annotated[str | None, _Out]
 InPath = Annotated[str, _In]
 # An `InPath` the caller may omit (`= None`): the op does without it.
 OptInPath = Annotated[str | None, _In]
+
+
+def _range(z: tuple[int, int]) -> tuple[int, int]:
+    if not 0 <= z[0] < z[1]:
+        raise ValueError(f"z {z} is not [z0, z1) with 0 <= z0 < z1")
+    return z
+
+
+def _rows(z: tuple[int, int]) -> tuple[int, int]:
+    if not 0 <= z[0] <= z[1]:
+        raise ValueError(f"slices {z} are not (first, last) with 0 <= first <= last")
+    return z
+
+
+# Every op's range of a volume's slices is one of the two.
+ZRange = Annotated[tuple[int, int], AfterValidator(_range), Field(description="slices [z0, z1)")]
+Rows = Annotated[tuple[int, int], AfterValidator(_rows), Field(description="slices first to last, inclusive")]
 
 
 class Params(BaseModel):

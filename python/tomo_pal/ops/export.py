@@ -19,22 +19,13 @@ from pydantic import AfterValidator, Field
 from tomo_pal import Refused, dxchange, scans, units
 from tomo_pal.artifacts import save_h5, written
 from tomo_pal.dispatch import Context
-from tomo_pal.ops.registry import InPath, OptOutPath, OutputParams, Params, Result, op
+from tomo_pal.ops.registry import InPath, OptOutPath, OutputParams, Params, Result, ZRange, op
 from tomo_pal.ops.volume import data, provenance, tilt_of
 from tomo_pal.project import Project
 
 BAND_BYTES = 256 << 20  # float32 read per band
 SAMPLE = 8  # every SAMPLE-th slice sets the window, as export_tiff.py
 HIST_BINS = 256
-
-
-def _range(z: tuple[int, int]) -> tuple[int, int]:
-    if not 0 <= z[0] < z[1]:
-        raise ValueError(f"z {z} is not [z0, z1) with 0 <= z0 < z1")
-    return z
-
-
-ZRange = Annotated[tuple[int, int], AfterValidator(_range), Field(description="slices [z0, z1)")]
 
 
 class RangeParams(Params):

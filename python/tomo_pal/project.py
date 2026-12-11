@@ -257,6 +257,19 @@ def _refuse_one_name(before: ProjectFile, after: ProjectFile) -> None:
             raise Refused(f"series {n} holds {twice} eV: a stack names its energies to 0.01 eV, and these are one, {k}")
 
 
+def _refuse_band(before: ProjectFile, after: ProjectFile) -> None:
+    """Refused where the change from `before` to `after` gives a group a z
+    band, decided or in a decision, that is not rows first < last of its
+    volume: a rule on the change, as `_refuse_one_name` is."""
+    was = {g.name: g for g in before.group}
+    for g in after.group:
+        old = was.get(g.name)
+        had = [] if old is None else [old.z_band, *(d.value for d in old.decisions)]
+        for zb in [g.z_band, *(d.value for d in g.decisions)]:
+            if zb is not None and zb not in had and not 0 <= zb.z[0] < zb.z[1] < zb.depth:
+                raise Refused(f"group {g.name}: z {list(zb.z)} is not rows first < last of the {zb.depth}-deep volume")
+
+
 def _of_center(group: dict[str, Any]) -> list[Any]:
     return [d for d in group.get("decisions", []) if isinstance(d, dict) and d.get("field") == "center_px"]
 
@@ -354,6 +367,7 @@ class Project:
         cur.project.revision += 1
         new = ProjectFile.model_validate(cur.model_dump())
         _refuse_one_name(was, new)
+        _refuse_band(was, new)
         with ExitStack() as held:
             if files:
                 held.enter_context(restored(self.path, files, self._recover, {"revision": new.project.revision}))

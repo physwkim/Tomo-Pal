@@ -18,7 +18,7 @@ from pydantic import BaseModel, Field
 from tomo_pal import Refused, _core, scans, units
 from tomo_pal.artifacts import save_h5
 from tomo_pal.dispatch import Context
-from tomo_pal.ops.registry import LAMINO, TOMO, OptOutPath, OutputParams, Params, Result, op
+from tomo_pal.ops.registry import LAMINO, TOMO, OptOutPath, OutputParams, Params, Result, Rows, op
 from tomo_pal.project import Group, Project, Scan
 
 DEFAULT_TILT_DEG = 20.0
@@ -128,7 +128,7 @@ Estimator = Literal["vo", "entropy", "pc"]
 class EstimateParams(Params):
     tag: str
     method: Estimator = "vo"
-    slices: tuple[int, int] | None = None  # vo, entropy: inclusive; default: the group's z band, else the middle 10
+    slices: Rows | None = None  # vo, entropy: inclusive; default: the group's z band, else the middle 10
     search_px: float = Field(50.0, gt=0)  # vo: the coarse search about the middle column
 
 
@@ -182,7 +182,7 @@ class HalvesParams(OutputParams):
     tag: str
     center_px: float | None = None  # where the search starts; default: pc's estimate (the first projection's pair)
     search_px: float = Field(4.0, gt=0)  # the first grid, start ± search_px (two scan pixels or more) in steps of one
-    slices: tuple[int, int] | None = None  # inclusive; default: the group's z band, else the middle 10
+    slices: Rows | None = None  # inclusive; default: the group's z band, else the middle 10
     recipe: dict[str, Any] | None = None  # default: the project's [recon]
     out: OptOutPath = None  # default artifacts/<tag>_halves_c<start>_<digest>.h5
 
