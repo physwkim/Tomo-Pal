@@ -41,14 +41,14 @@ def main(argv: list[str] | None = None) -> int:
     load_all()
     if a.cmd == "job":
         return jobs.run(Path(a.dir))
-    project = Project(a.project)
-    op = REGISTRY.get(a.op)
-    job = op is not None and op.cost == "job"
 
     def progress(frac: float, msg: str) -> None:
         print(f"{frac:6.1%} {msg}", file=sys.stderr)
 
     try:
+        project = Project(a.project)
+        op = REGISTRY.get(a.op)
+        job = op is not None and op.cost == "job"
         if op is not None and op.gpu and not job:
             # Before stdin is read: the process this becomes reads the params.
             launch.pin(lambda: project.data.gpu.interactive)
@@ -63,7 +63,7 @@ def main(argv: list[str] | None = None) -> int:
         with redirect_stdout(sys.stderr):
             res = dispatch.run(a.op, params, project=project, caller="cli", progress=progress)
     except (TomoPalError, ValidationError) as e:
-        print(f"tomo-pal: {e}", file=sys.stderr)
+        print(f"tomo-pal: {dispatch.message(e)}", file=sys.stderr)
         return 2
     print(res.model_dump_json(indent=1))
     return 0

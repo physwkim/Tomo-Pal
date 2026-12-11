@@ -669,6 +669,21 @@ def test_cli_runs_an_op_and_prints_its_result(project, tmp_path, capsys):
     assert (out["n"], out["artifacts"]) == (2, [str(project.work_dir / "artifacts/steps2.txt")])
     assert main(["run", "--project", str(project.path), "test.steps", str(params)]) == 2
     assert "steps2.txt exists; pass overwrite" in capsys.readouterr().err
+    # Params and a project file that do not validate are told as a refusal is, in one line.
+    params.write_text('{"n": "x"}')
+    assert main(["run", "--project", str(project.path), "test.steps", str(params)]) == 2
+    err = capsys.readouterr().err
+    assert err.startswith("tomo-pal: n: Input should be a valid integer") and "validation error" not in err and "https://" not in err
+    bad = tmp_path / "bad.toml"
+    bad.write_text(project.path.read_text().replace('kind = "lamino"', 'kind = "nope"'))
+    assert 'kind = "nope"' in bad.read_text()
+    assert main(["run", "--project", str(bad), "test.steps", str(params)]) == 2
+    err = capsys.readouterr().err
+    assert err.startswith("tomo-pal: geometry.kind: Input should be") and "ProjectFile" not in err and "https://" not in err
+    # No project there is a refusal too.
+    assert main(["run", "--project", str(tmp_path / "none/project.toml"), "test.steps", str(params)]) == 2
+    assert capsys.readouterr().err == f"tomo-pal: no project file {tmp_path / 'none/project.toml'}\n"
+    params.write_text('{"n": 2}')
     # What the op prints for a job's out.log stays off the result.
     params.write_text('{"n": 2, "say": "tomoxide 0.12.0", "overwrite": true}')
     assert main(["run", "--project", str(project.path), "test.steps", str(params)]) == 0

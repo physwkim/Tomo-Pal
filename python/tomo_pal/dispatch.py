@@ -34,6 +34,17 @@ class Cancelled(Exception):
     """An op call its cancel cut short, whatever the op raised."""
 
 
+def message(e: BaseException) -> str:
+    """`e` as its reader is told it, by every caller: a refusal as it is,
+    invalid params or project values as each field and what is wrong with
+    it, without pydantic's header and links."""
+    if isinstance(e, ValidationError):
+        return "; ".join(": ".join(filter(None, [".".join(map(str, x["loc"])), x["msg"]])) for x in e.errors())
+    if isinstance(e, TomoPalError):
+        return str(e)
+    return f"{type(e).__name__}: {e}"
+
+
 def log_path(project: Project) -> Path:
     return project.work_dir / "log.jsonl"
 
@@ -218,12 +229,8 @@ def logged(
             if isinstance(e, Cancelled):
                 raise
             raise Cancelled(entry["error"]) from e
-        if isinstance(e, Refused):
-            entry.update(status="refused", error=str(e))
-        elif isinstance(e, ValidationError):
-            entry.update(status="invalid", error=str(e))
-        else:
-            entry.update(status="error", error=f"{type(e).__name__}: {e}")
+        status = "refused" if isinstance(e, Refused) else "invalid" if isinstance(e, ValidationError) else "error"
+        entry.update(status=status, error=message(e))
         raise
     finally:
         _open.pop(id(entry), None)

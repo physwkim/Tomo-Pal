@@ -11,7 +11,7 @@ from typing import Any
 from matplotlib import font_manager, rcParams
 from silx.gui import qt
 
-from tomo_pal import jobs, remote
+from tomo_pal import TomoPalError, jobs, remote
 from tomo_pal.jobs import JobState
 from tomo_pal.launch import ENV
 from tomo_pal.ops.registry import REGISTRY, Result
@@ -541,7 +541,7 @@ class MainWindow(qt.QMainWindow):
             return
         try:
             Project(path)
-        except (OSError, ValueError) as e:  # read here: the window is gone once it runs again
+        except (TomoPalError, OSError, ValueError) as e:  # read here: the window is gone once it runs again
             qt.QMessageBox.warning(self, "Open project", f"{path}: {message(e)}")
             return
         self.close()

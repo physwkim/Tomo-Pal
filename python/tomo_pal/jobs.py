@@ -394,11 +394,10 @@ def run(d: Path) -> int:
             end.update(status="done", progress=1.0, message="", eta_s=0.0, result=r.model_dump(mode="json"))
         except dispatch.Cancelled:
             end.update(status="cancelled")
-        except Refused as e:
-            end.update(status="failed", error=str(e))
         except BaseException as e:
-            traceback.print_exc()
-            end.update(status="failed", error=f"{type(e).__name__}: {e}")
+            if not isinstance(e, Refused):
+                traceback.print_exc()
+            end.update(status="failed", error=dispatch.message(e))
 
     artifacts.gate(lambda: _live(d))
     w = threading.Thread(target=work, name=f"job {st.id}")

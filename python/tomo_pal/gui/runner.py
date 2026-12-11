@@ -20,6 +20,7 @@ from silx.gui import qt
 from silx.gui.utils.concurrent import submitToQtMainThread
 
 from tomo_pal import TomoPalError, _core, dispatch, jobs
+from tomo_pal.dispatch import message
 from tomo_pal.jobs import JobState
 from tomo_pal.ops.registry import REGISTRY, Result
 from tomo_pal.project import Project
@@ -36,14 +37,6 @@ def by_hand(slot: Callable[[], None]) -> None:
         slot()
     finally:
         _by_hand.reset(t)
-
-
-def message(e: BaseException) -> str:
-    if isinstance(e, ValidationError):
-        return "; ".join(f"{'.'.join(map(str, x['loc']))}: {x['msg']}" for x in e.errors())
-    if isinstance(e, TomoPalError):
-        return str(e)
-    return f"{type(e).__name__}: {e}"
 
 
 class Runner(qt.QObject):

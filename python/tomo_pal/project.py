@@ -277,7 +277,7 @@ class Project:
         self.path = Path(path).resolve()
         if not self.path.is_file():
             # Before its lock file is made beside it.
-            raise FileNotFoundError(f"no project file {self.path}")
+            raise Refused(f"no project file {self.path}")
         # The open `whole` blocks: each one's tags, its journal's note and the scans it last noted.
         self._steps: list[list[Any]] = []
         self.reload()
