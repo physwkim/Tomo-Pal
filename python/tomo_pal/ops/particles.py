@@ -8,8 +8,8 @@ bimodal NCM811), where each step was checked by eye against the volumes:
   solid (chemistry reads solid voxels only).
 - particles.table: the particle's spectrum is the mean of its solid core
   voxels at every energy, after the 3x3 median and a local background;
-  objects with little Ni (edge jump < `jump_rel_min` of the size-matched
-  median) are flagged as not NCM (their normalised spectrum is noise).
+  objects with little Ni (edge jump < `edge_min` of their own contrast
+  below the edge) are flagged as not NCM (their normalised spectrum is noise).
 - particles.pair: another state's stack read on this state's particles; a
   verdict whether the two scans show the same region at all; the change
   of each particle and its own displacement with the electrode's common
@@ -33,8 +33,6 @@ from tomo_pal.dispatch import Context
 from tomo_pal.ops.energy import StackParams, _stack_out, _stack_reads, _stamp, stack_keys, stacked
 from tomo_pal.ops.registry import InPath, OptOutPath, OutputParams, Result, ZRange, op
 from tomo_pal.project import Project, Tag
-
-SIZE_EDGES_UM = (0, 3, 4, 5, 6, 7.5, 8.5, 10, 1e9)  # size classes of the jump_rel median
 
 
 # ---------------------------------------------------------------- helpers
@@ -323,14 +321,19 @@ def _cores(lab: np.ndarray, solid: np.ndarray, valid: np.ndarray, labs: np.ndarr
 
 def spectra(E: np.ndarray, C: dict, core: np.ndarray, labs: np.ndarray) -> dict:
     """Per particle: mean of each energy over its core, the edge jump (last -
-    first), the normalised spectrum, index (mean of the inner energies' normalised
-    values; lower = edge at higher energy = more oxidised), E05 and E08 (where
-    the normalised spectrum first crosses 0.5, 0.8; linear between energies)."""
+    first), edge (the jump over the first energy's mean, the particle's
+    contrast below the edge: blur and partial volume scale both alike, so it
+    does not change with the particle's size), the normalised spectrum, index
+    (mean of the inner energies' normalised values; lower = edge at higher
+    energy = more oxidised), E05 and E08 (where the normalised spectrum first
+    crosses 0.5, 0.8; linear between energies). Over a jump or a contrast
+    that is not positive the ratio is NaN, not upside down."""
     m = np.stack([ndimage.mean(C[float(e)], core, labs) for e in E], 1)
     jump = m[:, -1] - m[:, 0]
     with np.errstate(divide="ignore", invalid="ignore"):
-        nrm = (m - m[:, :1]) / jump[:, None]
-    out = dict(jump=jump, index=nrm[:, 1:-1].mean(1), n_core=np.bincount(core.ravel(), minlength=core.max() + 1)[labs])
+        nrm = np.where(jump[:, None] > 0, (m - m[:, :1]) / jump[:, None], np.nan)
+        edge = np.where(m[:, 0] > 0, jump / m[:, 0], np.nan)
+    out = dict(jump=jump, edge=edge, index=nrm[:, 1:-1].mean(1), n_core=np.bincount(core.ravel(), minlength=core.max() + 1)[labs])
     for lev, nm in ((0.5, "e05"), (0.8, "e08")):
         e = np.full(len(labs), np.nan)
         for i in range(len(labs)):
@@ -340,13 +343,6 @@ def spectra(E: np.ndarray, C: dict, core: np.ndarray, labs: np.ndarray) -> dict:
                 e[i] = E[j - 1] + (lev - nrm[i, j - 1]) * (E[j] - E[j - 1]) / (nrm[i, j] - nrm[i, j - 1])
         out[nm] = e
     return out
-
-
-def jump_rel(jump: np.ndarray, d_eq: np.ndarray) -> np.ndarray:
-    """Edge jump over the median of particles of the same size class."""
-    cls = np.digitize(d_eq, SIZE_EDGES_UM[1:-1])
-    med = np.array([np.nanmedian(jump[cls == c]) if (cls == c).any() else np.nan for c in range(len(SIZE_EDGES_UM) - 1)])
-    return jump / med[cls]
 
 
 def particle_shift(A: np.ndarray, B: np.ndarray, m: np.ndarray, R: int = 3) -> tuple[np.ndarray, float]:
@@ -481,7 +477,7 @@ class TableParams(OutputParams):
     median_px: int = Field(3, ge=0)
     bg_um: float = Field(6.5, gt=0)  # local background: gaussian of the space outside the particles
     turn_max_deg: float = Field(1.5, ge=0)  # searched turn between the segmentation and the stack
-    jump_rel_min: float = Field(0.4, ge=0)  # below: little Ni, not an active particle
+    edge_min: float = Field(0.3, ge=0)  # the jump over the contrast below the edge; below: little Ni, not NCM
     out: OptOutPath = None  # default artifacts/<series>_particle_table.h5
 
 
@@ -542,8 +538,8 @@ def table(ctx: Context, p: TableParams) -> TableResult:
     averaged over the particle's solid core (one voxel in, its hollow core
     out), normalised by the edge jump (last - first energy) -> index (mean
     of the inner energies; lower = more oxidised), E05, E08, the jump and
-    jump_rel (over the median of its size class: below `jump_rel_min` the
-    object has little Ni and is flagged not NCM). The segmentation is
+    edge (the jump over the particle's contrast at the first energy: below
+    `edge_min` the object has little Ni and is flagged not NCM). The segmentation is
     registered onto the stack by its particle mask (turn within
     `turn_max_deg`, shift, planes). Writes the table, the labels and solid
     mask on the stack grid and the stack's particle mask."""
@@ -565,16 +561,15 @@ def table(ctx: Context, p: TableParams) -> TableResult:
     core = _cores(lab, sol, valid, labs)
     sp = spectra(E, C, core, labs)
     d_eq = arr["d_eq"][labs - 1]
-    jr = jump_rel(sp["jump"], d_eq)
-    ok = (sp["n_core"] >= 3) & (jr >= p.jump_rel_min) & (sp["index"] > 0) & (sp["index"] < 1.6)
+    ok = (sp["n_core"] >= 3) & (sp["edge"] >= p.edge_min) & (sp["index"] > 0) & (sp["index"] < 1.6)
     cz, cy, cx = (np.array(c) for c in zip(*ndimage.center_of_mass(np.ones_like(lab, np.uint8), lab, labs)))
-    res = TableResult(series=p.series, stack=stamp, particles=int(labs.size), ncm=int(ok.sum()), not_ncm=int((jr < p.jump_rel_min).sum()),
+    res = TableResult(series=p.series, stack=stamp, particles=int(labs.size), ncm=int(ok.sum()), not_ncm=int((sp["edge"] < p.edge_min).sum()),
                       overlap=reg["overlap"][1], turn_deg=reg["turn_deg"],
                       index_median=float(np.nanmedian(sp["index"][ok])) if ok.any() else None,
                       e05_median_ev=float(np.nanmedian(sp["e05"][ok])) if ok.any() else None, artifacts=[p.out])
     save_h5(p.out, res.model_dump(mode="json", exclude={"artifacts"}) | {"voxel_um": p.voxel_um, "registration": reg, "energies": E.tolist(),
                                                                          "segmentation": str(p.segmentation), "params": p.model_dump(mode="json")},
-            label=labs, d_eq=d_eq, z=cz, y=cy, x=cx, n_core=sp["n_core"], jump=sp["jump"], jump_rel=jr, index=sp["index"],
+            label=labs, d_eq=d_eq, z=cz, y=cy, x=cx, n_core=sp["n_core"], jump=sp["jump"], edge=sp["edge"], index=sp["index"],
             e05=sp["e05"], e08=sp["e08"], ok=ok, labels=lab, solid=sol.astype(np.uint8), ncm=ncm.astype(np.uint8), valid=valid.astype(np.uint8))
     return res
 

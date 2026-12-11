@@ -103,11 +103,17 @@ def test_a_segmentation_is_read_where_the_stacks_box_lies_in_its_volume():
     np.testing.assert_array_equal(solid, got > 0)
 
 
-def test_the_jump_is_judged_against_particles_of_the_same_size():
-    d = np.r_[np.full(20, 5.0), np.full(20, 10.0)]
-    jump = np.r_[np.full(19, 1.0), 0.2, np.full(20, 8.0)]
-    jr = P.jump_rel(jump, d)
-    assert jr[19] == pytest.approx(0.2) and np.allclose(jr[20:], 1.0)
+def test_the_edge_is_read_against_the_particles_own_contrast():
+    # Mean of particles 1-4 at three energies: NCM; NCM at a fifth of the contrast
+    # (small, blurred); no edge (debris); no contrast below the edge.
+    E = np.array([8335.0, 8350.0, 8365.0])
+    m = np.array([[1.0, 1.8, 2.0], [0.2, 0.36, 0.4], [1.0, 1.02, 0.95], [-0.1, 0.2, 0.3]])
+    core = np.repeat(np.arange(1, 5, dtype=np.int32), 5)[None, None]
+    C = {float(e): m[core[0, 0] - 1, i][None, None].astype(np.float32) for i, e in enumerate(E)}
+    sp = P.spectra(E, C, core, np.arange(1, 5))
+    assert sp["edge"][:2] == pytest.approx([1.0, 1.0]) and sp["index"][:2] == pytest.approx([0.8, 0.8])
+    assert sp["edge"][2] < 0 and np.isnan([sp["index"][2], sp["e05"][2], sp["e08"][2]]).all()
+    assert np.isnan(sp["edge"][3])
 
 
 def test_even_odd_and_excluded_frames(tmp_path):
@@ -157,7 +163,8 @@ def test_the_ops_follow_the_particles_of_a_series_into_itself(stacked, run_job):
     seg = run_job(p, "particles.segment", {"volume": str(src), "voxel_um": VX, "z": (0, density.shape[0]), "field_frac": 1.0, "pore_min_d_um": 3.0})
     assert seg.particles == 2 and seg.hollow == 1
     tab = run_job(p, "particles.table", {"series": "s", "segmentation": seg.artifacts[0], "voxel_um": VX, "bg_um": 3.0})
-    assert tab.particles == 2 and tab.overlap > 0.8
+    # The bead, thirty core voxels, shows the ball's edge.
+    assert tab.particles == tab.ncm == 2 and tab.overlap > 0.8
     # Not s_particles.h5, which is chem.particles'.
     assert tab.artifacts == [str(p.work_dir / "artifacts/s_particle_table.h5")]
     with pytest.raises(Refused, match="structure_particles.h5 is not a table of particles.table"):
