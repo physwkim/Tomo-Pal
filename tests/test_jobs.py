@@ -232,7 +232,7 @@ def test_a_job_whose_op_fails_because_the_cancel_killed_its_child_is_cancelled(p
 
 def test_a_job_deaf_inside_a_call_is_stopped_after_the_grace_and_leaves_no_part(project):
     st = jobs.submit(project, "test.steps", {"n": 1, "dt": 60}, "cli")
-    until((project.work_dir / "artifacts/.steps1.part.txt").exists)
+    until(lambda: list((project.work_dir / "artifacts").glob(".steps1.*.part.txt")))
     t0 = time.monotonic()
     jobs.cancel(project, st.id)
     st = jobs.wait(project, st.id, 20)
@@ -267,7 +267,7 @@ def test_a_tidy_that_fails_after_a_stopped_job_leaves_the_jobs_end_and_raises_no
 
     monkeypatch.setattr(jobs, "Project", broken)
     st = jobs.submit(project, "test.steps", {"n": 1, "dt": 60}, "cli")
-    until((project.work_dir / "artifacts/.steps1.part.txt").exists)
+    until(lambda: list((project.work_dir / "artifacts").glob(".steps1.*.part.txt")))
     jobs.cancel(project, st.id)
     jobs.wait(project, st.id, 20)
     until(lambda: opened)
@@ -403,7 +403,7 @@ def test_a_submit_that_fails_after_starting_the_process_leaves_none_running(proj
     assert started[0].wait(10) != 0
     (st,) = jobs.list_(project)
     assert (st.status, st.pid) == ("failed", None)
-    assert not (project.work_dir / "artifacts/.steps1.part.txt").exists()
+    assert not list((project.work_dir / "artifacts").glob(".steps1.*"))
     # Its output is free again.
     again = jobs.submit(project, "test.steps", {"n": 1}, "cli")
     assert jobs.wait(project, again.id, 20).status == "done"

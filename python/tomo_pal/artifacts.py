@@ -22,18 +22,39 @@ from tomo_pal import locks
 
 # This process's scratch files in open `scratch` blocks.
 _scratch: set[Path] = set()
+# The records of the projects this process has opened.
+_records: set[Path] = set()
+
+
+def record(path: Path) -> None:
+    """A scratch file under record `path`'s directory is journalled beside
+    it from here on, for `recover` to remove after a killed process."""
+    _records.add(path)
 
 
 @contextmanager
 def scratch(path: Path) -> Iterator[Path]:
-    """`path`, removed when the block ends, or by `discard` when the process
-    exits from under the block."""
-    _scratch.add(path)
-    try:
-        yield path
-    finally:
-        path.unlink(missing_ok=True)
-        _scratch.discard(path)
+    """`path`, removed when the block ends, by `discard` when the process
+    exits from under the block, or by `recover` once a killed one is gone."""
+    at = Path(os.path.abspath(path))
+    beside = max((r for r in _records if at.is_relative_to(r.parent)), key=lambda r: len(r.parts), default=None)
+    with ExitStack() as held:
+        if beside is not None:
+            journal = beside.with_name(f".{beside.name}.{_me}.{next(_kept):08d}.scratch")
+            _line(held.enter_context(_journal(journal)), {"scratch": str(at.relative_to(beside.parent))})
+            held.callback(_forget, journal)
+        _scratch.add(path)
+        try:
+            yield path
+        finally:
+            path.unlink(missing_ok=True)
+            _scratch.discard(path)
+
+
+def _forget(journal: Path) -> None:
+    # Windows removes no file its maker has open: `recover` removes it.
+    with suppress(PermissionError):
+        journal.unlink(missing_ok=True)
 
 
 def discard() -> None:
@@ -240,8 +261,17 @@ def recover(
     or the record it was writing landed (`landed` of its notes; None for a
     block that wrote none of its own). A holder is dead when its journal's
     lock is free, as the record's lock tells a dead committer: no pid, which
-    another host's process may bear."""
+    another host's process may bear. The scratch files of dead processes are
+    removed."""
     root = beside.parent
+    for journal in root.glob(f".{glob.escape(beside.name)}.*.scratch"):
+        with suppress(FileNotFoundError):
+            with locks.locked(journal, "r+", 0) as f:
+                if f is None:
+                    continue
+                for x in _lines(f):
+                    (root / x["scratch"]).unlink(missing_ok=True)
+            _forget(journal)
     dead: list[tuple[Path, ExitStack, list[dict[str, Any]], bool | None]] = []
     try:
         # A process's inner blocks before its outer ones.
@@ -300,10 +330,11 @@ def staged(path: str | os.PathLike[str]) -> Iterator[Path]:
     """A scratch name beside `path` to write, for `Project.commit` to rename
     to `path` with the record that names it; removed when the block ends. It
     keeps `path`'s suffix: a writer that appends a missing one writes the
-    name given."""
+    name given, and this process's own: none removes another's with a dead
+    one's of the same output."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    with scratch(path.with_name(f".{path.stem}.part{path.suffix}")) as part:
+    with scratch(path.with_name(f".{path.stem}.{_me}.part{path.suffix}")) as part:
         yield part
 
 

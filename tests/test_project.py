@@ -279,7 +279,37 @@ def test_what_a_killed_process_held_is_put_back_by_the_next_to_open_the_project(
         assert (scans, a.read_bytes(), n.read_bytes()) == ([("a", 4), ("n", 2)], b"new", b"new")
     else:
         assert (scans, a.read_bytes(), n.exists()) == ([("a", 2)], b"old", False)
-    assert not [p.name for p in project.work_dir.iterdir() if p.suffix in (".kept", ".held")]
+    assert not [p.name for p in project.work_dir.iterdir() if p.suffix in (".kept", ".held", ".scratch", ".tmp") or ".part" in p.name]
+
+
+_STAGED = """
+import sys
+from pathlib import Path
+from tomo_pal import artifacts
+from tomo_pal.project import Project
+
+project = Project(sys.argv[1])
+with artifacts.staged(project.work_dir / "h5/a.h5") as part, artifacts.scratch(part.with_suffix(".toml")) as config:
+    part.write_bytes(b"half")
+    config.write_bytes(b"its")
+    print(part.name, flush=True)
+    sys.stdin.read()
+"""
+
+
+def test_the_scratch_files_of_a_killed_process_are_removed_by_the_next_to_open_the_project(project):
+    with subprocess.Popen([sys.executable, "-c", _STAGED, str(project.path)], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
+        part = project.work_dir / "h5" / child.stdout.readline().decode().strip()
+        # A living process's are left to it, and its own name them: another's of the same output is another file.
+        with artifacts.staged(project.work_dir / "h5/a.h5") as mine:
+            assert mine != part
+        Project(project.path)
+        assert (part.read_bytes(), part.with_suffix(".toml").read_bytes()) == (b"half", b"its")
+        child.kill()
+    assert part.exists()
+    Project(project.path)
+    assert list((project.work_dir / "h5").iterdir()) == []
+    assert [p.name for p in project.work_dir.iterdir() if p.suffix == ".scratch"] == []
 
 
 def test_what_a_living_process_holds_is_left_to_it(project):

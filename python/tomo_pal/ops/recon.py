@@ -566,9 +566,7 @@ def run(ctx: Context, p: RunParams) -> RunResult:
     0..360; through 0 when `to` is the lower). Both
     read a temporary copy of the scan that keeps only those projections."""
     scan, path = scans.find(ctx.project, p.tag)
-    subset = None
-    if p.frames != "all" or p.exclude_deg:
-        subset = Path(p.out).with_name(f".{Path(p.out).stem}_frames.h5")
+    subset = p.frames != "all" or bool(p.exclude_deg)
     exe = tomoxide_cli()
     # The job's out.log names the build that ran.
     sys.stdout.write(subprocess.run([str(exe), "--version"], capture_output=True, encoding="utf-8", check=True).stdout)
@@ -576,12 +574,12 @@ def run(ctx: Context, p: RunParams) -> RunResult:
     tail: deque[str] = deque(maxlen=40)
     done = (0, 1, 0.0)
     # The part ends in .h5, which the CLI keeps instead of appending one.
-    with written(out) as part, scratch(out.with_name(f".{out.stem}.toml")) as config, scratch(subset or out.with_name(f".{out.stem}.none")) as sub:
+    with written(out) as part, scratch(part.with_suffix(".toml")) as config, scratch(part.with_suffix(".frames.h5")) as sub:
         kept = None
-        if subset is not None:
+        if subset:
             ctx.progress(0.01, f"{p.frames} frames")
             kept = frame_subset(path, sub, p.frames, p.exclude_deg)
-        argv = [str(exe), "--backend", "cuda", "recon", str(sub if subset is not None else path), "--config", str(config)]
+        argv = [str(exe), "--backend", "cuda", "recon", str(sub if subset else path), "--config", str(config)]
         argv += ["--center", repr(units.center_for_scan(scan, p.center_px))]
         if p.tilt_deg is not None:
             argv += ["--lamino_angle", repr(p.tilt_deg)]

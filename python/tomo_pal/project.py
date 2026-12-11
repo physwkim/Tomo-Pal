@@ -6,6 +6,7 @@ Every write goes through `Project.commit`.
 
 from __future__ import annotations
 
+import glob
 import os
 import tomllib
 from contextlib import ExitStack, contextmanager
@@ -16,7 +17,7 @@ import tomli_w
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from tomo_pal import Refused, locks
-from tomo_pal.artifacts import put, recover, restored
+from tomo_pal.artifacts import put, record, recover, restored
 
 
 class _Model(BaseModel):
@@ -278,6 +279,7 @@ class Project:
         if not self.path.is_file():
             # Before its lock file is made beside it.
             raise Refused(f"no project file {self.path}")
+        record(self.path)
         # The open `whole` blocks: each one's tags, its journal's note and the scans it last noted.
         self._steps: list[list[Any]] = []
         self.reload()
@@ -384,6 +386,9 @@ class Project:
 
     def _recover(self) -> None:
         """Under the lock."""
+        # `_write`'s, of a committer killed before its rename: the lock's holder is the one writer.
+        for tmp in self.path.parent.glob(f".{glob.escape(self.path.name)}.*.tmp"):
+            tmp.unlink(missing_ok=True)
         recover(self.path, self._landed, self._undo)
 
     def _landed(self, notes: list[dict[str, Any]]) -> bool | None:
