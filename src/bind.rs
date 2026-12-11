@@ -602,9 +602,9 @@ impl Stack {
     /// centre scored by its mean slice focus over the rows `band`, else on
     /// `slice`: `(frames [len(centers), ny, nx], focus per centre, the rows
     /// scored, inclusive)`. A fired `cancel` stops it at its next filter
-    /// tile, angle chunk or candidate. `progress(done, of)` runs as a band
-    /// is scored: per candidate under a tilt, per slice in parallel beam;
-    /// an exception from it is raised here once the sweep ends.
+    /// tile, angle chunk or candidate. `progress(done, of)` runs after each
+    /// candidate of a band is scored; an exception from it is raised here
+    /// once the sweep ends.
     #[pyo3(signature = (tilt_deg, slice, band, centers, cancel=None, progress=None))]
     fn center_sweep<'py>(
         slf: &Bound<'py, Self>,
@@ -862,17 +862,17 @@ impl Stack {
         Ok((focus, mid, numpy(py, &layer)?))
     }
 
-    /// Rows `z.0..=z.1` of the reconstruction at `tilt_deg`, held to score
-    /// per-projection shifts and a centre: back-projected directly with
-    /// `recipe`'s filter, whatever its algorithm. The frames stay on the GPU
-    /// with `frames_on_gpu`, else in host memory, a chunk of angles uploaded
-    /// at a time. Refused for a recipe with stripe or phase prep, which it
-    /// does not apply.
+    /// Rows `z.0..=z.1` of the reconstruction at `tilt_deg` (`None` is
+    /// parallel beam), held to score per-projection shifts and a centre:
+    /// back-projected directly with `recipe`'s filter, whatever its
+    /// algorithm. The frames stay on the GPU with `frames_on_gpu`, else in
+    /// host memory, a chunk of angles uploaded at a time. Refused for a
+    /// recipe with stripe or phase prep, which it does not apply.
     fn band_focus(
         &self,
         py: Python<'_>,
         recipe: &str,
-        tilt_deg: f32,
+        tilt_deg: Option<f32>,
         z: (usize, usize),
         frames_on_gpu: bool,
     ) -> PyResult<BandFocus> {
