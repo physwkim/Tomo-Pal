@@ -418,8 +418,11 @@ def test_adopt_checks_the_file_against_what_it_is_told(project, raw, run_job, tm
         adopt(tag="a", raw=STEP_RAW)
     with pytest.raises(Refused, match="scan f exists"):
         adopt(tag="f")
-    assert adopt(tag="a").shape == (4, 2, 3)
-    assert Project(project.path).data.find_scan("a").raw == FLY_RAW
+    # A scan's file is one scan's, however a scan comes by it.
+    with pytest.raises(Refused, match="scan a: .*f_bin2.h5 is scan f's file"):
+        adopt(tag="a")
+    assert adopt(tag="f", overwrite=True).shape == (4, 2, 3)
+    assert Project(project.path).data.find_scan("f").raw == FLY_RAW
 
     bad = tmp_path / "bad.h5"
     with h5py.File(bad, "w") as f:

@@ -1,5 +1,6 @@
 import json
 import re
+import shutil
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -177,7 +178,8 @@ def test_center_halves_finds_the_axis_where_one_pair_misses_it(project, run_job)
     assert far.start_from == "params" and far.center_px == pytest.approx(r.center_px, abs=0.01)
     assert min(far.candidates_px) < 125.5
     # A scan binned 16 is searched two of its pixels a side, not search_px / 16.
-    run(project, "scan.adopt", tag="b", h5=str(path), bin=16, kind="step")
+    copy = shutil.copy(path, project.work_dir / "b.h5")
+    run(project, "scan.adopt", tag="b", h5=str(copy), bin=16, kind="step")
     b = run_job(project, "align.center_halves", {"tag": "b", "center_px": 63.5 * 16 + 7.5})
     assert b.center_px == pytest.approx(60.5 * 16 + 7.5, abs=4)
 

@@ -270,6 +270,25 @@ def _refuse_band(before: ProjectFile, after: ProjectFile) -> None:
                 raise Refused(f"group {g.name}: z {list(zb.z)} is not rows first < last of the {zb.depth}-deep volume")
 
 
+def _owners(f: ProjectFile, work_dir: Path) -> dict[Path, list[str]]:
+    """The scans of each scan file, by tag."""
+    at: dict[Path, list[str]] = {}
+    for s in f.scan:
+        at.setdefault((work_dir / s.h5).resolve(), []).append(s.tag)
+    return at
+
+
+def _refuse_one_file(before: ProjectFile, after: ProjectFile, work_dir: Path) -> None:
+    """Refused where the change from `before` to `after` gives a scan the
+    file of another: a scan's file is one scan's. A rule on the change, as
+    `_refuse_one_name` is."""
+    was = _owners(before, work_dir)
+    for path, tags in _owners(after, work_dir).items():
+        if len(tags) > 1 and tags != was.get(path):
+            new = next((t for t in tags if t not in was.get(path, [])), tags[-1])
+            raise Refused(f"scan {new}: {path} is scan {next(t for t in tags if t != new)}'s file")
+
+
 def _of_center(group: dict[str, Any]) -> list[Any]:
     return [d for d in group.get("decisions", []) if isinstance(d, dict) and d.get("field") == "center_px"]
 
@@ -367,6 +386,7 @@ class Project:
         cur.project.revision += 1
         new = ProjectFile.model_validate(cur.model_dump())
         _refuse_one_name(was, new)
+        _refuse_one_file(was, new, self.work_dir)
         _refuse_band(was, new)
         with ExitStack() as held:
             if files:
