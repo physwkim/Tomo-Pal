@@ -336,7 +336,8 @@ Replace it?`라고 물어 Yes면 그 결과 파일을 덮어쓰며 다시 돌린
 1. 위 머리글에 group과 적용될 레시피가 나온다(`group mount_step: recipe [recon]
    algorithm = 'fourierrec', filter_name = 'parzen', dtype = 'float32'`). 표는
    group의 scan마다 center px, tilt °, algorithm, filter, 출력 파일, 상태(`exists`,
-   `to make`)다. 아래에 batch GPU의 사용 여부가 나온다.
+   `to make`, `not recorded`, `not a final volume: <이유>`)다. 아래에 batch GPU의
+   사용 여부가 나온다.
 
    ![batch](20-batch.png)
 
@@ -354,10 +355,11 @@ Replace it?`라고 물어 Yes면 그 결과 파일을 덮어쓰며 다시 돌린
 
    만든 volume은 project에 그 scan의 최종 volume으로 적히고, 에너지 정합,
    texture, chemistry는 이 기록만 읽는다. 기록이 생기기 전에 만든 volume은
-   `exists`로 보여도 `finals`에 세지 않으므로, **Tools ▸ Run op…**의
-   `recon.adopt`에 tag와 그 volume을 주어 한 번 적는다. 적힌 파일이 앱 밖에서
-   바뀌어 그 scan 전체의 volume이 아니게 되면 최종 volume이 없는 것으로 세고,
-   그것을 읽는 작업은 이유를 들어 거부된다.
+   상태가 `not recorded`이고 `finals`에 세지 않는다. 그 행을 골라 **Adopt
+   selected**를 누르면 그 scan의 최종 volume으로 한 번 적힌다(`recon.adopt`).
+   그 scan 전체의 volume이 아닌 파일은(다른 bin, 일부 slice나 frame, 앱 밖에서
+   바뀐 기록된 파일) 상태가 `not a final volume: <이유>`이고, 최종 volume이 없는
+   것으로 세며, 그것을 읽는 작업은 이유를 들어 거부된다.
 
 4. 다른 컴퓨터에서 돌리려면 **copy for GPU**를 고르고 **Copy commands**로 셸
    명령을 복사한다.

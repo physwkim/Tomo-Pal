@@ -1634,6 +1634,40 @@ def test_a_batch_refresh_reads_the_project_once_and_says_what_it_could_not_read(
     assert win.statusBar().currentMessage() == "Batch: OSError: Stale file handle"
 
 
+def test_a_batch_row_names_a_whole_volume_the_project_does_not_record_and_adopt_records_it(app, win):
+    win.set_context(tag="s")
+    win.show_tab("Batch")
+    tab, says = win.tabs["Batch"], win.statusBar().currentMessage
+    pump(app, 0.1)
+    out = dispatch.resolve(REGISTRY["recon.run"], {"tag": "s"}, win.project).out
+    name, g = os.path.basename(out), win.find_group()
+    # Scan s's volume made before finals were recorded, but of another bin: no final, nothing to adopt.
+    with open(out, "wb") as f:
+        f.write((win.project.work_dir / "v.h5").read_bytes())
+    with h5py.File(out, "r+") as f:
+        f["tomo_pal/provenance"].attrs["bin"] = 4
+    tab.refresh()
+    assert tab.table.item(0, 6).text() == "not a final volume: is of scan s at bin 4, not scan s at bin 2"
+    tab.table.selectRow(0)
+    by_hand(tab.adopt_selected)
+    assert says() == "Batch: skipped s: see the state column"
+    with h5py.File(out, "r+") as f:
+        f["tomo_pal/provenance"].attrs["bin"] = 2
+    tab.refresh()
+    assert tab.table.item(0, 6).text() == "not recorded" and status.finals(win.project, g) == (0, 1)
+    tab.table.selectRow(0)
+    by_hand(tab.adopt_selected)
+    assert pump(app, 5, lambda: tab.table.item(0, 6).text() == "exists")
+    assert says() == f"Batch: {name} recorded as scan s's final volume" and status.finals(win.project, g) == (1, 1)
+    # The record changed outside the app: no final, and why.
+    with h5py.File(out, "r+") as f:
+        depth = f["exchange/data"].shape[0]
+        f["tomo_pal/provenance"].attrs.update(z0=1, whole_depth=depth + 2)
+    tab.refresh()
+    assert tab.table.item(0, 6).text() == f"not a final volume: holds {depth} of the volume's {depth + 2} slices"
+    assert status.finals(win.project, g) == (0, 1)
+
+
 @pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="POSIX modes, as a user they bind")
 def test_batch_says_on_its_gpu_badge_that_the_gpu_locks_have_no_place(app, win, tmp_path, monkeypatch):
     win.set_context(tag="s")
