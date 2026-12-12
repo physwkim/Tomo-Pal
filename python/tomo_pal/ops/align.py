@@ -697,10 +697,9 @@ def angle_sweep(ctx: Context, p: AngleSweepParams) -> AngleSweepResult:
     exposures cut evenly at the speed asked for. `slip_deg` is the best
     candidate refined by the parabola through it and its neighbours;
     `align.angle_apply` writes it into the scan. On synthetic 360° scans it
-    reads 1.1× the true slip less 0.33° (−0.33 at none, +1.88 at +2, −2.53
-    at −2): the reconstruction weighs every frame alike, and a stretch makes
-    the seam between the last frame and the first wider or narrower than the
-    steps. The 261003 lamino scans (0.54–0.90° a step) read −0.02 to −0.37°.
+    reads the true slip within 0.08° (+0.07 at none, +2.04 at +2, −1.99 at
+    −2). The 261003 lamino scans (0.54–0.90° a step) read −0.00 to −0.28°,
+    and −0.48 at N667's doubtful center.
     A job: one reconstruction per candidate, 4 s at bin 2 for N571. Arrays
     in `out`: `candidates_deg`, `focus`, and `layer` [candidate, y, x], the
     middle slice of `slices`."""

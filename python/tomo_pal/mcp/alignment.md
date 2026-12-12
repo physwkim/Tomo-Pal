@@ -114,8 +114,8 @@ citing the figure.
   focus with the angles stretched about the first until the last has moved
   each slip; `align_angle_apply(tag, slip_deg)` writes it in, and 0 restores
   the angles as imported. Run it at the decided center and tilt. It reads
-  1.1× the true slip less 0.33° on synthetic 360° scans, so a slip under
-  half a degree is not one; the 261003 lamino scans read −0.02 to −0.37°.
+  the true slip within 0.08° on synthetic 360° scans; the 261003 lamino
+  scans read −0.00 to −0.28°, and −0.48° at N667's doubtful center.
 
 ## 6. Motion the steps above cannot see: the shift curve
 

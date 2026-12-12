@@ -2769,7 +2769,7 @@ def test_the_angle_sweep_reads_how_far_the_stage_outran_the_scans_angles(project
     run(project, "scan.adopt", tag="m", h5=str(path), bin=2, kind="step")
     params = {"tag": "m", "center_px": 2 * center_b + 0.5, "tilt_deg": tilt, "half_width_deg": 8.0, "step_deg": 1.0}
     r = run_job(project, "align.angle_sweep", params)
-    assert r.verdict == "resolved" and r.slip_deg == pytest.approx(2.0, abs=0.4)
+    assert r.verdict == "resolved" and r.slip_deg == pytest.approx(2.0, abs=0.1)
     # Applied, the angles are those the frames were taken at, and a sweep
     # again reads the same slip against the angles as imported.
     run(project, "align.angle_apply", tag="m", slip_deg=r.slip_deg)
