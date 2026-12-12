@@ -98,7 +98,8 @@ citing the figure.
   Its `wrap` is a sample the volume cuts at one end showing at the other
   (Fourier z is periodic): texture there is not sample to widen the band to.
   Decide `z_band` with the bin, tilt and depth (slices) of the volume it was
-  read from; an op at another tilt carries it there.
+  read from, its tilt_deg null in parallel beam, never left out; an op at
+  another tilt carries it there.
 - `recon_run`'s `depth` keeps only that many slices about the middle: a
   smaller file in nearly the same time. `align_curve_measure`,
   `align_curve_loop`, `align_curve_climb` and `align_geometry_loop` refuse

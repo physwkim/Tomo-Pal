@@ -13,10 +13,15 @@ from tomo_pal.ops.registry import Params, Result, op
 from tomo_pal.project import CenterDecision, Decision, GeometryDecision, Method, ProjectFile, ZBand, is_under
 
 
+class ZBandValue(ZBand):
+    # Said, not left out: stored, a parallel-beam band has no tilt (TOML has no null).
+    tilt_deg: float | None
+
+
 class DecideParams(Params):
     group: str
     field: Literal["z_band"]
-    value: ZBand  # rows of the volume it was read from
+    value: ZBandValue  # rows of the volume it was read from
     evidence: list[str] = Field(min_length=1)  # files under the work directory
     method: Method | None = None
     note: str = ""
@@ -43,11 +48,13 @@ def _recorded(ctx: Context, evidence: list[str]) -> tuple[list[str], Literal["us
 def decide(ctx: Context, p: DecideParams) -> DecideResult:
     """Set mount group `group`'s z_band and record the decision with its
     evidence: the images or artifacts it was read from, under the work
-    directory, and how it was read: `method` eye or focus. A decision made
-    over MCP is recorded as the agent's, for a person to confirm. A center
-    is a scan's: `scan.decide`; the tilt and roll are the project's:
+    directory, and how it was read: `method` eye or focus. `value`'s tilt_deg
+    is that volume's, null in parallel beam: it is not left out. A decision
+    made over MCP is recorded as the agent's, for a person to confirm. A
+    center is a scan's: `scan.decide`; the tilt and roll are the project's:
     `geometry.decide`."""
     evidence, by = _recorded(ctx, p.evidence)
+    band = ZBand(**p.value.model_dump())
     previous = None
 
     def mutate(f: ProjectFile) -> None:
@@ -56,8 +63,8 @@ def decide(ctx: Context, p: DecideParams) -> DecideResult:
         if g is None:
             raise Refused(f"no group {p.group}")
         previous = g.z_band
-        g.z_band = p.value
-        g.decisions.append(Decision(field=p.field, value=p.value, by=by, evidence=evidence, method=p.method, note=p.note))
+        g.z_band = band
+        g.decisions.append(Decision(field=p.field, value=band, by=by, evidence=evidence, method=p.method, note=p.note))
 
     ctx.project.commit(mutate)
     return DecideResult(previous=previous, by=by)

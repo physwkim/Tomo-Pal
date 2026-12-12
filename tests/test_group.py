@@ -82,6 +82,19 @@ def test_a_center_is_a_scans_and_a_band_a_groups(project, name, params):
         run(project, name, **{"evidence": ["e.png"], **params})
 
 
+def test_a_z_band_is_decided_with_its_tilt_said_null_in_parallel_beam(project):
+    project.commit(lambda f: f.group.append(Group(name="m")))
+    (project.work_dir / "e.png").write_bytes(b"")
+    band = {"z": [1, 2], "bin": 2, "depth": 9}
+    # Left out, it was stored as a parallel-beam band, carried wrong to a tilted volume.
+    with pytest.raises(ValidationError, match="tilt_deg"):
+        run(project, "group.decide", group="m", field="z_band", value=band, evidence=["e.png"])
+    assert project.reload().group[0].z_band is None
+    run(project, "group.decide", group="m", field="z_band", value=band | {"tilt_deg": None}, evidence=["e.png"])
+    g = project.reload().group[0]
+    assert g.z_band == ZBand(z=(1, 2), bin=2, tilt_deg=None, depth=9) == g.decisions[0].value
+
+
 def test_the_tilt_and_roll_are_the_projects_not_a_groups(project):
     project.commit(lambda f: f.group.append(Group(name="m")))
     (project.work_dir / "e.png").write_bytes(b"")
