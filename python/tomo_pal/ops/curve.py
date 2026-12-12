@@ -1920,16 +1920,26 @@ def _climb(
     each evaluation's focus over the start's."""
     start = score(q0)
     tried: list[tuple[float, np.ndarray]] = []
+    # With every parameter bounded, L-BFGS-B's first step is the gradient
+    # itself: 1.4e-4 px long on the ncm scan's frames level, gaining under
+    # ftol, which ended the climb there. Climbing q / s makes it 1 px long,
+    # as L-BFGS-B takes it unbounded.
+    norm = float(np.linalg.norm(start[1])) / start[0]
+    s = 1 / np.sqrt(norm) if norm > 0 else 1.0
+    y0 = q0 / s
 
-    def fg(q: np.ndarray) -> tuple[float, np.ndarray]:
+    def fg(y: np.ndarray) -> tuple[float, np.ndarray]:
         # L-BFGS-B's first call is the start, scored already.
-        F, g = start if not tried and np.array_equal(q, q0) else score(q)
+        first = not tried and np.array_equal(y, y0)
+        q = q0 if first else s * y
+        F, g = start if first else score(q)
         tried.append((F, q.copy()))
         on_eval(F / start[0])
-        return -F / start[0], -g / start[0]
+        return -F / start[0], -s * g / start[0]
 
     opts = {"maxfun": maxfun, "maxiter": maxfun, "ftol": 1e-6, "gtol": 1e-8, "maxls": 10}
-    r = minimize(fg, q0, jac=True, method="L-BFGS-B", bounds=list(zip(-bound, bound)), options=opts)
+    r = minimize(fg, y0, jac=True, method="L-BFGS-B", bounds=list(zip(-bound / s, bound / s)), options=opts)
+    r.x, r.jac, r.hess_inv = s * r.x, r.jac / s, s**2 * r.hess_inv
     return tried, r
 
 

@@ -954,7 +954,9 @@ def test_curve_climb_climbs_the_stages_drift_over_a_whole_turn(project, run_job)
     # `drift`, the first and last frames were left 2 px off in dy and 4 in dx.
     off = curve._less_move(a["theta_deg"], {"dy_px": a["dy_smooth"] - dy, "dx_px": a["dx_smooth"] - dx}, tilt)
     assert all(u.std() < 0.2 and np.abs(u - u.mean()).max() < 1.0 for u in off.values())
-    assert max(r.own_px) < 0.05
+    # Little is left to the frames: without `drift` their own shift was
+    # 0.45 px rms in dx, with it 0.06 in dy.
+    assert max(r.own_px) < 0.1
     # Only the frames where the turn starts tell the drift, and their dy
     # barely changes the band's focus: of dy's 6 px it read 4.
     assert 3 < r.drift_px[0] < 7 and r.drift_px[1] == pytest.approx(-12, abs=0.5)
@@ -1097,6 +1099,21 @@ def test_a_climb_that_starts_at_the_top_is_settled_and_one_out_of_evaluations_is
     far = lambda q: (2.0 - float((q[0] - 0.9) ** 2 + 1e-3 * (q[1] - 0.9) ** 2), np.array([-2 * (q[0] - 0.9), -2e-3 * (q[1] - 0.9)]))
     _, r = _climb(far, np.zeros(2), np.ones(2), 2, lambda _: None)
     assert not _settled(r)
+
+
+@pytest.mark.parametrize("steep", [1e-3, 1e-5])
+def test_a_climb_reaches_the_top_however_little_the_focus_changes_per_parameter(steep):
+    from tomo_pal.ops.curve import _climb, _settled
+
+    # 50 parameters, the top 7.4 px from the start, as gentle as the frames
+    # level's focus at 1e-5: its first step, the gradient itself, gained
+    # under ftol.
+    top = np.linspace(0.5, 1.5, 50)
+    hill = lambda q: (1.0 - steep * float((q - top) @ (q - top)), -2 * steep * (q - top))
+    tried, r = _climb(hill, np.zeros(50), np.full(50, 20.0), 60, lambda _: None)
+    best = max(tried, key=lambda t: t[0])[1]
+    assert _settled(r) and np.abs(best - top).max() < 1e-3
+    np.testing.assert_allclose(r.x, best)
 
 
 @pytest.mark.gpu
