@@ -15,7 +15,7 @@ from scipy import ndimage
 from tomo_pal import Exists, Refused, _core, dispatch, jobs, scans
 from tomo_pal import project as project_file
 from tomo_pal.artifacts import load_h5, save_h5
-from tomo_pal.ops import REGISTRY, curve
+from tomo_pal.ops import REGISTRY, align, curve
 from tomo_pal.project import Project, ZBand
 
 
@@ -2734,3 +2734,45 @@ def test_a_loop_report_judges_every_part_of_the_rule_from_the_records_numbers(pr
         rec = path.record(reason)
         assert rec["converged"] == (why(rec, limit=p.max_update_px, stall=p.stall_px, min_gain=p.min_gain, max_center_px=p.max_center_px) == "")
     assert [path.converged(reason) for reason, path in ends] == [True, False, False, True, True, False, False, False, False, True]
+
+
+def test_angle_apply_stretches_the_angles_as_imported_and_zero_restores_them(project):
+    theta = np.array([0.0, 90.0, 180.0, 270.0])
+    _scan(project, "s", theta)
+    path = scans.find(project, "s")[1]
+    for slip in (3.0, 1.0):
+        r = run(project, "align.angle_apply", tag="s", slip_deg=slip)
+        assert scans.theta_deg(path) == pytest.approx(theta * (1 + slip / 270))
+    # Against the angles as imported, not those of the slip before.
+    assert (r.previous_deg, r.slip_deg) == (3.0, 1.0)
+    run(project, "align.angle_apply", tag="s", slip_deg=0.0)
+    assert scans.theta_deg(path) == pytest.approx(theta)
+    with h5py.File(path) as f:
+        assert f["exchange/theta_imported"][()].tolist() == theta.tolist()
+
+
+@pytest.mark.gpu
+def test_the_angle_sweep_reads_how_far_the_stage_outran_the_scans_angles(project, run_job):
+    # The stage turned 2° further by the last frame (half a frame's step)
+    # than the angles, cut evenly, say.
+    n, size, center_b, tilt = 90, 128, 66.0, 20.0
+    theta = np.arange(n) * 360.0 / n
+    band = _blobs((80, size, size))
+    band -= band.mean(axis=(1, 2), keepdims=True)
+    frames = np.array(_core.LaminoReprojector(band, 0, 80, tilt, center_b, size).project(align.slipped(theta, 2.0).tolist()))
+    path = project.work_dir / "m.h5"
+    with h5py.File(path, "w") as f:
+        f["exchange/data"] = np.rint(np.exp(-0.5 * (frames - frames.min()) / np.ptp(frames)) * 60000).astype("u2")
+        f["exchange/data_white"] = np.full((1, size, size), 60000, "u2")
+        f["exchange/data_dark"] = np.zeros((1, size, size), "u2")
+        f["exchange/theta"] = theta.astype("f4")
+    run(project, "scan.adopt", tag="m", h5=str(path), bin=2, kind="step")
+    params = {"tag": "m", "center_px": 2 * center_b + 0.5, "tilt_deg": tilt, "half_width_deg": 8.0, "step_deg": 1.0}
+    r = run_job(project, "align.angle_sweep", params)
+    assert r.verdict == "resolved" and r.slip_deg == pytest.approx(2.0, abs=0.4)
+    # Applied, the angles are those the frames were taken at, and a sweep
+    # again reads the same slip against the angles as imported.
+    run(project, "align.angle_apply", tag="m", slip_deg=r.slip_deg)
+    again = run_job(project, "align.angle_sweep", params | {"overwrite": True})
+    assert scans.theta_deg(path) == pytest.approx(align.slipped(theta, r.slip_deg), abs=1e-4)
+    assert (again.applied_deg, again.slip_deg) == (r.slip_deg, pytest.approx(r.slip_deg, abs=1e-3))

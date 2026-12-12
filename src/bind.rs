@@ -18,13 +18,14 @@ use tomoxide::align::PreppedStack;
 use tomoxide::backend::Backend;
 use tomoxide::config::Config;
 use tomoxide::cuda::LaminoTileFn;
+use tomoxide::io::DatasetReader;
 use tomoxide::pipeline::PrepOptions;
 use tomoxide::prep::alignment::{warp_frames as warp, FrameAffine};
 use tomoxide::recon::center::{SampleBand, SweepVerdict, TiltFocus};
 use tomoxide::xanes::{magnification_corr_factors, MagnificationParams};
 use tomoxide::{
-    Angles, Beam, Center, CpuBackend, CudaBackend, Detector, Error, Geometry, Layout, PhaseMethod,
-    StripeMethod, Tomo, Volume,
+    Angles, Beam, Center, CpuBackend, CudaBackend, Dataset, Detector, Error, Geometry, Layout,
+    PhaseMethod, StripeMethod, Tomo, Volume,
 };
 
 use crate::prep;
@@ -695,6 +696,23 @@ impl Stack {
         .map_err(tomoxide_err)
     }
 
+    /// The stack of the DXchange file at `path` as `Stack(path)` loads it,
+    /// at angles `theta_deg` instead of the file's: one per projection.
+    #[staticmethod]
+    fn with_theta(py: Python<'_>, path: PathBuf, theta_deg: Vec<f32>) -> PyResult<Stack> {
+        let theta = theta_deg.iter().map(|t| t.to_radians()).collect();
+        py.detach(|| {
+            let mut file = tomoxide::io::open_dxchange(&path.to_string_lossy())?;
+            let mut at = Angled {
+                file: file.as_mut(),
+                theta,
+            };
+            PreppedStack::from_reader(&CpuBackend, &path, &mut at)
+        })
+        .map(Stack)
+        .map_err(tomoxide_err)
+    }
+
     /// The stack of projections `indices` only, in that order.
     fn select(&self, py: Python<'_>, indices: Vec<usize>) -> PyResult<Stack> {
         py.detach(|| self.0.select(&indices))
@@ -938,6 +956,35 @@ impl Stack {
         }
         let foci = r.map_err(tomoxide_err)?;
         Ok(Value::Array(foci.iter().map(focus_json).collect()).to_string())
+    }
+}
+
+/// A DXchange file read at other angles than its own, radians.
+struct Angled<'a> {
+    file: &'a mut dyn DatasetReader,
+    theta: Vec<f32>,
+}
+
+impl DatasetReader for Angled<'_> {
+    fn read_sizes(&mut self) -> tomoxide::Result<(usize, usize, usize, usize, usize)> {
+        self.file.read_sizes()
+    }
+
+    fn read_theta(&mut self) -> tomoxide::Result<Vec<f32>> {
+        let (n, ..) = self.file.read_sizes()?;
+        if n != self.theta.len() {
+            return Err(Error::InvalidParam(format!(
+                "{} angles for {n} projections",
+                self.theta.len()
+            )));
+        }
+        Ok(self.theta.clone())
+    }
+
+    fn read_all(&mut self) -> tomoxide::Result<Dataset<f32>> {
+        let mut ds = self.file.read_all()?;
+        ds.theta.clone_from(&self.theta);
+        Ok(ds)
     }
 }
 

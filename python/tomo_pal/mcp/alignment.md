@@ -109,6 +109,13 @@ citing the figure.
   first + 360° is left out (`left_out`), as it repeats the first's angle.
 - An angular-range check is meaningful only at an established center; a
   range curve at a wrong center means nothing.
+- A fly scan's angles are its exposures cut evenly at the speed asked for.
+  `align_angle_sweep(tag)` reads how far the stage turned from them, by the
+  focus with the angles stretched about the first until the last has moved
+  each slip; `align_angle_apply(tag, slip_deg)` writes it in, and 0 restores
+  the angles as imported. Run it at the decided center and tilt. It reads
+  1.1× the true slip less 0.33° on synthetic 360° scans, so a slip under
+  half a degree is not one; the 261003 lamino scans read −0.02 to −0.37°.
 
 ## 6. Motion the steps above cannot see: the shift curve
 
