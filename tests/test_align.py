@@ -1047,6 +1047,19 @@ def test_curve_holdout_scores_each_halfs_curve_on_the_half_it_never_saw(project,
     assert len(project.reload().scan) == 5
 
 
+@pytest.mark.gpu
+def test_a_holdout_reads_a_halfs_curve_at_the_others_frames_in_scan_order(project, run_job):
+    # The stage drifted 40 px over the turn. The even half's first frame and
+    # the odd half's last lie past the other half's ends: read round the
+    # turn, halfway between its first frame and its last, each was 20 px
+    # off, and held fell 0.31 and 0.38 under own, against 0.06 at most here.
+    _, c, _, tilt, _, _ = _curve_scan(project, n=180, drift=(0.0, -40.0))
+    v = run_job(project, "recon.run", {"tag": "m", "center_px": c, "tilt_deg": tilt}).artifacts[0]
+    r = run_job(project, "align.curve_holdout", {"tag": "m", "volume": v, "new_tag": "h", "method": "loop"})
+    for h in r.halves:
+        assert h.held_gain == pytest.approx(h.own_gain, abs=0.15)
+
+
 def test_a_climb_that_starts_at_the_top_is_settled_and_one_out_of_evaluations_is_not():
     from tomo_pal.ops.curve import _climb, _settled
 
