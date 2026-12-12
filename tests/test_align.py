@@ -894,6 +894,20 @@ def test_curve_climb_climbs_the_stages_drift_over_a_whole_turn(project, run_job)
 
 
 @pytest.mark.gpu
+@pytest.mark.parametrize("drift", [False, True])
+def test_a_geometry_loops_climb_reads_the_stages_drift_only_with_drift(project, run_job, drift):
+    _, c, _, tilt, _, _ = _curve_scan(project, n=180, drift=(6.0, -12.0))
+    v = run_job(project, "recon.run", {"tag": "m", "center_px": c, "tilt_deg": tilt}).artifacts[0]
+    params = {"tag": "m", "volume": v, "new_tag": "m2", "method": "climb", "max_cycles": 1, "drift": drift}
+    (cycle,) = run_job(project, "align.geometry_loop", params).cycles
+    _, a = load_h5(cycle.curve)
+    if drift:
+        assert cycle.drift_px[1] == pytest.approx(-12, abs=0.5) and "dx_drift" in a
+    else:
+        assert cycle.drift_px is None and "dx_drift" not in a
+
+
+@pytest.mark.gpu
 def test_curve_climb_in_a_tomo_project_climbs_in_parallel_beam(project, run_job):
     # In parallel beam a curve the frames half a turn apart share blurs
     # these blobs little: one they disagree on.
