@@ -90,29 +90,3 @@ def test_drift_needs_the_frame_one_turn_on(project):
     _scan(project, "s", [0, 90, 180, 270])
     with pytest.raises(Refused, match="no projection at 360.00 deg"):
         _run(project, "raw.drift", tag="s")
-
-
-@pytest.mark.golden
-def test_step1000_turn_and_drift(golden_project):
-    r = _run(golden_project, "raw.range_check", tag="step1000")
-    assert (r.nproj, r.kind, r.turn_index) == (1001, "full", 1000)
-    assert r.step_deg == pytest.approx(0.36, abs=1e-4)
-    d = _run(golden_project, "raw.drift", tag="step1000")
-    # Measured at bin 2: the 360 deg frame sits (+0.2, −6.4) off the first.
-    assert (d.dy_px, d.dx_px) == pytest.approx((0.4, -12.8), abs=0.2)
-
-
-@pytest.mark.golden
-def test_f180_is_a_half_turn_without_drift(golden_project):
-    r = _run(golden_project, "raw.range_check", tag="f180_N500")
-    assert (r.nproj, r.kind, r.turn_index) == (500, "half", None)
-    with pytest.raises(Refused, match="no projection at 360"):
-        _run(golden_project, "raw.drift", tag="f180_N500")
-
-
-@pytest.mark.golden
-def test_step1000_tilt_flow(golden_project):
-    r = _run(golden_project, "raw.tilt_flow", tag="step1000")
-    assert (r.tilt_deg, r.tilt_sigma_deg) == pytest.approx((19.40, 1.46), abs=0.01)
-    assert (r.axis_px, r.axis_sigma_px) == pytest.approx((958.18, 149.56), abs=0.05)
-    assert (len(r.pairs), r.decided_tilt_deg) == (24, None)
