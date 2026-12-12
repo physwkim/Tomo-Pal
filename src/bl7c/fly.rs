@@ -1,5 +1,6 @@
-//! Fly scan angles. The frames carry no angle: `metadata.txt` gives the
-//! speed and exposure, and `n·speed·exptime` is the whole rotation.
+//! Fly scan angles. The frames carry no angle: `position.dat` holds the
+//! rotation read at each frame, and `metadata.txt` the speed and exposure,
+//! `n·speed·exptime` the whole rotation.
 
 use serde::Deserialize;
 
@@ -29,6 +30,25 @@ pub(crate) fn range_deg(n: usize, speed: f64, exptime: f64) -> Result<u32, Strin
 pub(crate) fn theta(n: usize, r: u32) -> Vec<f32> {
     let step = f64::from(r) / n as f64;
     (0..n).map(|i| (i as f64 * step) as f32).collect()
+}
+
+/// The `SampleRotation` column of `position.dat`, less its first value, when
+/// it holds a finite value for each of the `n` frames, rising every frame.
+/// Otherwise it did not record the turn the frames saw: a lamino scan's
+/// holds the TXM rotation standing still, and some hold NaN or ten rows.
+pub(crate) fn recorded(text: &str, n: usize) -> Option<Vec<f32>> {
+    let mut lines = text.lines();
+    let col = lines
+        .next()?
+        .split(',')
+        .position(|h| h.trim() == "SampleRotation")?;
+    let a: Vec<f64> = lines
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| l.split_whitespace().nth(col)?.parse().ok())
+        .collect::<Option<_>>()?;
+    let rising = a.windows(2).all(|w| w[1] > w[0]);
+    (a.len() == n && rising && a.iter().all(|v| v.is_finite()))
+        .then(|| a.iter().map(|v| (v - a[0]) as f32).collect())
 }
 
 #[cfg(test)]
@@ -61,6 +81,38 @@ mod tests {
         assert_eq!(range_deg(361, 1.0, 0.5), Ok(180));
         assert!(range_deg(363, 1.0, 0.5).is_err());
         assert!(range_deg(100, 1.0, 1.0).is_err());
+    }
+
+    #[test]
+    fn the_record_is_taken_only_when_it_rises_once_a_frame() {
+        let rows = |v: [&str; 3]| {
+            let body: String = v.iter().map(|a| format!("{a} 0.0\n")).collect();
+            format!("SampleRotation, InterferometerX\n{body}")
+        };
+        let turn = rows(["3.5e-1", "6.6e-1", "9.5e-1"]);
+        let t = recorded(&turn, 3).unwrap();
+        assert_eq!(t[0], 0.0);
+        assert!(
+            (t[1] - 0.31).abs() < 1e-6 && (t[2] - 0.6).abs() < 1e-6,
+            "{t:?}"
+        );
+        // The column is found by name, whatever its place.
+        let swapped = "InterferometerX, SampleRotation\n0.0 1.0\n0.0 2.0\n";
+        assert_eq!(recorded(swapped, 2), Some(vec![0.0, 1.0]));
+        let still = rows(["10.0", "10.0", "10.0"]);
+        let nan = rows(["nan", "nan", "nan"]);
+        let back = rows(["1.0", "0.5", "1.5"]);
+        let word = rows(["1.0", "x", "3.0"]);
+        for (why, text, n) in [
+            ("a frame short", turn.as_str(), 4),
+            ("standing still", still.as_str(), 3),
+            ("NaN", nan.as_str(), 3),
+            ("turning back", back.as_str(), 3),
+            ("no such column", "Other\n1\n2\n3\n", 3),
+            ("not a number", word.as_str(), 3),
+        ] {
+            assert_eq!(recorded(text, n), None, "{why}");
+        }
     }
 
     #[test]

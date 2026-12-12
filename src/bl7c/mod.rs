@@ -13,8 +13,9 @@
 //! `FF_bff__<uuid>.h5`, `FF_aff__<uuid>.h5`), each holding its frames in
 //! `entry/data/data`. Read in name order, frame by frame, they are the frames
 //! a TIFF copy of the folder numbers `TOMO_00000.tif`… and
-//! `FF_aff_00000.tif`…, `FF_bff_00000.tif`…; the angles come from the
-//! metadata either way. A fly scan's flats after the scan are `AFF_*` and
+//! `FF_aff_00000.tif`…, `FF_bff_00000.tif`…. Either way a fly scan's angles
+//! are the rotation `position.dat` read at each frame when it recorded the
+//! turn, else the metadata's speed and exposure. A fly scan's flats after the scan are `AFF_*` and
 //! `FF_aff_*`; its other `FF_*` and `BFF_*` ones are before it.
 
 mod bin;
@@ -99,6 +100,9 @@ pub struct Scan {
     pub exptime_s: Option<f64>,
     /// The `.dat` E0 of a step scan; the fly metadata `current_energy`.
     pub energy_ev: Option<f64>,
+    /// The angles are the stage's readings: a step scan's `.dat` rows, a fly
+    /// scan's `position.dat`. Else a fly scan's, `n·speed·exptime` cut evenly.
+    pub angles_measured: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -305,6 +309,7 @@ fn open_step(dir: PathBuf, dat_path: PathBuf, raw: &str) -> Result<Layout, Error
         speed_dps: None,
         exptime_s: None,
         energy_ev: dat.number("Energy Origin(E0)"),
+        angles_measured: true,
     };
     let proj = proj.into_iter().map(|n| Frame::Tiff(dir.join(n))).collect();
     let (flat, theta_white) = flats(before, after, &theta);
@@ -377,7 +382,7 @@ fn open_fly(dir: PathBuf, raw: &str) -> Result<Layout, Error> {
             format!("{n} TOMO_*.tif, metadata numprj {}", m.numprj),
         ));
     }
-    fly_layout(&m, raw, proj, before, after)
+    fly_layout(&m, &dir, raw, proj, before, after)
 }
 
 /// A fly scan whose frames stay in the camera's h5 files: every frame of
@@ -407,11 +412,22 @@ fn open_fly_h5(dir: PathBuf, raw: &str) -> Result<Layout, Error> {
             format!("{n} frames in TOMO_*.h5, metadata numprj {}", m.numprj),
         ));
     }
-    fly_layout(&m, raw, proj, before, after)
+    fly_layout(&m, &dir, raw, proj, before, after)
+}
+
+/// `position.dat`'s record of the turn ([`fly::recorded`]) in `dir`, if any.
+fn recorded(dir: &Path, n: usize) -> Result<Option<Vec<f32>>, Error> {
+    let path = dir.join("position.dat");
+    match fs::read(&path) {
+        Ok(text) => Ok(fly::recorded(&String::from_utf8_lossy(&text), n)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(Error::Io(path, e)),
+    }
 }
 
 fn fly_layout(
     m: &fly::Meta,
+    dir: &Path,
     raw: &str,
     proj: Vec<Frame>,
     before: Vec<Frame>,
@@ -419,6 +435,7 @@ fn fly_layout(
 ) -> Result<Layout, Error> {
     let n = proj.len();
     let r = fly::range_deg(n, m.scan_speed, m.exptime).map_err(Error::Refused)?;
+    let measured = recorded(dir, n)?;
     let scan = Scan {
         kind: Kind::Fly,
         raw: raw.to_owned(),
@@ -437,8 +454,9 @@ fn fly_layout(
         speed_dps: Some(m.scan_speed),
         exptime_s: Some(m.exptime),
         energy_ev: m.current_energy,
+        angles_measured: measured.is_some(),
     };
-    let theta = fly::theta(n, r);
+    let theta = measured.unwrap_or_else(|| fly::theta(n, r));
     let (flat, theta_white) = flats(before, after, &theta);
     Ok(Layout {
         scan,

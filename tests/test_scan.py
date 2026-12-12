@@ -49,9 +49,9 @@ def _discover(project):
 
 def test_discover_lists_both_kinds_and_what_the_project_made_of_them(project, raw, run_job):
     d = _discover(project)
-    assert [(s.kind, s.raw, s.tag, s.n, s.imported) for s in d.scans] == [
-        ("step", STEP_RAW, "step4", 4, []),
-        ("fly", FLY_RAW, "f360_N4_180dps", 4, []),
+    assert [(s.kind, s.raw, s.tag, s.n, s.angles_measured, s.imported) for s in d.scans] == [
+        ("step", STEP_RAW, "step4", 4, True, []),
+        ("fly", FLY_RAW, "f360_N4_180dps", 4, False, []),
     ]
     run_job(project, "scan.import", {"raw": STEP_RAW, "tag": "s"})
     assert [s.imported for s in _discover(project).scans] == [["s"], []]

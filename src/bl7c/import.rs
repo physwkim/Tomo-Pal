@@ -153,6 +153,8 @@ fn write(
             lp.set_attr_numeric(name, &v).map_err(h5)?;
         }
     }
+    lp.set_attr_numeric("angles_measured", &u8::from(lay.scan.angles_measured))
+        .map_err(h5)?;
     file.close().map_err(h5)?;
     if !progress(total, total) {
         return Err(Error::Aborted);
@@ -337,6 +339,7 @@ mod tests {
         assert_eq!(
             names,
             [
+                "angles_measured",
                 "binning",
                 "energy_ev",
                 "exptime_s",
@@ -351,6 +354,30 @@ mod tests {
         assert_eq!(attr::<u32>(&lp, "binning"), 2);
         assert_eq!(attr::<f64>(&lp, "energy_ev"), 8332.9);
         assert_eq!(attr::<u32>(&lp, "frames_per_angle"), 1);
+        assert_eq!(attr::<u8>(&lp, "angles_measured"), 0);
+    }
+
+    #[test]
+    fn a_fly_scan_takes_the_turn_position_dat_recorded() {
+        let tmp = tempdir();
+        let (root, work) = (tmp.join("raw"), tmp.join("work"));
+        fly(&root);
+        // Read as each frame ends, a little more than a quarter turn apart.
+        fs::write(
+            root.join("fly/F_00001/position.dat"),
+            "SampleRotation, InterferometerX\n90.5 0\n181.0 0\n271.5 0\n362.0 0\n",
+        )
+        .unwrap();
+        fs::create_dir_all(&work).unwrap();
+        let out = work.join("f.h5");
+        import(&root, "fly/F_00001", &out, 2, &mut |_, _| true).unwrap();
+        let f = H5File::open(&out).unwrap();
+        assert_eq!(
+            read::<f32>(&f, "exchange/theta").1,
+            [0.0, 90.5, 181.0, 271.5]
+        );
+        let lp = f.root_group().group("tomo_pal").unwrap();
+        assert_eq!(attr::<u8>(&lp, "angles_measured"), 1);
     }
 
     /// A 360 deg step scan of 3 angles at 2 frames each, 2x2 frames: frame i

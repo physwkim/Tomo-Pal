@@ -32,6 +32,9 @@ class RawScan(BaseModel):
     speed_dps: float | None
     exptime_s: float | None
     energy_ev: float | None
+    # The stage's readings: a step scan's .dat, a fly scan's position.dat.
+    # Else a fly scan's angles are n·speed·exptime cut evenly.
+    angles_measured: bool
 
 
 class Found(RawScan):
