@@ -289,9 +289,11 @@ With `drift`, on a whole turn of 128 frames or more, it also climbs the
 stage's drift over the scan, which the harmonics repeat each turn and
 cannot follow; `drift_px` is how far, dy and dx from the first frame to the
 last. Turn it on for a scan whose curve jumps where the turn starts: on the
-261031 tape scan, 17.9 px in dy and 47.3 in dx there, it read 17.7 and 47.0
-and the band focused 1.7% more. On a scan that did not drift it fits the
-frames' noise there. `align_geometry_loop` passes its `drift` on.
+261031 tape scan, 17.9 px in dy and 47.3 in dx there, it read 17.1 and 45.1
+and the band focused 15.9% more, against 0.2% without it. Of the 261031
+Quartz scan, whose frame at 360° sat 12.4 px from its first in dy and 0.6 in
+dx, it read 13.2 and 3.7. On a scan that did not drift it fits the frames'
+noise there. `align_geometry_loop` passes its `drift` on.
 
 A sharper band does not say the curve is the stage's: a curve can also fit
 the noise of the frames it was made on. `align_curve_holdout(tag, volume,
