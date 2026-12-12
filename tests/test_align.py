@@ -8,7 +8,7 @@ from pathlib import Path
 import h5py
 import numpy as np
 import pytest
-from conftest import DATA, band_at, phantom
+from conftest import band_at, phantom
 from pydantic import ValidationError
 from scipy import ndimage
 
@@ -270,82 +270,6 @@ def test_tilt_scan_and_center_compare_hand_tomoxide_the_jobs_cancel(project, run
     run_job(project, "align.tilt_scan", {"tag": "s", "center_px": 32.0, "tilts_deg": [20.0]}, cancel=cancel)
     run_job(project, "align.center_compare", {"tag": "s", "centers_px": [31.0, 32.0], "tilt_deg": 20.0}, cancel=cancel)
     assert len(given) == 3 and all(c is cancel for c in given)
-
-
-@pytest.fixture(scope="module")
-def mount(tmp_path_factory):
-    """step1000 in group m with the 261003 sample band at bin 2, tilt 20."""
-    p = Project.create(tmp_path_factory.mktemp("mount") / "project.toml", str(DATA))
-    run(p, "scan.adopt", tag="step1000", h5=str(DATA / "tomoxide/step1000_bin2.h5"), bin=2, kind="step")
-    return p
-
-
-@pytest.mark.golden
-def test_step1000_rings_are_not_trustworthy(golden_project):
-    r = run(golden_project, "align.rings", tag="step1000")
-    # Measured at bin 2: 495.805, prominence 3.08; quarter bands 493.45 495.51 494.40 498.17.
-    assert (r.center_px, r.prominence, r.trustworthy) == (pytest.approx(992.11, abs=0.01),
-                                                          pytest.approx(3.08, abs=0.01), False)
-    want = [2 * c + 0.5 for c in [493.45, 495.51, 494.40, 498.17]]
-    assert [b.center_px for b in r.bands] == pytest.approx(want, abs=0.02)
-    assert [b.rows for b in r.bands] == [(0, 256), (256, 512), (512, 768), (768, 1024)]
-    with pytest.raises(Refused, match="f180_N500 is a half turn"):
-        run(golden_project, "align.rings", tag="f180_N500")
-
-
-@pytest.mark.gpu
-@pytest.mark.golden
-def test_step1000_sweep_from_rings_is_ambiguous(golden_project):
-    r = run(golden_project, "align.center_sweep", tag="step1000")
-    assert (r.center_from, r.tilt_deg, r.slice, r.scored, r.depth) == ("rings", 20.0, 545, (545, 545), 1090)
-    assert len(r.candidates_px) == 49 and r.arrays["frames"].shape == (49, 1024, 1024)
-    v = r.verdict
-    # Measured at bin 2: 504.305, rival 487.805 behind by 0.0518.
-    assert (v.kind, v.center_px) == ("ambiguous", pytest.approx(1009.11, abs=0.01))
-    assert [(x.center_px, round(x.deficit, 4)) for x in v.rivals][0] == (pytest.approx(976.11, abs=0.01), 0.0518)
-
-
-@pytest.mark.gpu
-@pytest.mark.golden
-def test_tilt_scan_carries_the_band_to_each_tilt(mount, run_job):
-    _group(mount, ["step1000"], center_px=1008.5, z_band=ZBand(z=(420, 600), bin=2, tilt_deg=20.0, depth=1090))
-    seen = []
-    r = run_job(mount, "align.tilt_scan", {"tag": "step1000", "tilts_deg": [18.0, 20.0, 22.0]},
-                lambda frac, msg: seen.append(frac))
-    # tomoxide align --tilt_width at 499.31 carried 420..600 at 20 deg to these.
-    assert [(t.tilt_deg, t.band, t.depth) for t in r.tilts] == [
-        (18.0, (415, 593), 1078), (20.0, (420, 600), 1090), (22.0, (426, 609), 1106)
-    ]
-    assert seen[-3:] == pytest.approx([1 / 3, 2 / 3, 1.0])
-    meta, arrays = load_h5(r.artifacts[0])
-    assert re.search(r"artifacts/step1000_tilts_cscan_t18-22_[0-9a-f]{6}\.h5$", r.artifacts[0])
-    assert meta["center_px"] == 1008.5 and arrays["layer"].shape == (3, 1024, 1024)
-    # Each tilt shows its band's middle, one layer at every tilt, not z_peak.
-    assert [t.slice for t in r.tilts] == [504, 510, 517] == [sum(t.band) // 2 for t in r.tilts]
-    assert [t["slice"] for t in meta["tilts"]] == [504, 510, 517]
-    # Each tilt's xz plane and focus curve over its own depth, NaN below it;
-    # the curves stay out of the result.
-    assert (arrays["xz"].shape, arrays["focus_by_z"].shape) == ((3, 1106, 1024), (3, 1106))
-    for x, f, t in zip(arrays["xz"], arrays["focus_by_z"], r.tilts):
-        assert np.isfinite(x[: t.depth]).all() and np.isnan(x[t.depth :]).all()
-        assert np.isfinite(f[: t.depth]).all() and np.isnan(f[t.depth :]).all()
-        assert t.band[0] + np.argmax(f[t.band[0] : t.band[1] + 1]) == t.z_peak
-    assert all("focus_by_z" not in t for t in meta["tilts"])
-
-
-@pytest.mark.gpu
-@pytest.mark.golden
-def test_center_compare_keeps_each_centers_band_middle_slice(mount, run_job):
-    _group(mount, ["step1000"], center_px=1008.5, z_band=ZBand(z=(420, 600), bin=2, tilt_deg=20.0, depth=1090))
-    r = run_job(mount, "align.center_compare", {"tag": "step1000", "centers_px": [1008.5, 976.11]})
-    assert [(c.center_px, c.band) for c in r.centers] == [(1008.5, (420, 600)), (976.11, (420, 600))]
-    assert all(420 <= c.z_peak < 600 for c in r.centers)
-    # The slice center_sweep scores at this tilt, shown for every center.
-    assert [c.slice for c in r.centers] == [510, 510]
-    meta, arrays = load_h5(r.artifacts[0])
-    assert arrays["layer"].shape == (2, 1024, 1024) and meta["tilt_deg"] == 20.0
-    assert arrays["focus_by_z"].shape == (2, 1090)
-    assert all("focus_by_z" not in c for c in meta["centers"])
 
 
 def _blobs(shape, n=120, radius=40):

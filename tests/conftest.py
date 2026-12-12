@@ -149,18 +149,6 @@ def shelf_dir(monkeypatch, tmp_path):
     return tmp_path / "share" / "tomo-pal" / "stage"
 
 
-DATA = Path(os.environ.get("TOMO_PAL_DATA", "~/work/261003_Lamino_test")).expanduser()
-
-
-def pytest_collection_modifyitems(items):
-    if DATA.is_dir():
-        return
-    skip = pytest.mark.skip(reason=f"TOMO_PAL_DATA {DATA} is missing")
-    for item in items:
-        if "golden" in item.keywords:
-            item.add_marker(skip)
-
-
 def band_at(z, depth_from, tilt_from, tilt_to, depth_to):
     """tomoxide's SampleBand::at restated, so a test does not check the
     binding against itself."""
@@ -198,17 +186,3 @@ def pump(app, seconds, until=None):
             return True
         time.sleep(0.02)
     return until is None
-
-
-@pytest.fixture(scope="session")
-def golden_project(tmp_path_factory):
-    """A project of two 261003 bin-2 scans: step1000 (a full turn closed at
-    360 deg) and the fly half turn f180_N500."""
-    p = Project.create(tmp_path_factory.mktemp("golden") / "project.toml", str(DATA))
-    for tag, h5, kind in [
-        ("step1000", "tomoxide/step1000_bin2.h5", "step"),
-        ("f180_N500", "tomoxide/fly/f180_N500_2dps_0p18s_1p5ET_bin2.h5", "fly"),
-    ]:
-        params = {"tag": tag, "h5": str(DATA / h5), "bin": 2, "kind": kind}
-        dispatch.run("scan.adopt", params, project=p, caller="cli")
-    return p

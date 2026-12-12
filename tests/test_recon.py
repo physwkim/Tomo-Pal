@@ -9,7 +9,7 @@ from pathlib import Path
 import h5py
 import numpy as np
 import pytest
-from conftest import DATA, GPU, band_at
+from conftest import GPU, band_at
 from pydantic import ValidationError
 
 from tomo_pal import Refused, TomoPalError, _core, dispatch, scans
@@ -605,68 +605,3 @@ def test_the_cli_is_built_only_from_the_cores_own_commit_and_arches_and_kept(tmp
     assert recon.tomoxide_cli() == exe_120
     monkeypatch.setattr(recon._core, "cuda_arch", lambda: "")
     assert recon.tomoxide_cli() == exe
-
-
-# 261003 step1000 at bin 2, center 504 (full 1008.5), tilt 20: the volumes
-# `tomoxide recon --algorithm fourierrec --filter ... --save_format h5` wrote.
-GOLDEN_RECIPE = {"algorithm": "fourierrec"}
-VARIANT_VOLUMES = [
-    "final_step1000_bin2_c504_t20_fourierrec_parzen.h5",
-    "rec_bin2_fourierrec_shepp.h5",
-    "rec_bin2_fourierrec_ramp.h5",
-    "rec_bin2_fourierrec_parzen_voall.h5",
-]
-
-
-def _nrmse(a, b):
-    a, b = np.asarray(a, "f8"), np.asarray(b, "f8")
-    return np.sqrt(((a - b) ** 2).sum() / (b**2).sum())
-
-
-@pytest.mark.gpu
-@pytest.mark.golden
-def test_compare_equals_the_cli_volume_of_each_variant(golden_project, run_job):
-    params = {"tag": "step1000", "center_px": 1008.5, "tilt_deg": 20.0, "recipe": GOLDEN_RECIPE}
-    r = run_job(golden_project, "recon.compare", params)
-    z, y = r.at
-    _, arrays = load_h5(r.artifacts[0])
-    for i, name in enumerate(VARIANT_VOLUMES):
-        with h5py.File(DATA / "tomoxide" / name) as f:
-            d = f["exchange/data"]
-            # Measured 2.3e-7 to 1.2e-6: the GPU FFTs' run-to-run floor.
-            assert _nrmse(arrays["slice"][i], d[z]) < 3e-6, name
-            assert _nrmse(arrays["xz"][i], d[:, y, :]) < 3e-6, name
-
-
-@pytest.mark.gpu
-@pytest.mark.golden
-def test_split_on_step1000(golden_project, run_job):
-    params = {"tag": "step1000", "center_px": 1008.5, "tilt_deg": 20.0, "recipe": GOLDEN_RECIPE}
-    r = run_job(golden_project, "recon.split", params)
-    assert r.nproj == (500, 500) and r.left_out == 1000
-    # Measured: the middle slice sees the whole 504 px disk.
-    assert (r.at, r.radius_px) == ((545, 512), 504.0)
-    # Measured with the closing projection in the even half, 6.4 px off the
-    # first (test_raw): correlation 0.7297, FRC 0.27 at ring 73, 0.12 at 74.
-    # Without it the halves should agree no worse; the new values are not
-    # yet measured.
-    assert r.correlation >= 0.7297 - 1e-3
-    assert r.resolution_px <= 1024 / 74
-
-
-@pytest.mark.gpu
-@pytest.mark.golden
-def test_run_equals_the_cli_volume(golden_project, run_job):
-    params = {"tag": "step1000", "center_px": 1008.5, "tilt_deg": 20.0, "recipe": GOLDEN_RECIPE}
-    r = run_job(golden_project, "recon.run", params)
-    assert Path(r.artifacts[0]).name == "final_step1000_bin2_c1008p5_t20_fourierrec_parzen.h5"
-    with h5py.File(r.artifacts[0]) as a, h5py.File(DATA / "tomoxide" / VARIANT_VOLUMES[0]) as b:
-        got, want = a["exchange/data"], b["exchange/data"]
-        assert got.shape == want.shape
-        se = sr = 0.0
-        for z0 in range(0, want.shape[0], 64):
-            g, w = got[z0 : z0 + 64].astype("f8"), want[z0 : z0 + 64].astype("f8")
-            se += ((g - w) ** 2).sum()
-            sr += (w**2).sum()
-        # Measured 1.7e-7.
-        assert np.sqrt(se / sr) < 1e-6

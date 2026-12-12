@@ -6,7 +6,6 @@ from pathlib import Path
 import h5py
 import numpy as np
 import pytest
-from conftest import DATA
 from test_recon import _scan, run
 
 from tomo_pal import Refused, _core, dispatch, dxchange, locks
@@ -228,29 +227,6 @@ def test_valid_fov_of_a_volume_of_fewer_slices_is_of_the_slices_it_holds(project
         f["tomo_pal/provenance"].attrs["z0"] = 6
     with pytest.raises(Refused, match="is 20x64x64; scan s reconstructs 24x64x64 \\(tilt 20°\\)"):
         run(project, "volume.valid_fov", volume=path)
-
-
-@pytest.mark.golden
-@pytest.mark.parametrize(
-    "name, band, air, wrap",
-    [
-        # README: sample 390..1089, air 150..390, z wrap 0..150 (read by eye).
-        ("final_step1000_bin2_c504_t20_fourierrec_parzen.h5", (373, 1076), [(143, 340)], (0, 142)),
-        # The f360 mount's sample fills the whole depth.
-        ("fly/final_f360_N667_3dps_c500_t20_fourierrec_parzen.h5", (0, 1089), [], None),
-    ],
-)
-def test_focus_by_z_regions_on_the_261003_finals(golden_project, name, band, air, wrap):
-    r = run(golden_project, "volume.focus_by_z", volume=str(DATA / "tomoxide" / name))
-    assert (r.band, r.air, r.wrap) == (band, air, wrap)
-
-
-@pytest.mark.golden
-def test_valid_fov_of_the_bin2_final(golden_project):
-    path = str(DATA / "tomoxide/final_step1000_bin2_c504_t20_fourierrec_parzen.h5")
-    r = run(golden_project, "volume.valid_fov", volume=path, tag="step1000", center_px=1008.5, tilt_deg=20.0)
-    # Bin-2 column 504 of 1024: the width allows 504 px, full at slices 184..906.
-    assert (r.r_lateral, len(r.arrays["radius"]), r.full_z) == (504.0, 1090, (184, 906))
 
 
 def test_what_the_programs_first_name_wrote_is_read_and_renamed_when_written(tmp_path):

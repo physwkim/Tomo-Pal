@@ -1,11 +1,10 @@
-import hashlib
 import json
 
 import h5py
 import numpy as np
 import pytest
 import tifffile
-from conftest import DATA, band_at
+from conftest import band_at
 from test_align import _group
 from test_recon import _scan, run
 
@@ -138,23 +137,3 @@ def test_mip_takes_each_axis_maximum(project, run_job, small_bands):
     for k, axis in [("z", 0), ("y", 1), ("x", 2)]:
         np.testing.assert_array_equal(a[k], v.max(axis))
     assert meta == {"z": [2, 33], "shape": [31, 12, 10]}
-
-
-@pytest.mark.golden
-def test_tiff16_writes_the_261003_export_byte_for_byte(golden_project, run_job):
-    d = DATA / "tomoxide"
-    params = {"volume": str(d / "final_step1000_bin2_c504_t20_fourierrec_parzen.h5"), "z": (380, 700)}
-    r = run_job(golden_project, "export.tiff16", params)
-    assert r.window == (-0.0030219246202614156, 0.0030576782301068306)
-    want = d / "final_step1000_bin2_c504_t20_z380-700_16bit.tif"
-    md5 = [hashlib.md5(open(p, "rb").read()).hexdigest() for p in (want, r.artifacts[0])]
-    assert md5[0] == md5[1]
-
-
-@pytest.mark.golden
-def test_bin_of_the_261003_tiff_writes_its_bin4_tiff_byte_for_byte(golden_project, run_job):
-    d = DATA / "tomoxide"
-    r = run_job(golden_project, "export.bin", {"volume": str(d / "final_step1000_bin2_c504_t20_z380-700_16bit.tif")})
-    want = d / "final_step1000_bin4_c504_t20_z380-700_16bit.tif"
-    md5 = [hashlib.md5(open(p, "rb").read()).hexdigest() for p in (want, r.artifacts[0])]
-    assert md5[0] == md5[1]

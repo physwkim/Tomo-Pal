@@ -32,7 +32,6 @@ testpaths = ["tests"]
 # napari's pytest plugins import napari into every run.
 addopts = "-p no:napari -p no:npe2 -p no:napari-plugin-engine"
 markers = [
-    "golden: imports TOMO_PAL_DATA and compares with the 261003 h5 files",
     "gpu: runs a GPU op, which a core built without cuda refuses",
     "gpus(n): runs on n GPUs at once, skipped when fewer are visible",
 ]

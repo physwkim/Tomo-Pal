@@ -2,7 +2,7 @@ name: CI
 
 # No runner has a GPU: the core is built without `cuda`, the tests marked gpu
 # are left out, and the cuda build is type-checked on Linux and built on
-# Windows. Neither has a runner the 261003 data the golden tests read.
+# Windows.
 
 # A pull request's branch runs once, as the pull request.
 on:
@@ -128,7 +128,7 @@ jobs:
       - name: build the core
         run: maturin develop --release -F pyo3/extension-module
       - name: pytest
-        run: python -m pytest -rs -m "not gpu and not golden"
+        run: python -m pytest -rs -m "not gpu"
         # Every text file and pipe of ours names its encoding: the locale's is cp1252 on Windows.
         env:
           PYTHONWARNDEFAULTENCODING: "1"

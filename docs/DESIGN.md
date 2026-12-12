@@ -775,26 +775,13 @@ cargo로 빌드해 `$XDG_CACHE_HOME/tomo-pal/<커밋>/tomoxide`(기본 `~/.cache
 
 ## 9. 시험
 
-시험 데이터는 `TOMO_PAL_DATA=~/work/261003_Lamino_test`이다. 없으면 `golden`
-표시가 붙은 data 시험은 건너뛴다.
-
 - Rust(`cargo nextest run --no-default-features`): `.dat`/metadata 해석, fly R 판정, binning, units.
 - 구조:
   - registry의 op 집합 = MCP `list_tools`(고정 tool 제외) = GUI action 표.
   - 모든 op 호출이 log.jsonl에 남는다.
   - 두 writer가 동시에 `Project.commit`해도 revision이 단조 증가한다.
   - job 취소는 자기 프로세스와 그 자식만 끝낸다.
-- golden (기존 산출물 대비):
-  - `scan.import` step N1000 bin 2 → `step1000_bin2.h5`와 data/flat/theta 동일.
-    fly 10개 → `build_fly_h5.py` 산출물과 동일.
-  - `units`: bin-2 504 ↔ 1008.5.
-  - `align.rings` step1000_bin2 → `trustworthy = false`(prominence 3.08).
-    f180 scan → `Refused`.
-  - `align.center_sweep` → Ambiguous, rival {504.8, 487.8}.
-  - `recon.run` c = 1008.5, t = 20, bin 1 →
-    `final_step1000_bin1_c1008p5_t20_fourierrec_parzen.h5`와 비교.
-- MCP e2e: stdio client로 rings → sweep → preview → `recon.run` job →
-  `job_wait`/`job_cancel`. 이미지 content가 오는지 확인한다.
+- `units`: bin-2 504 ↔ 1008.5.
 - GUI(`tests/test_gui.py`, `QT_QPA_PLATFORM=offscreen`, `QT_API=pyside6`): op마다
   action, None을 받는 필수 param, latest-wins와 버튼의 취소 질문, 상단 bar의 결정 출처와 다음 탭,
   instant op figure와 job 끝, Volume slider 한 번에 동기화 한 번과 3D 볼륨,
