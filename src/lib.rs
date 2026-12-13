@@ -23,7 +23,7 @@ mod python {
     use pyo3::exceptions::PyException;
     use pyo3::prelude::*;
     use serde_json::json;
-    use tomoxide_dxchange as dx;
+    use tomoxide::io::layouts as dx;
 
     use crate::bl7c;
 
@@ -145,7 +145,7 @@ mod python {
     }
 
     /// JSON of where the scan at `src`, laid out as `format`, keeps its
-    /// frames (`tomoxide_dxchange::layout`); `given` is JSON of what the
+    /// frames (`tomoxide::io::layouts::layout`); `given` is JSON of what the
     /// caller states beyond the path.
     #[pyfunction]
     fn beamline_layout(

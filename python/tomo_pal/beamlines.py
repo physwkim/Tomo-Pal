@@ -1,7 +1,7 @@
 """Other beamlines' scans, read into the DXchange file the program works on.
 
-Where each format keeps its frames is tomoxide-dxchange's to say (its port
-of dxchange's readers); here they are copied as they are stored, a batch at
+Where each format keeps its frames is tomoxide's `io::layouts` to say (its
+port of dxchange's readers); here they are copied as they are stored, a batch at
 a time. Angles are degrees, a format that states no angles needs them
 given, and flats taken along the scan keep their place in it.
 """

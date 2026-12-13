@@ -1164,9 +1164,9 @@ dependencies = [
 
 [[package]]
 name = "rust-hdf5"
-version = "0.8.4"
+version = "0.8.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d99fbda3a08597b27aa91e5e78d6f71a7eb406263bcee3f9b5521b2a39f9f20f"
+checksum = "ff274992b6904ce37ecaee6093937806fab8c6b686f833ff8a47953e5bb91595"
 dependencies = [
  "fearless_simd",
  "fearless_simd_macros",
@@ -1517,18 +1517,17 @@ dependencies = [
  "numpy",
  "pyo3",
  "rayon",
- "rust-hdf5 0.8.4",
+ "rust-hdf5 0.8.5",
  "serde",
  "serde_json",
  "sitk",
  "tiff",
  "tomoxide",
- "tomoxide-dxchange",
 ]
 
 [[package]]
 name = "tomoxide"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "bytemuck",
  "half",
@@ -1541,21 +1540,13 @@ dependencies = [
  "num-complex",
  "num-traits",
  "rayon",
- "rust-hdf5 0.8.4",
+ "rust-hdf5 0.8.5",
  "rustfft",
  "savgol-rs",
  "serde",
  "thiserror",
  "tiff",
  "toml",
- "tomoxide-dxchange",
-]
-
-[[package]]
-name = "tomoxide-dxchange"
-version = "0.15.0"
-dependencies = [
- "rust-hdf5 0.8.4",
 ]
 
 [[package]]
