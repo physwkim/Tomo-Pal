@@ -135,6 +135,12 @@ class AlignTab(Tab):
         self.cstep = dspin(0.05, 100, 1, 2, 0.5)
         self.tilt = qt.QLineEdit(placeholderText="project's, else 20")
         self.slice = qt.QLineEdit(placeholderText="z band middle")
+        self.bin = spin(0, 64, 0)
+        self.bin.setSpecialValueText("scan's")
+        self.bin.setToolTip(
+            "reconstruct binned to this, a multiple of the scan's binning: for a scan whose pixels are finer than"
+            " what it resolves, where noise hides the sample; slice is then a row of that volume"
+        )
         # Two fields a row: a row each would not fit the parameters in a 1000 px window.
         at = qt.QHBoxLayout()
         at.addWidget(self.center, 1)
@@ -145,6 +151,8 @@ class AlignTab(Tab):
         around.addWidget(self.half, 1)
         around.addWidget(qt.QLabel("step px"))
         around.addWidget(self.cstep, 1)
+        around.addWidget(qt.QLabel("bin"))
+        around.addWidget(self.bin, 1)
         sweep.addRow("± px", around)
         self.tilt_row(sweep, self.tilt)
         sweep.addRow(button("Sweep", self.sweep))
@@ -475,6 +483,7 @@ class AlignTab(Tab):
                 "step_px": self.cstep.value(),
                 "tilt_deg": _opt(self.tilt),
                 "slice": None if not self.slice.text().strip() else int(self.slice.text()),
+                "bin": self.bin.value() or None,
             }
         except ValueError as e:
             self.say(f"Align: {e}")
@@ -507,7 +516,7 @@ class AlignTab(Tab):
         self.plot.getXAxis().setLabel("center px (full resolution)")
         lo, hi = r.scored
         on = f"slice {lo}" if lo == hi else f"slices {lo}-{hi}"
-        head = f"{v.kind}: center {v.center_px:.2f} px on {on}, {units.beam(r.tilt_deg)}"
+        head = f"{v.kind}: center {v.center_px:.2f} px on {on} at bin {r.bin}, {units.beam(r.tilt_deg)}"
         head += f" (center from {r.center_from})"
         if v.kind == "resolved":
             badge(self.verdict, head, GOOD)

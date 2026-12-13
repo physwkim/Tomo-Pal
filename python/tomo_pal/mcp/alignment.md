@@ -50,14 +50,19 @@ column is the center.
 
 ## 2. Coarse sweep
 
-`align_center_sweep(tag, center_px, half_width_px, step_px, tilt_deg, slice)`
-scores each center from the full projection set by its mean focus (the
+`align_center_sweep(tag, center_px, half_width_px, step_px, tilt_deg, slice,
+bin)` scores each center from the full projection set by its mean focus (the
 gradient energy inside the field of view, weighed by how much more
 concentrated the gradient is than white noise's) over the group's z band,
 `scored` in the result: each slice peaks at its own center by what it
 holds, so one slice is not the score. That takes minutes, one
 back-projection of the band per center. Without a band it scores `slice`
 alone, in seconds. `frames` shows `slice`, by default the band's middle.
+`bin` reconstructs at a multiple of the scan's binning; `slice` and the band
+are then rows of that volume, and a band read at another binning is
+refused. A scan whose pixels are finer than what it resolves can rail at
+its own binning, noise hiding the sample: the bin-1 TXM Needle railed on
+slice 800 and resolved 790.75 at bin 2.
 
 - `resolved`: one peak. `railed`: the peak sits at the edge of the grid: the
   search is broken, widen the range or move it; never report the edge.
