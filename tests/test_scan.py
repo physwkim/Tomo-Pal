@@ -474,7 +474,7 @@ def test_conform_is_refused_under_a_job_only_on_the_scans_it_reads(project, raw,
     more = {"volume": "v.h5", "curve": "c.h5", "new_tag": "n", "centers_px": [1.0, 2.0]}
     other = project.work_dir / "h5/c_bin2.h5"
     jobs_ = [name for name, o in REGISTRY.items() if name.startswith("align.") and o.cost == "job"]
-    assert len(jobs_) == 11
+    assert len(jobs_) == 12
 
     def under(name, params, why=None, stale=path):
         need = {k: more[k] for k, f in REGISTRY[name].params.model_fields.items() if f.is_required() and k not in params}

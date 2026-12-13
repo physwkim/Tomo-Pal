@@ -12,6 +12,7 @@ import json
 from pathlib import Path
 from typing import Any, Callable, Literal
 
+import h5py
 import numpy as np
 from pydantic import BaseModel, Field
 
@@ -626,3 +627,164 @@ def center_compare(ctx: Context, p: CompareParams) -> CompareResult:
     arrays = {"layer": np.stack([s for _, s in shown]), "focus_by_z": np.array(curves)}
     save_h5(p.out, r.model_dump(mode="json", exclude={"artifacts"}), **arrays)
     return r.with_arrays(**arrays)
+
+
+def slipped(theta: np.ndarray, slip_deg: float) -> np.ndarray:
+    """`theta` stretched about its first angle until its last has moved
+    `slip_deg`: the turn of a stage that ran at another speed than a fly
+    scan's angles, its exposures cut evenly, say."""
+    theta = np.asarray(theta, "f8")
+    return theta + slip_deg * (theta - theta[0]) / (theta[-1] - theta[0])
+
+
+def _as_imported(path: Path) -> tuple[np.ndarray, float]:
+    """Scan file `path`'s angles as imported, and the slip applied to them."""
+    with h5py.File(path, "r") as f:
+        ex = f["exchange"]
+        theta = ex["theta_imported" if "theta_imported" in ex else "theta"][()]
+        applied = f["tomo_pal"].attrs.get("angle_slip_deg", 0.0) if "tomo_pal" in f else 0.0
+    return theta.astype("f8"), float(applied)
+
+
+class AngleSweepParams(OutputParams):
+    tag: str
+    center_px: float | None = None  # default: the scan's decided center
+    tilt_deg: float | None = None  # default: the project's, else 20; none in tomo
+    half_width_deg: float = Field(1.5, gt=0)
+    step_deg: float = Field(0.25, gt=0)
+    slices: Rows | None = None  # inclusive; default: the group's z band, else 51 about the middle
+    out: OptOutPath = None  # default artifacts/<tag>_angles_c<center>_w<half_width>_<digest>.h5
+
+
+class AngleSweepResult(Result):
+    center_px: float
+    tilt_deg: float | None  # None: in parallel beam
+    slices: tuple[int, int]
+    applied_deg: float  # the slip the scan's angles carry: 0 as imported
+    candidates_deg: list[float]  # slips against the angles as imported
+    focus: list[float]
+    verdict: Literal["resolved", "railed", "ambiguous", "flat"]
+    slip_deg: float  # the best, refined by the parabola through it and its neighbours
+
+
+def _angle_out(p: AngleSweepParams, _: Project) -> dict[str, str]:
+    c = "scan" if p.center_px is None else _stem(p.center_px)
+    return {"out": f"artifacts/{p.tag}_angles_c{c}_w{_stem(p.half_width_deg)}_{_digest(p)}.h5"}
+
+
+def _bind_angle_sweep(p: AngleSweepParams, project: Project) -> AngleSweepParams:
+    # p keeps center_px and tilt_deg None: the run reads those decided by then.
+    _decided_center(scans.find(project, p.tag)[0], p.center_px)
+    _tilt(project, p.tilt_deg)
+    return p
+
+
+@op(
+    "align.angle_sweep",
+    cost="job",
+    params=AngleSweepParams,
+    result=AngleSweepResult,
+    gpu=True,
+    default_out=_angle_out,
+    bind=_bind_angle_sweep,
+    scans=("tag",),
+)
+def angle_sweep(ctx: Context, p: AngleSweepParams) -> AngleSweepResult:
+    """How far scan `tag`'s stage turned from its angles: reconstruct it with
+    the angles as imported stretched about the first until the last has moved
+    each slip of ± half_width_deg, step_deg apart, and score each by the mean
+    focus of `slices` with the project's recipe. A fly scan's angles are its
+    exposures cut evenly at the speed asked for. `slip_deg` is the best
+    candidate refined by the parabola through it and its neighbours;
+    `align.angle_apply` writes it into the scan. On synthetic 360° scans it
+    reads the true slip within 0.35° (−0.00 at none, +2.01 at +2, −1.65 at
+    −2), and as poorly as 1° with noise like the 261003 scans'. Those scans
+    (0.54–0.90° a step) read −0.11 to −0.36°; N667's sweep railed, at a
+    center whose sweep railed too.
+    A job: one reconstruction per candidate, 4 s at bin 2 for N571. Arrays
+    in `out`: `candidates_deg`, `focus`, and `layer` [candidate, y, x], the
+    middle slice of `slices`."""
+    from tomo_pal.ops.recon import _checked
+
+    scan, path = scans.find(ctx.project, p.tag)
+    group = scans.group_of(ctx.project, scan)
+    tilt = _tilt(ctx.project, p.tilt_deg)
+    c = _decided_center(scan, p.center_px)
+    theta, applied = _as_imported(path)
+    recipe = json.dumps(_checked(dict(ctx.project.data.recon)))
+    cands = [float(x) for x in _core.grid(0.0, p.half_width_deg, p.step_deg)]
+    n = len(cands)
+    z = p.slices
+    focus: list[float] = []
+    layers: list[np.ndarray] = []
+    for i, s in enumerate(cands):
+        ctx.progress(i / n, f"slip {s:+g}°: loading the stack")
+        stack = _core.Stack.with_theta(str(path), slipped(theta, s).tolist())
+        if z is None:
+            z = _band(stack, scan, group, tilt)
+        if z is None:
+            mid, depth = stack.default_slice(tilt, None), stack.depth(tilt)
+            z = (max(0, mid - 25), min(depth - 1, mid + 25))
+
+        def on_rows(done: int, total: int) -> None:
+            ctx.progress((i + done / total) / n, f"slip {s:+g}°: row {done}/{total}")
+
+        f, _, layer = stack.focus_rows(recipe, units.center_for_scan(scan, c), tilt, z, on_rows)
+        del stack
+        focus.append(float(np.mean(f)))
+        layers.append(layer)
+    v = json.loads(_core.judge_sweep(cands, focus))
+    k = v["index"]
+    best = cands[k]
+    if 0 < k < n - 1:
+        a, b, d = focus[k - 1], focus[k], focus[k + 1]
+        curv = a - 2 * b + d
+        if curv < 0:
+            best += p.step_deg * 0.5 * (a - d) / curv
+    r = AngleSweepResult(
+        center_px=c,
+        tilt_deg=tilt,
+        slices=(int(z[0]), int(z[1])),
+        applied_deg=applied,
+        candidates_deg=cands,
+        focus=focus,
+        verdict=v["kind"],
+        slip_deg=best,
+        artifacts=[p.out],
+    )
+    arrays = {"candidates_deg": np.array(cands), "focus": np.array(focus), "layer": np.stack(layers)}
+    save_h5(p.out, r.model_dump(mode="json", exclude={"artifacts", "candidates_deg", "focus"}), **arrays)
+    return r.with_arrays(**arrays)
+
+
+class AngleApplyParams(Params):
+    tag: str
+    slip_deg: float  # against the angles as imported: 0 restores them
+
+
+class AngleApplyResult(Result):
+    previous_deg: float
+    slip_deg: float
+
+
+@op("align.angle_apply", cost="instant", params=AngleApplyParams, result=AngleApplyResult)
+def angle_apply(ctx: Context, p: AngleApplyParams) -> AngleApplyResult:
+    """Write into scan `tag`'s file its angles as imported, stretched about
+    the first until the last has moved `slip_deg` (`align.angle_sweep`'s),
+    for every op after to read. The angles as imported stay in
+    exchange/theta_imported: `slip_deg` is always against them, and 0 restores
+    them. Scans made from this one before (`align.curve_apply`'s) keep the
+    angles they were made with."""
+    from tomo_pal import jobs
+
+    _, path = scans.find(ctx.project, p.tag)
+    with jobs.claimed(ctx.project, f"align.angle_apply ({ctx.caller})", set(), {str(path.resolve())}):
+        with h5py.File(path, "r+") as f:
+            ex = f["exchange"]
+            if "theta_imported" not in ex:
+                ex["theta_imported"] = ex["theta"][()]
+            lp = f.require_group("tomo_pal")
+            previous = float(lp.attrs.get("angle_slip_deg", 0.0))
+            ex["theta"][...] = slipped(ex["theta_imported"][()], p.slip_deg)
+            lp.attrs["angle_slip_deg"] = p.slip_deg
+    return AngleApplyResult(previous_deg=previous, slip_deg=p.slip_deg)
