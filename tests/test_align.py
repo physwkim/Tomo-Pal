@@ -30,9 +30,9 @@ def _scan(project, tag, theta, shape=(8, 16)):
     run(project, "scan.adopt", tag=tag, h5=str(path), bin=2, kind="step")
 
 
-def _phantom_scan(project, tag, theta, center):
+def _phantom_scan(project, tag, theta, center, bin=2):
     path = phantom(project.work_dir / f"{tag}.h5", theta, center)
-    run(project, "scan.adopt", tag=tag, h5=str(path), bin=2, kind="step")
+    run(project, "scan.adopt", tag=tag, h5=str(path), bin=bin, kind="step")
 
 
 def run(project, name, caller="cli", **params):
@@ -59,31 +59,25 @@ def test_rings_refuse_a_half_turn(project):
 
 
 @pytest.mark.gpu
-def test_sweep_refuses_a_z_band_of_another_binning(project):
+def test_a_sweep_scores_a_z_band_of_another_binning_carried_to_its_own(project):
     _scan(project, "s", [0, 90, 180, 270])
     _group(project, ["s"], z_band=ZBand(z=(2, 6), bin=4, tilt_deg=20.0, depth=10))
-    with pytest.raises(Refused, match="read at bin 4; this volume is bin 2: pass the slices"):
-        run(project, "align.center_sweep", tag="s", center_px=15.5)
-    # The slice it asks for stands for the band it cannot carry.
-    r = run(project, "align.center_sweep", tag="s", center_px=15.5, slice=3)
-    assert (r.slice, r.scored) == (3, (3, 3))
+    # Bin-4 rows 2..6 are bin-2 rows 4..13 of a volume 20 deep.
+    r = run(project, "align.center_sweep", tag="s", center_px=15.5)
+    assert (r.bin, r.scored) == (2, band_at((4, 13), 20, 20.0, 20.0, r.depth))
 
 
-def test_geometry_loop_refuses_even_points_and_a_z_band_of_another_binning_before_its_first_curve(project):
+def test_geometry_loop_refuses_even_points_before_its_first_curve(project):
     _scan(project, "s", [0, 90, 180, 270])
-    _group(project, ["s"], z_band=ZBand(z=(2, 6), bin=4, tilt_deg=20.0, depth=10))
     op = REGISTRY["align.geometry_loop"]
     ctx = dispatch.Context(project, "cli", lambda f, m: None, _core.CancelToken())
 
     def loop(**more):
-        # The op itself, as a job runs it once it holds a GPU; s.h5 stands for a volume neither refusal reads.
+        # The op itself, as a job runs it once it holds a GPU; s.h5 stands for a volume the refusal does not read.
         return op.fn(ctx, dispatch.validate(op, {"tag": "s", "volume": "s.h5", "new_tag": "s2", **more}, project))
 
     with pytest.raises(ValidationError, match="points\n.*must be odd: the range is the cycle's value and as many either side"):
         loop(points=4)
-    # The scans score the group's band: one they cannot carry is refused here, not after cycle 1's curve.
-    with pytest.raises(Refused, match="z band was read at bin 4; scan s is bin 2: decide the band on a bin-2 volume"):
-        loop()
     assert project.reload().find_scan("s2") is None and not (project.work_dir / "final_s2_bin2.h5").exists()
     assert not (project.work_dir / "h5").exists() and not (project.work_dir / "artifacts").exists()
 
@@ -141,6 +135,18 @@ def test_a_sweep_at_a_coarser_bin_reconstructs_binned_on_the_same_full_resolutio
     for b in (1, 3):
         with pytest.raises(Refused, match="scan s is bin 2: bin must be a multiple of it"):
             run(project, "align.center_sweep", tag="s", center_px=121.5, bin=b)
+
+
+@pytest.mark.gpu
+def test_a_sweep_of_a_bin_1_scan_reconstructs_at_bin_2_unless_told(project):
+    # Noise hides the sample of a scan whose pixels are finer than what it resolves.
+    _phantom_scan(project, "s", np.arange(180) * 2.0, 60.5, bin=1)
+    run(project, "project.workflow", kind="tomo", xanes=False)
+    r = run(project, "align.center_sweep", tag="s", center_px=60.5, half_width_px=8, step_px=2)
+    own = run(project, "align.center_sweep", tag="s", center_px=60.5, half_width_px=8, step_px=2, bin=1)
+    assert (r.bin, own.bin, 2 * r.depth) == (2, 1, own.depth)
+    assert r.candidates_px == pytest.approx(own.candidates_px)
+    assert (r.verdict.kind, r.verdict.center_px) == ("resolved", pytest.approx(60.5))
 
 
 def test_a_sweep_at_the_binning_its_z_band_was_read_at_scores_the_band(project):

@@ -2838,12 +2838,6 @@ def geometry_loop(ctx: Context, p: GeometryParams) -> GeometryResult:
     `next_tilt_deg` and `next_roll_deg` say where its scans pointed."""
     scan, path = scans.find(ctx.project, p.tag)
     group = scans.group_of(ctx.project, scan)
-    zb = group.z_band if group else None
-    if zb is not None and zb.bin != scan.bin:
-        raise Refused(
-            f"the group's z band was read at bin {zb.bin}; scan {p.tag} is bin {scan.bin}: "
-            f"decide the band on a bin-{scan.bin} volume"
-        )
     prov = provenance(p.volume)
     recipe = json.loads(prov["recipe"]) if "recipe" in prov else _checked(dict(ctx.project.data.recon))
 

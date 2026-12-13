@@ -7,7 +7,7 @@ is the `b`-pixel block mean, so full column `c` sits at `(c - (b-1)/2) / b`.
 
 from __future__ import annotations
 
-from tomo_pal import Refused, _core
+from tomo_pal import _core
 from tomo_pal.project import Scan, ZBand
 
 
@@ -26,10 +26,12 @@ def center_full(scan: Scan, c_b: float) -> float:
 def band_for(zb: ZBand, bin: int, tilt_deg: float | None, depth: int) -> tuple[int, int]:
     """The rows of z band `zb` in a `depth`-deep bin-`bin` volume at
     `tilt_deg` (None: in parallel beam), carried from the volume it was read
-    from through the detector rows. A band is not carried across binnings."""
-    if zb.bin != bin:
-        raise Refused(f"the z band was read at bin {zb.bin}; this volume is bin {bin}: pass the slices")
-    return _core.band_at(tuple(zb.z), zb.depth, zb.tilt_deg, tilt_deg, depth)
+    from through the detector rows. Across binnings it holds every row that
+    bins one of its own full-resolution rows."""
+    (z0, z1), f = zb.z, zb.bin
+    # The volume it was read from, as rows of `bin`: full rows z0·f .. z1·f + f - 1.
+    z = (z0 * f // bin, (z1 * f + f - 1) // bin)
+    return _core.band_at(z, -(-zb.depth * f // bin), zb.tilt_deg, tilt_deg, depth)
 
 
 def beam(tilt_deg: float | None) -> str:
