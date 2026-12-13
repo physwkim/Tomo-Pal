@@ -128,6 +128,28 @@ def test_a_tomo_sweep_without_a_center_sweeps_about_vos_estimate_in_parallel_bea
     assert run(project, "align.center_sweep", tag="s", center_px=15.5, half_width_px=2).center_from == "params"
 
 
+@pytest.mark.gpu
+def test_a_sweep_at_a_coarser_bin_reconstructs_binned_on_the_same_full_resolution_grid(project):
+    # Axis at column 60.5 of the bin-2 h5: full-resolution 121.5.
+    _phantom_scan(project, "s", np.arange(180) * 2.0, 60.5)
+    run(project, "project.workflow", kind="tomo", xanes=False)
+    own = run(project, "align.center_sweep", tag="s", center_px=121.5, half_width_px=8, step_px=2)
+    r = run(project, "align.center_sweep", tag="s", center_px=121.5, half_width_px=8, step_px=2, bin=4)
+    assert (own.bin, own.depth, r.bin, r.depth, r.arrays["frames"].shape) == (2, 8, 4, 4, (9, 64, 64))
+    assert r.candidates_px == pytest.approx(own.candidates_px)
+    assert (r.verdict.kind, r.verdict.center_px) == ("resolved", pytest.approx(121.5))
+    for b in (1, 3):
+        with pytest.raises(Refused, match="scan s is bin 2: bin must be a multiple of it"):
+            run(project, "align.center_sweep", tag="s", center_px=121.5, bin=b)
+
+
+def test_a_sweep_at_the_binning_its_z_band_was_read_at_scores_the_band(project):
+    _scan(project, "s", [0, 90, 180, 270])
+    _group(project, ["s"], z_band=ZBand(z=(2, 6), bin=4, tilt_deg=20.0, depth=10))
+    r = run(project, "align.center_sweep", tag="s", center_px=15.5, bin=4)
+    assert (r.bin, r.scored) == (4, band_at((2, 6), 10, 20.0, 20.0, r.depth))
+
+
 def test_a_tomo_center_estimate_reads_the_axis_in_full_resolution_columns(project):
     _phantom_scan(project, "s", np.arange(180) * 2.0, 60.5)
     run(project, "project.workflow", kind="tomo", xanes=False)

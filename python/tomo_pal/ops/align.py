@@ -2,7 +2,8 @@
 rings estimate, center sweep, tilt scan by eye.
 
 Centers in params and results are full-resolution detector columns, as a
-scan stores them; slices and z rows are the scan's own reconstruction rows.
+scan stores them; slices and z rows are rows of the scan's own
+reconstruction, or of center_sweep's at its `bin`.
 """
 
 from __future__ import annotations
@@ -326,6 +327,7 @@ class SweepParams(Params):
     step_px: float = Field(1.0, gt=0)
     tilt_deg: float | None = None  # default: the project's, else 20; none in tomo
     slice: int | None = Field(None, ge=0)  # the slice shown; default: the group's z_band middle
+    bin: int | None = Field(None, ge=1)  # reconstruct at this binning, a multiple of the scan's; default: the scan's
 
 
 class Rival(BaseModel):
@@ -345,6 +347,7 @@ class Verdict(BaseModel):
 class SweepResult(Result):
     center_from: Literal["params", "scan", "rings", "vo"]
     tilt_deg: float | None  # None: in parallel beam
+    bin: int  # the binning reconstructed at, whose rows slice, scored and depth are
     slice: int  # the slice of `frames`
     scored: tuple[int, int]  # the slices `focus` is the mean over, inclusive
     depth: int
@@ -374,9 +377,13 @@ def center_sweep(ctx: Context, p: SweepParams) -> SweepResult:
     resolved, railed (the peak is at the edge: widen), ambiguous (rivals close
     behind: compare them by eye) or flat (the slices hold no sample: check the
     z band). A band takes minutes: one back-projection of it per candidate.
-    Centers are full-resolution columns; the grid is cut in the scan's own
-    pixels. A tomo project sweeps in parallel beam about Vo's estimate
-    on a scan without a center. Array: `frames`, slice `slice` per candidate."""
+    Centers are full-resolution columns; the grid is cut in the pixels of
+    `bin`, by default the scan's own, and `slice` and the band are rows of
+    that volume. A coarser `bin` scores a scan whose pixels are finer than
+    what it resolves, where noise hides the sample: the bin-1 TXM Needle
+    railed on its slice 800, and at bin 2 resolved 790.75 on its slice 400.
+    A tomo project sweeps in parallel beam about Vo's estimate on a scan
+    without a center. Array: `frames`, slice `slice` per candidate."""
     scan, path = scans.find(ctx.project, p.tag)
     group = scans.group_of(ctx.project, scan)
     tilt = _tilt(ctx.project, p.tilt_deg)
@@ -389,14 +396,19 @@ def center_sweep(ctx: Context, p: SweepParams) -> SweepResult:
     else:
         ctx.progress(0.0, "rings estimate")
         c, src = rings(ctx, RingsParams(tag=p.tag)).center_px, "rings"
-    b = scan.bin
-    cands = _core.grid(units.center_for_scan(scan, c), p.half_width_px / b, p.step_px / b)
+    if p.bin is not None and p.bin % scan.bin:
+        raise Refused(f"scan {p.tag} is bin {scan.bin}: bin must be a multiple of it")
+    at = scan if p.bin is None else scan.model_copy(update={"bin": p.bin})
+    b = at.bin
+    cands = _core.grid(units.center_for_scan(at, c), p.half_width_px / b, p.step_px / b)
     ctx.progress(0.1, "loading the stack")
     stack = scans.stack(path)
+    if b != scan.bin:
+        stack = stack.binned(b // scan.bin)
     # A band read at another binning cannot be carried: a stated slice then
     # stands for it, as the refusal says.
     zb = group.z_band if group else None
-    z = None if p.slice is not None and zb is not None and zb.bin != b else _band(stack, scan, group, tilt)
+    z = None if p.slice is not None and zb is not None and zb.bin != b else _band(stack, at, group, tilt)
     s = stack.default_slice(tilt, z) if p.slice is None else p.slice
     lo, hi = z or (s, s)
     ctx.progress(0.3, f"{len(cands)} candidates on slices {lo}..{hi}")
@@ -406,12 +418,13 @@ def center_sweep(ctx: Context, p: SweepParams) -> SweepResult:
     return SweepResult(
         center_from=src,
         tilt_deg=tilt,
+        bin=b,
         slice=s,
         scored=scored,
         depth=stack.depth(tilt),
-        candidates_px=[units.center_full(scan, x) for x in cands],
+        candidates_px=[units.center_full(at, x) for x in cands],
         focus=focus,
-        verdict=_verdict(scan, json.loads(_core.judge_sweep(cands, focus))),
+        verdict=_verdict(at, json.loads(_core.judge_sweep(cands, focus))),
     ).with_arrays(frames=frames)
 
 

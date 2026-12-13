@@ -1830,6 +1830,7 @@ def _sweep_result():
     return SweepResult(
         center_from="params",
         tilt_deg=20.0,
+        bin=2,
         slice=3,
         scored=(3, 3),
         depth=8,
@@ -1874,6 +1875,21 @@ def test_an_ambiguous_sweep_shows_every_candidate_to_pick_by_eye(app, win):
     assert tuple(model.layers["sweep"].contrast_limits) == window(frames[2])
     assert model.dims.current_step[0] == 2 and model.text_overlay.text == "center 65.00 px (best)"
     assert at._picked("center_px") == 65.0
+
+
+def test_the_sweep_asks_the_binning_set_and_says_the_one_it_read_at(app, win, monkeypatch):
+    calls = []
+    monkeypatch.setattr(win.runner, "run", lambda op, p, done, channel=None, failed=None: calls.append((op, p)))
+    win.show_tab("Align")
+    win.set_context(tag="s")
+    at = win.tabs["Align"]
+    assert at.bin.text() == "scan's"
+    at.sweep()
+    at.bin.setValue(4)
+    at.sweep()
+    assert [p["bin"] for op, p in calls if op == "align.center_sweep"] == [None, 4]
+    at, _ = _ambiguous_sweep(app, win)
+    assert "center 65.00 px on slice 3 at bin 2, tilt 20°" in at.verdict.text()
 
 
 def test_the_slider_or_a_click_on_the_plot_picks_a_sweep_candidate(app, win):
@@ -3448,7 +3464,7 @@ def test_an_agent_reads_sets_and_presses_a_tabs_controls_as_its_user_does(app, w
     assert _control(st, "every n-th") == step and _control(st, "Mean")["kind"] == "button"
     # Names met twice carry their section; Qt's own buttons are no control.
     sweep = [c["name"] for c in _remote(app, win, "controls", scope="Align")["controls"] if "± px" in c["name"]]
-    assert sweep == ["2. Center sweep: ± px (half)", "2. Center sweep: ± px (cstep)"]
+    assert sweep == ["2. Center sweep: ± px (half)", "2. Center sweep: ± px (cstep)", "2. Center sweep: ± px (bin)"]
     assert not [c for c in _remote(app, win, "controls", scope="Window")["controls"] if c["name"].startswith("button")]
     # Set and pressed, the op runs as the user's click runs it.
     st = _remote(app, win, "set", scope="Raw", control="every n-th", value=4)
