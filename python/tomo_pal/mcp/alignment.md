@@ -164,14 +164,14 @@ and `volume_out`, at its `next_center_px`, once; `band_focus` is the focus
 of their band, to read against the rounds'. A round's `next_center_px` is
 not step 4's: it is the center, within 2 px of that, at which the band of
 the frames moved by its curve has the most focus (on a half of the 261031
-Quartz scan the mean dx came to zero at 1047.00 with the band sharpest at
-1046.77). A
+Quartz scan the mean dx came to zero at 1047.01 with the band sharpest at
+1046.76). A
 round's `change_px` is how far it still moved the smooth curve, and the loop
 has `converged` once a round moved it under `max_change_px` (0.1 px); after
 `max_rounds` it has not. That is `stop_rule: "change"`, the default;
 `"curve"` is the curve rule below. On a half of the 261031 Quartz scan the focus rose
-under 0.5% at round 9 with the curve still moving 0.19 px a round, and
-per-frame rounds never moved it under 0.05 px. On the 261003 toothpick
+1.1% at round 9 and under 0.5% from round 11, with the curve still moving
+0.16 and 0.10 px a round, and per-frame rounds never moved it under 0.04 px. On the 261003 toothpick
 volumes the focus stopped rising on bands of cc 0.16-0.22 with the curve
 still moving 1.7-4.1 px, and such a curve means nothing. On the 261105
 SOC20 fly scans, rounds past the third still moved it but matched other
@@ -282,9 +282,9 @@ frames reconstructed at the climbed center. It takes the loop's
 `frames_on_gpu` and `roll_deg`. It has `converged` only if the
 last level's climb converged with nothing in `levels[-1].railed` (the center
 at an edge of the frames, a harmonic 20 px from its start, the drift 100 px, a frame 20 px
-from the harmonics' curve). On the 261031 Quartz scan the harmonics raised the focus +68% at
-center 1046.76 in 7 minutes and the frames' own shifts to +83% in 14,
-against the loop's +74% in 24. A recipe with stripe or phase prep is refused.
+from the harmonics' curve). On the 261031 Quartz scan the harmonics raised the focus +570% at
+center 1046.75 in 2.4 minutes and the frames' own shifts to +668% in 7.4,
+against the loop's +628% in 5.8. A recipe with stripe or phase prep is refused.
 With `drift`, on a whole turn of 128 frames or more, it also climbs the
 stage's drift over the scan, which the harmonics repeat each turn and
 cannot follow; `drift_px` is how far, dy and dx from the first frame to the
@@ -307,8 +307,8 @@ half it never saw, and `center_gain`, that half with the curve's center
 alone. Trust the method on this sample when `held_gain` is near `own_gain`
 and well over `center_gain`; a `held_gain` down at `center_gain` is a curve
 fitted to noise. On the 261031 Quartz scan the climb's curves had
-`own_gain` +56.8%, `held_gain` +56.1% and `center_gain` -5.2% in 15
-minutes; the per-frame loop's +58.5-58.8%, +56.0% and -5.2% in 28: its
+`own_gain` +665-669%, `held_gain` +659-662% and `center_gain` -16% in 8.5
+minutes; the per-frame loop's +666-672%, +655-658% and -16% in 12: its
 frames' own shifts carry noise the other half does not share, and held out
 it is no sharper than the climb. It runs both alignments, so it takes about
 as long as one on the whole scan, and writes about twice the scan's size.
@@ -326,7 +326,8 @@ focus with the seed against without. On BL7C (PI U-651.03) a
 stage curve from two of SOC20 fly, SOC20 step and pristine step left the
 third's runout at 2.6-3.7 px rms in dx, from 13-15 px, and 1.9-3.2 px in dy,
 from 5-7. Seeded with the SOC20 pair, the pristine scan's loop started at
-+60% focus and stopped after 5 rounds instead of 7 (16 minutes against 20),
++60% focus, by the score before tomoxide 0.16, and stopped after 5 rounds
+instead of 7 (16 minutes against 20),
 on the unseeded loop's curve to 0.7 px rms and its center to 0.01 px. Read
 `r_dx` and `r_dy` before using one: a source under about 0.8 is another
 stage, another detector or an unconverged loop. A converged loop's last curve
@@ -339,8 +340,8 @@ listed, and `left_out` names it with the reason.
 Check the result before deciding from it: a curve measured on the odd frames
 should sharpen the even frames and reversed should blur them, and 0.8× and
 1.2× should fall below 1×. Carry a curve to other frames by its `dy_smooth`
-and `dx_smooth`: a frame's own shift belongs to that frame alone. On the 261031 Quartz scan (center 1055.44 to
-1046.99, rings 1047.76, focus +74%) those gave +73%, -16%, +51%, +74%, +55%.
+and `dx_smooth`: a frame's own shift belongs to that frame alone. On the 261031 Quartz scan (center 1055.5 to
+1046.76, rings 1047.76, focus +628%) those gave +628%, -67%, +446%, +628%, +495%.
 Fit tilt and roll last, on the corrected scan: `align_tilt_scan(new_tag)`,
 then `align_roll_scan(tag, curve)` with the loop's or the climb's `curve`; a
 resolved verdict's `roll_deg` is the detector's, decided once for the
@@ -384,8 +385,9 @@ resolved verdict that beats the cycle's own tilt by `min_move_gain`; the
 next cycle starts there: that is the focus's pick, not a decision (§4). Read
 artifacts/<new_tag>_cycle<k>_tilts.h5 as a tilt scan's and decide the tilt
 by eye, with `geometry_decide`; do not follow a railed tilt range.
-Another scan's curve does not transfer: Quartz's gave Tape +6-12%, Tape's own
-+85%, though the two correlate 0.94 and 0.89.
+Another scan's curve does not transfer: Quartz's took Tape -11% at Tape's
+first center and +0.05% at its loop's, where Tape's own curve gave +284%,
+though the two correlate 0.93 in dy and 0.84 in dx.
 
 ## 7. Methods that failed validation: do not retry
 

@@ -1281,7 +1281,7 @@ def curve_loop(ctx: Context, p: LoopParams, given: tuple[str | None, ...] = ()) 
     `next_center_px` is the center, within 2 px of where its mean dx puts
     it, at which the band of the frames moved by its curve has the most
     focus: on a half of the 261031 Quartz scan the mean dx came to zero at
-    1047.00 with the band sharpest at 1046.77, `align.curve_climb`'s 1046.74. Round 0's
+    1047.01 with the band sharpest at 1046.76, `align.curve_climb`'s 1046.77. Round 0's
     band is of the frames as they are at `volume`'s center; `volume` also
     gives the tilt, the recipe and, without `z`, the band. Stops once a
     round moves the smooth curve by under `max_change_px` (`change_px`, RMS
@@ -1314,10 +1314,11 @@ def curve_loop(ctx: Context, p: LoopParams, given: tuple[str | None, ...] = ()) 
     Every round measures one band, so their `cc_median` compare; read each
     as `align.curve_measure`'s. The band's focus stops rising rounds before
     the curve stops moving, so the rounds do not stop on it: on a half of
-    the 261031 Quartz scan the focus rose under 0.5% at round 9 with the
-    curve still moving 0.19 px a round, 0.65-0.8 px from `align.curve_climb`'s,
-    and 27 rounds on it was 0.31 px from it, moving 0.05 px a round, which
-    is as still as per-frame rounds got there. On the 261003 toothpick
+    the 261031 Quartz scan the focus rose 1.1% at round 9 and under 0.5%
+    from round 11, with the curve still moving 0.16 and 0.10 px a round,
+    0.94 and 0.83 px from `align.curve_climb`'s, and 27 rounds on it was
+    0.80 px from it, moving 0.07 px a round, where per-frame rounds got to
+    0.04. On the 261003 toothpick
     volumes, bands of cc 0.16-0.22, the focus stopped rising with the curve
     still moving 1.7 and 4.1 px. On the 261105 SOC20 fly scans, rounds past
     the third still moved the curve but matched other scans of the region
@@ -1890,8 +1891,8 @@ def _agreed(w: np.ndarray) -> np.ndarray:
     alike; a frame's noise is its own. Nothing is kept past the frequency the
     even frames alone can carry, where the two cannot be compared. On the
     261031 Quartz scan's halves the curve of one, so scaled, sharpened the
-    other +50.1%; cut at a harmonic, the best found by trying (256) gave
-    +49.9%, all of it +48.1% and the harmonics alone +46.7%."""
+    other +662.4% and +658.9%; all of it, which no cut at a harmonic
+    bettered, +663.4% and +659.4%, and the harmonics alone +574% and +571%."""
     n, m = w.size, w.size // 2
     if m < 8:
         return w
@@ -2012,11 +2013,11 @@ def curve_climb(ctx: Context, p: ClimbParams) -> ClimbResult:
     `dx_smooth` the harmonics' curve: pass it to `align.roll_scan`,
     `align.roll_apply` and `align.stage_keep`. Without `z` the band is the
     one `align.curve_measure` would pick. On the 261031 Quartz scan the
-    harmonics took the center from 1055.44 to 1046.76 and the focus +68% in
-    7 minutes (8 harmonics +45%, 24 +66%, 48 +59%) and the frames' own
-    shifts to +83% in 14, where `align.curve_loop`'s rounds reached +74% in
-    24; the frames' own shifts (1.3 px rms in dx, 0.6 in dy), smoothed over
-    1°, correlated 0.91 in dx and 0.87 in dy with the rounds' past the
+    harmonics took the center from 1055.5 to 1046.75 and the focus +570% in
+    2.4 minutes (8 harmonics +267%, 24 +547%, 48 +619%) and the frames' own
+    shifts to +668% in 7.4, where `align.curve_loop`'s rounds reached +628%
+    in 5.8; the frames' own shifts (1.3 px rms in dx, 0.6 in dy), smoothed
+    over 1°, correlated 0.90 in dx and 0.92 in dy with the rounds' past the
     harmonics.
 
     With `seed`, the climbed curve is the seed's plus the harmonics, so the
@@ -2286,9 +2287,9 @@ def curve_holdout(ctx: Context, p: HoldoutParams) -> HoldoutResult:
     whole scan's: the test bounds the whole scan's from below. Of a full
     turn in parallel beam a half keeps each frame with its half-turn
     partner, so that it is aligned as the whole scan is (`_basis`).
-    On the 261031 Quartz scan the climb's curves gave +56.8% own, +56.1%
-    held and -5.2% by the center alone; the per-frame loop's +58.5-58.8%,
-    +56.0% and -5.2%.
+    On the 261031 Quartz scan the climb's curves gave +665-669% own,
+    +659-662% held and -16% by the center alone; the per-frame loop's
+    +666-672%, +655-658% and -16%.
 
     The halves are not in `tag`'s group. Each alignment also writes its
     moved half, `<half>_moved`, and that one's volume, as it does for any
