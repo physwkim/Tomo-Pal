@@ -902,12 +902,11 @@ def test_curve_climb_climbs_the_stages_drift_over_a_whole_turn(project, run_job)
     off = curve._less_move(a["theta_deg"], {"dy_px": a["dy_smooth"] - dy, "dx_px": a["dx_smooth"] - dx}, tilt)
     assert all(u.std() < 0.2 and np.abs(u - u.mean()).max() < 1.0 for u in off.values())
     # Little is left to the frames: without `drift` their own shift was
-    # 0.45 px rms in dx, with it 0.06 in dy.
+    # 0.45 px rms in dx, with it 0.02.
     assert max(r.own_px) < 0.1
-    # Only the frames where the turn starts tell the drift, and their dy
-    # barely changes the band's focus: of dy's 6 px it read 4, of dx's -12,
-    # -12.6.
-    assert 3 < r.drift_px[0] < 7 and r.drift_px[1] == pytest.approx(-12, abs=0.75)
+    # Only the frames where the turn starts tell the drift: while the drift's
+    # column shared the harmonics' span, of dy's 6 px it read 3.8.
+    assert r.drift_px == pytest.approx((6, -12), abs=0.3)
     # The stage's runout, carried to other scans, leaves out the drift read;
     # what was not read stays in it.
     t = np.radians(a["theta_deg"])

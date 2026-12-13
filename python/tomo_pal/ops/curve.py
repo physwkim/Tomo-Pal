@@ -1824,35 +1824,47 @@ def _ramp(theta: np.ndarray, h: int = 0) -> tuple[np.ndarray, np.ndarray] | None
     return (_paired(r, h)[0], _paired(r, h)[1]) if h else (r, r)
 
 
-def _basis(theta: np.ndarray, h: int = 0, drift: bool = False) -> tuple[np.ndarray, np.ndarray, list[str], np.ndarray]:
+def _basis(
+    theta: np.ndarray, h: int = 0, drift: bool = False
+) -> tuple[np.ndarray, np.ndarray, list[str], np.ndarray, tuple[tuple[float, np.ndarray], tuple[float, np.ndarray]] | None]:
     """The climbed curve at angles `theta` as columns of dx and of dy, the
-    names of the climb's parameters, the center's offset first, and how far
-    the climb may take each of the others. dx's harmonics k = 2..HARMONICS
-    and dy's k = 1..HARMONICS, each a cos or sin of k·θ less its mean, go
+    names of the climb's parameters, the center's offset first, how far
+    the climb may take each of the others, and, with a drift, of dx and of
+    dy the drift one unit of its parameter is: px first frame to last, and
+    its part of the curve. dx's harmonics k = 2..HARMONICS and dy's
+    k = 1..HARMONICS, each a cos or sin of k·θ less its mean, go
     HARMONIC_BOUND_PX; then, with `drift` and of a scan that tells it
-    (`_ramp`), each one's drift over the scan less what `_fixed` leaves to the others,
-    DRIFT_BOUND_PX: the harmonics repeat each turn, and a drift read as
-    them was 32 px off at the 261031 tape scan's first frames. dx's first
-    harmonic is left out: with the sine of the tilt times it in dy it is an
-    in-plane move of the object (`_less_move`), which moves the band without
-    blurring it. With `h` (`_half_turn`), of a full turn in parallel beam:
-    dx's even k and dy's odd only, the parts a frame and its half-turn
-    partner share of dx and differ by of dy (`align.curve_loop`)."""
+    (`_ramp`), each one's drift over the scan less what `_fixed` leaves to
+    the others, DRIFT_BOUND_PX: the harmonics repeat each turn, and a drift
+    read as them was 32 px off at the 261031 tape scan's first frames. The
+    drift's column is its part past the harmonics, as long as a harmonic's:
+    its part within them was theirs too, and the climb stopped with 3.8 px of
+    a 6 px dy drift read. dx's first harmonic is left out: with the sine of
+    the tilt times it in dy it is an in-plane move of the object
+    (`_less_move`), which moves the band without blurring it. With `h`
+    (`_half_turn`), of a full turn in parallel beam: dx's even k and dy's odd
+    only, the parts a frame and its half-turn partner share of dx and differ
+    by of dy (`align.curve_loop`)."""
     t = np.radians(theta)
 
-    def axis(a: str, first: int, q: np.ndarray, drift: np.ndarray | None) -> tuple[np.ndarray, list[str], list[float]]:
+    def axis(
+        a: str, first: int, q: np.ndarray, drift: np.ndarray | None
+    ) -> tuple[np.ndarray, list[str], list[float], tuple[float, np.ndarray] | None]:
         ks = range(first, HARMONICS + 1, 1 + bool(h))
         m = np.column_stack([f(k * t) for k in ks for f in (np.cos, np.sin)])
         m, names = m - m.mean(axis=0), [f"{a} {f}{k}" for k in ks for f in ("cos", "sin")]
         bound = [HARMONIC_BOUND_PX] * len(names)
         if drift is None:
-            return m, names, bound
-        return np.column_stack([m, _less(q, drift)]), [*names, f"{a} drift"], [*bound, DRIFT_BOUND_PX]
+            return m, names, bound, None
+        r = _less(q, drift)
+        w = _less(np.linalg.qr(m)[0], r)
+        px = float(np.linalg.norm(m[:, 0]) / np.linalg.norm(w))
+        return np.column_stack([m, px * w]), [*names, f"{a} drift"], [*bound, DRIFT_BOUND_PX / px], (px, px * r)
 
     ramp, (qx, qy) = _ramp(theta, h) if drift else None, _fixed(theta)
-    x, x_names, x_bound = axis("dx", 2, qx, None if ramp is None else ramp[0])
-    y, y_names, y_bound = axis("dy", 1, qy, None if ramp is None else ramp[1])
-    return x, y, ["center", *x_names, *y_names], np.array(x_bound + y_bound)
+    x, x_names, x_bound, x_unit = axis("dx", 2, qx, None if ramp is None else ramp[0])
+    y, y_names, y_bound, y_unit = axis("dy", 1, qy, None if ramp is None else ramp[1])
+    return x, y, ["center", *x_names, *y_names], np.array(x_bound + y_bound), None if ramp is None else (x_unit, y_unit)
 
 
 def _fixed(theta: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -2017,9 +2029,10 @@ def curve_climb(ctx: Context, p: ClimbParams) -> ClimbResult:
     each turn, would read as runout: `drift_px` is how far, `curve_out`'s
     `dy_drift`, `dx_drift` its part of the smooth curve, which a stage curve
     leaves out (`runout`). On the 261031 tape scan, whose curve jumps 17.9 px
-    in dy and 47.3 in dx where the turn starts, it read a drift of 17.7 and
-    47.0 and the band focused 1.7% more. Off by default: on a scan that did not
-    drift it left dy 0.26 px off where the turn starts, 0.08 without.
+    in dy and 47.3 in dx where the turn starts, it read a drift of 17.1 and
+    45.1 and the band focused 15.9% more, against 0.2% without it. Off by
+    default: of the 261031 Quartz scan, whose frame at 360° sat 12.4 px from
+    its first in dy and 0.6 in dx, it read 13.2 and 3.7.
 
     With `roll_deg` the frames are turned by it about their middle, as
     `align.curve_apply` turns them, before the climb, and `new_tag` is the
@@ -2066,7 +2079,7 @@ def curve_climb(ctx: Context, p: ClimbParams) -> ClimbResult:
     # and of dy, and each frame's own dx and dy, less what `_fixed` leaves to
     # the others.
     h = _half_turn(theta) if ctx.project.data.geometry.kind == "tomo" else 0
-    dx_cols, dy_cols, names, harmonic_bound = _basis(theta, h, p.drift)
+    dx_cols, dy_cols, names, harmonic_bound, drift_unit = _basis(theta, h, p.drift)
     qx, qy = _fixed(theta)
 
     def own_x(w: np.ndarray) -> np.ndarray:
@@ -2152,10 +2165,13 @@ def curve_climb(ctx: Context, p: ClimbParams) -> ClimbResult:
         meta["seed"] = _relative(ctx, p.seed)
     drift: dict[str, np.ndarray] = {}
     drift_px = None
-    if "dx drift" in names:  # each axis's last column (`_basis`)
+    if drift_unit is not None:
+        # Each axis's last parameter. Its part of the curve is the whole drift,
+        # not its column's part past the harmonics, so the runout repeats each turn.
         a, b = np.split(q[1 : 1 + mx + my], [mx])
-        drift = {"dy_drift": dy_cols[:, -1] * b[-1], "dx_drift": dx_cols[:, -1] * a[-1]}
-        drift_px = (float(b[-1]), float(a[-1]))
+        (x_px, x_curve), (y_px, y_curve) = drift_unit
+        drift = {"dy_drift": y_curve * b[-1], "dx_drift": x_curve * a[-1]}
+        drift_px = (float(y_px * b[-1]), float(x_px * a[-1]))
     save_h5(p.curve_out, meta, theta_deg=theta, dy_px=dy, dx_px=dx, dy_smooth=dy_smooth, dx_smooth=dx_smooth, **drift)
     moved = {"tag": p.tag, "curve": p.curve_out, "new_tag": p.new_tag, "roll_deg": p.roll_deg, "out": p.out}
     _within(ctx, "align.curve_apply", moved | {"overwrite": p.overwrite}, (0.6, 0.7), "moving the frames")
