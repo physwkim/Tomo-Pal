@@ -3201,10 +3201,11 @@ def test_the_header_shows_the_workflow_and_a_click_switches_it(app, win, monkeyp
 
     win.project.commit(in_series)
     win.on_project()
-    # Refused: a scan is in an energy series.
+    # Refused: a scan is in an energy series. project.toml's watcher can put
+    # the bar back on XANES before the refusal comes.
     single.click()
-    assert pump(app, 10, lambda: xanes.isChecked()) and win.project.reload().energy == Energy()
-    assert "energy series" in win.statusBar().currentMessage()
+    assert pump(app, 10, lambda: "energy series" in win.statusBar().currentMessage() and xanes.isChecked())
+    assert win.project.reload().energy == Energy()
 
 
 def _fly(root, name, ev):
