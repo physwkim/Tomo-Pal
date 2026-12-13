@@ -224,11 +224,12 @@ class FocusResult(Result):
 
 @op("volume.focus_by_z", cost="interactive", params=FocusParams, result=FocusResult)
 def focus_by_z(ctx: Context, p: FocusParams) -> FocusResult:
-    """The focus of every `step`-th slice of volume `volume` (mean |∇|² inside
-    a 0.92-FOV disk, the align ops' score) drawn as a curve, a suggested
-    sample band, the longest run of slices at least half as sharp as the
-    sharpest stretch, and the air and the z wrap marked outside it
-    (`z_regions`). Confirm the band by eye before `group.decide`."""
+    """The focus of every `step`-th slice of volume `volume` (its gradient
+    energy inside a 0.92-FOV disk, weighed by how much more concentrated the
+    gradient is than white noise's: the align ops' score) drawn as a curve,
+    a suggested sample band, the longest run of slices at least half as
+    sharp as the sharpest stretch, and the air and the z wrap marked outside
+    it (`z_regions`). Confirm the band by eye before `group.decide`."""
     d = data(p.volume)
     nz = d.shape[0]
     focus: list[float] = []

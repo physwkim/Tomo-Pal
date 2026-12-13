@@ -348,7 +348,7 @@ def _focus(r: dict[str, Any], a: Arrays) -> tuple[np.ndarray, str]:
         for a, b in v:
             ax.axvspan(a, b, color=SHADES[k][0], lw=0)
     ax.axvline(r["peak_z"], color="0.4", lw=1, ls="--")
-    ax.set(xlabel="slice z", ylabel="focus (mean |∇|²)", xlim=(0, r["shape"][0]))
+    ax.set(xlabel="slice z", ylabel="focus (mean|∇|²·(√mean|∇|²/mean|∇| − 2/√π))", xlim=(0, r["shape"][0]))
     canvas.draw()
     return np.asarray(canvas.buffer_rgba())[..., :3].copy(), (
         f"Focus of every {r['step']}th slice of {r['shape'][0]}; {shades_key(spans) or 'no suggested band'}, "

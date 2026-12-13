@@ -149,9 +149,8 @@ def test_a_parallel_beam_valid_fov_spans_the_detector_rows():
 
 
 def test_focus_by_z_ranks_the_sharp_slice_first():
-    rng = np.random.default_rng(2)
     vol = np.zeros((3, 32, 32), "f4")
-    vol[1] = rng.normal(size=(32, 32))
+    vol[1, 8:24, 8:24] = 1.0
     f = _core.focus_by_z(vol)
     assert len(f) == 3 and f[1] > 0 and f[0] == f[2] == 0
 

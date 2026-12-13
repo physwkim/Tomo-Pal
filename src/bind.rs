@@ -466,8 +466,9 @@ fn valid_fov(width: usize, height: usize, center: f32, tilt_deg: Option<f32>) ->
     )
 }
 
-/// The focus of every slice of `vol` along axis 0: mean |∇|² inside a
-/// 0.92-FOV disk, the score the tilt scan and center sweep rank by.
+/// The focus of every slice of `vol` along axis 0: its gradient energy inside
+/// a 0.92-FOV disk, weighed by how much more concentrated the gradient is
+/// than white noise's, the score the tilt scan and center sweep rank by.
 #[pyfunction]
 fn focus_by_z(py: Python<'_>, vol: PyReadonlyArray3<f32>) -> Vec<f64> {
     let v = array3(&vol);

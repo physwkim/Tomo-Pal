@@ -20,10 +20,11 @@ def _volume(path, vol, **kw):
 
 
 def _layered(depth=150, n=48, band=(40, 99)):
-    """Noise texture in the band, a smooth ramp elsewhere."""
+    """Sharp blocks in the band, a smooth ramp elsewhere."""
     rng = np.random.default_rng(1)
     vol = np.tile(np.linspace(0, 1, n, dtype=np.float32), (depth, n, 1))
-    vol[band[0] : band[1] + 1] += rng.normal(0, 1, (band[1] - band[0] + 1, n, n)).astype(np.float32)
+    blocks = rng.integers(0, 2, (band[1] - band[0] + 1, n // 4, n // 4))
+    vol[band[0] : band[1] + 1] += np.kron(blocks, np.ones((1, 4, 4))).astype(np.float32)
     return vol
 
 

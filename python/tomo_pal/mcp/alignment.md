@@ -51,12 +51,13 @@ column is the center.
 ## 2. Coarse sweep
 
 `align_center_sweep(tag, center_px, half_width_px, step_px, tilt_deg, slice)`
-scores each center from the full projection set by its mean focus (mean |∇|²
-inside the field of view) over the group's z band, `scored` in the result:
-each slice peaks at its own center by what it holds, so one slice is not the
-score. That takes minutes, one back-projection of the band per center.
-Without a band it scores `slice` alone, in seconds. `frames` shows `slice`,
-by default the band's middle.
+scores each center from the full projection set by its mean focus (the
+gradient energy inside the field of view, weighed by how much more
+concentrated the gradient is than white noise's) over the group's z band,
+`scored` in the result: each slice peaks at its own center by what it
+holds, so one slice is not the score. That takes minutes, one
+back-projection of the band per center. Without a band it scores `slice`
+alone, in seconds. `frames` shows `slice`, by default the band's middle.
 
 - `resolved`: one peak. `railed`: the peak sits at the edge of the grid: the
   search is broken, widen the range or move it; never report the edge.
@@ -114,8 +115,8 @@ citing the figure.
   focus with the angles stretched about the first until the last has moved
   each slip; `align_angle_apply(tag, slip_deg)` writes it in, and 0 restores
   the angles as imported. Run it at the decided center and tilt. It reads
-  the true slip within 0.08° on synthetic 360° scans; the 261003 lamino
-  scans read −0.00 to −0.28°, and −0.48° at N667's doubtful center.
+  the true slip within 0.35° on synthetic 360° scans, and within 1° with
+  noise like the 261003 lamino scans', which read −0.11 to −0.36°.
 
 ## 6. Motion the steps above cannot see: the shift curve
 
