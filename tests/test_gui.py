@@ -1883,7 +1883,7 @@ def test_the_sweep_asks_the_binning_set_and_says_the_one_it_read_at(app, win, mo
     win.show_tab("Align")
     win.set_context(tag="s")
     at = win.tabs["Align"]
-    assert at.bin.text() == "scan's"
+    assert at.bin.text() == "auto"
     at.sweep()
     at.bin.setValue(4)
     at.sweep()

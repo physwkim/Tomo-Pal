@@ -320,6 +320,10 @@ def center_halves(ctx: Context, p: HalvesParams) -> HalvesResult:
     return r.with_arrays(**arrays)
 
 
+# The finest binning a center sweep reconstructs at unless told (`center_sweep`).
+SWEEP_BIN = 2
+
+
 class SweepParams(Params):
     tag: str
     center_px: float | None = None  # default: the scan's own, else the rings (lamino) or vo (tomo) estimate
@@ -327,7 +331,7 @@ class SweepParams(Params):
     step_px: float = Field(1.0, gt=0)
     tilt_deg: float | None = None  # default: the project's, else 20; none in tomo
     slice: int | None = Field(None, ge=0)  # the slice shown; default: the group's z_band middle
-    bin: int | None = Field(None, ge=1)  # reconstruct at this binning, a multiple of the scan's; default: the scan's
+    bin: int | None = Field(None, ge=1)  # reconstruct at this binning, a multiple of the scan's; default: the scan's, at least 2
 
 
 class Rival(BaseModel):
@@ -378,10 +382,10 @@ def center_sweep(ctx: Context, p: SweepParams) -> SweepResult:
     behind: compare them by eye) or flat (the slices hold no sample: check the
     z band). A band takes minutes: one back-projection of it per candidate.
     Centers are full-resolution columns; the grid is cut in the pixels of
-    `bin`, by default the scan's own, and `slice` and the band are rows of
-    that volume. A coarser `bin` scores a scan whose pixels are finer than
-    what it resolves, where noise hides the sample: the bin-1 TXM Needle
-    railed on its slice 800, and at bin 2 resolved 790.75 on its slice 400.
+    `bin`, by default the scan's own and at least SWEEP_BIN, and `slice` and
+    the band are rows of that volume. Noise hides the sample of a scan whose
+    pixels are finer than what it resolves: the bin-1 TXM Needle railed on
+    its slice 800, and at bin 2 resolved 790.75 on its slice 400.
     A tomo project sweeps in parallel beam about Vo's estimate on a scan
     without a center. Array: `frames`, slice `slice` per candidate."""
     scan, path = scans.find(ctx.project, p.tag)
@@ -396,10 +400,10 @@ def center_sweep(ctx: Context, p: SweepParams) -> SweepResult:
     else:
         ctx.progress(0.0, "rings estimate")
         c, src = rings(ctx, RingsParams(tag=p.tag)).center_px, "rings"
-    if p.bin is not None and p.bin % scan.bin:
+    b = max(scan.bin, SWEEP_BIN) if p.bin is None else p.bin
+    if b % scan.bin:
         raise Refused(f"scan {p.tag} is bin {scan.bin}: bin must be a multiple of it")
-    at = scan if p.bin is None else scan.model_copy(update={"bin": p.bin})
-    b = at.bin
+    at = scan.model_copy(update={"bin": b})
     cands = _core.grid(units.center_for_scan(at, c), p.half_width_px / b, p.step_px / b)
     ctx.progress(0.1, "loading the stack")
     stack = scans.stack(path)

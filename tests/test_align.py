@@ -30,9 +30,9 @@ def _scan(project, tag, theta, shape=(8, 16)):
     run(project, "scan.adopt", tag=tag, h5=str(path), bin=2, kind="step")
 
 
-def _phantom_scan(project, tag, theta, center):
+def _phantom_scan(project, tag, theta, center, bin=2):
     path = phantom(project.work_dir / f"{tag}.h5", theta, center)
-    run(project, "scan.adopt", tag=tag, h5=str(path), bin=2, kind="step")
+    run(project, "scan.adopt", tag=tag, h5=str(path), bin=bin, kind="step")
 
 
 def run(project, name, caller="cli", **params):
@@ -135,6 +135,18 @@ def test_a_sweep_at_a_coarser_bin_reconstructs_binned_on_the_same_full_resolutio
     for b in (1, 3):
         with pytest.raises(Refused, match="scan s is bin 2: bin must be a multiple of it"):
             run(project, "align.center_sweep", tag="s", center_px=121.5, bin=b)
+
+
+@pytest.mark.gpu
+def test_a_sweep_of_a_bin_1_scan_reconstructs_at_bin_2_unless_told(project):
+    # Noise hides the sample of a scan whose pixels are finer than what it resolves.
+    _phantom_scan(project, "s", np.arange(180) * 2.0, 60.5, bin=1)
+    run(project, "project.workflow", kind="tomo", xanes=False)
+    r = run(project, "align.center_sweep", tag="s", center_px=60.5, half_width_px=8, step_px=2)
+    own = run(project, "align.center_sweep", tag="s", center_px=60.5, half_width_px=8, step_px=2, bin=1)
+    assert (r.bin, own.bin, 2 * r.depth) == (2, 1, own.depth)
+    assert r.candidates_px == pytest.approx(own.candidates_px)
+    assert (r.verdict.kind, r.verdict.center_px) == ("resolved", pytest.approx(60.5))
 
 
 def test_a_sweep_at_the_binning_its_z_band_was_read_at_scores_the_band(project):

@@ -136,10 +136,10 @@ class AlignTab(Tab):
         self.tilt = qt.QLineEdit(placeholderText="project's, else 20")
         self.slice = qt.QLineEdit(placeholderText="z band middle")
         self.bin = spin(0, 64, 0)
-        self.bin.setSpecialValueText("scan's")
+        self.bin.setSpecialValueText("auto")
         self.bin.setToolTip(
-            "reconstruct binned to this, a multiple of the scan's binning: for a scan whose pixels are finer than"
-            " what it resolves, where noise hides the sample; slice is then a row of that volume"
+            "reconstruct binned to this, a multiple of the scan's binning; auto: the scan's, at least 2, as noise"
+            " hides the sample of a scan whose pixels are finer than what it resolves; slice is then a row of that volume"
         )
         # Two fields a row: a row each would not fit the parameters in a 1000 px window.
         at = qt.QHBoxLayout()

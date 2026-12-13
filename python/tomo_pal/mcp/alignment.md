@@ -58,11 +58,11 @@ concentrated the gradient is than white noise's) over the group's z band,
 holds, so one slice is not the score. That takes minutes, one
 back-projection of the band per center. Without a band it scores `slice`
 alone, in seconds. `frames` shows `slice`, by default the band's middle.
-`bin` reconstructs at a multiple of the scan's binning; `slice` and the band
-are then rows of that volume, the band carried to its binning. A scan
-whose pixels are finer than what it resolves can rail at its own binning,
-noise hiding the sample: the bin-1 TXM Needle railed on slice 800 and
-resolved 790.75 at bin 2.
+`bin` reconstructs at a multiple of the scan's binning, by default the
+scan's and at least 2; `slice` and the band are then rows of that volume,
+the band carried to its binning. A scan whose pixels are finer than what it
+resolves can rail at its own binning, noise hiding the sample: the bin-1 TXM
+Needle railed on slice 800 and resolved 790.75 at bin 2.
 
 - `resolved`: one peak. `railed`: the peak sits at the edge of the grid: the
   search is broken, widen the range or move it; never report the edge.
