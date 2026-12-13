@@ -179,13 +179,14 @@ center와 tilt, `[recon]`)은 op의 `bind`가 검증 때 params에 채운다. �
 **export.** 스크립트의 파일을 만든 numpy와 tifffile을 그대로 쓰고, h5 볼륨(bin
 1에서 36.5 GB)은 256 MB band 단위로 읽는다. `export.tiff16`은 z 범위를 그 범위
 8번째 slice마다의 p0.1/p99.9 window로 16-bit에 대응시키고 window와 z 범위를 page
-0 description에 적는다. 261003의 z380-700 TIFF와 byte 단위로 같다. z 범위 기본값은
+0 description에 적는다. 261003의 z380-700 TIFF가 남아 있을 때 그것과 byte 단위로
+같았다. z 범위 기본값은
 볼륨 provenance의 scan이 속한 group의 z_band를 그 볼륨의 tilt와 depth로 옮긴 것이며
 (`units.band_for`), bin이 다르면 거부한다.
 `export.bin`은 h5를 2×2×2 평균한 float32 h5(3D 탭의 bin-4 볼륨)로 쓰고,
 provenance의 bin을 두 배로 적는다. 16-bit TIFF는 export_bin.py처럼 평균을 버림한
 16-bit ImageJ TIFF로 쓰며, 노트북용 TIFF는 `export.tiff16` 결과의 `export.bin`이다.
-261003의 bin-4 TIFF와 byte 단위로 같다.
+261003의 bin-4 TIFF가 남아 있을 때 그것과 byte 단위로 같았다.
 
 **project.toml** (work_dir 루트; work_dir은 이 파일이 있는 폴더이며 따로 저장하지
 않는다):
