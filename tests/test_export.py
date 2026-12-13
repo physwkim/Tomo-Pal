@@ -72,9 +72,9 @@ def test_z_defaults_to_the_group_band_of_the_volumes_scan(project, run_job):
     lo, hi = band_at((4, 20), 37, 20.0, 30.0, 41)
     assert (lo, hi) != (4, 20)
     assert run(project, "export.window", volume=other).z == (lo, hi + 1)
-    binned, _ = _volume(project, name="b4.h5", tag="s", bin=4, tilt_deg=20.0)
-    with pytest.raises(Refused, match="read at bin 2; this volume is bin 4: pass the slices"):
-        run(project, "export.window", volume=binned)
+    # The volume binned twice over takes the rows that bin the band's.
+    binned, _ = _volume(project, shape=(19, 6, 5), name="b4.h5", tag="s", bin=4, tilt_deg=20.0)
+    assert run(project, "export.window", volume=binned).z == (2, 11)
     untilted, _ = _volume(project, name="u.h5", tag="s")
     with pytest.raises(Refused, match="u.h5 has no provenance naming its bin and tilt: pass z"):
         run(project, "export.window", volume=untilted)

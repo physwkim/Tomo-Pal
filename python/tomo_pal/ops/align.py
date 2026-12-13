@@ -405,10 +405,7 @@ def center_sweep(ctx: Context, p: SweepParams) -> SweepResult:
     stack = scans.stack(path)
     if b != scan.bin:
         stack = stack.binned(b // scan.bin)
-    # A band read at another binning cannot be carried: a stated slice then
-    # stands for it, as the refusal says.
-    zb = group.z_band if group else None
-    z = None if p.slice is not None and zb is not None and zb.bin != b else _band(stack, at, group, tilt)
+    z = _band(stack, at, group, tilt)
     s = stack.default_slice(tilt, z) if p.slice is None else p.slice
     lo, hi = z or (s, s)
     ctx.progress(0.3, f"{len(cands)} candidates on slices {lo}..{hi}")

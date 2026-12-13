@@ -182,7 +182,7 @@ center와 tilt, `[recon]`)은 op의 `bind`가 검증 때 params에 채운다. �
 0 description에 적는다. 261003의 z380-700 TIFF가 남아 있을 때 그것과 byte 단위로
 같았다. z 범위 기본값은
 볼륨 provenance의 scan이 속한 group의 z_band를 그 볼륨의 tilt와 depth로 옮긴 것이며
-(`units.band_for`), bin이 다르면 거부한다.
+(`units.band_for`), bin이 다르면 그 범위의 full-resolution row를 담는 row로 옮긴다.
 `export.bin`은 h5를 2×2×2 평균한 float32 h5(3D 탭의 bin-4 볼륨)로 쓰고,
 provenance의 bin을 두 배로 적는다. 16-bit TIFF는 export_bin.py처럼 평균을 버림한
 16-bit ImageJ TIFF로 쓰며, 노트북용 TIFF는 `export.tiff16` 결과의 `export.bin`이다.

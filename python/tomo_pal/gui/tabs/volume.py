@@ -197,7 +197,7 @@ class VolumeTab(Tab):
         g = self._group(prov)
         zb = None if g is None else g.z_band
         if zb is not None and "bin" in prov:
-            # A band read at another binning, or a volume of unknown tilt, is not shown.
+            # A volume of unknown tilt shows no band.
             with contextlib.suppress(Refused):
                 z0, z1 = units.band_for(zb, prov["bin"], tilt_of(prov), nz)
         self.z0.setValue(z0)
