@@ -3180,6 +3180,45 @@ def test_a_compare_picked_as_the_preview_a_z_move_asked_for_runs_stays_unless_it
     assert pt.info.text().startswith("job recon.compare: 2 variants at z 9")
 
 
+@pytest.mark.parametrize("answered", [True, False])
+def test_a_compare_pressed_as_a_z_moves_preview_runs_shows_now_over_it_if_answered_else_once_it_ends(
+    app, win, monkeypatch, answered
+):
+    pt, wd, rng = win.tabs["Preview"], win.project.work_dir, np.random.default_rng(0)
+    gate, started = _gated_previews(win, monkeypatch)
+    save_h5(wd / "cmp.h5", {}, slice=rng.random((2, 8, 8), dtype="f4"), xz=rng.random((2, 4, 8), dtype="f4"))
+    variant = {"label": "a", "signal_mean": None, "background_mean": None, "background_std": None, "cnr": None,
+               "window": [0.0, 1.0]}
+    compared = {"artifacts": [str(wd / "cmp.h5")], "variants": [variant, variant | {"label": "b"}], "at": [9, 2, 3]}
+    done = _job("recon.compare", {"tag": "s", "z": 9}, compared, id="c1")
+    listed = []
+    if answered:
+        monkeypatch.setattr(jobs, "answering", lambda *a: listed.append(done) or done)
+    else:
+        monkeypatch.setattr(jobs, "answering", lambda *a: None)
+        monkeypatch.setattr(jobs, "submit", lambda *a: listed.append(done.model_copy(update={"status": "queued"})) or listed[0])
+    monkeypatch.setattr(jobs, "list_", lambda *a, **kw: list(listed))
+    win.set_context(tag="s")
+    win.show_tab("Preview")
+    assert pump(app, 10, lambda: "slice" in names(pt.view))
+    gate.clear()
+    pt.z.setValue(9)
+    assert pump(app, 5, lambda: ("s", 9) in started)
+    by_hand(pt.compare)
+    if answered:
+        assert pump(app, 5, lambda: not pt.cnr.isHidden())
+        gate.set()
+        pump(app, 0.5)
+        assert names(pt.view)[-2:] == ["variant slice", "variant xz"] and not pt.cnr.isHidden()
+        return
+    gate.set()
+    # The press dropped nothing: the preview it found running shows, then the job's end.
+    assert pump(app, 5, lambda: " z 9 " in pt.info.text())
+    listed[0] = done
+    assert pump(app, 5, lambda: not pt.cnr.isHidden())
+    assert names(pt.view)[-2:] == ["variant slice", "variant xz"]
+
+
 def test_a_compare_an_agent_picks_after_selecting_its_scan_stays_as_that_scans_preview_ends(app, win, monkeypatch):
     pt = win.tabs["Preview"]
     gate, started = _gated_previews(win, monkeypatch)

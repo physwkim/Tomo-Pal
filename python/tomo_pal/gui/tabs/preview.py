@@ -124,6 +124,7 @@ class PreviewTab(Tab):
         # The inputs, as `_inputs` keys them, when the view was last filled.
         self._filled: str | None = None
         self._job: JobState | None = None  # the compare or split last shown
+        self._answered: str | None = None  # the finished job the last press here was answered with
 
     # Params ----------------------------------------------------------------
 
@@ -264,6 +265,20 @@ class PreviewTab(Tab):
         super().on_pick(st)
         if self._job is st:
             self.runner.supersede("preview")
+
+    def submit(self, op: str, params: dict) -> JobState | None:
+        st = super().submit(op, params)
+        self._answered = None if st is None or st.active else st.id
+        return st
+
+    def on_job(self, st: JobState) -> None:
+        """A job's end; the one a press was answered with is that press's
+        answer, which the jobs' poll tells as an end: a pick."""
+        if st.id == self._answered:
+            self._answered = None
+            self.on_pick(st)
+        else:
+            super().on_job(st)
 
     def on_context(self) -> None:
         super().on_context()
