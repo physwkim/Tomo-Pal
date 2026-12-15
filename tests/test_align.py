@@ -85,7 +85,7 @@ def test_geometry_loop_refuses_even_points_before_its_first_curve(project):
 
 def test_an_overwriting_geometry_loop_its_first_curve_refuses_removes_none_of_an_earlier_runs_files(project):
     _scan(project, "s", [0, 90, 180, 270])
-    earlier = project.work_dir / "artifacts/s2_cycle2_curve.h5"
+    earlier = project.work_dir / "artifacts/s2_cycle2-curve.h5"
     earlier.parent.mkdir()
     earlier.touch()
     op = REGISTRY["align.geometry_loop"]
@@ -95,6 +95,24 @@ def test_an_overwriting_geometry_loop_its_first_curve_refuses_removes_none_of_an
     with pytest.raises(Refused, match="s.h5 has no provenance: the climb starts at its center and tilt"):
         op.fn(ctx, p)
     assert earlier.exists() and project.reload().find_scan("s2") is None
+
+
+def test_a_geometry_loops_files_and_its_curve_loops_are_no_other_scans(project):
+    _scan(project, "a", [0.0, 90, 180, 270])
+    save_h5(project.work_dir / "c.h5", {"tag": "a"}, theta_deg=np.zeros(4))
+    artifacts = project.work_dir / "artifacts"
+    artifacts.mkdir()
+    # Scan g_cycle2's climb curve, g_cycle1's curve loop planes, g_curve7's round, and scan g's measured curve.
+    climbed = dispatch.resolve(REGISTRY["align.curve_climb"], {"tag": "a", "volume": "c.h5", "new_tag": "g_cycle2"}, project)
+    theirs = [Path(climbed.curve_out).name, "g_cycle1_rounds.h5", "g_curve7_curve3.h5", "g_curve_c5_0a1b2c.h5"]
+    for name in theirs:
+        (artifacts / name).touch()
+    dispatch.validate(REGISTRY["align.geometry_loop"], {"tag": "a", "volume": "c.h5", "new_tag": "g", "method": "rounds"}, project)
+    ctx = dispatch.Context(project, "cli", lambda f, m: None, _core.CancelToken())
+    (artifacts / "g_curve7.h5").touch()
+    assert [q.name for q in curve._fit_files(ctx, "g", 3) if q.exists()] == ["g_curve7.h5"]
+    curve._clear_left(ctx, "g", curve._GEOMETRY_NAMES, ())
+    assert sorted(q.name for q in artifacts.iterdir()) == sorted(theirs)
 
 
 @pytest.mark.gpu
@@ -714,7 +732,7 @@ def test_a_curve_op_refuses_the_files_and_scans_it_writes_besides_its_outputs_wh
     for name, more, theirs in [
         ("align.curve_loop", {"new_tag": "l"}, "artifacts/l_rounds.h5"),
         ("align.curve_loop", {"new_tag": "p", "stop_rule": "curve"}, "artifacts/p_applied.h5"),
-        ("align.geometry_loop", {"new_tag": "g"}, "artifacts/g_cycle4_tilts.h5"),
+        ("align.geometry_loop", {"new_tag": "g"}, "artifacts/g_cycle4-tilts.h5"),
         ("align.curve_holdout", {"new_tag": "h"}, "h5/h_odd_bin2.h5"),
     ]:
         (project.work_dir / theirs).touch()
@@ -1421,7 +1439,7 @@ def test_a_reconstruction_of_fewer_slices_is_the_middle_of_the_whole(project, ru
     # A curve's band is rows of the whole volume: no curve op takes the part, and an overwriting geometry loop
     # so refused removes nothing an earlier run left.
     why = r"_d60_.* holds slices 39-98 of the whole volume's 138 \(recon.run's depth\): a curve's band is rows of"
-    stale = project.work_dir / "artifacts/m2_cycle1_rolls.h5"
+    stale = project.work_dir / "artifacts/m2_cycle1-rolls.h5"
     stale.parent.mkdir(exist_ok=True)
     stale.touch()
     new = {"new_tag": "m2"}
@@ -1669,7 +1687,7 @@ def test_geometry_loop_finds_the_roll_and_its_curve_again_at_it(project, run_job
     # Each cycle keeps its curve, its roll scan as align.roll_scan's and, of the rounds, their planes.
     for k, x in enumerate(r.cycles, 1):
         names = [Path(q).name for q in (x.curve, x.roll.artifact)]
-        assert names == [f"m2_cycle{k}_curve.h5", f"m2_cycle{k}_rolls.h5"]
+        assert names == [f"m2_cycle{k}-curve.h5", f"m2_cycle{k}-rolls.h5"]
         meta, a = load_h5(x.roll.artifact)
         assert (meta["tag"], meta["center_px"], meta["tilt_deg"]) == ("m", x.center_px, tilt)
         assert [(q["roll_deg"], q["focus"]) for q in meta["rolls"]] == list(zip(x.roll.values_deg, x.roll.focus))
@@ -1678,7 +1696,7 @@ def test_geometry_loop_finds_the_roll_and_its_curve_again_at_it(project, run_job
         if method == "climb":
             assert x.planes is None
         else:
-            assert Path(x.planes).name == f"m2_cycle{k}_rounds.h5"
+            assert Path(x.planes).name == f"m2_cycle{k}-rounds.h5"
             assert load_h5(x.planes)[0]["band_focus"][-1] == x.band_focus
     kept = [x.curve for x in r.cycles] + [x.planes for x in r.cycles if x.planes]
     # The rounds' own files are the last cycle's only, the last of its curves the one the scan's mark names.
@@ -1687,14 +1705,14 @@ def test_geometry_loop_finds_the_roll_and_its_curve_again_at_it(project, run_job
     with h5py.File(r.artifacts[0]) as f:
         marked = json.loads(f["tomo_pal"].attrs["curve"])["curve"]
     if method == "climb":
-        assert inner == [] and marked == "artifacts/m2_cycle2_curve.h5"
+        assert inner == [] and marked == "artifacts/m2_cycle2-curve.h5"
     else:
         rounds = len(load_h5(second.planes)[0]["band_focus"]) - 1
         assert [Path(q).name for q in inner] == ["m2_rounds.h5"] + [f"m2_curve{k}.h5" for k in range(rounds)]
         assert marked == f"artifacts/m2_curve{rounds - 1}.h5"
         assert [load_h5(q)[0]["roll_deg"] for q in inner[1:]] == [second.roll_deg] * rounds
     assert r.artifacts[2:] == kept + [x.roll.artifact for x in r.cycles] + inner
-    assert not list(artifacts.glob("m2_cycle*_tilts.h5"))
+    assert not list(artifacts.glob("m2_cycle*-tilts.h5"))
     # A cycle reconstructs each roll once, at its tilt: a moved range takes what it has in common with the range
     # before, 3 values or 4.
     k = 0
@@ -1734,7 +1752,7 @@ def test_a_geometry_cycle_that_moves_the_tilt_scans_the_roll_and_starts_the_next
     assert load_h5(first.roll.artifact)[0]["tilt_deg"] == first.next_tilt_deg
     # The tilt scan is kept as align.tilt_scan's.
     meta, a = load_h5(first.tilt.artifact)
-    assert Path(first.tilt.artifact).name == "m2_cycle1_tilts.h5" and first.tilt.artifact in r.artifacts
+    assert Path(first.tilt.artifact).name == "m2_cycle1-tilts.h5" and first.tilt.artifact in r.artifacts
     assert (meta["tag"], meta["center_px"], meta["roll_deg"]) == ("m", first.center_px, 0.0)
     assert [(q["tilt_deg"], q["focus"]) for q in meta["tilts"]] == list(zip(first.tilt.values_deg, first.tilt.focus))
     assert a["layer"].shape == (5, 128, 128) and a["xz"].shape[0] == a["focus_by_z"].shape[0] == 5
@@ -1854,31 +1872,32 @@ def test_a_geometry_loop_out_of_cycles_out_of_range_or_cancelled_leaves_its_last
         with pytest.raises(dispatch.Cancelled):
             run_job(project, "align.geometry_loop", params | {"new_tag": new}, progress=stop, cancel=cancel)
         kept = sorted(q.name for q in (project.work_dir / "artifacts").glob(f"{new}_cycle*"))
-        assert kept == [f"{new}_cycle1_curve.h5", f"{new}_cycle1_rolls.h5", f"{new}_cycle2_curve.h5"][: last + 1]
-        found = load_h5(project.work_dir / f"artifacts/{new}_cycle1_rolls.h5")[0]["roll_deg"]
-        meta, _ = load_h5(project.work_dir / f"artifacts/{new}_cycle{last}_curve.h5")
+        assert kept == [f"{new}_cycle1-curve.h5", f"{new}_cycle1-rolls.h5", f"{new}_cycle2-curve.h5"][: last + 1]
+        found = load_h5(project.work_dir / f"artifacts/{new}_cycle1-rolls.h5")[0]["roll_deg"]
+        meta, _ = load_h5(project.work_dir / f"artifacts/{new}_cycle{last}-curve.h5")
         assert found == pytest.approx(-2.0, abs=0.15) and left(new) == (found, meta["next_center_px"], tilt)
     # A move to cycle 1's roll that fails once the frames are turned leaves them and the volume as cycle 1's curve did.
     with monkeypatch.context() as m:
         _failing(m, "recon.run", 2)
         with pytest.raises(OSError, match="disk full"):
             run_job(project, "align.geometry_loop", params | {"new_tag": "m7"})
-    meta, _ = load_h5(project.work_dir / "artifacts/m7_cycle1_curve.h5")
+    meta, _ = load_h5(project.work_dir / "artifacts/m7_cycle1-curve.h5")
     assert left("m7") == (0.0, meta["next_center_px"], tilt) and not list(project.work_dir.rglob(".*.kept"))
     # A cycle's kept files are not replaced without overwrite.
-    (project.work_dir / "artifacts/m5_cycle3_rolls.h5").touch()
-    with pytest.raises(Refused, match="m5_cycle3_rolls.h5 exists; pass overwrite"):
+    (project.work_dir / "artifacts/m5_cycle3-rolls.h5").touch()
+    with pytest.raises(Refused, match="m5_cycle3-rolls.h5 exists; pass overwrite"):
         run_job(project, "align.geometry_loop", params | {"new_tag": "m5"})
     # With overwrite, what an earlier run of more cycles or rounds left under this loop's names goes once cycle
     # 1's curve is found, and nothing else: a later cycle's files and the rounds' would read as this run's.
     artifacts = project.work_dir / "artifacts"
-    stale = ["m2_cycle2_curve.h5", "m2_cycle3_rolls.h5", "m2_cycle3_tilts.h5", "m2_curve7.h5", "m2_rounds.h5"]
-    others = ["m2_curve.h5", "m2_cycle1_notes.h5", "m20_cycle1_curve.h5", "m3_cycle1_curve.h5"]
-    for name in stale + others[:3]:
+    stale = ["m2_cycle2-curve.h5", "m2_cycle3-rolls.h5", "m2_cycle3-tilts.h5", "m2_curve7.h5", "m2_rounds.h5"]
+    # Scan m2_cycle2's climb curve and m2_cycle1's loop planes are not this loop's.
+    others = ["m2_curve.h5", "m2_cycle1_notes.h5", "m2_cycle2_curve.h5", "m2_cycle1_rounds.h5", "m20_cycle1-curve.h5", "m3_cycle1-curve.h5"]
+    for name in stale + others[:5]:
         (artifacts / name).touch()
     run_job(project, "align.geometry_loop", params | {"max_cycles": 1, "overwrite": True})
     assert not any((artifacts / q).exists() for q in stale) and all((artifacts / q).exists() for q in others)
-    assert {q.name for q in artifacts.glob("m2_*")} - set(others) == {"m2_cycle1_curve.h5", "m2_cycle1_rolls.h5"}
+    assert {q.name for q in artifacts.glob("m2_*")} - set(others) == {"m2_cycle1-curve.h5", "m2_cycle1-rolls.h5"}
 
 
 TURN = np.arange(720) * 0.5

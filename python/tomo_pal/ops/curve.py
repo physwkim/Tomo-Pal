@@ -866,7 +866,7 @@ def _fit_files(ctx: Context, new_tag: str, rounds: int) -> list[Path]:
     into `new_tag` writes or removes."""
     at = ctx.project.work_dir / "artifacts"
     names = ["curve", "rounds", "applied", *(f"curve{k}" for k in range(rounds + 1))]
-    return [*(at / f"{new_tag}_{n}.h5" for n in names), *at.glob(f"{new_tag}_curve*.h5")]
+    return [*(at / f"{new_tag}_{n}.h5" for n in names), *_named(ctx, new_tag, r"curve\d+")]
 
 
 def _whole(
@@ -890,14 +890,21 @@ def _whole(
     return whole
 
 
-def _clear_left(ctx: Context, new_tag: str, names: str, mine: tuple[str | None, ...]) -> None:
-    """Removes the files artifacts/<new_tag>_<names>.h5 (`names` a pattern)
-    that are not `mine`: an earlier run of more rounds or cycles left them
-    where an overwriting one writes fewer, and they would pass for its own."""
+def _named(ctx: Context, new_tag: str, names: str) -> list[Path]:
+    """The files artifacts/<new_tag>_<names>.h5 there are, `names` a pattern
+    of names without an underscore: another scan's tag, <new_tag>_<more>,
+    names its files <new_tag>_<more>_<name>.h5."""
     own = re.compile(rf"{re.escape(new_tag)}_({names})\.h5")
+    return [f for f in (ctx.project.work_dir / "artifacts").glob(f"{new_tag}_*.h5") if own.fullmatch(f.name)]
+
+
+def _clear_left(ctx: Context, new_tag: str, names: str, mine: tuple[str | None, ...]) -> None:
+    """Removes the files artifacts/<new_tag>_<names>.h5 (`_named`'s) that are
+    not `mine`: an earlier run of more rounds or cycles left them where an
+    overwriting one writes fewer, and they would pass for its own."""
     kept = {Path(q).resolve() for q in mine if q}
-    for f in (ctx.project.work_dir / "artifacts").glob(f"{new_tag}_*.h5"):
-        if own.fullmatch(f.name) and f.resolve() not in kept:
+    for f in _named(ctx, new_tag, names):
+        if f.resolve() not in kept:
             f.unlink()
 
 
@@ -2612,8 +2619,8 @@ class GeometryCycle(BaseModel):
     band_focus: float  # of the frames moved by its curve: align.curve_climb's end_focus, align.curve_loop's band_focus
     seed_gain: float | None  # its curve step's: for a cycle after the first, what the curve of the cycle before gave it
     drift_px: tuple[float, float] | None = None  # method climb: align.curve_climb's
-    curve: str  # artifacts/<new_tag>_cycle<k>_curve.h5
-    planes: str | None  # method rounds only: align.curve_loop's `planes`, kept as artifacts/<new_tag>_cycle<k>_rounds.h5
+    curve: str  # artifacts/<new_tag>_cycle<k>-curve.h5
+    planes: str | None  # method rounds only: align.curve_loop's `planes`, kept as artifacts/<new_tag>_cycle<k>-rounds.h5
     tilt: GeometryScan | None  # None without tilt_step_deg
     roll: GeometryScan
     next_tilt_deg: float  # the found_deg of a scan that moved, else this cycle's
@@ -2746,8 +2753,13 @@ _KEPT = ("curve", "rounds", "tilts", "rolls")
 
 
 def _kept(project: Project, new_tag: str, k: int, what: str) -> Path:
-    """Geometry loop cycle `k`'s `what` file, one of `_KEPT`."""
-    return (project.work_dir / f"artifacts/{new_tag}_cycle{k}_{what}.h5").resolve()
+    """Geometry loop cycle `k`'s `what` file, one of `_KEPT`: named without
+    an underscore past `new_tag`'s, as `_named` finds it."""
+    return (project.work_dir / f"artifacts/{new_tag}_cycle{k}-{what}.h5").resolve()
+
+
+# A geometry loop's files in `_named`'s pattern: each cycle's, and its curve loop's.
+_GEOMETRY_NAMES = rf"cycle\d+-({'|'.join(_KEPT)})|curve\d+|rounds"
 
 
 @op(
@@ -2803,7 +2815,7 @@ def geometry_loop(ctx: Context, p: GeometryParams) -> GeometryResult:
     more than `tilt_tol_deg`. That tilt is the focus's pick, not a decision:
     `align.tilt_scan` says why the focus does not pick a tilt. Read each
     cycle's `tilt.verdict` too, look at
-    artifacts/<new_tag>_cycle<k>_tilts.h5 as at a tilt scan's `out` and
+    artifacts/<new_tag>_cycle<k>-tilts.h5 as at a tilt scan's `out` and
     decide the tilt by eye, with `geometry.decide`. Do not follow a railed
     tilt range. Without `tilt_step_deg` the tilt stays `volume`'s and a
     cycle's `tilt` is None.
@@ -2828,10 +2840,10 @@ def geometry_loop(ctx: Context, p: GeometryParams) -> GeometryResult:
     resampling of the frames besides, with the scan held in memory twice,
     as loaded and as moved, after the curve has let go of its own.
 
-    Each cycle keeps its curve as artifacts/<new_tag>_cycle<k>_curve.h5, its
-    roll scan as _cycle<k>_rolls.h5 in `align.roll_scan`'s format, a tilt
-    scan as _cycle<k>_tilts.h5 in `align.tilt_scan`'s and, with method
-    rounds, `align.curve_loop`'s planes as _cycle<k>_rounds.h5. The curve
+    Each cycle keeps its curve as artifacts/<new_tag>_cycle<k>-curve.h5, its
+    roll scan as _cycle<k>-rolls.h5 in `align.roll_scan`'s format, a tilt
+    scan as _cycle<k>-tilts.h5 in `align.tilt_scan`'s and, with method
+    rounds, `align.curve_loop`'s planes as _cycle<k>-rounds.h5. The curve
     loop's own files, artifacts/<new_tag>_curve<round>.h5 and _rounds.h5,
     stay for the last cycle only, whose `new_tag` names the last of those
     curves. With `overwrite`, files of these names an earlier run left are
@@ -2887,8 +2899,7 @@ def geometry_loop(ctx: Context, p: GeometryParams) -> GeometryResult:
         if c == 0 and p.overwrite:
             # A run of more cycles or rounds left files this one may not write over. They go once cycle 1's curve
             # is found: a call its op refuses removes none. Not the curve it was seeded with.
-            own = r"cycle\d+_(curve|rounds|tilts|rolls)|curve\d+|rounds"
-            _clear_left(ctx, p.new_tag, own, (curve, planes, *inner, p.seed))
+            _clear_left(ctx, p.new_tag, _GEOMETRY_NAMES, (curve, planes, *inner, p.seed))
         z, seed = r.z, curve
         meta, dy, dx = _shifts(scan, path, curve)
         center, tilt = float(meta["next_center_px"]), float(meta["tilt_deg"])
