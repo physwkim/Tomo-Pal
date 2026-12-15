@@ -78,8 +78,6 @@ jobs:
           workspaces: |
             .
             lib/tomoxide
-      # Before the developer prompt: pip builds silx with meson, which in one
-      # takes Git's link for MSVC's and without one finds MSVC itself.
       - uses: mamba-org/setup-micromamba@v2
         with:
           environment-file: env.yaml
