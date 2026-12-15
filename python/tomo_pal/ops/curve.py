@@ -393,9 +393,7 @@ def _sight(project: Project, p: MeasureParams) -> tuple[_Sight, float]:
     tilt = p.tilt_deg if p.tilt_deg is not None else tilt_of(prov, missing)
     if center is None:
         raise Refused(missing)
-    theta = scans.theta_deg(path)
-    if (np.diff(theta) <= 0).any():
-        raise Refused(f"scan {p.tag}: the angles do not increase")
+    theta = _angles(path, p.tag)
     with h5py.File(path, "r") as f:
         rows, cols = f["exchange/data"].shape[1:]
     with h5py.File(p.volume, "r") as f:
@@ -406,6 +404,16 @@ def _sight(project: Project, p: MeasureParams) -> tuple[_Sight, float]:
     stride = 1 if p.per_frame else max(1, round(p.step_deg / step))
     index = list(range(0, theta.size, stride))
     return _Sight(scan, path, theta, index, stride, step, rows, depth, tilt), float(center)
+
+
+def _angles(path: Path, tag: str) -> np.ndarray:
+    """Scan `tag`'s angles at `path`, refused unless they increase: a curve
+    is read along them, its frames' neighbours and half-turn partners by
+    their order."""
+    theta = scans.theta_deg(path)
+    if (np.diff(theta) <= 0).any():
+        raise Refused(f"scan {tag}: the angles do not increase")
+    return theta
 
 
 def _half_turn(theta: np.ndarray) -> int:
@@ -2130,7 +2138,7 @@ def curve_climb(ctx: Context, p: ClimbParams) -> ClimbResult:
         raise Refused(missing)
     center, tilt = float(prov["center_px"]), tilt_of(prov, missing)
     recipe = _start_recipe(ctx.project, prov)
-    theta = scans.theta_deg(path)
+    theta = _angles(path, p.tag)
     with h5py.File(path, "r") as f:
         rows, cols = f["exchange/data"].shape[1:]
     with h5py.File(p.volume, "r") as f:
@@ -2401,7 +2409,7 @@ def curve_holdout(ctx: Context, p: HoldoutParams) -> HoldoutResult:
         raise Refused(missing)
     center, tilt = float(prov["center_px"]), tilt_of(prov, missing)
     recipe = _start_recipe(ctx.project, prov)
-    theta = scans.theta_deg(path)
+    theta = _angles(path, p.tag)
     frames = _half_frames(theta, _half_turn(theta) if ctx.project.data.geometry.kind == "tomo" else 0)
     tags, files = _halves(p), _half_files(ctx.project, p)
     for first, (t, out) in enumerate(zip(tags, files)):

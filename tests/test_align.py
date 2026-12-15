@@ -97,6 +97,22 @@ def test_an_overwriting_geometry_loop_its_first_curve_refuses_removes_none_of_an
     assert earlier.exists() and project.reload().find_scan("s2") is None
 
 
+def test_the_curve_ops_refuse_a_scan_whose_angles_do_not_increase(project):
+    # A full turn in decreasing angles: its half-turn partners and its curve's angles read backwards.
+    _scan(project, "s", 360.0 - np.arange(16) * 22.5)
+    run(project, "project.workflow", kind="tomo", xanes=False)
+    with h5py.File(project.work_dir / "v.h5", "w") as f:
+        f["exchange/data"] = np.zeros((8, 16, 16), "f4")
+        f.create_group("tomo_pal/provenance").attrs.update(tag="s", bin=2, kind="tomo", center_px=16.5)
+    ctx = dispatch.Context(project, "cli", lambda f, m: None, _core.CancelToken())
+    for name in ("align.curve_climb", "align.curve_holdout", "align.curve_loop"):
+        op = REGISTRY[name]
+        p = dispatch.validate(op, {"tag": "s", "volume": "v.h5", "new_tag": "n"}, project)
+        with pytest.raises(Refused, match="^scan s: the angles do not increase$"):
+            op.fn(ctx, p)
+    assert [s.tag for s in project.reload().scan] == ["s"]
+
+
 def test_a_geometry_loops_files_and_its_curve_loops_are_no_other_scans(project):
     _scan(project, "a", [0.0, 90, 180, 270])
     save_h5(project.work_dir / "c.h5", {"tag": "a"}, theta_deg=np.zeros(4))
