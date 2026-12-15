@@ -99,6 +99,15 @@ class Runner(qt.QObject):
             with self._lock:
                 return not self._closed and self._gen[ch] == gen
 
+        def on_qt(fn: Callable[..., None], *args: Any) -> None:
+            # Superseded between the worker's end and the Qt thread's turn,
+            # it is dropped there.
+            def call() -> None:
+                if current():
+                    fn(*args)
+
+            submitToQtMainThread(call)
+
         def replace(e: Exists) -> None:
             # On the Qt thread once the call ended. A call started as the
             # question is up supersedes it, answered or not.
@@ -136,15 +145,14 @@ class Runner(qt.QObject):
                 if current():
                     self._tell(self.failed, name, message(e))
                     if failed is not None:
-                        submitToQtMainThread(failed, message(e))
+                        on_qt(failed, message(e))
                 return
             finally:
                 with self._lock:
                     if self._running.get(ch) == (name, cancel):
                         del self._running[ch]
                 self._tell(self.ended, ch)
-            if current():
-                submitToQtMainThread(done, r)
+            on_qt(done, r)
 
         (self._gpu if REGISTRY[name].gpu else self._cpu).submit(work)
 

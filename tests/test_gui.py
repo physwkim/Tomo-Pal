@@ -188,6 +188,20 @@ def test_a_superseded_call_is_skipped_or_its_result_dropped(app, project, monkey
     assert ran == [1, 3] and done == [3] and asked == []
 
 
+def test_a_call_superseded_after_its_worker_ended_is_dropped_on_the_qt_thread(app, project, monkeypatch):
+    monkeypatch.setattr(dispatch, "run", lambda name, params, **kw: params["i"])
+    runner, done = Runner(project, lambda op: True), []
+    name = next(n for n, o in REGISTRY.items() if not o.gpu and o.cost != "job")
+    runner.run(name, {"i": 1}, done.append, channel="c")
+    # The worker posts the result; with no events processed, the Qt thread
+    # has not run it when the call is superseded.
+    time.sleep(0.5)
+    runner.supersede("c")
+    pump(app, 0.3)
+    runner.shutdown()
+    assert done == []
+
+
 def _blocking_run(started, gate, ran, tokens):
     """A dispatch.run whose call 1 blocks until `gate` or its cancel."""
 
