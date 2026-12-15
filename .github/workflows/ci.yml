@@ -71,10 +71,6 @@ jobs:
           cuda: "13.0.2"
           method: network
           sub-packages: '["nvcc", "nvvm", "crt", "cudart", "cufft", "cufft_dev"]'
-      - uses: ilammy/msvc-dev-cmd@v1
-      # setup-micromamba puts Git's usr\bin, whose link is coreutils', ahead of
-      # MSVC on PATH, where rustc looks for the linker in a developer prompt.
-      - run: '"CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=${env:VCToolsInstallDir}bin\HostX64\x64\link.exe" >> $env:GITHUB_ENV'
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -82,10 +78,16 @@ jobs:
           workspaces: |
             .
             lib/tomoxide
+      # Before the developer prompt: pip builds silx with meson, which in one
+      # takes Git's link for MSVC's and without one finds MSVC itself.
       - uses: mamba-org/setup-micromamba@v2
         with:
           environment-file: env.yaml
           cache-environment: true
+      - uses: ilammy/msvc-dev-cmd@v1
+      # setup-micromamba puts Git's usr\bin, whose link is coreutils', ahead of
+      # MSVC on PATH, where rustc looks for the linker in a developer prompt.
+      - run: '"CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=${env:VCToolsInstallDir}bin\HostX64\x64\link.exe" >> $env:GITHUB_ENV'
       - name: build the core
         run: micromamba run -n tomo-pal maturin develop --release
       - name: import it
