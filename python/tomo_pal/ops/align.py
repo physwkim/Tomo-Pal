@@ -829,12 +829,13 @@ def angle_apply(ctx: Context, p: AngleApplyParams) -> AngleApplyResult:
     for every op after to read. The angles as imported stay in
     exchange/theta_imported: `slip_deg` is always against them, and 0 restores
     them. Scans made from this one before (`align.curve_apply`'s) keep the
-    angles they were made with."""
+    angles they were made with. The scan's final volume, made at its angles
+    before, is no longer its final; its decided center stays."""
     from tomo_pal import jobs
 
     _, path = scans.find(ctx.project, p.tag)
     with jobs.claimed(ctx.project, f"align.angle_apply ({ctx.caller})", set(), {str(path.resolve())}):
-        with h5py.File(path, "r+") as f:
+        with scans.rewritten(ctx.project, p.tag) as at, h5py.File(at, "r+") as f:
             ex = f["exchange"]
             if "theta_imported" not in ex:
                 ex["theta_imported"] = ex["theta"][()]

@@ -13,7 +13,7 @@ from conftest import band_at, phantom
 from pydantic import ValidationError
 from scipy import ndimage
 
-from tomo_pal import Exists, Refused, _core, dispatch, jobs, scans
+from tomo_pal import Exists, Refused, _core, dispatch, dxchange, jobs, scans
 from tomo_pal import project as project_file
 from tomo_pal.artifacts import load_h5, save_h5
 from tomo_pal.ops import REGISTRY, align, curve
@@ -2972,6 +2972,23 @@ def test_angle_apply_stretches_the_angles_as_imported_and_zero_restores_them(pro
     assert scans.theta_deg(path) == pytest.approx(theta)
     with h5py.File(path) as f:
         assert f["exchange/theta_imported"][()].tolist() == theta.tolist()
+
+
+def test_angle_apply_leaves_the_scan_without_a_final_and_its_file_conforming(project):
+    theta = np.array([0.0, 90.0, 180.0, 270.0])
+    _scan(project, "s", theta)
+    path = scans.find(project, "s")[1]
+    known = {"binning": 2}
+    dxchange.conform(path, known)
+    project.commit(lambda f: [setattr(f.find_scan("s"), k, v) for k, v in (("center_px", 15.5), ("final", "final_s.h5"))])
+    run(project, "align.angle_apply", tag="s", slip_deg=3.0)
+    assert dxchange.conforms(path, known)
+    with h5py.File(path) as f:
+        setup = f["process/acquisition/setup"]
+        assert (setup["rotation_end_angle"][()], setup["angular_step"][()]) == pytest.approx((273.0, 91.0))
+    # Its final was made at the angles before; its center was decided on the frames, which stay.
+    s = project.reload().find_scan("s")
+    assert (s.final, s.center_px) == (None, 15.5)
 
 
 def test_angle_apply_keeps_the_record_a_scan_file_has_under_the_programs_first_name(project):
