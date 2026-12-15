@@ -424,6 +424,39 @@ def test_a_gpu_is_the_machines_card_whatever_cuda_numbers_it(project, masked, mo
         dispatch.run("test.gpu", {}, project=project, caller="cli")
 
 
+@pytest.mark.parametrize("cost", ["interactive", "job"])
+def test_a_call_cancelled_as_it_waits_for_its_gpu_stops_waiting(project, masked, monkeypatch, cost):
+    o = build("test.gpu", cost=cost, params=Params, result=Result, fn=_gpu, gpu=True, scans=())
+    monkeypatch.setitem(REGISTRY, "test.gpu", o)
+    project.commit(lambda f: setattr(f.gpu, "interactive", 2))
+    project.commit(lambda f: setattr(f.gpu, "batch", [2]))
+    cancel, raised = _core.CancelToken(), []
+
+    def progress(frac, msg):
+        # A job is cancelled once it waits; a call through its record.
+        if msg == "waiting for GPU 2":
+            cancel.cancel()
+
+    def call():
+        run = dispatch.run_job if cost == "job" else dispatch.run
+        try:
+            run("test.gpu", {}, project=project, caller="cli", progress=progress, cancel=cancel)
+        except BaseException as e:
+            raised.append(e)
+
+    with dispatch.gpu_lock(2, 0):
+        t = threading.Thread(target=call)
+        t.start()
+        if cost == "interactive":
+            assert until(lambda: calls.list_(project))
+            calls.cancel_call(project, calls.list_(project)[0].id)
+        t.join(5)
+        assert not t.is_alive()
+    t.join()
+    assert [type(e) for e in raised] == [dispatch.Cancelled]
+    assert _log(project)[-1]["status"] == "cancelled"
+
+
 @pytest.mark.gpu
 def test_a_process_under_a_mask_names_the_card_it_runs_on():
     """Each card alone, then all in reverse: the driver's answer, in a child."""
