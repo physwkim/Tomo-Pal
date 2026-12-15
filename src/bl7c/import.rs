@@ -59,7 +59,16 @@ pub fn import(
         )));
     };
     let canon = |p: &Path| p.canonicalize().map_err(|e| Error::Io(p.to_owned(), e));
-    if canon(parent)?.starts_with(canon(root)?) {
+    let at = canon(parent)?;
+    // The root and each folder on the way to the scan as each really is: a
+    // link may lead out of the root to raw data elsewhere.
+    let mut dir = root.to_path_buf();
+    let mut raw_dirs = vec![canon(&dir)?];
+    for name in raw.split('/') {
+        dir.push(name);
+        raw_dirs.push(canon(&dir)?);
+    }
+    if raw_dirs.iter().any(|d| at.starts_with(d)) {
         return Err(Error::Refused(format!(
             "{} is under the raw root",
             out.display()
@@ -723,6 +732,27 @@ mod tests {
             assert!(e.to_string().ends_with(why), "{e}");
             assert_eq!((read, out.exists()), (0, false));
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn import_refuses_an_output_where_a_link_leads_out_of_the_root() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempdir();
+        let (root, away) = (tmp.join("raw"), tmp.join("away"));
+        fly(&away);
+        fs::create_dir_all(&root).unwrap();
+        symlink(&away, root.join("disk2")).unwrap();
+        for out in [away.join("fly/F_00001/x.h5"), away.join("fly/x.h5")] {
+            let e = import(&root, "disk2/fly/F_00001", &out, 2, &mut |_, _| true)
+                .err()
+                .unwrap();
+            assert!(matches!(e, Error::Refused(_)), "{e}");
+            assert!(!out.exists());
+        }
+        let out = tmp.join("x.h5");
+        import(&root, "disk2/fly/F_00001", &out, 2, &mut |_, _| true).unwrap();
+        assert!(out.exists());
     }
 
     #[test]

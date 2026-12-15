@@ -36,7 +36,7 @@ from pydantic import BaseModel, ValidationError
 from tomo_pal import Refused, TomoPalError, _core, artifacts, calls, dispatch, gpus, locks
 from tomo_pal.dispatch import Caller
 from tomo_pal.ops.registry import REGISTRY, _In, _Out
-from tomo_pal.project import Project, ProjectFile
+from tomo_pal.project import Project, ProjectFile, is_under
 
 Status = Literal["queued", "running", "done", "failed", "cancelled"]
 ACTIVE = ("queued", "running")
@@ -277,8 +277,12 @@ def busy(project: Project, states: list[JobState], reads: set[str], writes: set[
 
 
 def refuse_busy(project: Project, reads: set[str], writes: set[str]) -> None:
-    """Refused when a job is `busy` on `reads` or `writes` now, or a call
-    that is no job has `claimed` them."""
+    """Refused when one of `writes` is under the raw root, which no call
+    writes, when a job is `busy` on `reads` or `writes` now, or a call that
+    is no job has `claimed` them. Every call's writes come here before it
+    writes: a job's at its submit, another's in `claimed`."""
+    if raw := sorted(w for w in writes - {None} if is_under(Path(w), project.raw_root)):
+        raise Refused(f"{raw[0]} is under the raw root {project.raw_root}, which no call writes")
     if b := busy(project, list_(project), reads, writes):
         raise Refused(f"job {b.job.id} is {b.doing} {b.path}")
     for what, theirs in _claims(project):

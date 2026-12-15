@@ -281,9 +281,11 @@ def adopt(ctx: Context, p: AdoptParams) -> AdoptResult:
     stated: `bin` and `kind` must agree with the file's /tomo_pal attributes
     when it has them. An existing tag is replaced only with `overwrite`.
     Refused while a job writes `h5`: it would record the file that job
-    replaces."""
+    replaces; and under the raw root: ops write a scan's file in place."""
     from tomo_pal import jobs
 
+    if is_under(Path(p.h5), ctx.project.raw_root):
+        raise Refused(f"h5: {p.h5} is under the raw root {ctx.project.raw_root}, which no call writes: adopt a copy")
     with jobs.claimed(ctx.project, f"scan.adopt ({ctx.caller})", {p.h5}, set()):
         with h5py.File(p.h5, "r") as f:
             data, theta = f.get("exchange/data"), f.get("exchange/theta")
