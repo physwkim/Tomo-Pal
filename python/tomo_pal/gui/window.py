@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import os
-import sys
 from importlib.resources import files
 from pathlib import Path
 from typing import Any
@@ -13,8 +11,6 @@ from silx.gui import qt
 
 from tomo_pal import TomoPalError, jobs, remote
 from tomo_pal.jobs import JobState
-from tomo_pal import launch
-from tomo_pal.launch import ENV
 from tomo_pal.ops.registry import REGISTRY, Result
 from tomo_pal.ops.volume import provenance
 from tomo_pal.project import TILTED, Group, Project, Scan, under
@@ -30,12 +26,6 @@ from tomo_pal.gui.tree import ProjectTree
 from tomo_pal.gui.workflow import WorkflowBar
 
 DEBOUNCE_MS = 200
-
-
-def _relaunch(path: Path) -> None:
-    """This GUI again on project `path`, pinned to that project's GPU."""
-    env = {k: v for k, v in os.environ.items() if k != ENV}
-    launch.replace([sys.executable, "-m", "tomo_pal.gui", "--project", str(path)], env)
 
 
 def _hangul_in_graphs() -> None:
@@ -106,6 +96,9 @@ class _Page(qt.QScrollArea):
 
 
 class MainWindow(qt.QMainWindow):
+    # Open project: the project the GUI runs on next, once this one has ended.
+    reopen = qt.Signal(object)  # Path
+
     def __init__(self, project: Project, parent: qt.QWidget | None = None):
         super().__init__(parent)
         # Else it outlives app.exec(), left to PySide's exit, which deletes in no order.
@@ -543,8 +536,8 @@ class MainWindow(qt.QMainWindow):
         except (TomoPalError, OSError, ValueError) as e:  # read here: the window is gone once it runs again
             prompts.warn(self, "Open project", f"{path}: {message(e)}")
             return
+        self.reopen.emit(Path(path))
         self.close()
-        _relaunch(Path(path))
 
     def closeEvent(self, event: qt.QCloseEvent) -> None:
         if self.remote is not None:

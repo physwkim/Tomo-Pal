@@ -41,7 +41,7 @@ class Runner(qt.QObject):
         self._ask = ask
         self._gpu = ThreadPoolExecutor(1, "gui-gpu-op")
         self._cpu = ThreadPoolExecutor(2, "gui-op")
-        self._lock = threading.Lock()
+        self._lock = threading.Condition(threading.Lock())  # notified as a call ends
         self._gen: dict[str, int] = {}
         self._running: dict[_core.CancelToken, tuple[str, str]] = {}  # a call's cancel: its channel, op
         self._closed = False  # under the lock: no call starts or tells anything once set
@@ -145,6 +145,7 @@ class Runner(qt.QObject):
             finally:
                 with self._lock:
                     del self._running[cancel]
+                    self._lock.notify_all()
                 self._tell(self.ended, ch)
             on_qt(done, r)
 
@@ -195,3 +196,9 @@ class Runner(qt.QObject):
                 cancel.cancel()
         for pool in (self._gpu, self._cpu):
             pool.shutdown(wait=False, cancel_futures=True)
+
+    def wait(self, timeout: float) -> bool:
+        """Whether every call running has ended, waiting up to `timeout` s:
+        logged, each, as `dispatch.run` ends."""
+        with self._lock:
+            return self._lock.wait_for(lambda: not self._running, timeout)

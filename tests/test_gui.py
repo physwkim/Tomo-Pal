@@ -46,7 +46,7 @@ from test_scan import _frames
 from vispy.app.canvas import MouseEvent
 from vispy.gloo.gl import _gl2
 
-from tomo_pal import Exists, TomoPalError, _core, dispatch, jobs, remote, scans
+from tomo_pal import Exists, TomoPalError, _core, dispatch, jobs, launch, remote, scans
 from tomo_pal.artifacts import load_h5, save_h5
 from tomo_pal.gui import prompts, status
 from tomo_pal.gui.actions import ACTIONS, RunOpDialog
@@ -65,7 +65,7 @@ from tomo_pal.gui.viewer import Viewer
 from tomo_pal.gui.workflow import WORKFLOWS, NewProjectDialog, detect
 from tomo_pal.jobs import JobState
 from tomo_pal.ops import REGISTRY, curve, volume
-from tomo_pal.ops.registry import OutPath, OutputParams, Result, build
+from tomo_pal.ops.registry import OutPath, OutputParams, Params, Result, build
 from tomo_pal.ops.align import Rival, SweepResult, Verdict
 from tomo_pal.ops.raw import RangeResult, TiltFlowResult
 from tomo_pal.ops.volume import FocusResult
@@ -1393,17 +1393,77 @@ def test_a_closed_window_is_deleted_as_app_exec_returns(app, scene):
 
 
 def test_a_project_that_does_not_load_is_said_in_a_dialog_and_the_window_stays(app, win, monkeypatch, tmp_path):
-    from tomo_pal.gui import prompts, window
-
     bad = tmp_path / "bad" / "project.toml"
     bad.parent.mkdir()
     bad.write_text("[project\n")
     said, again = [], []
     monkeypatch.setattr(prompts, "open_file", lambda *a: str(bad))
     monkeypatch.setattr(qt.QMessageBox, "warning", lambda parent, title, text: said.append(text))
-    monkeypatch.setattr(window, "_relaunch", again.append)
+    win.reopen.connect(again.append)
     win._open()
     assert len(said) == 1 and said[0].startswith(f"{bad}: ") and not again and win.isVisible()
+
+
+def test_open_project_closes_the_window_as_quit_does_and_starts_nothing_in_its_slot(app, scene, monkeypatch):
+    from tomo_pal.gui.window import MainWindow
+
+    w = MainWindow(scene)
+    w.show()
+    reopened = []
+    w.reopen.connect(reopened.append)
+    monkeypatch.setattr(prompts, "open_file", lambda *a: str(scene.path))
+    monkeypatch.setattr(launch.os, "execve", lambda *a: pytest.fail("replaced in the slot"))
+    monkeypatch.setattr(launch.subprocess, "call", lambda *a, **kw: pytest.fail("waited on in the slot"))
+    w._open()
+    app.sendPostedEvents(None, qt.QEvent.Type.DeferredDelete)
+    assert reopened == [scene.path] and not shiboken6.isValid(w)
+
+
+def test_the_gui_reopened_on_windows_is_started_apart_and_the_old_process_ends(monkeypatch):
+    from tomo_pal.gui import app as gui_app
+
+    started = []
+    monkeypatch.setenv(launch.ENV, "0")
+    monkeypatch.setattr(launch.subprocess, "Popen", lambda argv, env: started.append((argv, env)))
+    monkeypatch.setattr(launch.subprocess, "call", lambda *a, **kw: pytest.fail("waited on"))
+    monkeypatch.setattr(launch.os, "_exit", lambda code: (_ for _ in ()).throw(SystemExit(code)))
+    with monkeypatch.context() as m:
+        m.setattr(launch.os, "name", "nt")
+        with pytest.raises(SystemExit) as end:
+            gui_app._relaunch("p/project.toml")
+    (argv, env), = started
+    assert argv == [sys.executable, "-m", "tomo_pal.gui", "--project", "p/project.toml"] and launch.ENV not in env
+    assert end.value.code == 0
+
+
+@pytest.mark.parametrize("ends", [True, False])
+def test_a_call_left_running_as_the_gui_reopens_is_logged_by_its_end_or_as_abandoned(app, project, monkeypatch, ends):
+    from tomo_pal.gui import app as gui_app
+
+    gate, relaunched = threading.Event(), []
+
+    def stuck(ctx, p):
+        """Wait for the test's gate, deaf to the cancel."""
+        gate.wait(10)
+        return Result()
+
+    o = build("test.stuck", cost="instant", params=Params, result=Result, fn=stuck)
+    monkeypatch.setitem(REGISTRY, o.name, o)
+    monkeypatch.setattr(jobs, "CANCEL_GRACE_S", 0.5)
+    monkeypatch.setattr(gui_app, "_relaunch", relaunched.append)
+    runner = Runner(project, lambda q: False)
+    try:
+        runner.run(o.name, {}, lambda r: None)
+        assert pump(app, 5, runner.running)
+        runner.shutdown()
+        if ends:
+            threading.Timer(0.1, gate.set).start()
+        gui_app._reopen(project.path, runner)
+        logged = [(e["status"], e.get("error")) for e in dispatch.log_entries(project) if e["op"] == o.name]
+        assert relaunched == [project.path]
+        assert logged == ([("ok", None)] if ends else [("cancelled", "the GUI went on to another project")])
+    finally:
+        gate.set()
 
 
 def test_an_agent_shows_a_tab_and_zooms_a_viewer_and_a_graph(app, win):
