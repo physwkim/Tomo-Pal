@@ -249,6 +249,23 @@ def test_center_halves_refuses_a_half_turn(project, run_job):
         run_job(project, "align.center_halves", {"tag": "h"})
 
 
+def test_center_halves_and_the_angle_sweep_refuse_a_recipe_at_submit(project):
+    _scan(project, "s", np.arange(16) * 22.5)
+    run(project, "project.workflow", kind="tomo", xanes=False)
+    _group(project, ["s"], center_px=15.5)
+    halves, sweep = REGISTRY["align.center_halves"], REGISTRY["align.angle_sweep"]
+    with pytest.raises(Refused, match="Tomo-Pal sets rotation_axis itself"):
+        dispatch.validate(halves, {"tag": "s", "recipe": {"rotation_axis": 3.0}}, project)
+    with pytest.raises(Refused, match="tomoxide Config has no field filter"):
+        dispatch.validate(halves, {"tag": "s", "recipe": {"filter": "shepp"}}, project)
+    project.commit(lambda f: f.recon.update(save_format="h5"))
+    for op in (halves, sweep):
+        with pytest.raises(Refused, match="Tomo-Pal sets save_format itself"):
+            dispatch.validate(op, {"tag": "s"}, project)
+    # A recipe given is the halves' own: the project's is not read.
+    assert dispatch.validate(halves, {"tag": "s", "recipe": {"algorithm": "fourierrec"}}, project).recipe == {"algorithm": "fourierrec"}
+
+
 @pytest.mark.gpu
 def test_a_tomo_center_compare_scores_only_the_bands_rows_in_parallel_beam(project, run_job):
     _scan(project, "s", np.arange(16) * 22.5, shape=(8, 32))

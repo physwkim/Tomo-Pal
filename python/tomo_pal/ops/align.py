@@ -11,11 +11,11 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
-from typing import Any, Callable, Literal
+from typing import Annotated, Any, Callable, Literal
 
 import h5py
 import numpy as np
-from pydantic import BaseModel, Field
+from pydantic import AfterValidator, BaseModel, Field
 
 from tomo_pal import Refused, _core, dxchange, scans, units
 from tomo_pal.artifacts import save_h5
@@ -24,6 +24,29 @@ from tomo_pal.ops.registry import LAMINO, TOMO, OptOutPath, OutputParams, Params
 from tomo_pal.project import Group, Project, Scan
 
 DEFAULT_TILT_DEG = 20.0
+
+
+# How a scan file is read is Tomo-Pal's too: the previews read its own files
+# their one way, and only the CLI would heed these.
+OWNED = ("file_name", "rotation_axis", "lamino_angle", "output", "save_format", "backend", "file_format", "data_path")
+OWNED += ("image_key_path", "exchange_rank", "ind_tomo", "ind_flat", "ind_dark", "first_deg", "last_deg")
+# The core and the CLI it builds have no distortion feature.
+DISTORTION = ("distortion_file", "distortion_center", "distortion_coeffs", "distortion_crop_edges")
+
+
+def _checked(recipe: dict[str, Any]) -> dict[str, Any]:
+    owned = sorted(set(recipe) & set(OWNED))
+    if owned:
+        raise Refused(f"recipe: Tomo-Pal sets {owned[0]} itself")
+    if bent := sorted(set(recipe) & set(DISTORTION)):
+        raise Refused(f"recipe: {bent[0]}: Tomo-Pal corrects no distortion")
+    if unset := sorted(k for k, v in recipe.items() if v is None):
+        raise Refused(f"recipe: {unset[0]} is null: leave it out for tomoxide's default")
+    _core.recipe_config(json.dumps(recipe))
+    return recipe
+
+
+Recipe = Annotated[dict[str, Any], AfterValidator(_checked)]
 
 
 def _tilt(project: Project, tilt_deg: float | None) -> float | None:
@@ -185,7 +208,7 @@ class HalvesParams(OutputParams):
     center_px: float | None = None  # where the search starts; default: pc's estimate (the first projection's pair)
     search_px: float = Field(4.0, gt=0)  # the first grid, start ± search_px (two scan pixels or more) in steps of one
     slices: Rows | None = None  # inclusive; default: the group's z band, else the middle 10
-    recipe: dict[str, Any] | None = None  # default: the project's [recon]
+    recipe: Recipe | None = None  # default: the project's [recon]
     out: OptOutPath = None  # default artifacts/<tag>_halves_c<start>_<digest>.h5
 
 
@@ -226,6 +249,13 @@ def _halves_out(p: HalvesParams, _: Project) -> dict[str, str]:
     return {"out": f"artifacts/{p.tag}_halves_c{c}_{_digest(p)}.h5"}
 
 
+def _bind_halves(p: HalvesParams, project: Project) -> HalvesParams:
+    # p keeps recipe None: the run reads the project's by then.
+    if p.recipe is None:
+        _checked(dict(project.data.recon))
+    return p
+
+
 @op(
     "align.center_halves",
     cost="job",
@@ -233,6 +263,7 @@ def _halves_out(p: HalvesParams, _: Project) -> dict[str, str]:
     result=HalvesResult,
     gpu=True,
     default_out=_halves_out,
+    bind=_bind_halves,
     kinds=TOMO,
     scans=("tag",),
 )
@@ -255,15 +286,13 @@ def center_halves(ctx: Context, p: HalvesParams) -> HalvesResult:
     halves, and its drift comes out first. A job: every center is two
     reconstructions of the band (304-429 s on the 261129 scans). Arrays in
     `out`: `candidates_px` and `agreement`."""
-    from tomo_pal.ops.recon import _checked
-
     scan, path = scans.find(ctx.project, p.tag)
     h1, h2 = _halves(scans.theta_deg(path), p.tag)
     if p.center_px is None:
         c0, src = center_estimate(ctx, EstimateParams(tag=p.tag, method="pc")).center_px, "pc"
     else:
         c0, src = p.center_px, "params"
-    recipe = json.dumps(_checked(dict(p.recipe if p.recipe is not None else ctx.project.data.recon)))
+    recipe = json.dumps(p.recipe if p.recipe is not None else _checked(dict(ctx.project.data.recon)))
     stack = scans.stack(path)
     z = p.slices or _band(stack, scan, scans.group_of(ctx.project, scan), None)
     if z is None:
@@ -691,6 +720,7 @@ def _bind_angle_sweep(p: AngleSweepParams, project: Project) -> AngleSweepParams
     # p keeps center_px and tilt_deg None: the run reads those decided by then.
     _decided_center(scans.find(project, p.tag)[0], p.center_px)
     _tilt(project, p.tilt_deg)
+    _checked(dict(project.data.recon))
     return p
 
 
@@ -719,8 +749,6 @@ def angle_sweep(ctx: Context, p: AngleSweepParams) -> AngleSweepResult:
     A job: one reconstruction per candidate, 4 s at bin 2 for N571. Arrays
     in `out`: `candidates_deg`, `focus`, and `layer` [candidate, y, x], the
     middle slice of `slices`."""
-    from tomo_pal.ops.recon import _checked
-
     scan, path = scans.find(ctx.project, p.tag)
     group = scans.group_of(ctx.project, scan)
     tilt = _tilt(ctx.project, p.tilt_deg)
