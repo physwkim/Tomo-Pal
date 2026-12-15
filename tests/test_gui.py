@@ -2054,6 +2054,20 @@ def test_a_tilt_scan_shows_each_tilts_xz_plane_over_its_depth_under_its_slice(ap
     assert at.plot._getMarker("picked").getXPosition() == 21
 
 
+def test_the_fields_typed_for_one_scan_are_cleared_for_the_next(app, win):
+    pt, at = win.tabs["Preview"], win.tabs["Align"]
+    win._select("scan", "s")
+    pt.center.setText("70")
+    pt.y.setValue(5)
+    at.new_tag.setText("s_mine")
+    at.slice.setText("3")
+    _scan(win.project, "t", shape=(32, 64))
+    win.on_project()
+    win._select("scan", "t")
+    assert (pt.center.text(), pt.y.value(), pt.x.value()) == ("", -1, -1)
+    assert (at.new_tag.text(), at.slice.text(), at.center.text()) == ("", "", "")
+
+
 def test_auto_curve_and_hold_out_take_the_scans_own_volume_or_a_moved_scans(app, win, monkeypatch):
     at, submitted = win.tabs["Align"], []
     monkeypatch.setattr(win.runner, "submit", lambda op, p: submitted.append((op, p)))

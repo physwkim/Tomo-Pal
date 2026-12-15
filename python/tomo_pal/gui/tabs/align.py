@@ -282,8 +282,11 @@ class AlignTab(Tab):
         self._tag = self.win.tag
         self._show_mode(None)
         self.verdict.clear()
-        # The center stated, or estimated, is the last scan's.
+        # The center stated, or estimated, the slice and the new tag are the
+        # last scan's.
         self.center.clear()
+        self.slice.clear()
+        self.new_tag.clear()
         self.estimate_out.clear()
         self._turn = None
         self._open_arc()
