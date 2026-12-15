@@ -816,6 +816,7 @@ class LoopParams(_Moved):
     fail_cc: float | None = Field(None, gt=0, lt=1)  # align.curve_measure's, every round: runs of frames under it are bridged and left out of the rule's numbers
     per_frame: bool = False  # align.curve_measure's: the frames moved by their own shifts
     seed: OptInPath = None  # an `align.stage_curve`, or any scan's curve, that round 0's band is of
+    left: list[str] | None = None  # an earlier run's rounds' curves past max_rounds, removed with overwrite; default: those at the submit
     frames_on_gpu: bool = True  # the whole stack on the GPU; off: in host memory, a chunk of angles uploaded at a time
     roll_deg: float = 0.0  # the frames turned by this before round 0, as align.curve_apply turns them
     out: OptOutPath = None  # default h5/<new_tag>_bin<bin>.h5
@@ -922,20 +923,25 @@ def _round_curve(new_tag: str, k: int) -> str:
     return f"artifacts/{new_tag}_curve{k}.h5"
 
 
+def _round_curves(project: Project, new_tag: str, rounds: int) -> list[Path]:
+    """A loop into `new_tag`'s rounds' curves, of up to `rounds` rounds."""
+    return [project.work_dir / _round_curve(new_tag, k) for k in range(rounds + 1)]
+
+
 def _loop_written(
-    project: Project, new_tag: str, rounds: int, pinned: bool, overwrite: bool, seed: str | None
+    project: Project, new_tag: str, rounds: int, pinned: bool, overwrite: bool, seed: str | None, left: Iterable[str]
 ) -> list[Path]:
     """The files a curve loop of up to `rounds` rounds into `new_tag` writes
     or removes besides its outputs: each round's curve and the planes; the
     pinned curve, written when `pinned` and removed, else, with `overwrite`;
-    with `overwrite` too, the rounds' curves an earlier run left. What it
-    is seeded with it removes not."""
+    with `overwrite` too, `left`, what an earlier run left. What it is
+    seeded with it removes not."""
     planes, applied = _loop_files(project, new_tag)
-    files = [planes, *(project.work_dir / _round_curve(new_tag, k) for k in range(rounds + 1))]
+    files = [planes, *_round_curves(project, new_tag, rounds)]
     if pinned or (overwrite and applied not in _kept_of((seed,))):
         files.append(applied)
     if overwrite:
-        files += _left_over(project, new_tag, r"curve\d+", (seed,))
+        files += map(Path, left)
     return list(dict.fromkeys(f.resolve() for f in files))
 
 
@@ -960,30 +966,54 @@ def _whole(
     return whole
 
 
+def _own(new_tag: str, names: str) -> re.Pattern[str]:
+    """The names <new_tag>_<names>.h5, `names` a pattern of names without an
+    underscore: another scan's tag, <new_tag>_<more>, names its files
+    <new_tag>_<more>_<name>.h5."""
+    return re.compile(rf"{re.escape(new_tag)}_({names})\.h5")
+
+
 def _named(project: Project, new_tag: str, names: str) -> list[Path]:
-    """The files artifacts/<new_tag>_<names>.h5 there are, `names` a pattern
-    of names without an underscore: another scan's tag, <new_tag>_<more>,
-    names its files <new_tag>_<more>_<name>.h5."""
-    own = re.compile(rf"{re.escape(new_tag)}_({names})\.h5")
+    """The files artifacts/<new_tag>_<names>.h5 there are (`_own`)."""
+    own = _own(new_tag, names)
     return [f for f in (project.work_dir / "artifacts").glob(f"{new_tag}_*.h5") if own.fullmatch(f.name)]
+
+
+def _of(left: Iterable[str], new_tag: str, names: str) -> list[str]:
+    """The files of `left` named <new_tag>_<names>.h5."""
+    own = _own(new_tag, names)
+    return [f for f in left if own.fullmatch(Path(f).name)]
 
 
 def _kept_of(mine: Iterable[str | Path | None]) -> set[Path]:
     return {Path(q).resolve() for q in mine if q}
 
 
-def _left_over(project: Project, new_tag: str, names: str, mine: Iterable[str | Path | None]) -> list[Path]:
-    """The files artifacts/<new_tag>_<names>.h5 (`_named`'s) that are not
-    `mine`: an earlier run of more rounds or cycles left them where an
-    overwriting one writes fewer, and they would pass for its own."""
+def _left(
+    project: Project, new_tag: str, names: str, mine: Iterable[str | Path | None], left: list[str] | None
+) -> list[str]:
+    """The files artifacts/<new_tag>_<names>.h5 an earlier run left, which an
+    overwriting run removes, but `mine`, which it writes or is seeded with:
+    `left`, those its bind found, else, of params no bind filled in, those
+    there are now. An earlier run of more rounds or cycles left them where
+    an overwriting one writes fewer, and they would pass for its own.
+    Refused where one of `left` is no such file."""
+    kept = _kept_of(project.work_dir / q for q in mine if q)
+    if left is None:
+        return [str(f.resolve()) for f in _named(project, new_tag, names) if f.resolve() not in kept]
+    at, own = (project.work_dir / "artifacts").resolve(), _own(new_tag, names)
+    paths = [(project.work_dir / f).resolve() for f in left]
+    if bad := [f for f in paths if f.parent != at or not own.fullmatch(f.name)]:
+        raise Refused(f"left: {bad[0]} is no file of a run into {new_tag}")
+    return [str(f) for f in paths if f not in kept]
+
+
+def _clear_left(left: Iterable[str | Path], mine: Iterable[str | Path | None]) -> None:
+    """Removes the files of `left` there are, but `mine`."""
     kept = _kept_of(mine)
-    return [f for f in _named(project, new_tag, names) if f.resolve() not in kept]
-
-
-def _clear_left(ctx: Context, new_tag: str, names: str, mine: tuple[str | None, ...]) -> None:
-    """Removes `_left_over`'s files."""
-    for f in _left_over(ctx.project, new_tag, names, mine):
-        f.unlink()
+    for f in map(Path, left):
+        if f.resolve() not in kept:
+            f.unlink(missing_ok=True)
 
 
 def _profile(ctx: Context, volume: str, span: tuple[float, float], what: str) -> np.ndarray:
@@ -1013,6 +1043,7 @@ def _bound(p: LoopParams, bin: int) -> LoopParams:
 
 def _bind_loop(p: LoopParams, project: Project) -> LoopParams:
     _bind_start(p, project)
+    p = p.model_copy(update={"left": _loop_left(p, project)})
     if p.stop_rule == "change":
         return _bound(p, 1)
     s = project.reload().find_scan(p.tag)
@@ -1340,8 +1371,14 @@ def _loop_files(project: Project, new_tag: str) -> tuple[Path, Path]:
     return (at / f"{new_tag}_rounds.h5").resolve(), (at / f"{new_tag}_applied.h5").resolve()
 
 
+def _loop_left(p: LoopParams, project: Project) -> list[str]:
+    """What an earlier loop into `new_tag` left (`_left`): rounds' curves past `max_rounds`."""
+    return _left(project, p.new_tag, r"curve\d+", (p.seed, *_round_curves(project, p.new_tag, p.max_rounds)), p.left)
+
+
 def _loop_writes(p: LoopParams, project: Project) -> tuple[list[str], list[Path]]:
-    return [], _loop_written(project, p.new_tag, p.max_rounds, p.pin_translation, p.overwrite, p.seed)
+    left = _loop_left(p, project)
+    return [], _loop_written(project, p.new_tag, p.max_rounds, p.pin_translation, p.overwrite, p.seed, left)
 
 
 @op(
@@ -1673,7 +1710,7 @@ def curve_loop(ctx: Context, p: LoopParams, given: tuple[str | None, ...] = ()) 
     _record(p.volume_out, made | record)
     if p.overwrite:
         # Not the curve this loop was seeded with.
-        _clear_left(ctx, p.new_tag, r"curve\d+", (*curves, p.seed, *given))
+        _clear_left([*p.left, *_round_curves(ctx.project, p.new_tag, p.max_rounds)], (*curves, p.seed, *given))
     return LoopResult(
         rounds=rounds,
         converged=record["converged"],
@@ -2298,6 +2335,7 @@ class HoldoutParams(OutputParams):
     per_frame: bool = False  # the loop's
     z: ZRange | None = None  # [z0, z1) both halves align and are scored on; default: the even half's pick
     frames_on_gpu: bool = True  # the halves' alignment's, and the scoring's
+    left: dict[str, list[str]] | None = None  # method loop: by half, its loop's `left`; default: those at the submit
 
 
 class HoldoutHalf(BaseModel):
@@ -2338,7 +2376,17 @@ def _half_files(project: Project, p: HoldoutParams) -> list[Path]:
 def _alignment(p: HoldoutParams, half: str, z: tuple[int, int] | None) -> dict[str, Any]:
     """The params of scan `half`'s alignment, on band `z`."""
     own = {"tag": half, "volume": p.volume, "new_tag": f"{half}_moved", "z": z, "frames_on_gpu": p.frames_on_gpu}
-    return own | ({"per_frame": p.per_frame} if p.method == "loop" else {}) | {"overwrite": p.overwrite}
+    if p.method == "loop":
+        own |= {"per_frame": p.per_frame, "left": None if p.left is None else p.left.get(half)}
+    return own | {"overwrite": p.overwrite}
+
+
+def _bind_holdout(p: HoldoutParams, project: Project) -> HoldoutParams:
+    _bind_start(p, project)
+    if p.method != "loop":
+        return p
+    left = {h: _loop_left(LoopParams.model_validate(_alignment(p, h, p.z)), project) for h in _halves(p)}
+    return p.model_copy(update={"left": left})
 
 
 def _holdout_writes(p: HoldoutParams, project: Project) -> tuple[list[str], list[Path]]:
@@ -2376,7 +2424,7 @@ def _write_half(path: Path, dst: Path, frames: np.ndarray) -> None:
     params=HoldoutParams,
     result=HoldoutResult,
     gpu=True,
-    bind=_bind_start,
+    bind=_bind_holdout,
     prepare=_build_cli,
     also_writes=_holdout_writes,
     scans=lambda p, _: [p.tag, *(h + moved for h in _halves(p) for moved in ("", "_moved"))],
@@ -2686,6 +2734,7 @@ class GeometryParams(_Moved):
     max_change_px: float = Field(0.1, gt=0)
     per_frame: bool = False
     seed: OptInPath = None  # cycle 1's; a later cycle's is the curve of the cycle before
+    left: list[str] | None = None  # an earlier run's files of its names it writes none of, removed with overwrite; default: those at the submit
     frames_on_gpu: bool = True  # align.curve_climb's and align.curve_loop's
     drift: bool = False  # align.curve_climb's: only method climb reads it
     roll_step_deg: float = Field(0.2, gt=0)  # rolls scanned: the cycle's own and `points // 2` either side
@@ -2864,16 +2913,37 @@ def _kept(project: Project, new_tag: str, k: int, what: str) -> Path:
 _GEOMETRY_NAMES = rf"cycle\d+-({'|'.join(_KEPT)})|curve\d+|rounds"
 
 
+def _geometry_own(p: GeometryParams, project: Project) -> list[Path]:
+    """The files of `_GEOMETRY_NAMES` it writes: each cycle's kept files
+    and, with method rounds, its curve loops' planes and rounds' curves."""
+    files = [_kept(project, p.new_tag, k, w) for k in range(1, p.max_cycles + 1) for w in _KEPT]
+    if p.method == "rounds":
+        files += [_loop_files(project, p.new_tag)[0], *_round_curves(project, p.new_tag, p.max_rounds)]
+    return files
+
+
+def _geometry_left(p: GeometryParams, project: Project) -> list[str]:
+    """What an earlier geometry loop into `new_tag` left (`_left`)."""
+    return _left(project, p.new_tag, _GEOMETRY_NAMES, (p.seed, *_geometry_own(p, project)), p.left)
+
+
+def _bind_geometry(p: GeometryParams, project: Project) -> GeometryParams:
+    _bind_start(p, project)
+    return p.model_copy(update={"left": _geometry_left(p, project)})
+
+
 def _geometry_writes(p: GeometryParams, project: Project) -> tuple[list[str], list[Path]]:
     """Each cycle's kept files; with method rounds, what its curve loops
     write or remove, every cycle's after the first overwriting; with
     `overwrite`, an earlier run's files it removes."""
-    files = [_kept(project, p.new_tag, k, w) for k in range(1, p.max_cycles + 1) for w in _KEPT]
+    left = _geometry_left(p, project)
+    files = _geometry_own(p, project)
     if p.method == "rounds":
         # Its loops stop by the change rule, which pins no curve, and keep `seed` (`given`).
-        files += _loop_written(project, p.new_tag, p.max_rounds, False, p.overwrite or p.max_cycles > 1, p.seed)
+        more = _of(left, p.new_tag, r"curve\d+")
+        files += _loop_written(project, p.new_tag, p.max_rounds, False, p.overwrite or p.max_cycles > 1, p.seed, more)
     if p.overwrite:
-        files += _left_over(project, p.new_tag, _GEOMETRY_NAMES, (p.seed,))
+        files += map(Path, left)
     return [], list(dict.fromkeys(f.resolve() for f in files))
 
 
@@ -2884,7 +2954,7 @@ def _geometry_writes(p: GeometryParams, project: Project) -> tuple[list[str], li
     result=GeometryResult,
     gpu=True,
     default_out=_loop_out,
-    bind=_bind_start,
+    bind=_bind_geometry,
     prepare=_build_cli,
     writes_scan="new_tag",
     also_writes=_geometry_writes,
@@ -3006,6 +3076,7 @@ def geometry_loop(ctx: Context, p: GeometryParams) -> GeometryResult:
             sharp, planes, inner, drift_px = r.end_focus, None, [], r.drift_px
         else:
             rounds = {"max_rounds": p.max_rounds, "max_change_px": p.max_change_px, "per_frame": p.per_frame}
+            rounds["left"] = _of(p.left, p.new_tag, r"curve\d+")
             # A later cycle's loop overwrites, seeded with the cycle's before: this one's seed is not its to remove.
             r = _within(ctx, "align.curve_loop", fit | rounds, span(0.0, 0.6), what, given=(p.seed,))
             sharp, planes, inner, drift_px = r.band_focus, kept(c + 1, "rounds"), [r.planes, *(x.curve for x in r.rounds)], None
@@ -3015,7 +3086,7 @@ def geometry_loop(ctx: Context, p: GeometryParams) -> GeometryResult:
         if c == 0 and p.overwrite:
             # A run of more cycles or rounds left files this one may not write over. They go once cycle 1's curve
             # is found: a call its op refuses removes none. Not the curve it was seeded with.
-            _clear_left(ctx, p.new_tag, _GEOMETRY_NAMES, (curve, planes, *inner, p.seed))
+            _clear_left([*p.left, *_geometry_own(p, ctx.project)], (curve, planes, *inner, p.seed))
         z, seed = r.z, curve
         meta, dy, dx = _shifts(scan, path, curve)
         center, tilt = float(meta["next_center_px"]), float(meta["tilt_deg"])

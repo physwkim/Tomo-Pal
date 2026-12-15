@@ -124,10 +124,10 @@ def test_a_geometry_loops_files_and_its_curve_loops_are_no_other_scans(project):
     for name in theirs:
         (artifacts / name).touch()
     dispatch.validate(REGISTRY["align.geometry_loop"], {"tag": "a", "volume": "c.h5", "new_tag": "g", "method": "rounds"}, project)
-    ctx = dispatch.Context(project, "cli", lambda f, m: None, _core.CancelToken())
     (artifacts / "g_curve7.h5").touch()
-    assert [q.name for q in curve._loop_written(project, "g", 3, False, True, None) if q.exists()] == ["g_curve7.h5"]
-    curve._clear_left(ctx, "g", curve._GEOMETRY_NAMES, ())
+    left = curve._left(project, "g", r"curve\d+", (), None)
+    assert [q.name for q in curve._loop_written(project, "g", 3, False, True, None, left) if q.exists()] == ["g_curve7.h5"]
+    curve._clear_left(curve._left(project, "g", curve._GEOMETRY_NAMES, (), None), ())
     assert sorted(q.name for q in artifacts.iterdir()) == sorted(theirs)
 
 
@@ -850,6 +850,37 @@ def test_a_curve_op_declares_every_file_it_and_its_parts_write_or_remove(project
     assert moved | climbed <= declared("align.curve_holdout")
     looped = {f"artifacts/n_{h}_moved_{r}.h5" for h in ("even", "odd") for r in ("rounds", "curve0", "curve12")}
     assert moved | looped <= declared("align.curve_holdout", method="loop")
+    # What an earlier run left is found at the submit: a file of its names written since is another call's.
+    for name, more, theirs in [
+        ("align.curve_loop", {"max_rounds": 2}, "n_curve30.h5"),
+        ("align.geometry_loop", {"method": "rounds", "max_rounds": 2, "max_cycles": 2}, "n_curve30.h5"),
+        ("align.curve_holdout", {"method": "loop"}, "n_even_moved_curve30.h5"),
+    ]:
+        op = REGISTRY[name]
+        p = dispatch.validate(op, {"tag": "a", "volume": "c.h5", "new_tag": "n", "overwrite": True} | more, project)
+        (artifacts / theirs).touch()
+        assert str((artifacts / theirs).resolve()) not in dispatch.writes(op, p, project), name
+        (artifacts / theirs).unlink()
+
+
+@pytest.mark.gpu
+def test_an_overwriting_curve_loop_removes_what_an_earlier_run_left_at_its_submit_only(project, run_job):
+    _, c, _, tilt, _, _ = _curve_scan(project)
+    v = run_job(project, "recon.run", {"tag": "m", "center_px": c, "tilt_deg": tilt}).artifacts[0]
+    earlier, theirs = project.work_dir / "artifacts/m2_curve20.h5", project.work_dir / "artifacts/m2_curve30.h5"
+    earlier.parent.mkdir(exist_ok=True)
+    earlier.touch()
+    made = []
+
+    def measured(at, _):
+        # Another call's curve, written once while the loop runs.
+        if not made:
+            theirs.touch()
+            made.append(theirs)
+
+    params = {"tag": "m", "volume": v, "new_tag": "m2", "max_rounds": 2, "overwrite": True}
+    run_job(project, "align.curve_loop", params, progress=measured)
+    assert not earlier.exists() and theirs.exists()
 
 
 @pytest.mark.gpu
@@ -1766,8 +1797,16 @@ def test_a_geometry_loops_later_cycle_leaves_the_seed_named_as_a_round_of_its_cu
     seed = project.work_dir / "artifacts/m2_curve9.h5"
     save_h5(seed, *load_h5(stage)[:1], **load_h5(stage)[1])
     params = {"tag": "m", "volume": v, "new_tag": "m2", "method": "rounds", "roll_step_deg": 0.5, "max_rounds": 3}
-    r = run_job(project, "align.geometry_loop", params | {"seed": str(seed), "overwrite": overwrite})
-    assert len(r.cycles) > 1 and seed.exists()
+    theirs, made = project.work_dir / "artifacts/m2_curve30.h5", []
+
+    def measured(at, _):
+        # Another call's curve, written once while the loop runs: its later cycles' curve loops overwrite.
+        if not made:
+            theirs.touch()
+            made.append(theirs)
+
+    r = run_job(project, "align.geometry_loop", params | {"seed": str(seed), "overwrite": overwrite}, progress=measured)
+    assert len(r.cycles) > 1 and seed.exists() and theirs.exists()
 
 
 @pytest.mark.gpu
