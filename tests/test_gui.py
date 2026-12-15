@@ -239,6 +239,48 @@ def test_a_click_asks_whether_to_cancel_the_call_running_on_its_channel(app, pro
     assert (ran, done) == (([1, 2], [2]) if answer else ([1], [1]))
 
 
+def test_a_call_running_on_beside_a_later_one_on_its_channel_is_listed_asked_about_and_cancelled(
+    app, project, monkeypatch
+):
+    started, gate, ran, tokens, done, asked = threading.Event(), threading.Event(), [], [], [], []
+    monkeypatch.setattr(dispatch, "run", _blocking_run(started, gate, ran, tokens))
+    runner = Runner(project, lambda op: asked.append(op) or False)
+    # A CPU op: its two threads run the calls side by side, the later ending first.
+    name = next(n for n, o in REGISTRY.items() if not o.gpu and o.cost != "job")
+    try:
+        runner.run(name, {"i": 1}, done.append, channel="c")
+        assert started.wait(10)
+        runner.run(name, {"i": 2}, done.append, channel="c")
+        assert pump(app, 10, lambda: done)
+        assert done == [2] and runner.running() == [name]
+        by_hand(lambda: runner.run(name, {"i": 3}, done.append, channel="c"))
+        assert asked == [f"{name} is still running. Cancel it?"]
+        runner.shutdown()
+        assert tokens[0].is_cancelled() and ran == [1, 2]
+    finally:
+        # Else call 1 runs on and the test process waits for it at exit.
+        gate.set()
+
+
+def test_a_click_asks_about_every_op_running_on_its_channel_and_cancels_them(app, project, monkeypatch):
+    started, gate, ran, tokens, asked = threading.Event(), threading.Event(), [], [], []
+    monkeypatch.setattr(dispatch, "run", _blocking_run(started, gate, ran, tokens))
+    runner = Runner(project, lambda op: asked.append(op) or True)
+    a, b = sorted(n for n, o in REGISTRY.items() if not o.gpu and o.cost != "job")[:2]
+    try:
+        for name in (a, b):
+            started.clear()
+            runner.run(name, {"i": 1}, lambda r: None, channel="dialog")
+            assert started.wait(10)
+        assert runner.running() == [a, b]
+        by_hand(lambda: runner.run(a, {"i": 2}, lambda r: None, channel="dialog"))
+        assert asked == [f"{a} and {b} are still running. Cancel them?"]
+        assert [t.is_cancelled() for t in tokens[:2]] == [True, True]
+    finally:
+        runner.shutdown()
+        gate.set()
+
+
 def test_a_call_the_question_starts_does_not_ask(app, project, monkeypatch):
     started, gate, ran, tokens, done, asked = threading.Event(), threading.Event(), [], [], [], []
     monkeypatch.setattr(dispatch, "run", _blocking_run(started, gate, ran, tokens))
