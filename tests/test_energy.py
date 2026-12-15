@@ -13,6 +13,7 @@ from scipy import ndimage
 
 from tomo_pal import Refused, _core, dispatch, jobs, scans
 from tomo_pal.artifacts import save_h5
+from tomo_pal.ops import energy as energy_ops
 from tomo_pal.ops.energy import off_reference, registration, scales, stack_keys
 from tomo_pal.ops.registry import REGISTRY
 from tomo_pal.project import Project, Scan, ZBand
@@ -472,6 +473,35 @@ def test_a_registration_reads_the_groups_sample_band_once_decided_and_volumes_al
 
 
 @pytest.mark.slow
+def test_a_cancelled_registration_runs_no_energy_still_queued(project, run_job, monkeypatch):
+    run(project, "project.workflow", kind="lamino", xanes=True)
+    tags = ["lo", "mid", "hi"]
+    for t, column in zip(tags, (20, 25, 30)):
+        _frames(project, t, np.stack([_blob((24, column))] * 4))
+    run(project, "scan.assign_group", tags=tags, group="g")
+    run(project, "energy.series", tags=tags, series="s", energies_ev=[6000.0, 6500.0, 7000.0])
+    run(project, "energy.reference", ref_ev=6000.0)
+    _decided(project)
+    for seed, t in enumerate(tags):
+        _final(project, t, _sample(seed=seed))
+    done = []
+
+    def register(self, d, e, whose):
+        time.sleep(0.5)
+        done.append(whose)
+        return e, np.zeros((3, *self.points), np.float32)
+
+    monkeypatch.setattr(energy_ops._Reference, "register", register)
+    monkeypatch.setattr(energy_ops, "REGISTERING", 1)
+    # Cancelled from the start, it stops at its first progress, the reference's
+    # end, with mid taken up by the one worker and hi still queued.
+    cancel = _core.CancelToken()
+    cancel.cancel()
+    with pytest.raises(dispatch.Cancelled):
+        run_job(project, "energy.register", {"series": "s"}, cancel=cancel)
+    assert done == ["scan mid's"]
+
+
 def test_a_done_registration_answers_its_params_again_until_a_final_volume_changes(energies):
     p = energies
     run(p, "energy.reference", ref_ev=6000.0)
