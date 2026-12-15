@@ -26,7 +26,7 @@ from skimage.segmentation import watershed
 from tomo_pal import Exists, Refused, _core, scans, units
 from tomo_pal.artifacts import save_h5, written
 from tomo_pal.dispatch import Context, validate
-from tomo_pal.ops.chem import Box, FitParams, fit_holds, fits, spectrum_path
+from tomo_pal.ops.chem import Box, FitParams, _fit_out, _fit_reads, fit_holds, fits, spectrum_path
 from tomo_pal.ops.curve import _refuse_part, _within
 from tomo_pal.ops.energy import _stamp, off_reference, stacked
 from tomo_pal.ops.registry import REGISTRY, OptOutPath, OutputParams, Result, ZRange, op
@@ -611,6 +611,40 @@ def _bind_texture(p: TextureParams, project: Project) -> TextureParams:
     return p
 
 
+def _texture_fit(p: TextureParams, base: Path | None) -> FitParams | None:
+    """The chem.fit chem.texture runs from series `series`' fit `base`:
+    `fit`, else the params of `base`, with the dichroism out; None with
+    neither."""
+    fit = p.fit
+    if fit is None:
+        if base is None:
+            return None
+        with h5py.File(base, "r") as h:
+            fit = json.loads(h.attrs["params"])
+    return FitParams.model_validate({**fit, "series": p.series, "dichroism": True, "out": None, "overwrite": True})
+
+
+def _newest_base(project: Project, p: TextureParams) -> Path | None:
+    """The fit `_base_fit` gives while it holds."""
+    return next(iter(fits(project, p.series, dichroism=False, box=None)), None)
+
+
+def _texture_writes(p: TextureParams, project: Project) -> tuple[list[str], list[Path]]:
+    """Its chem.particles', chem.texture_spectrum's and chem.fit's outs."""
+    outs = [_particles_out(p, project), _spectrum_out(p, project)]
+    if (fit := _texture_fit(p, _newest_base(project, p))) is not None:
+        outs.append(_fit_out(fit, project))
+    return [], [project.work_dir / o["out"] for o in outs]
+
+
+def _texture_reads(p: TextureParams, project: Project) -> list[str]:
+    """The fit it starts from, and what its chem.particles,
+    chem.texture_spectrum and chem.fit read."""
+    base = _newest_base(project, p)
+    fit = _texture_fit(p, base)
+    return [*([str(base)] if base else []), *_particles_reads(p, project), *(_fit_reads(fit, project) if fit else [])]
+
+
 @op(
     "chem.texture",
     cost="job",
@@ -618,7 +652,9 @@ def _bind_texture(p: TextureParams, project: Project) -> TextureParams:
     result=TextureResult,
     gpu=True,
     bind=_bind_texture,
+    also_writes=_texture_writes,
     xanes=True,
+    reads=_texture_reads,
     scans=_series_scans,
 )
 def texture(ctx: Context, p: TextureParams) -> TextureResult:
@@ -633,11 +669,7 @@ def texture(ctx: Context, p: TextureParams) -> TextureResult:
     dichroism left in reads positive there, one overdone negative; a chemical
     shell reads 0."""
     base = _base_fit(ctx.project, p.series)
-    fit = p.fit
-    if fit is None:
-        with h5py.File(base, "r") as h:
-            fit = json.loads(h.attrs["params"])
-    fit = FitParams.model_validate({**fit, "series": p.series, "dichroism": True, "out": None, "overwrite": True})
+    fit = _texture_fit(p, base)
     over = {"series": p.series, "overwrite": p.overwrite}
     _within(ctx, "chem.particles", over, (0.0, 0.05), "the particles")
     _within(ctx, "chem.texture_spectrum", over, (0.05, 0.5), "the coefficients")

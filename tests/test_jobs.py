@@ -207,12 +207,13 @@ def test_a_job_is_busy_on_the_files_it_writes_besides_its_outputs_and_the_scan_f
         f["exchange/theta"] = np.zeros(2, "f4")
     dispatch.run("scan.adopt", {"tag": "s", "h5": str(h5), "bin": 1, "kind": "step"}, project=project, caller="cli")
     at = {"project": str(project.path), "caller": "cli", "gpu": None, "created": ""}
-    # A hold-out names no output path: its halves' files are all it writes.
+    # A hold-out names no output path: it writes its halves' files and what their alignments write.
     hold = {"tag": "s", "volume": str(project.work_dir / "v.h5"), "new_tag": "k"}
     queued = jobs.JobState(id="h", op="align.curve_holdout", params=hold, status="queued", **at)
     op = REGISTRY["align.curve_holdout"]
     even = str((project.work_dir / "h5" / "k_even_bin1.h5").resolve())
-    assert jobs.busy(project, [queued], set(), dispatch.writes(op, op.params.model_validate(hold), project)) == (queued, "writing", even)
+    assert even in dispatch.writes(op, op.params.model_validate(hold), project)
+    assert jobs.busy(project, [queued], set(), {even}) == (queued, "writing", even)
     # Imported again under another name, s's file goes while a job reads it.
     reading = jobs.JobState(id="r", op="recon.run", params={"tag": "s"}, status="running", **at)
     imp = REGISTRY["scan.import"]

@@ -110,7 +110,7 @@ def test_a_geometry_loops_files_and_its_curve_loops_are_no_other_scans(project):
     dispatch.validate(REGISTRY["align.geometry_loop"], {"tag": "a", "volume": "c.h5", "new_tag": "g", "method": "rounds"}, project)
     ctx = dispatch.Context(project, "cli", lambda f, m: None, _core.CancelToken())
     (artifacts / "g_curve7.h5").touch()
-    assert [q.name for q in curve._fit_files(ctx, "g", 3) if q.exists()] == ["g_curve7.h5"]
+    assert [q.name for q in curve._loop_written(project, "g", 3, False, True) if q.exists()] == ["g_curve7.h5"]
     curve._clear_left(ctx, "g", curve._GEOMETRY_NAMES, ())
     assert sorted(q.name for q in artifacts.iterdir()) == sorted(theirs)
 
@@ -282,8 +282,6 @@ def test_center_halves_and_the_angle_sweep_refuse_a_recipe_at_submit(project):
             dispatch.validate(op, {"tag": "s"}, project)
     # A recipe given is the halves' own: the project's is not read.
     assert dispatch.validate(halves, {"tag": "s", "recipe": {"algorithm": "fourierrec"}}, project).recipe == {"algorithm": "fourierrec"}
-
-
     # Nor the [recon] as this object last read it: as the file has it now.
     Project(project.path).commit(lambda f: f.recon.update(rotation_axis=1))
     for op in (halves, sweep):
@@ -793,6 +791,41 @@ def test_a_curve_op_refuses_the_files_and_scans_it_writes_besides_its_outputs_wh
     # A loop that pins no curve writes none.
     dispatch.validate(REGISTRY["align.curve_loop"], {"tag": "a", "volume": "c.h5", "new_tag": "p"}, project)
     assert jobs.list_(project) == []
+
+
+def test_a_curve_op_declares_every_file_it_and_its_parts_write_or_remove(project):
+    _scan(project, "a", [0.0, 90, 180, 270])
+    save_h5(project.work_dir / "c.h5", {"tag": "a"}, theta_deg=np.zeros(4))
+    artifacts = project.work_dir / "artifacts"
+    artifacts.mkdir()
+    # An earlier loop's round, which an overwriting loop removes, and its pinned curve.
+    (artifacts / "n_curve20.h5").touch()
+    (artifacts / "n_applied.h5").touch()
+
+    def declared(name, **more):
+        op = REGISTRY[name]
+        p = dispatch.validate(op, {"tag": "a", "volume": "c.h5", "new_tag": "n"} | more, project)
+        return {Path(x).relative_to(project.work_dir).as_posix() for x in dispatch.writes(op, p, project)}
+
+    rounds = {f"artifacts/n_curve{k}.h5" for k in range(3)} | {"artifacts/n_rounds.h5"}
+    removed = {"artifacts/n_curve20.h5", "artifacts/n_applied.h5"}
+    loop = declared("align.curve_loop", max_rounds=2)
+    assert rounds <= loop and not removed & loop
+    assert rounds | removed <= declared("align.curve_loop", max_rounds=2, overwrite=True)
+    # A geometry loop's later cycles overwrite: they remove what an earlier run left, refused without overwrite.
+    one = declared("align.geometry_loop", method="rounds", max_rounds=2, max_cycles=1)
+    assert rounds <= one and not removed & one
+    with pytest.raises(Exists, match="n_applied.h5 exists; pass overwrite"):
+        declared("align.geometry_loop", method="rounds", max_rounds=2, max_cycles=2)
+    (artifacts / "n_cycle5-rolls.h5").touch()
+    more = declared("align.geometry_loop", method="rounds", max_rounds=2, max_cycles=2, overwrite=True)
+    assert rounds | removed | {"artifacts/n_cycle5-rolls.h5", "artifacts/n_cycle2-curve.h5"} <= more
+    # Each half's alignment writes its moved scan, its volume and its curves.
+    moved = {f"{f}n_{h}_moved{s}" for h in ("even", "odd") for f, s in (("h5/", "_bin2.h5"), ("final_", "_bin2.h5"))}
+    climbed = {f"artifacts/n_{h}_moved_curve.h5" for h in ("even", "odd")}
+    assert moved | climbed <= declared("align.curve_holdout")
+    looped = {f"artifacts/n_{h}_moved_{r}.h5" for h in ("even", "odd") for r in ("rounds", "curve0", "curve12")}
+    assert moved | looped <= declared("align.curve_holdout", method="loop")
 
 
 @pytest.mark.gpu

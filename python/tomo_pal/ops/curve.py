@@ -862,11 +862,17 @@ class LoopResult(Result):
     failed_frames: list[int] | None = None  # fail_cc: the last round's frames in runs under it, by their place in the scan
 
 
+def _moved_outs(new_tag: str, bin: int) -> dict[str, str]:
+    """The default outs of an op that writes a bin-`bin` scan's frames moved
+    as scan `new_tag` and reconstructs them."""
+    return {"out": f"h5/{new_tag}_bin{bin}.h5", "volume_out": f"final_{new_tag}_bin{bin}.h5"}
+
+
 def _loop_out(p: LoopParams | ClimbParams | RollApplyParams | GeometryParams, project: Project) -> dict[str, str]:
     s = project.reload().find_scan(p.tag)
     if s is None:
         raise Refused(f"no scan {p.tag}")
-    return {"out": f"h5/{p.new_tag}_bin{s.bin}.h5", "volume_out": f"final_{p.new_tag}_bin{s.bin}.h5"}
+    return _moved_outs(p.new_tag, s.bin)
 
 
 def _start_recipe(project: Project, prov: dict[str, Any]) -> dict[str, Any]:
@@ -903,12 +909,23 @@ def _within(ctx: Context, name: str, params: dict[str, Any], span: tuple[float, 
     return o.fn(sub, validate(o, params, ctx.project), **part)
 
 
-def _fit_files(ctx: Context, new_tag: str, rounds: int) -> list[Path]:
-    """The files in artifacts/ a climb, or a loop of up to `rounds` rounds,
-    into `new_tag` writes or removes."""
-    at = ctx.project.work_dir / "artifacts"
-    names = ["curve", "rounds", "applied", *(f"curve{k}" for k in range(rounds + 1))]
-    return [*(at / f"{new_tag}_{n}.h5" for n in names), *_named(ctx, new_tag, r"curve\d+")]
+def _round_curve(new_tag: str, k: int) -> str:
+    """A curve loop into `new_tag`'s round `k`'s curve."""
+    return f"artifacts/{new_tag}_curve{k}.h5"
+
+
+def _loop_written(project: Project, new_tag: str, rounds: int, pinned: bool, overwrite: bool) -> list[Path]:
+    """The files a curve loop of up to `rounds` rounds into `new_tag` writes
+    or removes besides its outputs: each round's curve and the planes; the
+    pinned curve, written when `pinned` and removed, else, with `overwrite`;
+    with `overwrite` too, the rounds' curves an earlier run left."""
+    planes, applied = _loop_files(project, new_tag)
+    files = [planes, *(project.work_dir / _round_curve(new_tag, k) for k in range(rounds + 1))]
+    if pinned or overwrite:
+        files.append(applied)
+    if overwrite:
+        files += _named(project, new_tag, r"curve\d+")
+    return list(dict.fromkeys(f.resolve() for f in files))
 
 
 def _whole(
@@ -932,12 +949,12 @@ def _whole(
     return whole
 
 
-def _named(ctx: Context, new_tag: str, names: str) -> list[Path]:
+def _named(project: Project, new_tag: str, names: str) -> list[Path]:
     """The files artifacts/<new_tag>_<names>.h5 there are, `names` a pattern
     of names without an underscore: another scan's tag, <new_tag>_<more>,
     names its files <new_tag>_<more>_<name>.h5."""
     own = re.compile(rf"{re.escape(new_tag)}_({names})\.h5")
-    return [f for f in (ctx.project.work_dir / "artifacts").glob(f"{new_tag}_*.h5") if own.fullmatch(f.name)]
+    return [f for f in (project.work_dir / "artifacts").glob(f"{new_tag}_*.h5") if own.fullmatch(f.name)]
 
 
 def _clear_left(ctx: Context, new_tag: str, names: str, mine: tuple[str | None, ...]) -> None:
@@ -945,7 +962,7 @@ def _clear_left(ctx: Context, new_tag: str, names: str, mine: tuple[str | None, 
     not `mine`: an earlier run of more rounds or cycles left them where an
     overwriting one writes fewer, and they would pass for its own."""
     kept = {Path(q).resolve() for q in mine if q}
-    for f in _named(ctx, new_tag, names):
+    for f in _named(ctx.project, new_tag, names):
         if f.resolve() not in kept:
             f.unlink()
 
@@ -1305,8 +1322,7 @@ def _loop_files(project: Project, new_tag: str) -> tuple[Path, Path]:
 
 
 def _loop_writes(p: LoopParams, project: Project) -> tuple[list[str], list[Path]]:
-    planes, applied = _loop_files(project, p.new_tag)
-    return [], [planes, *([applied] if p.pin_translation else [])]
+    return [], _loop_written(project, p.new_tag, p.max_rounds, p.pin_translation, p.overwrite)
 
 
 @op(
@@ -1322,7 +1338,7 @@ def _loop_writes(p: LoopParams, project: Project) -> tuple[list[str], list[Path]
     also_writes=_loop_writes,
     scans=("tag", "new_tag"),
 )
-@_whole(lambda ctx, p: [p.out, p.volume_out, *_fit_files(ctx, p.new_tag, p.max_rounds)])
+@_whole(lambda ctx, p: [p.out, p.volume_out, *_loop_writes(p, ctx.project)[1]])
 def curve_loop(ctx: Context, p: LoopParams, given: tuple[str | None, ...] = ()) -> LoopResult:
     """The shift curve's rounds in one job, the frames held on the GPU or,
     without `frames_on_gpu`, in host memory: each round back-projects one band of scan `tag`'s frames moved by the newest
@@ -1492,7 +1508,7 @@ def curve_loop(ctx: Context, p: LoopParams, given: tuple[str | None, ...] = ()) 
     measure = REGISTRY["align.curve_measure"]
 
     def params(k: int, z: tuple[int, int] | None) -> MeasureParams:
-        own = {"tag": p.tag, "volume": p.volume, "z": z, "roll_deg": p.roll_deg, "out": f"artifacts/{p.new_tag}_curve{k}.h5"}
+        own = {"tag": p.tag, "volume": p.volume, "z": z, "roll_deg": p.roll_deg, "out": _round_curve(p.new_tag, k)}
         own |= {"overwrite": p.overwrite, "per_frame": p.per_frame, "fail_cc": p.fail_cc}
         return validate(measure, own, ctx.project)
 
@@ -1860,7 +1876,11 @@ class ClimbResult(Result):
 
 
 def _climb_out(p: ClimbParams, project: Project) -> dict[str, str]:
-    return _loop_out(p, project) | {"curve_out": f"artifacts/{p.new_tag}_curve.h5"}
+    return _loop_out(p, project) | {"curve_out": _climb_curve(p.new_tag)}
+
+
+def _climb_curve(new_tag: str) -> str:
+    return f"artifacts/{new_tag}_curve.h5"
 
 
 def _ramp(theta: np.ndarray, h: int = 0) -> tuple[np.ndarray, np.ndarray] | None:
@@ -2296,9 +2316,27 @@ def _half_files(project: Project, p: HoldoutParams) -> list[Path]:
     return [project.work_dir / f"h5/{t}_bin{b}.h5" for t in _halves(p)]
 
 
+def _alignment(p: HoldoutParams, half: str, z: tuple[int, int] | None) -> dict[str, Any]:
+    """The params of scan `half`'s alignment, on band `z`."""
+    own = {"tag": half, "volume": p.volume, "new_tag": f"{half}_moved", "z": z, "frames_on_gpu": p.frames_on_gpu}
+    return own | ({"per_frame": p.per_frame} if p.method == "loop" else {}) | {"overwrite": p.overwrite}
+
+
 def _holdout_writes(p: HoldoutParams, project: Project) -> tuple[list[str], list[Path]]:
+    """The halves and their moved scans, the halves' files, and what each
+    alignment writes besides its scan: its outs and a climb's curve or a
+    loop's rounds."""
+    b = scans.find(project, p.tag)[0].bin
     # A half's file that is no scan's is someone's all the same.
-    return [t + more for t in _halves(p) for more in ("", "_moved")], _half_files(project, p)
+    files = _half_files(project, p)
+    for half in _halves(p):
+        own = _alignment(p, half, p.z)
+        files += [project.work_dir / x for x in _moved_outs(own["new_tag"], b).values()]
+        if p.method == "climb":
+            files.append(project.work_dir / _climb_curve(own["new_tag"]))
+        else:
+            files += _loop_writes(_bound(LoopParams.model_validate(own), b), project)[1]
+    return [t + more for t in _halves(p) for more in ("", "_moved")], files
 
 
 def _write_half(path: Path, dst: Path, frames: np.ndarray) -> None:
@@ -2375,12 +2413,10 @@ def curve_holdout(ctx: Context, p: HoldoutParams) -> HoldoutResult:
                 entry = Scan(tag=t, kind=scan.kind, raw=scan.raw, h5=_relative(ctx, str(out)), bin=scan.bin)
                 ctx.project.commit(lambda f, entry=entry: _put(f, entry, p.overwrite), {out: part})
     name = {"climb": "align.curve_climb", "loop": "align.curve_loop"}[p.method]
-    more = {"per_frame": p.per_frame} if p.method == "loop" else {}
     z, runs = p.z, []
     with ExitStack() as held:
         for k, t in enumerate(tags):
-            own = {"tag": t, "volume": p.volume, "new_tag": f"{t}_moved", "z": z, "frames_on_gpu": p.frames_on_gpu}
-            own |= more | {"overwrite": p.overwrite}
+            own = _alignment(p, t, z)
             # The alignment's own step, by its own params, open to the holdout's end.
             held.enter_context(REGISTRY[name].fn.step(ctx, validate(REGISTRY[name], own, ctx.project)))
             r = _within(ctx, name, own, (0.06 + 0.42 * k, 0.48 + 0.42 * k), t)
@@ -2809,6 +2845,19 @@ def _kept(project: Project, new_tag: str, k: int, what: str) -> Path:
 _GEOMETRY_NAMES = rf"cycle\d+-({'|'.join(_KEPT)})|curve\d+|rounds"
 
 
+def _geometry_writes(p: GeometryParams, project: Project) -> tuple[list[str], list[Path]]:
+    """Each cycle's kept files; with method rounds, what its curve loops
+    write or remove, every cycle's after the first overwriting; with
+    `overwrite`, an earlier run's files it removes."""
+    files = [_kept(project, p.new_tag, k, w) for k in range(1, p.max_cycles + 1) for w in _KEPT]
+    if p.method == "rounds":
+        # Its loops stop by the change rule, which pins no curve.
+        files += _loop_written(project, p.new_tag, p.max_rounds, False, p.overwrite or p.max_cycles > 1)
+    if p.overwrite:
+        files += _named(project, p.new_tag, _GEOMETRY_NAMES)
+    return [], list(dict.fromkeys(f.resolve() for f in files))
+
+
 @op(
     "align.geometry_loop",
     cost="job",
@@ -2819,7 +2868,7 @@ _GEOMETRY_NAMES = rf"cycle\d+-({'|'.join(_KEPT)})|curve\d+|rounds"
     bind=_bind_start,
     prepare=_build_cli,
     writes_scan="new_tag",
-    also_writes=lambda p, project: ([], [_kept(project, p.new_tag, k, w) for k in range(1, p.max_cycles + 1) for w in _KEPT]),
+    also_writes=_geometry_writes,
     kinds=LAMINO,
     scans=("tag", "new_tag"),
 )

@@ -6,7 +6,7 @@ import pytest
 from test_chem import EV, FIT, SHAPE, _mu
 from test_energy import _blob, _decided, _final, _frames, run
 
-from tomo_pal import Exists, Refused, dispatch, scans
+from tomo_pal import Exists, Refused, dispatch, jobs, scans
 from tomo_pal.artifacts import save_h5
 from tomo_pal.ops import REGISTRY
 from tomo_pal.ops import texture as T
@@ -224,3 +224,31 @@ def test_the_correction_starts_from_the_newest_fit_that_left_the_dichroism_in(fi
     plain.unlink()
     with pytest.raises(Refused, match="series s has no fit: fit it with chem.fit"):
         T._base_fit(p, "s")
+
+
+@pytest.mark.slow
+def test_a_texture_job_holds_every_file_its_parts_read_and_write(fitted):
+    p = fitted
+    params = dispatch.validate(REGISTRY["chem.texture"], {"series": "s"}, p).model_dump(mode="json")
+    d = jobs.jobs_dir(p) / "20260101-000000-chem.texture-abcd"
+    d.mkdir(parents=True)
+    st = jobs.JobState(
+        id=d.name, project=str(p.path), op="chem.texture", params=params, caller="cli", gpu=None,
+        status="running", created="2026-01-01T00:00:00", host="elsewhere",
+    )
+    (d / "state.json").write_text(st.model_dump_json())
+    with pytest.raises(Refused, match=f"job {d.name} is reading .*s_stack.h5"):
+        jobs.submit(p, "energy.stack", {"series": "s", "overwrite": True}, "cli")
+    at = p.work_dir / "artifacts"
+    final = scans.final(p, "e9")
+    for name, doing in [
+        ("s_stack.h5", "reading"),
+        ("s_register.h5", "reading"),
+        ("s_chem_fit_wl_quad5.h5", "reading"),
+        ("s_particles.h5", "writing"),
+        ("s_texture_spectrum.h5", "writing"),
+        ("s_chem_fit_wl_quad5_tex.h5", "writing"),
+    ]:
+        path = str((at / name).resolve())
+        assert jobs.busy(p, jobs.list_(p), set(), {path}) == (st, doing, path), name
+    assert jobs.busy(p, jobs.list_(p), set(), {str(final)}) == (st, "reading", str(final))
