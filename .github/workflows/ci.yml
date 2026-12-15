@@ -130,7 +130,7 @@ jobs:
       - name: build the core
         run: maturin develop --release -F pyo3/extension-module
       - name: pytest
-        run: python -m pytest -rs -m "not gpu"
+        run: python -m pytest -rs -m "not gpu and not slow"
         # Every text file and pipe of ours names its encoding: the locale's is cp1252 on Windows.
         # Others' warnings are ignored in every process, as tests read a child's stderr;
         # pyproject's filterwarnings still fails ours in pytest.

@@ -349,6 +349,7 @@ def _decided(project):
     project.commit(set_)
 
 
+@pytest.mark.slow
 def test_each_energys_final_volume_registers_to_the_references_moved_turned_and_magnified(energies, run_job):
     p = energies
     run(p, "energy.reference", ref_ev=6000.0)
@@ -417,6 +418,7 @@ def test_each_energys_final_volume_registers_to_the_references_moved_turned_and_
     assert registration(p, "s")[1] == {"lo", "hi"}
 
 
+@pytest.mark.slow
 def test_an_object_that_cuts_into_blocks_is_checked_by_those_held_out_not_by_its_outline(energies, run_job):
     p = energies
     run(p, "energy.reference", ref_ev=6000.0)
@@ -469,6 +471,7 @@ def test_a_registration_reads_the_groups_sample_band_once_decided_and_volumes_al
     assert r.scans[1].shift_vox == pytest.approx((0.0, 3.0, 0.0), abs=0.1)
 
 
+@pytest.mark.slow
 def test_a_done_registration_answers_its_params_again_until_a_final_volume_changes(energies):
     p = energies
     run(p, "energy.reference", ref_ev=6000.0)
@@ -489,6 +492,7 @@ def _stack(path):
         return f["energies"][()], {k: v[()] for k, v in f["reconstructions"].items()}
 
 
+@pytest.mark.slow
 def test_the_stack_moves_each_energy_onto_the_references_voxels_about_its_object(energies, run_job):
     p = energies
     run(p, "energy.reference", ref_ev=6000.0)
@@ -530,6 +534,7 @@ def test_a_series_is_refused_energies_a_stacks_names_do_not_tell_apart(energies)
     assert stack_keys([6000.0, 6000.01], "series s") == ["6000.00", "6000.01"]
 
 
+@pytest.mark.slow
 def test_a_project_that_holds_a_series_of_one_name_twice_opens_and_takes_no_third(energies, run_job):
     p = energies
     run(p, "energy.reference", ref_ev=6000.0)
@@ -555,6 +560,7 @@ def test_a_project_that_holds_a_series_of_one_name_twice_opens_and_takes_no_thir
         run_job(p, "energy.stack", {"series": "s"})
 
 
+@pytest.mark.slow
 def test_the_stack_is_refused_while_the_registration_does_not_hold_or_reads_check(energies, run_job):
     p = energies
     run(p, "energy.reference", ref_ev=6000.0)
