@@ -27,6 +27,9 @@ load_all()
 
 # The card this process's CUDA runs on, which a mask can make any of the machine's.
 GPU = dispatch.process_gpu()
+# How long a test waits for a job to end: a CI runner takes several times a
+# workstation's time, and a job that ends returns the wait at once.
+JOB_S = 300
 _create = Project.create.__func__
 
 

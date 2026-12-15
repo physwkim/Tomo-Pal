@@ -151,6 +151,7 @@ def test_a_particle_with_a_voxel_off_what_every_projection_saw_is_left_out():
     assert (got[1].tolist(), got[2].tolist()) == (center[[0, 2]].tolist(), [1, 3])
 
 
+@pytest.mark.slow
 def test_the_particles_are_those_of_the_references_volume_as_it_stands(fitted, run_job):
     p = fitted
     assert T.grains(p, "s") is None
@@ -192,6 +193,7 @@ def test_the_particles_are_those_of_the_references_volume_as_it_stands(fitted, r
         T._parts(p, "s")
 
 
+@pytest.mark.slow
 def test_the_texture_spectrum_is_refused_frames_not_at_the_references_magnification(fitted):
     p = fitted
     # Refused at its submit, as a job; its particles are not asked for: chem.texture makes them first.
@@ -210,6 +212,7 @@ def test_the_texture_spectrum_is_refused_frames_not_at_the_references_magnificat
         dispatch.validate(op, {"series": "s"}, p)
 
 
+@pytest.mark.slow
 def test_the_correction_starts_from_the_newest_fit_that_left_the_dichroism_in(fitted, run_job):
     p = fitted
     plain = p.work_dir / "artifacts/s_chem_fit_wl_quad5.h5"

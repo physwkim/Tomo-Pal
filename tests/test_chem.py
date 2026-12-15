@@ -77,6 +77,7 @@ def _maps(path):
         return {k: v[()] for k, v in f.items()}, dict(f.attrs)
 
 
+@pytest.mark.slow
 def test_the_fit_finds_each_voxels_white_line_and_e50_over_the_largest_object(stacked, run_job):
     p, box = stacked
     r = run_job(p, "chem.fit", {**FIT, "sigma_vox": 0.0})
@@ -142,6 +143,7 @@ def test_the_fit_finds_each_voxels_white_line_and_e50_over_the_largest_object(st
     assert fits(p, "s") == [p.work_dir / f"artifacts/s_chem_fit_wl_{k}.h5" for k in ("quad5", "kernel")]
 
 
+@pytest.mark.slow
 def test_a_mask_voxel_without_a_positive_jump_of_its_own_is_not_fitted_and_not_in_the_mean(stacked, run_job):
     p, box = stacked
     # Two holes in the ball's shell, which the mask fills in: one with no jump, one whose spectrum falls.
@@ -165,6 +167,7 @@ def test_a_mask_voxel_without_a_positive_jump_of_its_own_is_not_fitted_and_not_i
     np.testing.assert_allclose(got["mean_spectrum"], mean, 1e-5, 1e-7)
 
 
+@pytest.mark.slow
 def test_the_fit_is_refused_while_the_stack_does_not_hold_or_an_edge_side_has_no_energy(stacked, run_job):
     p, _ = stacked
     # Refused at its submit, as a job; what the stack's data shows, at its run.
@@ -244,6 +247,7 @@ def test_a_window_cut_to_under_three_energies_has_no_white_line():
     np.testing.assert_allclose(white_line_quadratic(E, bump, (8329.0, 8371.0), 3), [8336.0, 8359.0], atol=0.5)
 
 
+@pytest.mark.slow
 def test_a_box_fits_one_grain_cut_from_those_it_touches_on_the_stacks_voxels(stacked, run_job):
     p, box = stacked
     dist, bead, *_ = (v[tuple(slice(a, b) for a, b in box)] for v in _model())
@@ -338,6 +342,7 @@ def test_a_spectrums_dichroic_part_is_what_follows_the_coefficients_and_a_moved_
     assert abs(part @ moved) < 0.02 and abs(np.linalg.pinv(np.c_[mean, g])[1] @ moved) > 0.1
 
 
+@pytest.mark.slow
 def test_the_fit_takes_each_voxels_dichroism_out_by_the_texture_spectrum(stacked, run_job):
     p, box = stacked
     # Refused at its submit, as a job.
@@ -406,6 +411,7 @@ def test_each_slice_is_median_filtered_before_the_smoothing_in_space(tmp_path):
         np.testing.assert_array_equal(got, on.reshape(2, -1))
 
 
+@pytest.mark.slow
 def test_the_map_gaussian_comes_last_and_reads_the_masks_voxels_alone(stacked, run_job):
     """The slice median, no smoothing in space, the fit, then a gaussian of
     1 voxel on the fitted maps that reads only the mask's voxels; the
@@ -430,6 +436,7 @@ def test_the_map_gaussian_comes_last_and_reads_the_masks_voxels_alone(stacked, r
     np.testing.assert_array_equal(got["histogram"], np.histogram(wl, 400, (lo, hi))[0])
 
 
+@pytest.mark.slow
 def test_the_cap_correction_runs_before_the_map_gaussian_and_keeps_the_maps(stacked, run_job):
     """The cap's direction term is taken out of the fitted maps; the
     particles and the term are written, the mean barely moves."""

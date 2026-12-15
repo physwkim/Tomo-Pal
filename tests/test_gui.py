@@ -30,7 +30,7 @@ import numpy as np
 import PySide6.QtCore  # noqa: F401  # silx takes the binding napari's qtpy is pinned to
 import pytest
 import shiboken6
-from conftest import GPU, band_at, pump
+from conftest import GPU, JOB_S, band_at, pump
 from napari._vispy.canvas import VispyCanvas
 from napari._vispy.utils.visual import create_vispy_overlay
 from napari.layers import Image
@@ -2000,16 +2000,21 @@ def test_a_graph_at_the_windows_least_size_draws_all_its_text_and_a_plot(app, wi
     pt.frc.addCurve(np.arange(256) / 512, np.linspace(1, 0, 256), legend="FRC")
     pt._result(pt.frc)
     _every_tab_shown(win)
+
+    def fits(g):
+        b = g.getBackend()
+        b.fig.canvas.draw()
+        text, page = b.fig.get_tightbbox(b.fig.canvas.get_renderer()), b.fig.bbox_inches.padded(0.01)
+        return page.contains(*text.min) and page.contains(*text.max)
+
     for tab in win.tabs.values():
         win.show_tab(tab.NAME)
-        pump(app, 0.2)
+        # A draw raises a graph's least height to its text; the window grows to it as events come.
+        pump(app, 5, lambda: all(fits(g) for g in tab.graphs.values()))
         for name, g in tab.graphs.items():
+            assert fits(g), name
             b = g.getBackend()
-            b.fig.canvas.draw()
-            renderer = b.fig.canvas.get_renderer()
-            text, page = b.fig.get_tightbbox(renderer), b.fig.bbox_inches.padded(0.01)
-            assert page.contains(*text.min) and page.contains(*text.max), name
-            plot = b.ax.get_window_extent(renderer)
+            plot = b.ax.get_window_extent(b.fig.canvas.get_renderer())
             assert min(plot.width, plot.height) >= 80, name
 
 
@@ -2795,7 +2800,7 @@ def test_a_job_another_process_submits_shows_its_end_in_its_tab(app, win, projec
     win.jobs.ended.connect(ended.append)
     win._select("volume", "v.h5")
     # Ended before a poll sees it running: told all the same.
-    st = jobs.wait(project, jobs.submit(project, "export.mip", {"volume": "v.h5", "z": [0, 4]}, "mcp").id, 60)
+    st = jobs.wait(project, jobs.submit(project, "export.mip", {"volume": "v.h5", "z": [0, 4]}, "mcp").id, JOB_S)
     assert st.status == "done"
     assert pump(app, 5, lambda: ended) and [s.id for s in ended] == [st.id]
     assert ex.exported.text().startswith(f"job {st.id}: MIPs of slices [0, 4)")
@@ -2805,7 +2810,7 @@ def test_a_job_another_process_submits_shows_its_end_in_its_tab(app, win, projec
 
 def test_a_volumes_jobs_artifact_picked_shows_with_its_volume_brought_into_view(app, win, project):
     ex = win.tabs["Export"]
-    st = jobs.wait(project, jobs.submit(project, "export.mip", {"volume": "v.h5", "z": [0, 4]}, "mcp").id, 60)
+    st = jobs.wait(project, jobs.submit(project, "export.mip", {"volume": "v.h5", "z": [0, 4]}, "mcp").id, JOB_S)
     assert st.status == "done"
     pump(app, 1.5)
     assert win.volume is None and ex.exported.text() == ""
@@ -3194,8 +3199,8 @@ def test_the_header_shows_the_workflow_and_a_click_switches_it(app, win, monkeyp
     assert win.project.reload().geometry.kind == "lamino"
     monkeypatch.setattr(qt.QMessageBox, "question", lambda *a: qt.QMessageBox.Yes)
     tomo.click()
-    assert pump(app, 10, lambda: win.project.data.geometry.kind == "tomo")
-    assert win.project.data.geometry.tilt_deg is None and win.labelTilt.isHidden()
+    assert pump(app, 10, lambda: win.project.data.geometry.kind == "tomo" and win.labelTilt.isHidden())
+    assert win.project.data.geometry.tilt_deg is None
     xanes.click()
     assert pump(app, 10, lambda: "XANES 3D" in bar.workflow.text()) and "[energy]" in bar.hint.text()
 
@@ -3225,7 +3230,7 @@ def test_a_new_project_takes_the_workflow_picked_its_energies_suggested(app, tmp
     assert detect(str(raw)) == ("2 scans · at 8332.9 eV", False)
     _fly(raw, "c", 8340.0)
     assert detect(str(raw)) == ("3 scans · energies 8332.9–8340.0 eV in 2 steps", True)
-    with pytest.raises(TomoPalError, match="No such file"):
+    with pytest.raises(TomoPalError, match=re.escape(str(tmp_path / "none"))):
         detect(str(tmp_path / "none"))
 
     d = NewProjectDialog()
@@ -3245,7 +3250,7 @@ def test_a_new_project_takes_the_workflow_picked_its_energies_suggested(app, tmp
     # Given project.toml's path, no work directory is asked.
     d = NewProjectDialog(str(tmp_path / "v" / "project.toml"))
     d.set_raw(str(tmp_path / "none"))
-    assert "No such file" in d.detected.text() and d.create_button.isEnabled()
+    assert str(tmp_path / "none") in d.detected.text() and d.create_button.isEnabled()
     d.create_button.click()
     assert d.project.data.geometry.kind == "lamino" and d.project.data.energy is None
 
@@ -3533,7 +3538,8 @@ def test_what_a_press_asks_its_user_takes_the_agents_answers_and_opens_no_dialog
     assert asked[0]["question"] == "Keep curves on the shelf" and asked[0]["answer"] == files
     assert pump(app, 10, lambda: d.table.rowCount() == 2)
     r = _remote(app, win, "table", scope="Align", table="table", check=[0, 1], select=[1])
-    assert r["columns"] == list(d.COLUMNS) and [row[0] for row in r["rows"]] == ["a", "b"]
+    # Kept within a second, the two are in the order of their files' names, hashes of their curves.
+    assert r["columns"] == list(d.COLUMNS) and sorted(row[0] for row in r["rows"]) == ["a", "b"]
     assert r["checked"] == [0, 1] and r["selected"] == [1] and d.dx.getCurve("mean") is not None
     with pytest.raises(TomoPalError, match="Align's table selects one row at a time"):
         _remote(app, win, "table", scope="Align", table="table", select=[0, 1])

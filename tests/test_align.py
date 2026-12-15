@@ -1,4 +1,5 @@
 import json
+import os
 import re
 import shutil
 from dataclasses import replace
@@ -2151,10 +2152,7 @@ def test_a_loop_record_is_read_back_from_its_volume(tmp_path):
         f.require_group("tomo_pal/provenance").attrs.update(tag="m2", bin=2, center_px=100.0, tilt_deg=20.0)
     assert curve._recorded(volume) is None
     made = {"op": "align.curve_loop", "tag": "m", "new_tag": "m2", "bin": 2, "curve": "artifacts/m2_curve10.h5"}
-    # One reading the volume has it whole, as it was, and does not stop the record.
-    with h5py.File(volume, "r") as reader:
-        curve._record(volume, made | path.record(reason))
-        assert "loop" not in reader["tomo_pal/provenance"].attrs
+    curve._record(volume, made | path.record(reason))
     rec = curve._recorded(volume)
     assert rec == json.loads(json.dumps(made | path.record(reason)))
     last, before = r[-1], r[-2]
@@ -2171,6 +2169,19 @@ def test_a_loop_record_is_read_back_from_its_volume(tmp_path):
     # The provenance beside it is as it was.
     rest = {k: v for k, v in curve.provenance(volume).items() if k != "loop"}
     assert rest == {"tag": "m2", "bin": 2, "center_px": 100.0, "tilt_deg": 20.0}
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Windows replaces no file a reader holds: locks.replace waits for it")
+def test_one_reading_a_volume_has_it_whole_and_does_not_stop_its_loop_record(tmp_path):
+    path, reason, _, _ = _rounds(_rule(**PLAIN))
+    volume = tmp_path / "v.h5"
+    with h5py.File(volume, "w") as f:
+        f["exchange/data"] = np.zeros((2, 4, 4), np.float32)
+        f.require_group("tomo_pal/provenance").attrs.update(tag="m2", bin=2, center_px=100.0, tilt_deg=20.0)
+    with h5py.File(volume, "r") as reader:
+        curve._record(volume, {"op": "align.curve_loop", "tag": "m", "new_tag": "m2"} | path.record(reason))
+        assert "loop" not in reader["tomo_pal/provenance"].attrs
+    assert curve._recorded(volume)["stop_reason"] == reason
 
 
 @pytest.mark.gpu

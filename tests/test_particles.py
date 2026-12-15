@@ -56,6 +56,7 @@ def test_the_space_between_particles_is_not_filled_as_a_hole():
     assert r["labels"][12, 40, 40] == 0
 
 
+@pytest.mark.slow
 def test_a_known_turn_and_shift_are_found_and_other_particles_are_not_the_same_region():
     rng = np.random.default_rng(1)
     shape = (40, 160, 160)
@@ -150,6 +151,7 @@ def test_even_odd_and_excluded_frames(tmp_path):
     assert kept == 720 - 41 and t.min() == 10.5 and t.max() == 349.5
 
 
+@pytest.mark.slow
 def test_the_ops_follow_the_particles_of_a_series_into_itself(stacked, run_job):
     """The test stack's ball and bead: segmented, tabled, and paired with the
     same series: the same region, no change, no motion. The speck not every
@@ -181,6 +183,7 @@ def test_the_ops_follow_the_particles_of_a_series_into_itself(stacked, run_job):
         assert pr.motion_median_um < 0.02
 
 
+@pytest.mark.slow
 def test_a_pair_is_refused_on_other_energies_or_a_table_of_an_earlier_stack(stacked, run_job):
     p, _ = stacked
     *_, density, _ = _model()

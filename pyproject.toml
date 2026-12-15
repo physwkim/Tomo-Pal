@@ -35,6 +35,7 @@ addopts = "-p no:napari -p no:npe2 -p no:napari-plugin-engine"
 markers = [
     "gpu: runs a GPU op, which a core built without cuda refuses",
     "gpus(n): runs on n GPUs at once, skipped when fewer are visible",
+    "slow: minutes of CPU on a CI runner, which CI leaves out",
 ]
 # Ours only: the GUI stack imports dependencies that still warn on import.
 # EncodingWarning is raised only under PYTHONWARNDEFAULTENCODING, as CI sets.
