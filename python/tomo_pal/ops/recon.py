@@ -486,7 +486,9 @@ def frame_subset(src: Path, dst: Path, frames: str, exclude_deg: list[tuple[floa
                     b.require_group(name).attrs.update(dict(obj.attrs))
                     return
                 if name in ("exchange/data", "exchange/theta") and obj.shape[:1] == th.shape:
-                    d = b.create_dataset(name, data=obj[np.flatnonzero(keep)], chunks=obj.chunks, compression=obj.compression)
+                    kept = obj[np.flatnonzero(keep)]
+                    chunks = None if obj.chunks is None else tuple(map(min, obj.chunks, kept.shape))
+                    d = b.create_dataset(name, data=kept, chunks=chunks, compression=obj.compression)
                 else:
                     d = b.create_dataset(name, data=obj[()])
                 d.attrs.update(dict(obj.attrs))

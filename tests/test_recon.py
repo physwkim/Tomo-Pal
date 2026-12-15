@@ -319,6 +319,17 @@ def test_only_the_half_holding_the_first_projection_is_without_the_closing_one(t
         assert np.unique(t).size == t.size
 
 
+def test_a_frame_subset_keeps_the_layout_of_a_file_chunked_by_more_projections_than_it_keeps(tmp_path):
+    src = tmp_path / "s.h5"
+    with h5py.File(src, "w") as f:
+        f.create_dataset("exchange/data", data=np.arange(16 * 2 * 64, dtype="u2").reshape(16, 2, 64), chunks=(16, 1, 64), compression="gzip")
+        f.create_dataset("exchange/theta", data=np.arange(16) * 22.5, chunks=(16,))
+    assert recon.frame_subset(src, tmp_path / "e.h5", "even", []) == (8, 16)
+    with h5py.File(src, "r") as a, h5py.File(tmp_path / "e.h5", "r") as b:
+        assert (b["exchange/data"].chunks, b["exchange/data"].compression, b["exchange/theta"].chunks) == ((8, 1, 64), "gzip", (8,))
+        assert np.array_equal(b["exchange/data"][()], a["exchange/data"][::2])
+
+
 def test_frc_is_one_for_the_same_image_and_none_for_independent_noise():
     rng = np.random.default_rng(1)
     n = 128
