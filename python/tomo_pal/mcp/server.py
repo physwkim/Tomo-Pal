@@ -125,25 +125,9 @@ def _reply(result: dict[str, Any], figure: Figure | None) -> CallToolResult:
     return CallToolResult(content=[text, *image], structured_content=result)
 
 
-def _log_lines(project: Project) -> list[str]:
-    """The op log's whole lines: a last one without its newline is another
-    process's, still being written."""
-    path = dispatch.log_path(project)
-    if not path.exists():
-        return []
-    with open(path, encoding="utf-8", errors="replace") as f:
-        lines = f.readlines()
-    return lines if not lines or lines[-1].endswith("\n") else lines[:-1]
-
-
 def _last_run_s(project: Project, op: str) -> float | None:
-    """How long op `op`'s last successful run took, by the op log; a line
-    that does not parse, as one a process died writing, is no run."""
-    for line in reversed(_log_lines(project)):
-        try:
-            e = json.loads(line)
-        except ValueError:
-            continue
+    """How long op `op`'s last successful run took, by the op log."""
+    for e in reversed(dispatch.log_entries(project)):
         if e.get("op") == op and e.get("status") == "ok":
             return e.get("elapsed_s")
     return None
@@ -510,7 +494,7 @@ def build(project: Project | None) -> MCPServer:
         "lamino://log", name="log", description=f"The last {LOG_LINES} op calls", mime_type="application/jsonl"
     )
     def op_log() -> str:
-        return "".join(_log_lines(session.need(ResourceError))[-LOG_LINES:])
+        return "".join(dispatch.log_lines(session.need(ResourceError))[-LOG_LINES:])
 
     @server.resource(
         "lamino://guide/alignment",

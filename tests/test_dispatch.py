@@ -659,3 +659,11 @@ def test_a_short_call_from_elsewhere_than_the_gui_is_shown_on_it(project, monkey
     # A job's end reaches the GUI through its state.
     run_job(project, "test.job", {})
     assert shown == [("test.instant", {}), ("test.interactive", {})] * 2
+
+
+def test_the_op_log_reads_whole_lines_and_skips_a_line_cut_short(project):
+    with open(dispatch.log_path(project), "w", encoding="utf-8") as f:
+        f.write('{"op": "a"}\nnot json\n{"op": "b"}\n{"op": "c", "sta')
+    assert [e["op"] for e in dispatch.log_entries(project)] == ["a", "b"]
+    assert [e["op"] for e in dispatch.run("log.tail", {}, project=project, caller="cli").entries][:2] == ["a", "b"]
+

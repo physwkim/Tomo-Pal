@@ -53,6 +53,29 @@ def log_path(project: Project) -> Path:
     return project.work_dir / "log.jsonl"
 
 
+def log_lines(project: Project) -> list[str]:
+    """The op log's whole lines: a last one without its newline is another
+    process's, still being written."""
+    path = log_path(project)
+    if not path.exists():
+        return []
+    with open(path, encoding="utf-8", errors="replace") as f:
+        lines = f.readlines()
+    return lines if not lines or lines[-1].endswith("\n") else lines[:-1]
+
+
+def log_entries(project: Project) -> list[dict[str, Any]]:
+    """The op log's entries, oldest first; a line that does not parse, as
+    one a process died writing, is none."""
+    entries = []
+    for line in log_lines(project):
+        try:
+            entries.append(json.loads(line))
+        except ValueError:
+            continue
+    return entries
+
+
 def import_lock_path(project: Project) -> Path:
     return project.work_dir / ".import.lock"
 
