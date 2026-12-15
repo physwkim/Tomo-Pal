@@ -126,7 +126,7 @@ def test_a_geometry_loops_files_and_its_curve_loops_are_no_other_scans(project):
     dispatch.validate(REGISTRY["align.geometry_loop"], {"tag": "a", "volume": "c.h5", "new_tag": "g", "method": "rounds"}, project)
     ctx = dispatch.Context(project, "cli", lambda f, m: None, _core.CancelToken())
     (artifacts / "g_curve7.h5").touch()
-    assert [q.name for q in curve._loop_written(project, "g", 3, False, True) if q.exists()] == ["g_curve7.h5"]
+    assert [q.name for q in curve._loop_written(project, "g", 3, False, True, None) if q.exists()] == ["g_curve7.h5"]
     curve._clear_left(ctx, "g", curve._GEOMETRY_NAMES, ())
     assert sorted(q.name for q in artifacts.iterdir()) == sorted(theirs)
 
@@ -836,6 +836,14 @@ def test_a_curve_op_declares_every_file_it_and_its_parts_write_or_remove(project
     (artifacts / "n_cycle5-rolls.h5").touch()
     more = declared("align.geometry_loop", method="rounds", max_rounds=2, max_cycles=2, overwrite=True)
     assert rounds | removed | {"artifacts/n_cycle5-rolls.h5", "artifacts/n_cycle2-curve.h5"} <= more
+    # What a loop is seeded with it keeps, an earlier round's curve or the pinned one.
+    for seed in removed:
+        assert seed not in declared("align.curve_loop", max_rounds=2, overwrite=True, seed=seed)
+        assert seed not in declared("align.geometry_loop", method="rounds", max_rounds=2, max_cycles=2, overwrite=True, seed=seed)
+    (artifacts / "n_applied.h5").unlink()
+    assert "artifacts/n_curve20.h5" not in declared(
+        "align.geometry_loop", method="rounds", max_rounds=2, max_cycles=2, seed="artifacts/n_curve20.h5"
+    )
     # Each half's alignment writes its moved scan, its volume and its curves.
     moved = {f"{f}n_{h}_moved{s}" for h in ("even", "odd") for f, s in (("h5/", "_bin2.h5"), ("final_", "_bin2.h5"))}
     climbed = {f"artifacts/n_{h}_moved_curve.h5" for h in ("even", "odd")}

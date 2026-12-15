@@ -922,17 +922,20 @@ def _round_curve(new_tag: str, k: int) -> str:
     return f"artifacts/{new_tag}_curve{k}.h5"
 
 
-def _loop_written(project: Project, new_tag: str, rounds: int, pinned: bool, overwrite: bool) -> list[Path]:
+def _loop_written(
+    project: Project, new_tag: str, rounds: int, pinned: bool, overwrite: bool, seed: str | None
+) -> list[Path]:
     """The files a curve loop of up to `rounds` rounds into `new_tag` writes
     or removes besides its outputs: each round's curve and the planes; the
     pinned curve, written when `pinned` and removed, else, with `overwrite`;
-    with `overwrite` too, the rounds' curves an earlier run left."""
+    with `overwrite` too, the rounds' curves an earlier run left. What it
+    is seeded with it removes not."""
     planes, applied = _loop_files(project, new_tag)
     files = [planes, *(project.work_dir / _round_curve(new_tag, k) for k in range(rounds + 1))]
-    if pinned or overwrite:
+    if pinned or (overwrite and applied not in _kept_of((seed,))):
         files.append(applied)
     if overwrite:
-        files += _named(project, new_tag, r"curve\d+")
+        files += _left_over(project, new_tag, r"curve\d+", (seed,))
     return list(dict.fromkeys(f.resolve() for f in files))
 
 
@@ -965,14 +968,22 @@ def _named(project: Project, new_tag: str, names: str) -> list[Path]:
     return [f for f in (project.work_dir / "artifacts").glob(f"{new_tag}_*.h5") if own.fullmatch(f.name)]
 
 
-def _clear_left(ctx: Context, new_tag: str, names: str, mine: tuple[str | None, ...]) -> None:
-    """Removes the files artifacts/<new_tag>_<names>.h5 (`_named`'s) that are
-    not `mine`: an earlier run of more rounds or cycles left them where an
+def _kept_of(mine: Iterable[str | Path | None]) -> set[Path]:
+    return {Path(q).resolve() for q in mine if q}
+
+
+def _left_over(project: Project, new_tag: str, names: str, mine: Iterable[str | Path | None]) -> list[Path]:
+    """The files artifacts/<new_tag>_<names>.h5 (`_named`'s) that are not
+    `mine`: an earlier run of more rounds or cycles left them where an
     overwriting one writes fewer, and they would pass for its own."""
-    kept = {Path(q).resolve() for q in mine if q}
-    for f in _named(ctx.project, new_tag, names):
-        if f.resolve() not in kept:
-            f.unlink()
+    kept = _kept_of(mine)
+    return [f for f in _named(project, new_tag, names) if f.resolve() not in kept]
+
+
+def _clear_left(ctx: Context, new_tag: str, names: str, mine: tuple[str | None, ...]) -> None:
+    """Removes `_left_over`'s files."""
+    for f in _left_over(ctx.project, new_tag, names, mine):
+        f.unlink()
 
 
 def _profile(ctx: Context, volume: str, span: tuple[float, float], what: str) -> np.ndarray:
@@ -1330,7 +1341,7 @@ def _loop_files(project: Project, new_tag: str) -> tuple[Path, Path]:
 
 
 def _loop_writes(p: LoopParams, project: Project) -> tuple[list[str], list[Path]]:
-    return [], _loop_written(project, p.new_tag, p.max_rounds, p.pin_translation, p.overwrite)
+    return [], _loop_written(project, p.new_tag, p.max_rounds, p.pin_translation, p.overwrite, p.seed)
 
 
 @op(
@@ -1647,7 +1658,7 @@ def curve_loop(ctx: Context, p: LoopParams, given: tuple[str | None, ...] = ()) 
         arrays = {"theta_deg": s.theta, "dy_px": dy, "dx_px": dx, "dy_smooth": smooth[:, 0], "dx_smooth": smooth[:, 1]}
         save_h5(applied, meta, **arrays, **({} if failed is None else {"failed": failed}))
         moved_by = applied
-    elif p.overwrite and Path(applied) not in {Path(q).resolve() for q in (p.seed, *given) if q}:
+    elif p.overwrite and Path(applied) not in _kept_of((p.seed, *given)):
         # An earlier loop's, which would name frames this one replaced; not the curve this loop was seeded with,
         # nor a file of `given`, the seed of the op this loop is a part of.
         Path(applied).unlink(missing_ok=True)
@@ -2859,10 +2870,10 @@ def _geometry_writes(p: GeometryParams, project: Project) -> tuple[list[str], li
     `overwrite`, an earlier run's files it removes."""
     files = [_kept(project, p.new_tag, k, w) for k in range(1, p.max_cycles + 1) for w in _KEPT]
     if p.method == "rounds":
-        # Its loops stop by the change rule, which pins no curve.
-        files += _loop_written(project, p.new_tag, p.max_rounds, False, p.overwrite or p.max_cycles > 1)
+        # Its loops stop by the change rule, which pins no curve, and keep `seed` (`given`).
+        files += _loop_written(project, p.new_tag, p.max_rounds, False, p.overwrite or p.max_cycles > 1, p.seed)
     if p.overwrite:
-        files += _named(project, p.new_tag, _GEOMETRY_NAMES)
+        files += _left_over(project, p.new_tag, _GEOMETRY_NAMES, (p.seed,))
     return [], list(dict.fromkeys(f.resolve() for f in files))
 
 
