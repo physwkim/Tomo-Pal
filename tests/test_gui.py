@@ -46,7 +46,7 @@ from test_scan import _frames
 from vispy.app.canvas import MouseEvent
 from vispy.gloo.gl import _gl2
 
-from tomo_pal import Exists, TomoPalError, _core, dispatch, jobs, remote
+from tomo_pal import Exists, TomoPalError, _core, dispatch, jobs, remote, scans
 from tomo_pal.artifacts import load_h5, save_h5
 from tomo_pal.gui import prompts, status
 from tomo_pal.gui.actions import ACTIONS, RunOpDialog
@@ -64,7 +64,7 @@ from tomo_pal.gui.viewer import Viewer
 from tomo_pal.gui.workflow import WORKFLOWS, NewProjectDialog, detect
 from tomo_pal.jobs import JobState
 from tomo_pal.launch import ENV
-from tomo_pal.ops import REGISTRY, volume
+from tomo_pal.ops import REGISTRY, curve, volume
 from tomo_pal.ops.align import Rival, SweepResult, Verdict
 from tomo_pal.ops.raw import RangeResult, TiltFlowResult
 from tomo_pal.ops.volume import FocusResult
@@ -2052,6 +2052,30 @@ def test_a_tilt_scan_shows_each_tilts_xz_plane_over_its_depth_under_its_slice(ap
     _click(at.view, 20, 15)
     assert at._picked("tilt_deg") == 21 and framed(at.view) == ["21°", "xz 21°"]
     assert at.plot._getMarker("picked").getXPosition() == 21
+
+
+def test_auto_curve_and_hold_out_take_the_scans_own_volume_or_a_moved_scans(app, win, monkeypatch):
+    at, submitted = win.tabs["Align"], []
+    monkeypatch.setattr(win.runner, "submit", lambda op, p: submitted.append((op, p)))
+    _scan(win.project, "t", shape=(32, 64))
+    win.on_project()
+    # v.h5 is s's: picking scan t keeps it in view.
+    win.set_context(tag="t", volume="v.h5")
+    for press in (at.curve_loop, at.curve_holdout):
+        win.statusBar().clearMessage()
+        press()
+        assert not submitted and "v.h5 is of scan s, not of t or a scan moved from it" in win.statusBar().currentMessage()
+    # s measured against the volume of its frames moved by a curve.
+    _scan(win.project, "s_m", shape=(32, 64))
+    with h5py.File(scans.find(win.project, "s_m")[1], "r+") as f:
+        f.require_group("tomo_pal").attrs[curve.CORRECTED] = json.dumps({"source": "s", "curve": "c.h5"})
+    with h5py.File(win.project.work_dir / "m.h5", "w") as f:
+        f["exchange/data"] = np.zeros((4, 8, 8), "f4")
+        f.require_group("tomo_pal/provenance").attrs.update(tag="s_m", bin=2, center_px=64.5, tilt_deg=20.0)
+    win.on_project()
+    win.set_context(tag="s", volume="m.h5")
+    at.curve_holdout()
+    assert submitted[-1][1] | {"new_tag": None} == {"tag": "s", "volume": "m.h5", "new_tag": None, "method": "climb"}
 
 
 def test_auto_curve_submits_the_picked_method_on_the_volume_in_view_under_a_free_tag(app, win, monkeypatch):
