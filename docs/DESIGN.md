@@ -193,7 +193,7 @@ provenance의 bin을 두 배로 적는다. 16-bit TIFF는 export_bin.py처럼 �
 
 ```toml
 [project]
-raw_root = "/home/stevek/mnt/analysis/261003 Lamino test"
+raw_root = "/path/to/raw"
 revision = 17
 
 [geometry]                      # 모든 group에 하나: stage tilt, detector roll
@@ -731,7 +731,7 @@ job state를 돌려준다. Codex 기본 `tool_timeout_sec` 60보다 짧게 잡�
 ```sh
 claude mcp add tomo-pal --scope user -- \
   micromamba run -n tomo-pal tomo-pal-mcp \
-  --project /home/stevek/work/lamino_pal_261003/project.toml
+  --project /path/to/project.toml
 ```
 
 (또는 저장소 `.mcp.json`). Codex `~/.codex/config.toml`:
@@ -740,7 +740,7 @@ claude mcp add tomo-pal --scope user -- \
 [mcp_servers.tomo-pal]
 command = "micromamba"
 args = ["run", "-n", "tomo-pal", "tomo-pal-mcp",
-        "--project", "/home/stevek/work/lamino_pal_261003/project.toml"]
+        "--project", "/path/to/project.toml"]
 startup_timeout_sec = 30
 tool_timeout_sec = 60
 ```

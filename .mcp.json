@@ -3,7 +3,7 @@
     "tomo-pal": {
       "command": "micromamba",
       "args": ["run", "-n", "tomo-pal", "tomo-pal-mcp",
-               "--project", "/home/stevek/work/lamino_pal_261003/project.toml"]
+               "--project", "/path/to/project.toml"]
     }
   }
 }
