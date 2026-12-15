@@ -141,7 +141,7 @@ def _run(
                 rec = calls.recording(project, name, caller, process_gpu() if op.gpu else None, cancel, progress)
                 progress = held.enter_context(rec)
             ctx = Context(project, caller, _heeding(cancel, progress), cancel)
-            outs = {getattr(p, k) for k in op.path_fields(_Out)}
+            outs = writes(op, p, project)
             if outs and not job:
                 # A job's submit checked it against the other jobs; a short
                 # call checks here and claims its files until it ends.
@@ -312,6 +312,19 @@ def resolve(op: Op, params: dict[str, Any] | Params, project: Project) -> Params
     if op.bind is not None:
         p = op.bind(p, project)
     return _resolve_paths(op, p, project)
+
+
+def writes(op: Op, p: Params, project: Project, f: ProjectFile | None = None) -> set[str]:
+    """The files a call of `op` on checked params `p` writes or removes: its
+    output paths, the files its `also_writes` names, and the file each scan
+    it writes has now, which a commit under another name deletes."""
+    w = {getattr(p, k) for k in op.path_fields(_Out) if getattr(p, k) is not None}
+    tags, files = op.also_writes(p, project) if op.also_writes is not None else ([], [])
+    if op.writes_scan and getattr(p, op.writes_scan):
+        tags = [getattr(p, op.writes_scan), *tags]
+    w |= {str(Path(x).resolve()) for x in files}
+    f = f or project.reload()
+    return w | {str((project.work_dir / s.h5).resolve()) for s in f.scan if s.tag in tags}
 
 
 def reads(op: Op, p: Params, project: Project, f: ProjectFile | None = None) -> set[str]:

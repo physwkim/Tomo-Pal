@@ -199,6 +199,26 @@ def test_busy_names_the_active_job_on_a_file_from_states_already_read(project):
     assert jobs.busy(project, states[:1], {a, b}, {a, b}) is None
 
 
+def test_a_job_is_busy_on_the_files_it_writes_besides_its_outputs_and_the_scan_file_it_replaces(project):
+    h5 = project.work_dir / "s.h5"
+    with h5py.File(h5, "w") as f:
+        f["exchange/data"] = np.zeros((2, 4, 4), "u2")
+        f["exchange/theta"] = np.zeros(2, "f4")
+    dispatch.run("scan.adopt", {"tag": "s", "h5": str(h5), "bin": 1, "kind": "step"}, project=project, caller="cli")
+    at = {"project": str(project.path), "caller": "cli", "gpu": None, "created": ""}
+    # A hold-out names no output path: its halves' files are all it writes.
+    hold = {"tag": "s", "volume": str(project.work_dir / "v.h5"), "new_tag": "k"}
+    queued = jobs.JobState(id="h", op="align.curve_holdout", params=hold, status="queued", **at)
+    op = REGISTRY["align.curve_holdout"]
+    even = str((project.work_dir / "h5" / "k_even_bin1.h5").resolve())
+    assert jobs.busy(project, [queued], set(), dispatch.writes(op, op.params.model_validate(hold), project)) == (queued, "writing", even)
+    # Imported again under another name, s's file goes while a job reads it.
+    reading = jobs.JobState(id="r", op="recon.run", params={"tag": "s"}, status="running", **at)
+    imp = REGISTRY["scan.import"]
+    again = dispatch.validate(imp, {"raw": "x", "tag": "s", "bin": 2, "overwrite": True}, project)
+    assert jobs.busy(project, [reading], set(), dispatch.writes(imp, again, project)) == (reading, "reading", str(h5.resolve()))
+
+
 def test_a_done_job_answers_a_submit_of_its_params_until_what_it_read_changes(project):
     first = jobs.wait(project, jobs.submit(project, "test.steps", {"n": 2}, "cli").id, JOB_S)
     assert jobs.answering(project, "test.steps", {"n": 2, "overwrite": False}).id == first.id

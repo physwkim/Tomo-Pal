@@ -103,7 +103,7 @@ def submit(
         with locks.locked(jobs_dir(project) / "submit.lock"):
             # Each job checks its outputs when it starts; two queued at once
             # would both pass and the second overwrite the first.
-            refuse_busy(project, dispatch.reads(op, p, project), {getattr(p, k) for k in op.path_fields(_Out)})
+            refuse_busy(project, dispatch.reads(op, p, project), dispatch.writes(op, p, project))
             if not op.gpu:
                 gpu = None
             elif gpu is None:
@@ -212,6 +212,16 @@ def _outs(st: JobState) -> set[str]:
     return {st.params.get(k) for k in o.path_fields(_Out)} if o else set()
 
 
+def _writes(st: JobState, project: Project, f: ProjectFile) -> set[str]:
+    """`dispatch.writes` of job `st`; its output paths where that cannot
+    tell now."""
+    o = REGISTRY.get(st.op)
+    try:
+        return set() if o is None else dispatch.writes(o, o.params.model_validate(st.params), project, f)
+    except (TomoPalError, ValueError, OSError):
+        return _outs(st)
+
+
 def _reads(st: JobState, project: Project, f: ProjectFile) -> set[str] | None:
     """`dispatch.reads` of job `st`; None when it cannot tell now: an op or
     params of another version, a `reads` that fails."""
@@ -238,7 +248,7 @@ def held(project: Project, states: list[JobState]) -> tuple[ProjectFile, list[tu
     with the files it writes and those it reads, told from that file: read
     once for every call `clash` is asked about."""
     f = project.reload()
-    return f, [(st, _outs(st), _ins(st, project, f)) for st in states if st.active]
+    return f, [(st, _writes(st, project, f), _ins(st, project, f)) for st in states if st.active]
 
 
 def clash(jobs: list[tuple[JobState, set[str], set[str]]], reads: set[str], writes: set[str]) -> Busy | None:
