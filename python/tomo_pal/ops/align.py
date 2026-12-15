@@ -501,8 +501,9 @@ def tilt_scan(ctx: Context, p: TiltScanParams) -> TiltScanResult:
     sharpest slice), and keep the slice through the band's middle (`slice`:
     the same layer at every tilt, where `z_peak` wanders) and the xz plane through the middle row. Decide the
     tilt by eye on the slices and xz planes in `out`: the focus value does not
-    pick it, as on the 261003 sample it rose from 16 to 24 degrees in one run
-    and fell from 20 to 24 in the next. Arrays in `out`: `layer` [tilt, y, x],
+    pick it, as on the 261003 sample, by the score before tomoxide 0.16, it
+    rose from 16 to 24 degrees in one run and fell from 20 to 24 in the next.
+    Arrays in `out`: `layer` [tilt, y, x],
     `xz` [tilt, z, x] and `focus_by_z` [tilt, z], each tilt's first `depth`
     rows and NaN below them."""
     scan, path = scans.find(ctx.project, p.tag)

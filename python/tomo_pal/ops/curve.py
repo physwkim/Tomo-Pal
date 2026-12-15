@@ -1298,8 +1298,9 @@ def curve_loop(ctx: Context, p: LoopParams, given: tuple[str | None, ...] = ()) 
     the rounds find only the dx such a pair shares and the dy it differs
     by: the dx they differ by and the dy they share stay as they
     are. Unowned, those grew without end on the 251030 LFP scans, 25 px of
-    dy in 58 rounds with the focus where it began; their centers of mass,
-    which give that dx for an object alone in the field, tore those
+    dy in 58 rounds with the focus, by the score before tomoxide 0.16, where
+    it began; their centers of mass, which give that dx for an object alone
+    in the field, tore those
     volumes, the sample reaching the field's edge.
     `planes` holds a layer and an xz plane of each round's band and, last,
     of the band `band_focus` is of: `layer` [round, y, x], the row round
@@ -1312,15 +1313,16 @@ def curve_loop(ctx: Context, p: LoopParams, given: tuple[str | None, ...] = ()) 
     and the rounds' files as it found them, an earlier loop's or none: a
     run again of one that left none needs no `overwrite`.
     Every round measures one band, so their `cc_median` compare; read each
-    as `align.curve_measure`'s. The band's focus stops rising rounds before
-    the curve stops moving, so the rounds do not stop on it: on a half of
+    as `align.curve_measure`'s. The band's focus can stop rising while
+    the curve still moves, so the rounds do not stop on it: on a half of
     the 261031 Quartz scan the focus rose 1.1% at round 9 and under 0.5%
     from round 11, with the curve still moving 0.16 and 0.10 px a round,
     0.94 and 0.83 px from `align.curve_climb`'s, and 27 rounds on it was
     0.80 px from it, moving 0.07 px a round, where per-frame rounds got to
     0.04. On the 261003 toothpick
-    volumes, bands of cc 0.16-0.22, the focus stopped rising with the curve
-    still moving 1.7 and 4.1 px. On the 261105 SOC20 fly scans, rounds past
+    volumes, bands of cc 0.16-0.22, the focus stopped rising, by the score
+    before tomoxide 0.16, with the curve still moving 1.7 and 4.1 px. On the
+    261105 SOC20 fly scans, rounds past
     the third still moved the curve but matched other scans of the region
     no better. `align.curve_climb` gets the curve without measuring against
     a reprojection, climbing the band's focus instead.
@@ -1366,8 +1368,10 @@ def curve_loop(ctx: Context, p: LoopParams, given: tuple[str | None, ...] = ()) 
     the loop at the round it is in and picks no round. `max_update_px` and
     `stall_px` default to 0.005 and 0.015 px of the scan (0.02 and 0.06
     full px at bin 4), `min_gain` to 0.1% and `max_center_px` to 0.3. The
-    rule took 7-13 rounds where the loops had stopped at 3 (8365 eV, nine
-    loops), which is why it is not the default. Those numbers were measured
+    rounds and verdicts below are by the score before tomoxide 0.16, against
+    which `min_gain` was set. The rule took 7-13 rounds where the loops had
+    stopped at 3 (8365 eV, nine loops), which is why it is not the default.
+    Those numbers were measured
     with an earlier implementation of the rule, which also left one free
     turn of each axis out of a round's update: this one's are no smaller.
     On one of those loops this one took 13 rounds too, 11 with the pinned
@@ -2016,9 +2020,9 @@ def curve_climb(ctx: Context, p: ClimbParams) -> ClimbResult:
     harmonics took the center from 1055.5 to 1046.75 and the focus +570% in
     2.4 minutes (8 harmonics +267%, 24 +547%, 48 +619%) and the frames' own
     shifts to +668% in 7.4, where `align.curve_loop`'s rounds reached +628%
-    in 5.8; the frames' own shifts (1.3 px rms in dx, 0.6 in dy), smoothed
-    over 1°, correlated 0.90 in dx and 0.92 in dy with the rounds' past the
-    harmonics.
+    in 5.8; the frames' own shifts (1.3 px rms in dx, 0.6 in dy, by the
+    score before tomoxide 0.16), smoothed over 1°, correlated 0.90 in dx and
+    0.92 in dy with the rounds' past the harmonics.
 
     With `seed`, the climbed curve is the seed's plus the harmonics, so the
     climb starts with the stage's repeatable runout taken out; `seed_gain`
@@ -2033,7 +2037,8 @@ def curve_climb(ctx: Context, p: ClimbParams) -> ClimbResult:
     in dy and 47.3 in dx where the turn starts, it read a drift of 17.1 and
     45.1 and the band focused 15.9% more, against 0.2% without it. Off by
     default: of the 261031 Quartz scan, whose frame at 360° sat 12.4 px from
-    its first in dy and 0.6 in dx, it read 13.2 and 3.7.
+    its first in dy and 0.6 in dx, it read 13.2 and 3.7. These readings and
+    gains are by the score before tomoxide 0.16.
 
     With `roll_deg` the frames are turned by it about their middle, as
     `align.curve_apply` turns them, before the climb, and `new_tag` is the
@@ -2495,8 +2500,9 @@ def roll_scan(ctx: Context, p: RollParams) -> RollScanResult:
     the project, which `align.roll_apply` then applies. `roll_deg` is given
     only for a resolved verdict; railed means move the range toward the edge
     it ran out at, ambiguous to compare the rivals' slices by eye. On the
-    261031 Quartz scan the focus over -0.4 to 0.2 peaked at -0.23. The scan is
-    held in memory twice, as loaded and as moved; each roll costs a resampling
+    261031 Quartz scan the focus over -0.4 to 0.2 peaked at -0.23, by the
+    score before tomoxide 0.16. The scan is held in memory twice, as loaded
+    and as moved; each roll costs a resampling
     of its frames and a full reconstruction, with the GPU held throughout.
     Arrays in `out`: `layer` [roll, y, x], `xz` [roll, z, x] and `focus_by_z`
     [roll, z]."""
