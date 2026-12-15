@@ -135,21 +135,30 @@ pub(crate) struct Layout {
 }
 
 /// Every scan folder under `root`, in name order. A scan folder is not
-/// descended into; hidden folders are skipped. A link to a folder is
-/// followed unless the folder was visited already, as one up the tree was.
+/// descended into; hidden folders are skipped. A link to a folder inside
+/// the root is not followed: a scan is listed by its folder's own path,
+/// which is its identity. A link that leaves the root is followed unless
+/// the folder was visited already, as one up the tree was.
 pub fn discover(root: &Path) -> Result<Discovery, Error> {
     let mut d = Discovery {
         scans: Vec::new(),
         skipped: Vec::new(),
     };
     let real = fs::canonicalize(root).map_err(|e| Error::Io(root.to_owned(), e))?;
-    walk(root, root, &mut d, &mut HashSet::from([real]))?;
+    walk(
+        root,
+        root,
+        &real,
+        &mut d,
+        &mut HashSet::from([real.clone()]),
+    )?;
     Ok(d)
 }
 
 fn walk(
     root: &Path,
     dir: &Path,
+    real_root: &Path,
     d: &mut Discovery,
     seen: &mut HashSet<PathBuf>,
 ) -> Result<(), Error> {
@@ -188,7 +197,7 @@ fn walk(
         }
         match fs::canonicalize(&path) {
             Ok(real) => {
-                if !seen.insert(real) {
+                if link_in(&path, &real, real_root) || !seen.insert(real) {
                     continue;
                 }
             }
@@ -199,7 +208,7 @@ fn walk(
             }
         }
         if !is_scan_dir(&path) {
-            walk(root, &path, d, seen)?;
+            walk(root, &path, real_root, d, seen)?;
             continue;
         }
         let raw = rel(root, &path);
@@ -209,6 +218,13 @@ fn walk(
         }
     }
     Ok(())
+}
+
+/// Whether `path`, really `real`, is a link to a folder inside the root,
+/// really `real_root`: that folder is a scan's by its own path alone.
+fn link_in(path: &Path, real: &Path, real_root: &Path) -> bool {
+    real.starts_with(real_root)
+        && fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
 }
 
 fn is_scan_dir(path: &Path) -> bool {
@@ -270,6 +286,18 @@ pub(crate) fn open(root: &Path, raw: &str) -> Result<Layout, Error> {
              lists it: names match byte for byte, and a Mac writes Korean as NFD"
         )));
     };
+    let real_root = fs::canonicalize(root).map_err(|e| Error::Io(root.to_owned(), e))?;
+    let mut at = root.to_path_buf();
+    for name in raw.split('/') {
+        at.push(name);
+        let real = fs::canonicalize(&at).map_err(|e| Error::Io(at.clone(), e))?;
+        if link_in(&at, &real, &real_root) {
+            return Err(Error::Refused(format!(
+                "raw {raw:?} goes through the link {name:?} into the raw root; pass the \
+                 folder's own path, as scan.discover lists it"
+            )));
+        }
+    }
     let lay = if dir.join("metadata.txt").is_file() {
         open_fly(dir.clone(), raw)
     } else if dir.join(DB_META).is_file() {
@@ -645,6 +673,50 @@ mod tests {
         );
         let skipped: Vec<_> = d.skipped.iter().map(|(raw, _)| raw.as_str()).collect();
         assert_eq!(skipped, ["fly/G_00001"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_scan_is_named_by_its_own_path_and_only_links_out_of_the_root_are_followed() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempdir();
+        let (root, away) = (tmp.join("raw"), tmp.join("away"));
+        tree(&root);
+        // Uppercase sorts before the folders they lead to.
+        symlink(root.join("fly/F_00001"), root.join("Latest")).unwrap();
+        symlink(root.join("fly"), root.join("Beamtime")).unwrap();
+        touch(&away.join("K_00001/metadata.txt"), &meta(4, 180.0));
+        for f in [
+            "TOMO_00000",
+            "TOMO_00001",
+            "TOMO_00002",
+            "TOMO_00003",
+            "FF_00000",
+        ] {
+            touch(&away.join("K_00001").join(format!("{f}.tif")), "");
+        }
+        // Another disk, linked in twice, that links back in.
+        symlink(&away, root.join("disk2")).unwrap();
+        symlink(&away, root.join("disk3")).unwrap();
+        symlink(root.join("fly"), away.join("back")).unwrap();
+        let d = discover(&root).unwrap();
+        let raws: Vec<_> = d.scans.iter().map(|s| s.raw.as_str()).collect();
+        assert_eq!(
+            raws,
+            [
+                "360도 step/S_N3_proj",
+                "disk2/K_00001",
+                "fly/F_00001",
+                "fly/H_00001"
+            ]
+        );
+        let skipped: Vec<_> = d.skipped.iter().map(|(raw, _)| raw.as_str()).collect();
+        assert_eq!(skipped, ["fly/G_00001"]);
+        for raw in ["Latest", "Beamtime/F_00001"] {
+            let e = open(&root, raw).err().unwrap();
+            assert!(matches!(e, Error::Refused(_)), "{e}");
+        }
+        assert!(open(&root, "disk2/K_00001").is_ok());
     }
 
     #[test]
