@@ -3533,7 +3533,8 @@ def test_what_a_press_asks_its_user_takes_the_agents_answers_and_opens_no_dialog
     assert asked[0]["question"] == "Keep curves on the shelf" and asked[0]["answer"] == files
     assert pump(app, 10, lambda: d.table.rowCount() == 2)
     r = _remote(app, win, "table", scope="Align", table="table", check=[0, 1], select=[1])
-    assert r["columns"] == list(d.COLUMNS) and [row[0] for row in r["rows"]] == ["a", "b"]
+    # Kept within a second, the two are in the order of their files' names, hashes of their curves.
+    assert r["columns"] == list(d.COLUMNS) and sorted(row[0] for row in r["rows"]) == ["a", "b"]
     assert r["checked"] == [0, 1] and r["selected"] == [1] and d.dx.getCurve("mean") is not None
     with pytest.raises(TomoPalError, match="Align's table selects one row at a time"):
         _remote(app, win, "table", scope="Align", table="table", select=[0, 1])
