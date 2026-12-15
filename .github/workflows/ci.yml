@@ -132,5 +132,8 @@ jobs:
       - name: pytest
         run: python -m pytest -rs -m "not gpu"
         # Every text file and pipe of ours names its encoding: the locale's is cp1252 on Windows.
+        # Others' warnings are ignored in every process, as tests read a child's stderr;
+        # pyproject's filterwarnings still fails ours in pytest.
         env:
           PYTHONWARNDEFAULTENCODING: "1"
+          PYTHONWARNINGS: ignore::EncodingWarning
