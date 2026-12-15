@@ -56,8 +56,10 @@ def handover(argv: list[str], env: dict[str, str]) -> NoReturn:
     """`argv` run in `env` in place of this process, its work done: replaced
     by it on POSIX; on Windows started apart, as this process ends at once,
     the threads it left with it as an exec ends them."""
-    sys.stdout.flush()
-    sys.stderr.flush()
+    # pythonw has neither.
+    for stream in (sys.stdout, sys.stderr):
+        if stream is not None:
+            stream.flush()
     if os.name == "nt":
         subprocess.Popen(argv, env=env)
         os._exit(0)

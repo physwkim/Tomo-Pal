@@ -1463,6 +1463,18 @@ def test_the_gui_reopened_on_windows_is_started_apart_and_the_old_process_ends(m
     assert end.value.code == 0
 
 
+def test_the_gui_started_without_a_console_is_reopened_all_the_same(monkeypatch):
+    from tomo_pal.gui import app as gui_app
+
+    replaced = []
+    monkeypatch.setattr(launch.os, "execve", lambda exe, argv, env: replaced.append(argv))
+    # pythonw's.
+    monkeypatch.setattr(sys, "stdout", None)
+    monkeypatch.setattr(sys, "stderr", None)
+    gui_app._relaunch("p/project.toml")
+    assert replaced == [[sys.executable, "-m", "tomo_pal.gui", "--project", "p/project.toml"]]
+
+
 @pytest.mark.parametrize("ends", [True, False])
 def test_a_call_left_running_as_the_gui_reopens_is_logged_by_its_end_or_as_abandoned(app, project, monkeypatch, ends):
     from tomo_pal.gui import app as gui_app
