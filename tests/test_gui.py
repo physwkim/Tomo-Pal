@@ -51,7 +51,8 @@ from tomo_pal.artifacts import load_h5, save_h5
 from tomo_pal.gui import prompts, status
 from tomo_pal.gui.actions import ACTIONS, RunOpDialog
 from tomo_pal.gui.form import ParamsForm
-from tomo_pal.gui.runner import Runner, by_hand
+from tomo_pal.gui.prompts import by_hand
+from tomo_pal.gui.runner import Runner
 from tomo_pal.gui.table import fill
 from tomo_pal.gui.tabs.base import BAD, WARN
 from tomo_pal.ops.chem import spectrum_path
@@ -301,14 +302,15 @@ def test_a_call_the_question_starts_does_not_ask(app, project, monkeypatch):
     monkeypatch.setattr(dispatch, "run", _blocking_run(started, gate, ran, tokens))
     name = next(n for n, o in REGISTRY.items() if o.gpu and o.cost != "job")
 
-    def ask(op):
+    def question(parent, title, q):
         # A slider moved while the question is up: its slot runs in the
         # question's event loop.
-        asked.append(op)
+        asked.append(q)
         runner.run(name, {"i": 3}, done.append, channel="c")
-        return False
+        return qt.QMessageBox.No
 
-    runner = Runner(project, ask)
+    monkeypatch.setattr(qt.QMessageBox, "question", question)
+    runner = Runner(project, lambda q: prompts.confirm(None, q))
     runner.run(name, {"i": 1}, done.append, channel="c")
     assert started.wait(10)
     by_hand(lambda: runner.run(name, {"i": 2}, done.append, channel="c"))
@@ -317,6 +319,31 @@ def test_a_call_the_question_starts_does_not_ask(app, project, monkeypatch):
     pump(app, 0.2)
     runner.shutdown()
     assert asked == [f"{name} is still running. Cancel it?"] and ran == [1, 3] and done == [3]
+
+
+def test_a_call_started_in_the_event_loop_of_a_dialog_a_click_opened_is_no_clicks(app, project, monkeypatch):
+    started, gate, ran, tokens, done, asked = threading.Event(), threading.Event(), [], [], [], []
+    monkeypatch.setattr(dispatch, "run", _blocking_run(started, gate, ran, tokens))
+    runner = Runner(project, lambda q: asked.append(q) or False)
+    name = next(n for n, o in REGISTRY.items() if not o.gpu and o.cost != "job")
+
+    def dialog(*a):
+        # A timer, a job's end or an agent's command, run in the dialog's event loop.
+        loop = qt.QEventLoop()
+        qt.QTimer.singleShot(0, lambda: runner.run(name, {"i": 2}, done.append, channel="c"))
+        qt.QTimer.singleShot(200, loop.quit)
+        loop.exec()
+        return "", ""
+
+    monkeypatch.setattr(qt.QFileDialog, "getOpenFileName", dialog)
+    try:
+        runner.run(name, {"i": 1}, done.append, channel="c")
+        assert started.wait(10)
+        by_hand(lambda: prompts.open_file(None, "Open", "", "*"))
+        assert pump(app, 5, lambda: done) and asked == [] and done == [2]
+    finally:
+        runner.shutdown()
+        gate.set()
 
 
 def _existing_unless_overwrite(ran):

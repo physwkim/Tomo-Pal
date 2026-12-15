@@ -12,7 +12,8 @@ from silx.gui import qt
 
 from tomo_pal import TomoPalError, _core
 from tomo_pal.gui import prompts
-from tomo_pal.gui.runner import by_hand, message
+from tomo_pal.gui.prompts import by_hand
+from tomo_pal.gui.runner import message
 from tomo_pal.project import TILTED, Kind, Project
 
 NAMES: dict[tuple[Kind, bool], str] = {

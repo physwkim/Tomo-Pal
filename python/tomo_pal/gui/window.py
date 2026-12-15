@@ -22,7 +22,8 @@ from tomo_pal.gui import prompts, status
 from tomo_pal.gui.actions import ACTIONS, RunOpDialog
 from tomo_pal.gui.docks import JobsWidget, LogWidget
 from tomo_pal.gui.remote import serve
-from tomo_pal.gui.runner import Runner, by_hand, message
+from tomo_pal.gui.prompts import by_hand
+from tomo_pal.gui.runner import Runner, message
 from tomo_pal.gui.tabs import TABS
 from tomo_pal.gui.tabs.base import offers, owner
 from tomo_pal.gui.tree import ProjectTree
@@ -540,7 +541,7 @@ class MainWindow(qt.QMainWindow):
         try:
             Project(path)
         except (TomoPalError, OSError, ValueError) as e:  # read here: the window is gone once it runs again
-            qt.QMessageBox.warning(self, "Open project", f"{path}: {message(e)}")
+            prompts.warn(self, "Open project", f"{path}: {message(e)}")
             return
         self.close()
         _relaunch(Path(path))

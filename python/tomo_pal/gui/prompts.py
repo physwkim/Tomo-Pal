@@ -1,19 +1,24 @@
 """What the window asks its user in a dialog: a file to open or save, a yes
-or no. Every such question is asked here, so a press an agent makes
-(`answering`) answers it and no dialog waits on a screen the agent cannot
-see. Qt thread only."""
+or no. Every dialog opens here, so a press an agent makes (`answering`)
+answers it and no dialog waits on a screen the agent cannot see, and what
+the dialog's event loop runs is no click's (`by_hand`). Qt thread only."""
 
 from __future__ import annotations
 
 import os
 from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator, TypeVar
 
 from silx.gui import qt
 
 from tomo_pal import TomoPalError
 from tomo_pal.project import Project, is_under
+
+T = TypeVar("T")
+
+_by_hand: ContextVar[bool] = ContextVar("by_hand", default=False)
 
 # The press being answered: its answers left, what it asked, and the
 # project whose work directory a path it answers is named from.
@@ -41,6 +46,31 @@ def answering(answers: list[Any], project: Project) -> Iterator[list[dict[str, A
         raise TomoPalError(f"{len(left)} of the answers were not asked for: {left}")
 
 
+def by_hand(slot: Callable[[], None]) -> None:
+    """Call `slot` as a click's: a call it starts asks whether to cancel the
+    one running on its channel."""
+    t = _by_hand.set(True)
+    try:
+        slot()
+    finally:
+        _by_hand.reset(t)
+
+
+def clicked() -> bool:
+    """Whether a click's slot is running, not a dialog's event loop it opened."""
+    return _by_hand.get()
+
+
+def _modal(dialog: Callable[..., T], *args: Any) -> T:
+    """`dialog(*args)`, whose event loop runs what timers, job ends and an
+    agent's commands start: no click's."""
+    t = _by_hand.set(False)
+    try:
+        return dialog(*args)
+    finally:
+        _by_hand.reset(t)
+
+
 def by_agent() -> bool:
     """Whether an agent's press is being answered: what it starts is the
     agent's call, not the user's."""
@@ -65,12 +95,12 @@ def _take(question: str, wants: str, fits: type | tuple[type, ...]) -> tuple[boo
 def open_file(parent: qt.QWidget, title: str, start: str, filter: str) -> str:
     """The file picked to open, "" for none."""
     remote, path = _take(title, "a path", str)
-    return (path or "") if remote else qt.QFileDialog.getOpenFileName(parent, title, start, filter)[0]
+    return (path or "") if remote else _modal(qt.QFileDialog.getOpenFileName, parent, title, start, filter)[0]
 
 
 def open_files(parent: qt.QWidget, title: str, start: str, filter: str) -> list[str]:
     remote, paths = _take(title, "paths", list)
-    return (paths or []) if remote else qt.QFileDialog.getOpenFileNames(parent, title, start, filter)[0]
+    return (paths or []) if remote else _modal(qt.QFileDialog.getOpenFileNames, parent, title, start, filter)[0]
 
 
 def save_file(parent: qt.QWidget, title: str, start: str, filter: str, suffix: str = "") -> str:
@@ -80,7 +110,7 @@ def save_file(parent: qt.QWidget, title: str, start: str, filter: str, suffix: s
     file in the work directory, where an op writes."""
     remote, path = _take(title, "a path", str)
     if not remote:
-        path = qt.QFileDialog.getSaveFileName(parent, title, start, filter)[0]
+        path = _modal(qt.QFileDialog.getSaveFileName, parent, title, start, filter)[0]
     if not path:
         return ""
     if remote:
@@ -107,4 +137,9 @@ def confirm(parent: qt.QWidget, question: str) -> bool:
     remote, yes = _take(question, "true or false", bool)
     if remote:
         return bool(yes)
-    return qt.QMessageBox.question(parent, "Tomo-Pal", question) == qt.QMessageBox.Yes
+    return _modal(qt.QMessageBox.question, parent, "Tomo-Pal", question) == qt.QMessageBox.Yes
+
+
+def warn(parent: qt.QWidget, title: str, text: str) -> None:
+    """`text` told in a dialog: of a control no agent presses."""
+    _modal(qt.QMessageBox.warning, parent, title, text)

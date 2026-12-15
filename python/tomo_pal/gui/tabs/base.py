@@ -20,7 +20,7 @@ from silx.gui.plot import Plot1D, PlotWidget
 from tomo_pal.artifacts import load_h5
 from tomo_pal.gui import prompts
 from tomo_pal.gui.actions import figure_name, job_figure, save_figure
-from tomo_pal.gui.runner import by_hand
+from tomo_pal.gui.prompts import by_hand
 from tomo_pal.gui.viewer import Viewer
 from tomo_pal.jobs import JobState
 from tomo_pal.ops.registry import REGISTRY, Result
