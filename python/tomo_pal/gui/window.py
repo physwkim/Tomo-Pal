@@ -223,11 +223,11 @@ class MainWindow(qt.QMainWindow):
             self._tell(tab, "on_turn", r)
 
     def _tell(self, tab, hook: str, *args: Any) -> None:
-        """Tab `tab`'s `hook` called; an artifact it could not read is said,
-        and the tabs after it are told all the same."""
+        """Tab `tab`'s `hook` called; what it raised, as a file it could not
+        read or refused, is said, and the tabs after it are told all the same."""
         try:
             getattr(tab, hook)(*args)
-        except (OSError, KeyError, ValueError) as e:
+        except Exception as e:
             self.say(tab, f"{tab.NAME}: {message(e)}", 30000)
 
     def say(self, tab, text: str, ms: int) -> None:

@@ -110,10 +110,14 @@ class Runner(qt.QObject):
 
         def on_qt(fn: Callable[..., None], *args: Any) -> None:
             # Superseded between the worker's end and the Qt thread's turn,
-            # it is dropped there.
+            # it is dropped there. What it raises is the call's failure: silx
+            # keeps it in a future no one reads.
             def call() -> None:
                 if current():
-                    fn(*args)
+                    try:
+                        fn(*args)
+                    except Exception as e:
+                        self.failed.emit(name, message(e))
 
             submitToQtMainThread(call)
 
@@ -149,8 +153,7 @@ class Runner(qt.QObject):
             except Exists as e:
                 # After an agent's press returned, its question has no answer
                 # and would open a dialog on the user's screen.
-                if current():
-                    submitToQtMainThread(replace, e, not agent)
+                on_qt(replace, e, not agent)
                 return
             except Exception as e:
                 if current():

@@ -188,6 +188,21 @@ def test_a_superseded_call_is_skipped_or_its_result_dropped(app, project, monkey
     assert ran == [1, 3] and done == [3] and asked == []
 
 
+def test_what_a_calls_result_handler_raises_is_told_as_the_calls_failure(app, project, monkeypatch):
+    monkeypatch.setattr(dispatch, "run", lambda name, params, **kw: params["i"])
+    runner, failed = Runner(project, lambda q: True), []
+    runner.failed.connect(lambda op, text: failed.append((op, text)))
+    name = next(n for n, o in REGISTRY.items() if o.cost != "job")
+
+    def done(r):
+        raise TomoPalError(f"{r}.h5 is not a scan's h5 file")
+
+    runner.run(name, {"i": 1}, done, channel="c")
+    assert pump(app, 10, lambda: failed)
+    runner.shutdown()
+    assert failed == [(name, "1.h5 is not a scan's h5 file")]
+
+
 def test_a_call_superseded_after_its_worker_ended_is_dropped_on_the_qt_thread(app, project, monkeypatch):
     monkeypatch.setattr(dispatch, "run", lambda name, params, **kw: params["i"])
     runner, done = Runner(project, lambda op: True), []
@@ -1036,6 +1051,23 @@ def test_the_grains_found_of_one_series_go_when_another_is_picked(app, win, monk
     assert ch.grains.count() == 1 and ch._region_form.isRowVisible(ch.grains)
     ch.series.setCurrentText("b")
     assert ch.grains.count() == 0 and not ch._region_form.isRowVisible(ch.grains)
+
+
+def test_a_scan_file_a_tab_refuses_is_said_and_the_tabs_after_it_are_told(app, win, monkeypatch):
+    _scan(win.project, "t", shape=(32, 64))
+    for op, params in (
+        ("project.workflow", {"kind": "lamino", "xanes": True}),
+        ("energy.series", {"tags": ["t"], "series": "x", "energies_ev": [8350.0]}),
+    ):
+        dispatch.run(op, params, project=win.project, caller="cli")
+    path = win.project.work_dir / win.project.data.find_scan("t").h5
+    path.write_bytes(b"cut short")
+    after, heard = ("Preview", "Batch", "Volume", "Chemistry", "Export"), []
+    for name in after:
+        monkeypatch.setattr(win.tabs[name], "on_project", lambda name=name: heard.append(name))
+    win.on_project()
+    assert heard == list(after)
+    assert win.statusBar().currentMessage().startswith(f"Energy: {path} is not a scan's h5 file (")
 
 
 def test_an_artifact_that_does_not_read_is_said_by_its_tab_and_the_rest_are_told(app, chem_win, monkeypatch):
