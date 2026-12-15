@@ -270,21 +270,27 @@ pub(crate) fn open(root: &Path, raw: &str) -> Result<Layout, Error> {
              lists it: names match byte for byte, and a Mac writes Korean as NFD"
         )));
     };
-    if dir.join("metadata.txt").is_file() {
-        return open_fly(dir, raw);
-    }
-    if dir.join(DB_META).is_file() {
-        return open_fly_h5(dir, raw);
-    }
-    match step_dat(&dir) {
-        Some(dat) if dat.is_file() => open_step(dir, dat, raw),
-        _ => Err(Error::Format(
-            dir,
+    let lay = if dir.join("metadata.txt").is_file() {
+        open_fly(dir.clone(), raw)
+    } else if dir.join(DB_META).is_file() {
+        open_fly_h5(dir.clone(), raw)
+    } else if let Some(dat) = step_dat(&dir).filter(|d| d.is_file()) {
+        open_step(dir.clone(), dat, raw)
+    } else {
+        Err(Error::Format(
+            dir.clone(),
             "neither a fly scan (metadata.txt or metadata_from_db.txt) nor a step scan \
              (<scan>_proj beside <scan>.dat)"
                 .into(),
-        )),
+        ))
+    }?;
+    if lay.flat.is_empty() {
+        return Err(Error::Format(
+            dir,
+            "no flat frames to correct the projections with".into(),
+        ));
     }
+    Ok(lay)
 }
 
 fn open_step(dir: PathBuf, dat_path: PathBuf, raw: &str) -> Result<Layout, Error> {
@@ -566,7 +572,12 @@ mod tests {
         }
         // 3 frames at 240.24 deg/s: a 240.2 deg/s scan, 3 x 240.24 x 0.5 = 360.36.
         touch(&fly.join("H_00001/metadata.txt"), &meta(3, 240.24));
-        for f in ["TOMO_00000.tif", "TOMO_00001.tif", "TOMO_00002.tif"] {
+        for f in [
+            "TOMO_00000.tif",
+            "TOMO_00001.tif",
+            "TOMO_00002.tif",
+            "FF_00000.tif",
+        ] {
             touch(&fly.join("H_00001").join(f), "");
         }
         // 2 x 100 x 0.5 = 100: not a whole rotation.
@@ -651,7 +662,7 @@ mod tests {
             [
                 (Kind::Step, "360도 step/S_N3_proj", "step3", 4, 1),
                 (Kind::Fly, "fly/F_00001", "f360_N4_180dps", 4, 1),
-                (Kind::Fly, "fly/H_00001", "f360_N3_240p2dps", 3, 0),
+                (Kind::Fly, "fly/H_00001", "f360_N3_240p2dps", 3, 1),
             ]
         );
         let s = &d.scans[0];
