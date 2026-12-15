@@ -145,7 +145,35 @@ pub fn discover(root: &Path) -> Result<Discovery, Error> {
 }
 
 fn walk(root: &Path, dir: &Path, d: &mut Discovery) -> Result<(), Error> {
-    for name in names(dir)? {
+    // One folder or name it cannot read is skipped and said; the rest is listed.
+    let at = |name: &str| {
+        [rel(root, dir), name.to_owned()]
+            .join("/")
+            .trim_start_matches('/')
+            .to_owned()
+    };
+    let listed = fs::read_dir(dir).and_then(|it| it.collect::<Result<Vec<_>, _>>());
+    let entries = match listed {
+        Ok(v) => v,
+        Err(e) if dir != root => {
+            d.skipped
+                .push((rel(root, dir), Error::Io(dir.to_owned(), e).to_string()));
+            return Ok(());
+        }
+        Err(e) => return Err(Error::Io(dir.to_owned(), e)),
+    };
+    let mut names = Vec::new();
+    for e in entries {
+        match e.file_name().into_string() {
+            Ok(name) if !name.starts_with('.') => names.push(name),
+            Ok(_) => {}
+            Err(name) => d
+                .skipped
+                .push((at(&name.to_string_lossy()), "name is not UTF-8".into())),
+        }
+    }
+    names.sort();
+    for name in names {
         let path = dir.join(&name);
         if !path.is_dir() {
             continue;
@@ -527,6 +555,28 @@ mod tests {
         touch(&fly.join("G_00001/TOMO_00001.tif"), "");
         touch(&root.join(".hidden/F_00001/metadata.txt"), &meta(4, 180.0));
         touch(&root.join("._x"), "");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn discover_skips_a_folder_or_a_name_it_cannot_read_and_lists_the_rest() {
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempdir();
+        tree(&tmp);
+        let shut = tmp.join("shut");
+        fs::create_dir(&shut).unwrap();
+        touch(&tmp.join(std::ffi::OsStr::from_bytes(b"notes\xff")), "");
+        fs::set_permissions(&shut, fs::Permissions::from_mode(0o000)).unwrap();
+        // Root reads it all the same.
+        let shut_out = fs::read_dir(&shut).is_err();
+        let d = discover(&tmp);
+        fs::set_permissions(&shut, fs::Permissions::from_mode(0o755)).unwrap();
+        let d = d.unwrap();
+        assert_eq!(d.scans.len(), 3);
+        let skipped: Vec<_> = d.skipped.iter().map(|(raw, _)| raw.as_str()).collect();
+        assert!(skipped.contains(&"notes\u{fffd}"), "{skipped:?}");
+        assert_eq!(skipped.contains(&"shut"), shut_out, "{skipped:?}");
     }
 
     #[test]
