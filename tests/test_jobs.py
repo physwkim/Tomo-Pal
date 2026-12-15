@@ -658,6 +658,7 @@ def test_a_machine_without_nvidias_driver_starts_on_the_cpu(project, monkeypatch
     def unloaded():
         raise TomoPalError("libnvidia-ml.so.1 does not load")
 
+    monkeypatch.setattr(dispatch._core, "cuda_enabled", lambda: True)
     monkeypatch.setattr(gpus, "cards", unloaded)
     monkeypatch.setattr(gpus, "devices", lambda: [])
     monkeypatch.delenv(launch.ENV)

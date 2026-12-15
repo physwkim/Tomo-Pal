@@ -68,8 +68,9 @@ def project(tmp_path):
 
 @pytest.fixture
 def masked(monkeypatch):
-    """A machine of three cards whose CUDA shows this process the last, then
-    the first: its device 0 is card 2."""
+    """A core built with CUDA on a machine of three cards whose CUDA shows
+    this process the last, then the first: its device 0 is card 2."""
+    monkeypatch.setattr(dispatch._core, "cuda_enabled", lambda: True)
     monkeypatch.setattr(dispatch.gpus, "cards", lambda: ["0000:01:00", "0000:21:00", "0000:41:00"])
     monkeypatch.setattr(dispatch.gpus, "devices", lambda: ["0000:41:00", "0000:01:00"])
     monkeypatch.setattr(dispatch._core, "cuda_devices", lambda: [0])
@@ -81,10 +82,10 @@ def masked(monkeypatch):
 @pytest.fixture
 def run_job():
     """Run a job op in-process as its job process will, with this process's
-    GPU as the project's batch GPU."""
+    GPU, if CUDA shows it one, as the project's batch GPU."""
 
     def run(project, name, params, progress=None, cancel=None):
-        if project.data.gpu.batch != [GPU]:
+        if GPU is not None and project.data.gpu.batch != [GPU]:
             project.commit(lambda f: setattr(f.gpu, "batch", [GPU]))
         return dispatch.run_job(name, params, project=project, caller="cli", progress=progress, cancel=cancel)
 
