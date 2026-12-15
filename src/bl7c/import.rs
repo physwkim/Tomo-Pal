@@ -51,7 +51,7 @@ pub fn import(
     if bin == 0 {
         return Err(Error::Refused("bin must be at least 1".into()));
     }
-    listed(root, raw)?;
+    let folders = listed(root, raw)?;
     let lay = open(root, raw)?;
     let (Some(parent), Some(_)) = (out.parent(), out.file_name()) else {
         return Err(Error::Refused(format!(
@@ -59,13 +59,12 @@ pub fn import(
             out.display()
         )));
     };
-    let canon = |p: &Path| p.canonicalize().map_err(|e| Error::Io(p.to_owned(), e));
-    let at = canon(parent)?;
-    // The scan's folder as it really is too: a link may lead out of the root
-    // to it, beside a work directory on the same disk.
-    if at.starts_with(canon(root)?) || at.starts_with(canon(&root.join(raw))?) {
+    let at = parent
+        .canonicalize()
+        .map_err(|e| Error::Io(parent.to_owned(), e))?;
+    if folders.holds_raw(&at) {
         return Err(Error::Refused(format!(
-            "{} is under the raw root",
+            "{} is in raw data: under the raw root or a scan folder, or beside a step scan's .dat",
             out.display()
         )));
     }
@@ -731,23 +730,42 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn import_refuses_an_output_in_the_scan_folder_a_link_leads_out_of_the_root_to() {
+    fn import_refuses_an_output_in_raw_data_a_link_leads_out_of_the_root_to() {
         use std::os::unix::fs::symlink;
         let tmp = tempdir();
         let (root, away) = (tmp.join("raw"), tmp.join("away"));
         fly(&away);
+        step(&away.join("step"));
+        fly(&tmp.join("lone"));
         fs::create_dir_all(&root).unwrap();
         symlink(&away, root.join("disk2")).unwrap();
-        let out = away.join("fly/F_00001/x.h5");
-        let e = import(&root, "disk2/fly/F_00001", &out, 2, &mut |_, _| true)
-            .err()
-            .unwrap();
-        assert!(matches!(e, Error::Refused(_)), "{e}");
-        assert!(!out.exists());
-        // A work directory on the disk the link leads to.
+        // Skipped: a link straight to a scan folder.
+        symlink(tmp.join("lone/fly/F_00001"), root.join("Latest")).unwrap();
+        let (fly, step) = ("disk2/fly/F_00001", "disk2/step/S_N3_proj");
+        let dat = away.join("step/S_N3.dat");
+        let was = fs::read(&dat).unwrap();
+        for (raw, out) in [
+            (fly, away.join("fly/F_00001/x.h5")),
+            (fly, away.join("step/S_N3_proj/x.h5")),
+            (fly, tmp.join("lone/fly/F_00001/x.h5")),
+            (step, dat.clone()),
+            (step, away.join("step/x.h5")),
+        ] {
+            let e = import(&root, raw, &out, 2, &mut |_, _| true).err().unwrap();
+            assert!(matches!(e, Error::Refused(_)), "{out:?}: {e}");
+            assert!(out == dat || !out.exists(), "{out:?}");
+        }
+        assert_eq!(fs::read(&dat).unwrap(), was);
+        // A work directory on the disk the link leads to, a folder holding a
+        // scan folder, a folder in the one holding a .dat.
         fs::create_dir_all(away.join("work")).unwrap();
-        for out in [away.join("work/x.h5"), away.join("fly/x.h5")] {
-            import(&root, "disk2/fly/F_00001", &out, 2, &mut |_, _| true).unwrap();
+        fs::create_dir_all(away.join("step/work")).unwrap();
+        for (raw, out) in [
+            (fly, away.join("work/x.h5")),
+            (fly, away.join("fly/x.h5")),
+            (step, away.join("step/work/x.h5")),
+        ] {
+            import(&root, raw, &out, 1, &mut |_, _| true).unwrap();
             assert!(out.exists());
         }
     }

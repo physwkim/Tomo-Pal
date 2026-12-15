@@ -154,10 +154,10 @@ pub fn discover(root: &Path) -> Result<Discovery, Error> {
 
 /// Refused unless `raw` is a scan folder `discover` names so: a name it
 /// does not give may lead to another folder once a link changes.
-pub(crate) fn listed(root: &Path, raw: &str) -> Result<(), Error> {
+fn listed(root: &Path, raw: &str) -> Result<Folders, Error> {
     let f = folders(root)?;
     if f.scans.iter().any(|name| name == raw) {
-        return Ok(());
+        return Ok(f);
     }
     Err(Error::Refused(
         match f.skipped.into_iter().find(|(name, _)| name == raw) {
@@ -175,6 +175,20 @@ struct Folders {
     /// In name order.
     scans: Vec<String>,
     skipped: Vec<(String, String)>,
+    /// The real root, and the real folder of every scan folder named or
+    /// linked to.
+    raw_data: Vec<PathBuf>,
+}
+
+impl Folders {
+    /// A file written in real folder `dir` lands in raw data: under the
+    /// root or a scan folder, or beside a step scan's `.dat`.
+    fn holds_raw(&self, dir: &Path) -> bool {
+        self.raw_data.iter().any(|r| {
+            dir.starts_with(r)
+                || step_dat(r).is_some_and(|d| d.parent() == Some(dir) && d.is_file())
+        })
+    }
 }
 
 /// A scan folder is named by its path from the root, and by one only. A
@@ -195,7 +209,7 @@ fn folders(root: &Path) -> Result<Folders, Error> {
         scans: Vec::new(),
         skipped: Vec::new(),
     };
-    w.walk(root, &[real])?;
+    w.walk(root, std::slice::from_ref(&real))?;
     let mut names: HashMap<&Path, Vec<&str>> = HashMap::new();
     for (raw, real) in &w.scans {
         names.entry(real).or_default().push(raw);
@@ -204,6 +218,7 @@ fn folders(root: &Path) -> Result<Folders, Error> {
     let mut f = Folders {
         scans: Vec::new(),
         skipped: w.skipped,
+        raw_data: vec![real],
     };
     for (raw, real) in &w.scans {
         match &names[real.as_path()][..] {
@@ -225,7 +240,9 @@ fn folders(root: &Path) -> Result<Folders, Error> {
                     .into(),
             ));
         }
+        f.raw_data.push(real);
     }
+    f.raw_data.extend(names.into_keys().map(Path::to_owned));
     Ok(f)
 }
 
