@@ -210,8 +210,9 @@ def white_line_kernel(E: np.ndarray, mu: np.ndarray, wl: tuple[float, float], si
 
 
 def _reach(p: FitParams) -> int:
-    """Rows past its own a row's smoothing in space reads."""
-    return max(int(4 * p.sigma_vox + 0.5) if p.space == "gaussian" else p.size // 2, p.median_px // 2)
+    """Voxels past its own, along any axis, a voxel's smoothing in space
+    reads: the slice median's reach and then the 3D smoothing's."""
+    return (int(4 * p.sigma_vox + 0.5) if p.space == "gaussian" else p.size // 2) + p.median_px // 2
 
 
 def _planar(v: np.ndarray, p: FitParams) -> np.ndarray:
