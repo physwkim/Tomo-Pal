@@ -24,6 +24,7 @@ mod fly;
 mod h5;
 mod import;
 
+use std::collections::HashSet;
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -134,17 +135,24 @@ pub(crate) struct Layout {
 }
 
 /// Every scan folder under `root`, in name order. A scan folder is not
-/// descended into; hidden folders are skipped.
+/// descended into; hidden folders are skipped. A link to a folder is
+/// followed unless the folder was visited already, as one up the tree was.
 pub fn discover(root: &Path) -> Result<Discovery, Error> {
     let mut d = Discovery {
         scans: Vec::new(),
         skipped: Vec::new(),
     };
-    walk(root, root, &mut d)?;
+    let real = fs::canonicalize(root).map_err(|e| Error::Io(root.to_owned(), e))?;
+    walk(root, root, &mut d, &mut HashSet::from([real]))?;
     Ok(d)
 }
 
-fn walk(root: &Path, dir: &Path, d: &mut Discovery) -> Result<(), Error> {
+fn walk(
+    root: &Path,
+    dir: &Path,
+    d: &mut Discovery,
+    seen: &mut HashSet<PathBuf>,
+) -> Result<(), Error> {
     // One folder or name it cannot read is skipped and said; the rest is listed.
     let at = |name: &str| {
         [rel(root, dir), name.to_owned()]
@@ -178,8 +186,20 @@ fn walk(root: &Path, dir: &Path, d: &mut Discovery) -> Result<(), Error> {
         if !path.is_dir() {
             continue;
         }
+        match fs::canonicalize(&path) {
+            Ok(real) => {
+                if !seen.insert(real) {
+                    continue;
+                }
+            }
+            Err(e) => {
+                d.skipped
+                    .push((rel(root, &path), Error::Io(path, e).to_string()));
+                continue;
+            }
+        }
         if !is_scan_dir(&path) {
-            walk(root, &path, d)?;
+            walk(root, &path, d, seen)?;
             continue;
         }
         let raw = rel(root, &path);
@@ -577,6 +597,43 @@ mod tests {
         let skipped: Vec<_> = d.skipped.iter().map(|(raw, _)| raw.as_str()).collect();
         assert!(skipped.contains(&"notes\u{fffd}"), "{skipped:?}");
         assert_eq!(skipped.contains(&"shut"), shut_out, "{skipped:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn discover_follows_a_link_to_a_folder_it_has_not_visited_only() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempdir();
+        let (root, away) = (tmp.join("raw"), tmp.join("away"));
+        tree(&root);
+        // A scan on another disk, linked in.
+        touch(&away.join("K_00001/metadata.txt"), &meta(4, 180.0));
+        for f in [
+            "TOMO_00000",
+            "TOMO_00001",
+            "TOMO_00002",
+            "TOMO_00003",
+            "FF_00000",
+        ] {
+            touch(&away.join("K_00001").join(format!("{f}.tif")), "");
+        }
+        symlink(&away, root.join("disk2")).unwrap();
+        // Back up the tree, and to a scan listed already.
+        symlink(&root, root.join("fly/up")).unwrap();
+        symlink(root.join("fly/F_00001"), root.join("latest")).unwrap();
+        let d = discover(&root).unwrap();
+        let raws: Vec<_> = d.scans.iter().map(|s| s.raw.as_str()).collect();
+        assert_eq!(
+            raws,
+            [
+                "360도 step/S_N3_proj",
+                "disk2/K_00001",
+                "fly/F_00001",
+                "fly/H_00001"
+            ]
+        );
+        let skipped: Vec<_> = d.skipped.iter().map(|(raw, _)| raw.as_str()).collect();
+        assert_eq!(skipped, ["fly/G_00001"]);
     }
 
     #[test]
