@@ -325,10 +325,58 @@ def test_the_gpu_lock_directory_named_is_the_one_used_on_every_platform(tmp_path
     monkeypatch.setattr(locks, "os", SimpleNamespace(**{**vars(os), "name": platform}))
     # Where the default would be this user's own: no /var/lock.
     monkeypatch.setattr(locks, "GPU_DIR", str(tmp_path / "none" / "tomo-pal"))
+    monkeypatch.setattr(locks.subprocess, "run", lambda argv, **kw: subprocess.CompletedProcess(argv, 0, "", ""))
     with pytest.raises(TomoPalError, match=f"{re.escape(str(named))} cannot be made"):
         locks.gpu_dir()
     named.parent.mkdir()
     assert locks.gpu_dir() == named and named.is_dir()
+
+
+def test_a_gpu_lock_folder_made_on_windows_is_every_users_to_write_in(tmp_path, monkeypatch):
+    named = tmp_path / "ProgramData" / "tomo-pal"
+    named.parent.mkdir()
+    monkeypatch.setenv("TOMO_PAL_GPU_LOCK_DIR", str(named))
+    monkeypatch.setattr(locks, "os", SimpleNamespace(**{**vars(os), "name": "nt"}))
+    ran, answer = [], [subprocess.CompletedProcess([], 5, "", "Access is denied.")]
+
+    def icacls(argv, **kw):
+        ran.append(argv)
+        return answer[0]
+
+    monkeypatch.setattr(locks.subprocess, "run", icacls)
+    grant = ["icacls", str(named), "/grant", "*S-1-5-32-545:(OI)(CI)M"]
+    said = rf"{re.escape(str(named))} cannot be opened to every user \(Access is denied.\).*`icacls {re.escape(str(named))} /grant"
+    with pytest.raises(TomoPalError, match=said):
+        locks.gpu_dir()
+    # Removed, for the next call to make and grant.
+    assert (ran, named.exists()) == ([grant], False)
+    answer[0] = subprocess.CompletedProcess([], 0, "", "")
+    assert locks.gpu_dir() == named and named.is_dir()
+    # One there already is left as it is: its locks say what they need.
+    assert locks.gpu_dir() == named and ran == [grant, grant]
+
+
+@pytest.mark.skipif(os.name != "nt" and os.geteuid() == 0, reason="root writes any file")
+@pytest.mark.parametrize("platform", ["posix", "nt"])
+def test_a_gpu_lock_this_user_may_not_write_is_refused_saying_what_it_needs(monkeypatch, platform):
+    lock = dispatch.gpu_lock_path(3)
+    lock.write_text("")
+    lock.chmod(0o444)
+    monkeypatch.setattr(locks, "os", SimpleNamespace(**{**vars(os), "name": platform}))
+    fix = (
+        f"an administrator runs `icacls {lock.parent} /grant *S-1-5-32-545:(OI)(CI)M /T`"
+        if platform == "nt"
+        else f"its owner runs `chmod 666 {lock}` or removes it"
+    )
+    said = rf"{re.escape(str(lock))} is not this user's to write .*every user takes the locks in {re.escape(str(lock.parent))}; {re.escape(fix)}"
+    for ask in (lambda: dispatch.gpu_busy(3), lambda: dispatch.gpu_lock(3, 0.1).__enter__()):
+        with pytest.raises(Refused, match=said):
+            ask()
+    # What an op raises while it holds a GPU is its own.
+    lock.chmod(0o644)
+    with pytest.raises(PermissionError, match="the op's own"):
+        with dispatch.gpu_lock(3, 0.1):
+            raise PermissionError("the op's own")
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX modes and links")

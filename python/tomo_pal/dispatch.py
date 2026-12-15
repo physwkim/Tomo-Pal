@@ -432,13 +432,16 @@ def gpu_lock_path(n: int, slot: int = 0) -> Path:
 def _gpu_slot(n: int, slot: int) -> Iterator[IO | None]:
     """Slot `slot` of GPU `n` held, or None with another holding it."""
     path = gpu_lock_path(n, slot)
-    try:
-        with locks.locked(path, "a+", 0, opener=locks.shared) as f:
-            yield f
-    except OSError as e:
-        if e.errno != errno.ELOOP:
-            raise
-        raise TomoPalError(f"{path} is a link, not a lock: remove it") from e
+    with ExitStack() as held:
+        try:
+            f = held.enter_context(locks.locked(path, "a+", 0, opener=locks.shared))
+        except PermissionError as e:
+            raise Refused(locks.unwritable(path, e)) from e
+        except OSError as e:
+            if e.errno != errno.ELOOP:
+                raise
+            raise TomoPalError(f"{path} is a link, not a lock: remove it") from e
+        yield f
 
 
 def gpu_slots(n: int) -> int:
