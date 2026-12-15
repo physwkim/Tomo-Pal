@@ -15,6 +15,9 @@ on:
 env:
   CARGO_TERM_COLOR: always
 
+permissions:
+  contents: read
+
 jobs:
   wheel:
     name: windows wheel
@@ -63,8 +66,6 @@ jobs:
     needs: wheel
     # No CUDA toolkit here: the runtime comes from the environment file.
     runs-on: windows-2022
-    permissions:
-      contents: write
     steps:
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v4
@@ -89,13 +90,29 @@ jobs:
           $env:PATH = "$env:SystemRoot\system32;$env:SystemRoot"
           & "$env:MAMBA_ROOT_PREFIX\envs\tomo-pal\python.exe" -c "from tomo_pal.ops import recon; import subprocess; print(subprocess.run([str(recon.tomoxide_cli()), '--version'], check=True, capture_output=True, encoding='utf-8').stdout)"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - name: publish the wheel and env-windows.yaml on the tag's release
-        if: startsWith(github.ref, 'refs/tags/')
-        shell: bash
+
+  publish:
+    name: publish
+    needs: install
+    if: startsWith(github.ref, 'refs/tags/')
+    # A tag with no release yet gets a draft, so no release is public without
+    # its Windows files; its notes and publishing it are the maintainer's.
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: wheel
+          path: dist
+      - name: put the wheel and env-windows.yaml on the tag's release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
         run: |
           wheel=$(basename dist/*.whl)
-          url="https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/$wheel"
-          python .github/env_windows.py env.yaml "$url" > env-windows.yaml
-          gh release upload "${{ github.ref_name }}" "dist/$wheel" env-windows.yaml --clobber
+          python3 .github/env_windows.py env.yaml "https://github.com/$GH_REPO/releases/download/$TAG/$wheel" > env-windows.yaml
+          gh release view "$TAG" > /dev/null 2>&1 || gh release create "$TAG" --draft --verify-tag --title "$TAG" --notes ""
+          gh release upload "$TAG" "dist/$wheel" env-windows.yaml --clobber
