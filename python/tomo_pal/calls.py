@@ -100,17 +100,18 @@ def recording(
                 except OSError:
                     pass  # the next tick's write, or none: the record is no part of the call
 
-    with locks.made(d / f"{cid}.lock"):
-        _write(d, rec)
+    with ExitStack() as held:
+        held.enter_context(locks.made(d / f"{cid}.lock"))
         t = threading.Thread(target=tick, name=f"call {cid}", daemon=True)
         t.start()
         try:
+            _write(d, rec)
             yield report
         finally:
             stop.set()
             t.join()
-            _remove(d, cid, "json", "cancel")
-    _remove(d, cid, "lock")
+            _remove(d, cid, "json", "cancel", "tmp")
+            locks.drop(d / f"{cid}.lock", held)
 
 
 def list_(project: Project) -> list[Call]:

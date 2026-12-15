@@ -199,10 +199,11 @@ def made(path: str | os.PathLike[str]) -> Iterator[IO]:
 
 
 def drop(path: str | os.PathLike[str], held: ExitStack) -> None:
-    """`path`, a dead maker's file of `made` locked in `held`, removed and
-    let go: removed first, so a maker that locks it next finds the name
-    gone and makes it again. Windows removes no open file: there it is
-    removed once let go, unless its maker has it open."""
+    """`path`, a file of `made` locked in `held`, by its maker as it ends or
+    by another once its maker is dead, removed and let go: removed first,
+    so a maker that locks it next finds the name gone and makes it again.
+    Windows removes no open file: there it is removed once let go, unless
+    another has it open."""
     try:
         os.unlink(path)
     except FileNotFoundError:

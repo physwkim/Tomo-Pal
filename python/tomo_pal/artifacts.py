@@ -39,22 +39,18 @@ def scratch(path: Path) -> Iterator[Path]:
     at = Path(os.path.abspath(path))
     beside = max((r for r in _records if at.is_relative_to(r.parent)), key=lambda r: len(r.parts), default=None)
     with ExitStack() as held:
+        journal = None
         if beside is not None:
             journal = beside.with_name(f".{beside.name}.{_me}.{next(_kept):08d}.scratch")
             _line(held.enter_context(locks.made(journal)), {"scratch": str(at.relative_to(beside.parent))})
-            held.callback(_forget, journal)
         _scratch.add(path)
         try:
             yield path
         finally:
             path.unlink(missing_ok=True)
             _scratch.discard(path)
-
-
-def _forget(journal: Path) -> None:
-    # Windows removes no file its maker has open: `recover` removes it.
-    with suppress(PermissionError):
-        journal.unlink(missing_ok=True)
+            if journal is not None:
+                locks.drop(journal, held)
 
 
 def discard() -> None:

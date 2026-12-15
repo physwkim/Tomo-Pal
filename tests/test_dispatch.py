@@ -12,7 +12,7 @@ from conftest import GPU
 from pydantic import ValidationError
 from test_jobs import until
 
-from tomo_pal import Refused, TomoPalError, _core, calls, dispatch, gpus, locks, remote
+from tomo_pal import Refused, TomoPalError, _core, artifacts, calls, dispatch, gpus, locks, remote
 from tomo_pal.ops.registry import (
     LAMINO,
     REGISTRY,
@@ -503,6 +503,56 @@ def test_a_cancel_asked_through_its_record_stops_the_call(project, held):
     assert _log(project)[-1]["status"] == "cancelled" and calls.list_(project) == []
     with pytest.raises(Refused, match="no call x in progress"):
         calls.cancel_call(project, "x")
+
+
+@pytest.mark.parametrize("ends", ["cancelled", "unrecorded"])
+def test_a_call_that_raises_leaves_none_of_its_files(project, held, monkeypatch, ends):
+    if ends == "unrecorded":
+        def full(d, rec):
+            (d / f"{rec.id}.tmp").write_text("")
+            raise OSError(28, "No space left on device")
+
+        monkeypatch.setattr(calls, "_write", full)
+    h = held(project, "mcp")
+    if ends == "cancelled":
+        assert until(lambda: calls.list_(project))
+        calls.cancel_call(project, calls.list_(project)[0].id)
+    h.join(10)
+    assert isinstance(h.raised, dispatch.Cancelled if ends == "cancelled" else OSError)
+    # Before any listing removes what a gone call left.
+    assert list(calls.calls_dir(project).iterdir()) == []
+
+
+def test_a_scratch_files_journal_is_removed_as_its_block_ends_where_an_open_file_is_not(project, monkeypatch):
+    held, wait, try_, unlock, unlink = set(), locks._wait, locks._try, locks._unlock, os.unlink
+
+    def waiting(f):
+        wait(f)
+        held.add(f.name)
+
+    def trying(f):
+        ok = try_(f)
+        if ok:
+            held.add(f.name)
+        return ok
+
+    def unlocking(f):
+        unlock(f)
+        held.discard(f.name)
+
+    def windows(path, *a, **kw):
+        # Windows removes no file a handle has open.
+        if os.fspath(path) in held:
+            raise PermissionError(13, "The process cannot access the file", os.fspath(path))
+        unlink(path, *a, **kw)
+
+    for name, f in [("_wait", waiting), ("_try", trying), ("_unlock", unlocking)]:
+        monkeypatch.setattr(locks, name, f)
+    monkeypatch.setattr(os, "unlink", windows)
+    with artifacts.staged(project.work_dir / "a.h5") as part:
+        part.write_bytes(b"half")
+        assert sorted(p.suffix for p in project.work_dir.iterdir() if p.name.startswith(".")) == [".h5", ".scratch"]
+    assert [p.name for p in project.work_dir.iterdir() if p.name.startswith(".")] == []
 
 
 def test_the_record_of_a_call_whose_process_is_gone_is_removed(project):
