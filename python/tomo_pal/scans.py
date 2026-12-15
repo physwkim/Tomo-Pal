@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import threading
 from dataclasses import dataclass
 from pathlib import Path
@@ -54,8 +55,9 @@ def final_of(project: Project, s: Scan) -> Path:
 
 def why_not_final(path: Path, s: Scan) -> str | None:
     """Why volume `path` is not one recon.run made of scan `s` whole, which
-    is what a final volume is: its provenance names the scan and its bin,
-    every slice and every frame. None when it is."""
+    is what a final volume is: its provenance names the scan, its bin and
+    its file, every slice and every frame, and no binned copy. None when it
+    is."""
     from tomo_pal.ops.volume import provenance  # it imports this module
 
     try:
@@ -70,6 +72,12 @@ def why_not_final(path: Path, s: Scan) -> str | None:
     if prov.get("tag") != s.tag or prov.get("bin") != s.bin:
         made = f"scan {prov['tag']} at bin {prov.get('bin')}" if "tag" in prov else "no scan its provenance names"
         return f"is of {made}, not scan {s.tag} at bin {s.bin}"
+    if "binned_from" in prov:
+        return f"is a binned copy of {prov['binned_from']}"
+    # By name: the project may have moved since; a file put under a name the
+    # scan had before has no final recorded (refuse_record).
+    if "source" in prov and re.split(r"[\\/]", str(prov["source"]))[-1] != Path(s.h5).name:
+        return f"is of {prov['source']}, not scan {s.tag}'s file {s.h5}"
     if "z0" in prov:
         return f"holds {depth} of the volume's {prov['whole_depth']} slices"
     if prov.get("frames", "all") != "all":

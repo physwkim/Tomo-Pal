@@ -492,6 +492,8 @@ def test_adopt_records_a_whole_volume_of_the_scan_as_its_final_until_its_file_is
         ("b4.h5", {"tag": "s", "bin": 4}, "is of scan s at bin 4, not scan s at bin 2"),
         ("d.h5", {**whole, "z0": 2, "whole_depth": 12}, "holds 8 of the volume's 12 slices"),
         ("even.h5", {**whole, "frames": "even"}, "is of the even frames only"),
+        ("half.h5", {**whole, "binned_from": "v.h5"}, "is a binned copy of v.h5"),
+        ("old.h5", {**whole, "source": "/x/old.h5"}, f"is of /x/old.h5, not scan s's file {project.data.find_scan('s').h5}"),
     ]:
         with pytest.raises(Refused, match=re.escape(f"{name} {why}")):
             run(project, "recon.adopt", tag="s", volume=str(_volume(project, name, **prov)))
