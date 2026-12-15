@@ -3199,8 +3199,8 @@ def test_the_header_shows_the_workflow_and_a_click_switches_it(app, win, monkeyp
     assert win.project.reload().geometry.kind == "lamino"
     monkeypatch.setattr(qt.QMessageBox, "question", lambda *a: qt.QMessageBox.Yes)
     tomo.click()
-    assert pump(app, 10, lambda: win.project.data.geometry.kind == "tomo")
-    assert win.project.data.geometry.tilt_deg is None and win.labelTilt.isHidden()
+    assert pump(app, 10, lambda: win.project.data.geometry.kind == "tomo" and win.labelTilt.isHidden())
+    assert win.project.data.geometry.tilt_deg is None
     xanes.click()
     assert pump(app, 10, lambda: "XANES 3D" in bar.workflow.text()) and "[energy]" in bar.hint.text()
 
