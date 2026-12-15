@@ -429,6 +429,15 @@ def serve(win) -> remote.Server:
         fn = COMMANDS.get(cmd)
         if fn is None:
             raise TomoPalError(f"unknown command {cmd}; commands: {', '.join(COMMANDS)}")
-        return submitToQtMainThread(fn, win, **args).result(remote.TIMEOUT_S)
+        call, wait = submitToQtMainThread(fn, win, **args), remote.TIMEOUT_S
+        try:
+            return call.result(wait)
+        except TimeoutError:
+            if call.cancel():
+                raise TomoPalError(f"the GUI was busy for {wait:g} s: {cmd} was not run") from None
+            if call.running():
+                raise TomoPalError(f"{cmd} still runs in the GUI after {wait:g} s: see what it left before asking again") from None
+        # Ended as the wait did, or raised TimeoutError itself.
+        return call.result()
 
     return remote.Server(win.project.path, handle)

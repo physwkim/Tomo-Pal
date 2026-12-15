@@ -1325,6 +1325,32 @@ def test_an_agent_shows_a_tab_and_zooms_a_viewer_and_a_graph(app, win):
         _remote(app, win, "zoom")
 
 
+def test_a_command_the_gui_does_not_end_in_time_is_not_run_later_or_said_to_run_on(app, win, monkeypatch):
+    from tomo_pal.gui import remote as gui_remote
+
+    monkeypatch.setattr(remote, "TIMEOUT_S", 0.2)
+    win.show_tab("Data")
+    out = {}
+
+    def call(cmd, **args):
+        try:
+            out[cmd] = remote.call(win.project.path, cmd, args)
+        except TomoPalError as e:
+            out[cmd] = str(e)
+
+    # The Qt thread busy past the wait: the command does not run once it is free.
+    t = threading.Thread(target=call, args=("show_tab",), kwargs={"tab": "Raw"})
+    t.start()
+    t.join(10)
+    pump(app, 0.3)
+    assert out["show_tab"] == "the GUI was busy for 0.2 s: show_tab was not run"
+    assert win.current_tab().NAME == "Data"
+    # Started in time and running past it.
+    monkeypatch.setitem(gui_remote.COMMANDS, "state", lambda win: time.sleep(0.5))
+    _elsewhere(app, lambda: call("state"))
+    assert out["state"] == "state still runs in the GUI after 0.2 s: see what it left before asking again"
+
+
 def test_an_agent_selects_a_tree_item_as_a_click_does(app, win):
     st = _remote(app, win, "select", kind="volume", value="v.h5")
     assert st["tab"] == "Volume" and st["context"] == {"group": "m", "tag": "s", "volume": "v.h5"}
