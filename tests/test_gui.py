@@ -1026,6 +1026,18 @@ def test_chemistry_finds_grains_and_fits_the_box_of_the_one_picked(app, chem_win
     assert np.isfinite(ch.view.model.layers["White-line energy"].data).any()
 
 
+def test_the_grains_found_of_one_series_go_when_another_is_picked(app, win, monkeypatch):
+    from tomo_pal.gui.tabs import chemistry
+
+    ch = win.tabs["Chemistry"]
+    monkeypatch.setattr(chemistry, "grains", lambda project, series: [(((0, 4), (2, 6), (4, 8)), 64, 2.0)])
+    ch.series.addItems(["a", "b"])
+    by_hand(ch.find)
+    assert ch.grains.count() == 1 and ch._region_form.isRowVisible(ch.grains)
+    ch.series.setCurrentText("b")
+    assert ch.grains.count() == 0 and not ch._region_form.isRowVisible(ch.grains)
+
+
 def test_an_artifact_that_does_not_read_is_said_by_its_tab_and_the_rest_are_told(app, chem_win, monkeypatch):
     win = chem_win
     p, g, says = win.project, win.project.data.group[0], win.statusBar().currentMessage

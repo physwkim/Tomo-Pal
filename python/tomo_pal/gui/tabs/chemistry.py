@@ -248,8 +248,16 @@ class ChemistryTab(Tab):
         found = fits(self.project, series) if series else []
         return (series, found[0], found[0].stat().st_mtime_ns) if found else (series, None, None)
 
+    def _see(self, series: str) -> None:
+        """Series `series` the one seen, as `_newest_of` finds it now: the
+        grains Find grains listed of another go."""
+        if self._seen is None or self._seen[0] != series:
+            self.grains.clear()
+            self._region_form.setRowVisible(self.grains, False)
+        self._seen = self._newest_of(series)
+
     def _newest(self) -> None:
-        self._seen = self._newest_of(self.series.currentText())
+        self._see(self.series.currentText())
         self._show(self._seen[1])
 
     def _show(self, path: Path | None) -> None:
@@ -711,7 +719,7 @@ class ChemistryTab(Tab):
                 self.submit("chem.fit", params)
         if st.status == "done" and st.op == "chem.texture":
             self.series.setCurrentText(st.params["series"])
-            self._seen = self._newest_of(st.params["series"])
+            self._see(st.params["series"])
             self._show(Path(st.result["artifacts"][0]))
             before, after = (
                 ", ".join("-" if x is None else f"{x:+.2f}" for x in st.result[k]) for k in ("before_ev", "after_ev")
@@ -732,7 +740,7 @@ class ChemistryTab(Tab):
         self.series.blockSignals(True)
         self.series.setCurrentText(series)
         self.series.blockSignals(False)
-        self._seen = self._newest_of(series)
+        self._see(series)
         self._show(Path(r["artifacts"][0]))
         wl = "none" if r["white_line_ev"] is None else f"median {r['white_line_ev'][1]:.1f} eV"
         self.say(f"Chemistry: job {st.id} fit {r['voxels']} voxels; white line {wl}", 10)
