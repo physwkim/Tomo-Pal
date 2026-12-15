@@ -2827,6 +2827,20 @@ def test_angle_apply_stretches_the_angles_as_imported_and_zero_restores_them(pro
         assert f["exchange/theta_imported"][()].tolist() == theta.tolist()
 
 
+def test_angle_apply_keeps_the_record_a_scan_file_has_under_the_programs_first_name(project):
+    theta = np.array([0.0, 90.0, 180.0, 270.0])
+    _scan(project, "s", theta)
+    path = scans.find(project, "s")[1]
+    with h5py.File(path, "r+") as f:
+        f.create_group("lamino_pal").attrs.update(binning=2, kind="step", source="raw/s", angle_slip_deg=3.0)
+        f["exchange/theta_imported"] = theta.astype("f4")
+    assert align._as_imported(path)[1] == 3.0
+    r = run(project, "align.angle_apply", tag="s", slip_deg=1.0)
+    assert (r.previous_deg, align._as_imported(path)[1]) == (3.0, 1.0)
+    with pytest.raises(Refused, match="/tomo_pal binning is 2, not 4"):
+        run(project, "scan.adopt", tag="s", h5=str(path), bin=4, kind="step", overwrite=True)
+
+
 @pytest.mark.gpu
 def test_the_angle_sweep_reads_how_far_the_stage_outran_the_scans_angles(project, run_job):
     # The stage turned 2° further by the last frame (half a frame's step)

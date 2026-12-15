@@ -17,7 +17,7 @@ import h5py
 import numpy as np
 from pydantic import BaseModel, Field
 
-from tomo_pal import Refused, _core, scans, units
+from tomo_pal import Refused, _core, dxchange, scans, units
 from tomo_pal.artifacts import save_h5
 from tomo_pal.dispatch import Context
 from tomo_pal.ops.registry import LAMINO, TOMO, OptOutPath, OutputParams, Params, Result, Rows, op
@@ -657,7 +657,7 @@ def _as_imported(path: Path) -> tuple[np.ndarray, float]:
     with h5py.File(path, "r") as f:
         ex = f["exchange"]
         theta = ex["theta_imported" if "theta_imported" in ex else "theta"][()]
-        applied = f["tomo_pal"].attrs.get("angle_slip_deg", 0.0) if "tomo_pal" in f else 0.0
+        applied = dxchange.attrs(f).get("angle_slip_deg", 0.0)
     return theta.astype("f8"), float(applied)
 
 
@@ -798,7 +798,7 @@ def angle_apply(ctx: Context, p: AngleApplyParams) -> AngleApplyResult:
             ex = f["exchange"]
             if "theta_imported" not in ex:
                 ex["theta_imported"] = ex["theta"][()]
-            lp = f.require_group("tomo_pal")
+            lp = dxchange.record(f, write=True)
             previous = float(lp.attrs.get("angle_slip_deg", 0.0))
             ex["theta"][...] = slipped(ex["theta_imported"][()], p.slip_deg)
             lp.attrs["angle_slip_deg"] = p.slip_deg
