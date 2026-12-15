@@ -612,6 +612,33 @@ def test_a_short_call_claims_its_files_while_it_runs_and_holds_no_submit_back(pr
     assert not list((jobs.jobs_dir(project) / "claims").iterdir())
 
 
+def test_a_short_call_whose_claim_another_holds_open_as_it_ends_succeeds(project, monkeypatch):
+    def fn(ctx, p):
+        """Write nothing."""
+        return Result(artifacts=[p.out])
+
+    o = build("test.write", cost="interactive", params=jobops.StepsParams, result=Result, fn=fn,
+              default_out=lambda p, _: {"out": "artifacts/w.txt"})
+    monkeypatch.setitem(REGISTRY, o.name, o)
+    claims, unlink = jobs.jobs_dir(project) / "claims", Path.unlink
+
+    def in_use(path, missing_ok=False):
+        # Windows, while another process checking the claims has it open.
+        if path.parent == claims:
+            raise PermissionError(13, "The process cannot access the file", str(path))
+        unlink(path, missing_ok=missing_ok)
+
+    with monkeypatch.context() as m:
+        m.setattr(Path, "unlink", in_use)
+        dispatch.run("test.write", {}, project=project, caller="cli")
+        assert last_log(project)["status"] == "ok"
+        # A claim left is a dead call's, unlocked, and the next check passes it.
+        jobs.refuse_busy(project, set(), {str(project.work_dir / "artifacts/w.txt")})
+    assert len(list(claims.iterdir())) == 1
+    jobs.refuse_busy(project, set(), set())
+    assert list(claims.iterdir()) == []
+
+
 def test_a_job_of_a_host_gone_silent_is_ended_and_frees_its_output(project, sleeper):
     st = jobs.wait(project, jobs.submit(project, "test.steps", {"n": 1}, "cli").id, JOB_S)
     d = jobs.jobs_dir(project) / st.id
