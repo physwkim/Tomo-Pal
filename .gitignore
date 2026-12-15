@@ -5,3 +5,4 @@ __pycache__/
 *.egg-info/
 .venv/
 *~
+/python/tomo_pal/bin/

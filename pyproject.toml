@@ -27,6 +27,8 @@ module-name = "tomo_pal._core"
 features = ["pyo3/extension-module", "cuda"]
 # The wheel links the CUDA runtime the machine has instead of bundling it.
 auditwheel = "skip"
+# The tomoxide CLI a release build puts beside the core (recon.BUNDLED).
+include = [{ path = "tomo_pal/bin/*", format = "wheel" }]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
