@@ -1158,6 +1158,16 @@ def test_chemistry_shows_a_fits_box_in_3d_coloured_as_its_map(app, chem_win):
     by_hand(ch.view3d)
     pump(app, 0.2)
     assert ch.volume is not v and ch.volume.isVisible() and not v.isVisible()
+    # Another fit shown: the view of this one closes, and the new marks color no view.
+    v, other = ch.volume, ch.path.with_name("s_chem_fit_wl_other.h5")
+    other.write_bytes(ch.path.read_bytes())
+    win.on_project()
+    assert ch.path == other and ch.volume is None and not v.isVisible()
+    was = (v.lo, v.hi)
+    ch.hist.sigPlotSignal.emit(prepareMarkerSignal("markerMoved", "left", "start", "marker", True, False, (lo, 0)))
+    ch.range.setText(f"{lo - 1}, {lo + 1}")
+    ch.range.editingFinished.emit()
+    assert (v.lo, v.hi) == was and ch.marks[0] == lo - 1
 
 
 def _fit_of(path, box, shape):

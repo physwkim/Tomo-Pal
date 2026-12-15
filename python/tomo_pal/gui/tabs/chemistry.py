@@ -270,6 +270,7 @@ class ChemistryTab(Tab):
                 counts, edges = h["histogram"][()], h["histogram_edges"][()]
                 mean = h["mean_spectrum"][()]
             p = FitParams.model_validate_json(attrs["params"])
+        self._close_3d()
         self.path, self.at = path, None
         self.spectrum.clear()
         if path is None:
@@ -676,16 +677,18 @@ class ChemistryTab(Tab):
             self.say("Chemistry: no fit to view: Run fit first")
             return
         # The one window: a fit's box of a wide stack holds the GPU's memory twice over otherwise.
-        if self.volume is not None:
-            self.volume.close_canvas()
+        self._close_3d()
         self.volume = Charge3D(self.path, self.marks[0], self.marks[2], self)
         self.volume.show()
 
-    def close_viewers(self) -> None:
-        super().close_viewers()
+    def _close_3d(self) -> None:
         if self.volume is not None:
             self.volume.close_canvas()
             self.volume = None
+
+    def close_viewers(self) -> None:
+        super().close_viewers()
+        self._close_3d()
 
     def save(self) -> None:
         if self.path is None:
