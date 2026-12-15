@@ -20,8 +20,9 @@ import numpy as np
 from tomo_pal import locks
 
 
-# This process's scratch files in open `scratch` blocks.
-_scratch: set[Path] = set()
+# This process's scratch files in open `scratch` blocks, each with its
+# journal: None for one under no record.
+_scratch: dict[Path, Path | None] = {}
 # The records of the projects this process has opened.
 _records: set[Path] = set()
 
@@ -43,22 +44,34 @@ def scratch(path: Path) -> Iterator[Path]:
         if beside is not None:
             journal = beside.with_name(f".{beside.name}.{_me}.{next(_kept):08d}.scratch")
             _line(held.enter_context(locks.made(journal)), {"scratch": str(at.relative_to(beside.parent))})
-        _scratch.add(path)
+        _scratch[path] = journal
         try:
             yield path
         finally:
-            path.unlink(missing_ok=True)
-            _scratch.discard(path)
-            if journal is not None:
+            _scratch.pop(path, None)
+            if _removed(path, journal) and journal is not None:
                 locks.drop(journal, held)
+
+
+def _removed(path: Path, journal: Path | None) -> bool:
+    """Whether scratch file `path` is removed. One that cannot be yet, as
+    Windows removes no file an op's writer still has open, is left to
+    `recover` by its `journal`, kept; one under no record is said."""
+    try:
+        path.unlink(missing_ok=True)
+        return True
+    except OSError as e:
+        if journal is None:
+            print(f"{path} is left ({e.strerror}): remove it", file=sys.stderr)
+        return False
 
 
 def discard() -> None:
     """Remove the scratch files of the open `scratch` blocks: the process is
     exiting from under them. What its `restored` blocks hold is `recover`'s
     to put back, once the process is gone: its thread may be in a commit."""
-    for path in list(_scratch):
-        path.unlink(missing_ok=True)
+    for path, journal in list(_scratch.items()):
+        _removed(path, journal)
 
 
 # The journals of this process's open `restored` blocks, each with what
@@ -252,9 +265,8 @@ def recover(
                 continue
             if f is None:
                 continue
-            for x in _lines(f):
-                (root / x["scratch"]).unlink(missing_ok=True)
-            locks.drop(journal, lock)
+            if all([_removed(root / x["scratch"], journal) for x in _lines(f)]):
+                locks.drop(journal, lock)
     dead: list[tuple[Path, ExitStack, list[dict[str, Any]], bool | None]] = []
     try:
         # A process's inner blocks before its outer ones.

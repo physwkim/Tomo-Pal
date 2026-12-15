@@ -309,6 +309,21 @@ def test_a_job_deaf_inside_a_call_is_stopped_after_the_grace_and_leaves_no_part(
     until(lambda: gone(st.pid))
 
 
+def test_a_part_a_deaf_job_cannot_remove_is_left_to_its_journal_and_the_job_ends_at_the_grace(project):
+    st = jobs.submit(project, "test.steps", {"n": 1, "dt": 20, "pinned": True}, "cli")
+    parts = lambda: list((project.work_dir / "artifacts").glob(".steps1.*.part.txt"))  # noqa: E731
+    until(parts)
+    t0 = time.monotonic()
+    jobs.cancel(project, st.id)
+    st = jobs.wait(project, st.id, JOB_S)
+    assert (st.status, st.message) == ("cancelled", "stopped inside a call")
+    assert time.monotonic() - t0 < 5
+    until(lambda: gone(st.pid))
+    assert [e["status"] for e in dispatch.log_entries(project)] == ["queued", "cancelled"]
+    # Left to its journal: the reaper's open of the project removes it.
+    until(lambda: parts() == [] and list(project.work_dir.glob(".project.toml.*.scratch")) == [], 5)
+
+
 def test_a_job_stopped_inside_a_commit_leaves_the_files_as_the_commit_found_them(project):
     out = project.work_dir / "artifacts/steps1.txt"
     out.parent.mkdir(exist_ok=True)

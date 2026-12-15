@@ -555,6 +555,32 @@ def test_a_scratch_files_journal_is_removed_as_its_block_ends_where_an_open_file
     assert [p.name for p in project.work_dir.iterdir() if p.name.startswith(".")] == []
 
 
+def test_a_scratch_file_that_cannot_be_removed_yet_is_left_to_its_journal(project, monkeypatch):
+    from tomo_pal.project import Project
+
+    unlink, pinned = Path.unlink, []
+
+    def held_open(path, missing_ok=False):
+        # Windows, while the op's writer still has it open.
+        if path in pinned:
+            raise PermissionError(13, "The process cannot access the file", str(path))
+        unlink(path, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", held_open)
+    journals = lambda: list(project.work_dir.glob(".project.toml.*.scratch"))  # noqa: E731
+    with pytest.raises(RuntimeError, match="the op's own"):
+        with artifacts.staged(project.work_dir / "a.h5") as part:
+            part.write_bytes(b"half")
+            pinned.append(part)
+            raise RuntimeError("the op's own")
+    assert part.exists() and journals()
+    Project(project.path)
+    assert part.exists() and journals()
+    pinned.clear()
+    Project(project.path)
+    assert not part.exists() and journals() == []
+
+
 def test_the_record_of_a_call_whose_process_is_gone_is_removed(project):
     script = (
         "import sys, time\n"
