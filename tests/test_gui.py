@@ -1194,12 +1194,13 @@ def test_chemistry_shows_a_fits_box_in_3d_coloured_as_its_map(app, chem_win):
     # A second view takes the first one's place.
     by_hand(ch.view3d)
     pump(app, 0.2)
-    assert ch.volume is not v and ch.volume.isVisible() and not v.isVisible()
+    assert ch.volume is not v and ch.volume.isVisible() and not shiboken6.isValid(v)
     # Another fit shown: the view of this one closes, and the new marks color no view.
     v, other = ch.volume, ch.path.with_name("s_chem_fit_wl_other.h5")
     other.write_bytes(ch.path.read_bytes())
     win.on_project()
-    assert ch.path == other and ch.volume is None and not v.isVisible()
+    pump(app, 0.2)
+    assert ch.path == other and ch.volume is None and not shiboken6.isValid(v)
     was = (v.lo, v.hi)
     ch.hist.sigPlotSignal.emit(prepareMarkerSignal("markerMoved", "left", "start", "marker", True, False, (lo, 0)))
     ch.range.setText(f"{lo - 1}, {lo + 1}")
@@ -1235,7 +1236,7 @@ def test_a_fits_box_thinner_than_its_3d_views_cubes_is_drawn_whole(app, tmp_path
     assert v.at.value() == 2 and v.volume.clipping_planes.tolist() == [[[0.0, 0.0, 0.0], [0.0, 0.0, 1.0]]]
     # Drawn as thick as it is: a third of a cube.
     assert v.volume.transform.scale[:3].tolist() == [1.0, 1.0, pytest.approx(1 / 3)]
-    v.close_canvas()
+    v.close()
 
 
 def test_the_3d_views_screenshot_is_a_png_whatever_its_name_and_a_failed_save_is_said(app, tmp_path, monkeypatch):
@@ -1255,7 +1256,23 @@ def test_the_3d_views_screenshot_is_a_png_whatever_its_name_and_a_failed_save_is
     # The next draw says the view again.
     v.map.setCurrentText("e50")
     assert v.said.text().startswith("e50, ")
-    v.close_canvas()
+    v.close()
+
+
+def test_a_3d_view_closed_by_the_tab_or_its_user_is_deleted_with_its_maps(app, win, tmp_path):
+    from tomo_pal.gui.charge3d import Charge3D
+
+    ch = win.tabs["Chemistry"]
+    ch.path, ch.marks = _fit_of(tmp_path / "fit.h5", ((0, 4), (0, 4), (0, 4)), (4, 4, 4)), [8340.0, 8350.0, 8360.0]
+    # The second takes the first one's place; its user closes it.
+    by_hand(ch.view3d)
+    by_hand(ch.view3d)
+    pump(app, 0.2)
+    ch.volume.close()
+    app.sendPostedEvents(None, qt.QEvent.Type.DeferredDelete)
+    assert ch.findChildren(Charge3D) == [] and ch.volume is None
+    by_hand(ch.view3d)
+    assert ch.volume.isVisible()
 
 
 def test_the_center_estimate_offers_the_kinds_methods_and_its_center_starts_the_sweep(app, win):
