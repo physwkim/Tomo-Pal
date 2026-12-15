@@ -3079,6 +3079,83 @@ def test_a_preview_the_users_input_started_shows_over_a_compare_that_ended_befor
     assert pt.cnr.isHidden() and " z 9 " in pt.info.text()
 
 
+def _gated_previews(win, monkeypatch):
+    """recon.preview, each call's (tag, z) logged, waiting on the gate returned, which is set."""
+    from tomo_pal.ops.recon import PreviewResult
+
+    real, gate, started, rng = dispatch.run, threading.Event(), [], np.random.default_rng(1)
+    gate.set()
+
+    def run(name, params, **kw):
+        if name != "recon.preview":
+            return real(name, params, **kw)
+        started.append((params["tag"], params["z"]))
+        gate.wait(10)
+        z = 5 if params["z"] is None else params["z"]
+        r = PreviewResult(center_px=64.5, tilt_deg=20.0, recipe=dict(win.project.data.recon), depth=12, at=(z, 8, 8), window=(0.0, 1.0))
+        return r.with_arrays(slice=rng.random((16, 16), dtype="f4"), xz=rng.random((12, 16), dtype="f4"), yz=rng.random((12, 16), dtype="f4"))
+
+    monkeypatch.setattr(dispatch, "run", run)
+    return gate, started
+
+
+def _compare_artifact(win, monkeypatch, tag):
+    """artifacts/cmp.h5 in the tree, written by a done recon.compare of scan `tag`; the jobs' poll stopped,
+    so it is shown by a pick alone."""
+    wd, rng = win.project.work_dir, np.random.default_rng(0)
+    (wd / "artifacts").mkdir(exist_ok=True)
+    save_h5(wd / "artifacts" / "cmp.h5", {}, slice=rng.random((2, 8, 8), dtype="f4"), xz=rng.random((2, 4, 8), dtype="f4"))
+    variant = {"label": "a", "signal_mean": None, "background_mean": None, "background_std": None, "cnr": None,
+               "window": [0.0, 1.0]}
+    compared = {"artifacts": [str(wd / "artifacts" / "cmp.h5")], "variants": [variant, variant | {"label": "b"}],
+                "at": [9, 2, 3]}
+    win.jobs.timer.stop()
+    monkeypatch.setattr(jobs, "list_", lambda *a, **kw: [_job("recon.compare", {"tag": tag}, compared)])
+    win.on_project()
+
+
+@pytest.mark.parametrize("gone", [False, True])
+def test_a_compare_picked_as_the_preview_a_z_move_asked_for_runs_stays_unless_its_file_is_gone(app, win, monkeypatch, gone):
+    pt = win.tabs["Preview"]
+    gate, started = _gated_previews(win, monkeypatch)
+    _compare_artifact(win, monkeypatch, "s")
+    win.set_context(tag="s")
+    win.show_tab("Preview")
+    assert pump(app, 10, lambda: "slice" in names(pt.view))
+    gate.clear()
+    pt.z.setValue(9)
+    assert pump(app, 5, lambda: ("s", 9) in started)
+    if gone:
+        (win.project.work_dir / "artifacts" / "cmp.h5").unlink()
+    win.tree.pick(("artifact", "artifacts/cmp.h5"))
+    gate.set()
+    if gone:
+        # Nothing was shown for the pick: the preview it would have dropped shows.
+        assert pump(app, 5, lambda: " z 9 " in pt.info.text())
+        assert names(pt.view) == ["slice", "xz", "yz"] and pt.cnr.isHidden()
+        return
+    pump(app, 0.5)
+    assert names(pt.view) == ["slice", "xz", "yz", "variant slice", "variant xz"] and not pt.cnr.isHidden()
+    assert pt.info.text().startswith("job recon.compare: 2 variants at z 9")
+
+
+def test_a_compare_an_agent_picks_after_selecting_its_scan_stays_as_that_scans_preview_ends(app, win, monkeypatch):
+    pt = win.tabs["Preview"]
+    gate, started = _gated_previews(win, monkeypatch)
+    _scan(win.project, "t", shape=(32, 64))
+    _compare_artifact(win, monkeypatch, "t")
+    win.set_context(tag="s")
+    win.show_tab("Preview")
+    assert pump(app, 10, lambda: "slice" in names(pt.view))
+    gate.clear()
+    _remote(app, win, "select", kind="scan", value="t")
+    assert pump(app, 5, lambda: ("t", None) in started)
+    _remote(app, win, "select", kind="artifact", value="artifacts/cmp.h5")
+    gate.set()
+    pump(app, 0.5)
+    assert win.tag == "t" and names(pt.view) == ["variant slice", "variant xz"] and not pt.cnr.isHidden()
+
+
 @pytest.mark.gpu
 def test_a_preview_is_made_again_only_as_its_inputs_change_and_a_compare_shown_stays(app, win, monkeypatch):
     pt = win.tabs["Preview"]

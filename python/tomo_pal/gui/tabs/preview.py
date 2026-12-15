@@ -123,6 +123,7 @@ class PreviewTab(Tab):
         self.panel.addStretch(1)
         # The inputs, as `_inputs` keys them, when the view was last filled.
         self._filled: str | None = None
+        self._job: JobState | None = None  # the compare or split last shown
 
     # Params ----------------------------------------------------------------
 
@@ -256,6 +257,14 @@ class PreviewTab(Tab):
         p = self._params() if self.win.tag is not None else None
         self._filled = None if p is None else self._inputs(p)
 
+    def on_pick(self, st: JobState) -> None:
+        """A pick asks for the job, as another's result shown does: once it
+        shows, the preview running is dropped. A job's end asks for nothing,
+        and that preview replaces it."""
+        super().on_pick(st)
+        if self._job is st:
+            self.runner.supersede("preview")
+
     def on_context(self) -> None:
         super().on_context()
         self._z_set = False
@@ -269,9 +278,7 @@ class PreviewTab(Tab):
                 s.setValue(-1)
                 s.blockSignals(False)
         self._placeholders()
-        # Once what brought the context is done: a job picked, or another's
-        # result, shown then holds the inputs, and no preview is made over it.
-        qt.QTimer.singleShot(0, self, self.preview)
+        self.preview()
 
     def on_project(self) -> None:
         self._placeholders()
