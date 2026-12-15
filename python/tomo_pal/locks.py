@@ -90,35 +90,41 @@ GPU_DIR = "/var/lock/tomo-pal"
 
 
 def gpu_dir() -> Path:
-    """Where the machine's processes keep the GPU locks: `GPU_DIR`, open to
-    every user as /tmp is, or `runtime_dir` where there is no /var/lock.
-    TOMO_PAL_GPU_LOCK_DIR names another every user shares. One this user
-    may not make is refused, not replaced by a directory of their own:
-    locks no other user sees hold no GPU."""
+    """Where the machine's processes keep the GPU locks: the directory
+    TOMO_PAL_GPU_LOCK_DIR names, on every platform, else `GPU_DIR`, open to
+    every user as /tmp is. Without it, Windows and a machine without
+    /var/lock use this user's `runtime_dir`: a file made in a directory
+    every Windows user may write is its maker's alone to write, a lock no
+    other user could take. One this user may not make is refused, not
+    replaced by a directory of their own: locks no other user sees hold no
+    GPU."""
     from tomo_pal import TomoPalError
 
-    GPU_DIR = Path(os.environ.get("TOMO_PAL_GPU_LOCK_DIR") or globals()["GPU_DIR"])
-    if os.name == "nt" or not GPU_DIR.parent.is_dir():
+    named = os.environ.get("TOMO_PAL_GPU_LOCK_DIR")
+    if not named and (os.name == "nt" or not Path(GPU_DIR).parent.is_dir()):
         return runtime_dir()
+    d = Path(named or GPU_DIR)
     try:
-        os.mkdir(GPU_DIR)
-        os.chmod(GPU_DIR, 0o1777)
+        os.mkdir(d)
+        os.chmod(d, 0o1777)
     except FileExistsError:
         pass
     except OSError as e:
         raise TomoPalError(
-            f"{GPU_DIR} cannot be made ({e.strerror}): the GPU locks of every user live there. An administrator "
-            f"makes it with `install -d -m 1777 {GPU_DIR}` (kept across reboots by a tmpfiles.d line "
-            f"`d {GPU_DIR} 1777 root root -`), or TOMO_PAL_GPU_LOCK_DIR names another directory every user shares"
+            f"{d} cannot be made ({e.strerror}): the GPU locks of every user live there. An administrator "
+            f"makes it with `install -d -m 1777 {d}` (kept across reboots by a tmpfiles.d line "
+            f"`d {d} 1777 root root -`), or TOMO_PAL_GPU_LOCK_DIR names another directory every user shares"
         ) from e
-    st = GPU_DIR.lstat()
+    st = d.lstat()
     if not stat.S_ISDIR(st.st_mode):
-        raise TomoPalError(f"{GPU_DIR} is not a directory: remove it")
+        raise TomoPalError(f"{d} is not a directory: remove it")
+    if os.name == "nt":
+        return d
     if st.st_mode & 0o1777 != 0o1777:
         if st.st_uid != os.getuid():
-            raise TomoPalError(f"{GPU_DIR} is not open to every user: its owner must chmod 1777 it")
-        os.chmod(GPU_DIR, 0o1777)
-    return GPU_DIR
+            raise TomoPalError(f"{d} is not open to every user: its owner must chmod 1777 it")
+        os.chmod(d, 0o1777)
+    return d
 
 
 def shared(path: str, flags: int) -> int:

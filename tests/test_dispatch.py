@@ -6,6 +6,7 @@ import sys
 import tempfile
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from conftest import GPU
@@ -312,6 +313,22 @@ def test_a_gpu_lock_directory_this_user_may_not_make_is_refused_saying_who_makes
         with dispatch.gpu_lock(1, 0.1):
             pass
     assert os.listdir(tmp_path) == ["lock"]
+
+
+@pytest.mark.parametrize("platform", [
+    pytest.param("posix", marks=pytest.mark.skipif(os.name == "nt", reason="POSIX owners")),
+    "nt",
+])
+def test_the_gpu_lock_directory_named_is_the_one_used_on_every_platform(tmp_path, monkeypatch, platform):
+    named = tmp_path / "shared" / "tomo-pal"
+    monkeypatch.setenv("TOMO_PAL_GPU_LOCK_DIR", str(named))
+    monkeypatch.setattr(locks, "os", SimpleNamespace(**{**vars(os), "name": platform}))
+    # Where the default would be this user's own: no /var/lock.
+    monkeypatch.setattr(locks, "GPU_DIR", str(tmp_path / "none" / "tomo-pal"))
+    with pytest.raises(TomoPalError, match=f"{re.escape(str(named))} cannot be made"):
+        locks.gpu_dir()
+    named.parent.mkdir()
+    assert locks.gpu_dir() == named and named.is_dir()
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX modes and links")
