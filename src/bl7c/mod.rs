@@ -751,6 +751,7 @@ mod tests {
     }
 
     /// A four-frame fly scan folder.
+    #[cfg(unix)]
     fn fly4(dir: &Path) {
         touch(&dir.join("metadata.txt"), &meta(4, 180.0));
         for f in [
@@ -764,6 +765,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     fn named(d: &Discovery) -> (Vec<&str>, Vec<&str>) {
         let scans = d.scans.iter().map(|s| s.raw.as_str()).collect();
         (
