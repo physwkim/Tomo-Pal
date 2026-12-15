@@ -101,6 +101,16 @@ def test_a_recipe_may_not_set_what_tomo_pal_sets(project):
         validate(project, "recon.preview", tag="s")
     with pytest.raises(Refused, match="tomoxide Config has no field filter"):
         validate(project, "recon.preview", tag="s", recipe={"filter": "shepp"})
+    # What the previews would not do the final run's CLI would.
+    for recipe, why in [
+        ({"file_format": "aps"}, "Tomo-Pal sets file_format itself"),
+        ({"ind_tomo": [0, 2]}, "Tomo-Pal sets ind_tomo itself"),
+        ({"distortion_coeffs": [1.0, 0.0]}, "distortion_coeffs: Tomo-Pal corrects no distortion"),
+        ({"ring_rwidth": None}, "ring_rwidth is null"),
+        ({"remove_ring": True}, "remove_ring is not supported with a laminography tilt"),
+    ]:
+        with pytest.raises(Refused, match=why):
+            validate(project, "recon.run", tag="s", tilt_deg=20.0, recipe=recipe)
 
 
 def test_compare_checks_each_variant_over_the_recipe(project):

@@ -31,13 +31,22 @@ from tomo_pal.ops.registry import InPath, OptOutPath, OutputParams, Params, Resu
 from tomo_pal.project import Group, Project, ProjectFile, Scan, Tag, under
 from tomo_pal.render import window
 
-OWNED = ("file_name", "rotation_axis", "lamino_angle", "output", "save_format", "backend")
+# How a scan file is read is Tomo-Pal's too: the previews read its own files
+# their one way, and only the CLI would heed these.
+OWNED = ("file_name", "rotation_axis", "lamino_angle", "output", "save_format", "backend", "file_format", "data_path")
+OWNED += ("image_key_path", "exchange_rank", "ind_tomo", "ind_flat", "ind_dark", "first_deg", "last_deg")
+# The core and the CLI it builds have no distortion feature.
+DISTORTION = ("distortion_file", "distortion_center", "distortion_coeffs", "distortion_crop_edges")
 
 
 def _checked(recipe: dict[str, Any]) -> dict[str, Any]:
     owned = sorted(set(recipe) & set(OWNED))
     if owned:
         raise Refused(f"recipe: Tomo-Pal sets {owned[0]} itself")
+    if bent := sorted(set(recipe) & set(DISTORTION)):
+        raise Refused(f"recipe: {bent[0]}: Tomo-Pal corrects no distortion")
+    if unset := sorted(k for k, v in recipe.items() if v is None):
+        raise Refused(f"recipe: {unset[0]} is null: leave it out for tomoxide's default")
     _core.recipe_config(json.dumps(recipe))
     return recipe
 
@@ -82,6 +91,8 @@ def _bind(p: Setup, project: Project, tilt_decided: bool = False) -> Setup:
     upd["tilt_deg"] = _tilt(project, p.tilt_deg)
     if p.recipe is None:
         upd["recipe"] = _checked(dict(project.data.recon))
+    if upd["tilt_deg"] is not None and upd.get("recipe", p.recipe).get("remove_ring"):
+        raise Refused("recipe: remove_ring is not supported with a laminography tilt")
     return p.model_copy(update=upd)
 
 
