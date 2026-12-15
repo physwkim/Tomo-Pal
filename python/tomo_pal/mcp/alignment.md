@@ -11,7 +11,9 @@ group's scans share only a sample band `z_band` (the slices that hold the
 sample). This is tomoxide's
 `docs/LAMINOGRAPHY_ALIGNMENT.md` as Tomo-Pal ops, in the order to run them.
 Its numbers come from one instrument and one sample class: the procedure
-transfers, the values do not.
+transfers, the values do not. Its focus figures are by tomoxide 0.16's score
+on the 261031 Quartz and tape scans and by the score before it, mean |∇|², on
+the other scans and where marked.
 
 Every decision goes through `scan_decide` (center_px), `group_decide`
 (z_band) or `geometry_decide` (tilt_deg, roll_deg) with evidence: a file under the work
@@ -292,8 +294,9 @@ last. Turn it on for a scan whose curve jumps where the turn starts: on the
 261031 tape scan, 17.9 px in dy and 47.3 in dx there, it read 17.1 and 45.1
 and the band focused 15.9% more, against 0.2% without it. Of the 261031
 Quartz scan, whose frame at 360° sat 12.4 px from its first in dy and 0.6 in
-dx, it read 13.2 and 3.7. On a scan that did not drift it fits the frames'
-noise there. `align_geometry_loop` passes its `drift` on.
+dx, it read 13.2 and 3.7. These readings and gains are by the score before
+tomoxide 0.16. On a scan that did not drift it fits the frames' noise there.
+`align_geometry_loop` passes its `drift` on.
 
 A sharper band does not say the curve is the stage's: a curve can also fit
 the noise of the frames it was made on. `align_curve_holdout(tag, volume,
