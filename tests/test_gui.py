@@ -65,6 +65,7 @@ from tomo_pal.gui.workflow import WORKFLOWS, NewProjectDialog, detect
 from tomo_pal.jobs import JobState
 from tomo_pal.launch import ENV
 from tomo_pal.ops import REGISTRY, curve, volume
+from tomo_pal.ops.registry import OutPath, OutputParams, Result, build
 from tomo_pal.ops.align import Rival, SweepResult, Verdict
 from tomo_pal.ops.raw import RangeResult, TiltFlowResult
 from tomo_pal.ops.volume import FocusResult
@@ -3517,6 +3518,49 @@ def _control(state, name):
     return next(c for c in state["controls"] if c["name"] == name)
 
 
+class _Put(OutputParams):
+    out: OutPath
+
+
+def _put(ctx, p):
+    """Write nothing."""
+    return Result()
+
+
+def test_an_agents_press_decides_as_the_agent_and_may_not_confirm_its_decisions(app, win):
+    win.set_context(tag="s")
+    (win.project.work_dir / "fig.png").write_bytes(b"")
+    decide = {"field": "roll_deg", "value": -0.25, "evidence": ["fig.png"], "method": "focus"}
+    with prompts.answering([]):
+        win.runner.run("geometry.decide", decide, lambda r: None)
+    assert pump(app, 10, lambda: win.project.reload().geometry.decisions)
+    assert status.source(win.project.reload().geometry, "roll_deg") == "agent"
+    assert pump(app, 10, win.pushButtonConfirm.isVisible)
+    with pytest.raises(TomoPalError, match="Confirm agent decisions makes the agent's decisions the user's: it is its user's to press"):
+        _remote(app, win, "press", scope="Window", control="Confirm agent decisions")
+    assert status.source(win.project.reload().geometry, "roll_deg") == "agent"
+
+
+def test_an_agent_saves_only_to_a_new_file_and_answers_what_exists_within_its_press(app, win, project, monkeypatch):
+    kept = win.project.work_dir / "kept.h5"
+    kept.write_bytes(b"old")
+    with prompts.answering([str(kept)]) as asked:
+        assert prompts.save_file(win, "Save results", str(win.project.work_dir), "*.h5") == ""
+    assert asked[0]["declined"] == f"{kept} exists, and an agent saves only to a new file" and kept.read_bytes() == b"old"
+    # An output that exists is asked about in the press, which answers it.
+    monkeypatch.setattr(qt.QMessageBox, "question", lambda *a: pytest.fail("a dialog opened"))
+    o = build("test.put", cost="instant", params=_Put, result=Result, fn=_put)
+    monkeypatch.setitem(REGISTRY, o.name, o)
+    out = win.project.work_dir / "e.png"
+    out.write_bytes(b"")
+    ran = []
+    monkeypatch.setattr(dispatch, "run", lambda name, params, **kw: ran.append(params) or Result())
+    with prompts.answering([True]) as asked:
+        win.runner.run("test.put", {"out": str(out)}, lambda r: None)
+    assert asked[0]["answer"] is True and pump(app, 10, lambda: ran)
+    assert ran[-1]["overwrite"] is True
+
+
 def test_an_agent_reads_sets_and_presses_a_tabs_controls_as_its_user_does(app, win):
     _remote(app, win, "select", kind="scan", value="s")
     st = _remote(app, win, "controls", scope="Raw")
@@ -3533,7 +3577,7 @@ def test_an_agent_reads_sets_and_presses_a_tabs_controls_as_its_user_does(app, w
     assert _remote(app, win, "press", scope="Raw", control="Mean")["asked"] == []
     assert pump(app, 20, lambda: "mean" in names(win.tabs["Raw"].view))
     log = [json.loads(line) for line in dispatch.log_path(win.project).read_text().splitlines()]
-    assert [(e["caller"], e["params"]["step"]) for e in log if e["op"] == "raw.mean_projection"] == [("gui", 4)]
+    assert [(e["caller"], e["params"]["step"]) for e in log if e["op"] == "raw.mean_projection"] == [("agent", 4)]
     # Text is entered as typed, a choice is one of its list.
     st = _remote(app, win, "set", scope="Align", control="method", value="reprojection rounds")
     assert _control(st, "rounds").get("enabled", True) and _control(st, "method")["value"] == "reprojection rounds"

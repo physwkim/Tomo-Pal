@@ -32,7 +32,7 @@ from scipy.optimize import minimize, minimize_scalar
 
 from tomo_pal import Exists, Refused, _core, dxchange, scans, units
 from tomo_pal.artifacts import load_h5, save_h5, staged, written
-from tomo_pal.dispatch import Context, refuse_record, validate
+from tomo_pal.dispatch import AGENTS, Context, refuse_record, validate
 from tomo_pal.ops.align import TiltFocus, TiltScanResult, _band_as_read, _digest, _padded, _stem
 from tomo_pal.ops.recon import Recipe, _build_cli, _checked
 from tomo_pal.ops.registry import LAMINO, REGISTRY, InPath, OptInPath, OptOutPath, OutputParams, Params, Result, ZRange, op
@@ -647,7 +647,7 @@ def _shifts(scan: Scan, path: Path, curve: str) -> tuple[dict, np.ndarray, np.nd
 def _centered(ctx: Context, center_px: float, curve: str) -> dict[str, Any]:
     """What a scan of frames moved by `curve` holds of its center: the
     frames' axis after the move, decided by the curve."""
-    by = "agent" if ctx.caller == "mcp" else "user"
+    by = "agent" if ctx.caller in AGENTS else "user"
     d = CenterDecision(field="center_px", value=center_px, by=by, evidence=[_relative(ctx, curve)], method="curve")
     return {"center_px": center_px, "decisions": [d]}
 

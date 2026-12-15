@@ -21,6 +21,7 @@ from silx.gui.utils.concurrent import submitToQtMainThread
 
 from tomo_pal import Exists, TomoPalError, _core, dispatch, jobs
 from tomo_pal.dispatch import message
+from tomo_pal.gui import prompts
 from tomo_pal.jobs import JobState
 from tomo_pal.ops.registry import REGISTRY, Result
 from tomo_pal.project import Project
@@ -94,6 +95,8 @@ class Runner(qt.QObject):
                 _by_hand.reset(t)
         with self._lock:
             gen = self._gen[ch] = self._gen.get(ch, 0) + 1
+        agent = prompts.by_agent()
+        caller = "agent" if agent else "gui"
 
         def current() -> bool:
             with self._lock:
@@ -108,12 +111,12 @@ class Runner(qt.QObject):
 
             submitToQtMainThread(call)
 
-        def replace(e: Exists) -> None:
-            # On the Qt thread once the call ended. A call started as the
-            # question is up supersedes it, answered or not.
+        def replace(e: Exists, ask: bool) -> None:
+            # On the Qt thread. A call started as the question is up
+            # supersedes it, answered or not.
             if not current():
                 return
-            yes = self._may_replace(e, params)
+            yes = ask and self._may_replace(e, params)
             if not current():
                 return
             if yes:
@@ -133,13 +136,15 @@ class Runner(qt.QObject):
                     name,
                     params,
                     project=self.project,
-                    caller="gui",
+                    caller=caller,
                     progress=lambda frac, msg: self._tell(self.progressed, ch, frac, msg),
                     cancel=cancel,
                 )
             except Exists as e:
+                # After an agent's press returned, its question has no answer
+                # and would open a dialog on the user's screen.
                 if current():
-                    submitToQtMainThread(replace, e)
+                    submitToQtMainThread(replace, e, not agent)
                 return
             except Exception as e:
                 if current():
@@ -154,6 +159,15 @@ class Runner(qt.QObject):
                 self._tell(self.ended, ch)
             on_qt(done, r)
 
+        # What exists is asked about now, within the press that asked for the
+        # call; the run reports any other refusal itself.
+        try:
+            dispatch.validate(dispatch.lookup(name, job=False), params, self.project)
+        except Exists as e:
+            replace(e, True)
+            return
+        except (TomoPalError, ValidationError, OSError):
+            pass
         (self._gpu if REGISTRY[name].gpu else self._cpu).submit(work)
 
     def _tell(self, signal: Any, *args: Any) -> None:
@@ -171,7 +185,8 @@ class Runner(qt.QObject):
         """Start job op `name`, or answer with the done job that ran these
         params (`jobs.answering`); None, with `failed` emitted, when refused."""
         try:
-            st = jobs.answering(self.project, name, params) or jobs.submit(self.project, name, params, "gui")
+            caller = "agent" if prompts.by_agent() else "gui"
+            st = jobs.answering(self.project, name, params) or jobs.submit(self.project, name, params, caller)
         except Exists as e:
             if self._may_replace(e, params):
                 return self.submit(name, {**params, "overwrite": True})
