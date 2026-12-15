@@ -1312,6 +1312,33 @@ def test_a_screenshot_replaces_the_png_it_names_only_on_its_users_yes_and_an_age
     v.close()
 
 
+def test_a_dialog_of_the_3d_view_is_owned_by_the_window_the_view_closes_under(app, win, tmp_path, monkeypatch):
+    ch, wd, owners = win.tabs["Chemistry"], win.project.work_dir, []
+    ch.path, ch.marks = _fit_of(tmp_path / "fit.h5", ((0, 4), (0, 4), (0, 4)), (4, 4, 4)), [8340.0, 8350.0, 8360.0]
+    kept = wd / "kept.png"
+    kept.write_bytes(b"the user's")
+    by_hand(ch.view3d)
+    pump(app, 0.2)
+
+    def dialog(answer):
+        def up(parent, *a):
+            # As it is up, a fit's end or the file watcher shows another fit: the view closes.
+            loop = qt.QEventLoop()
+            qt.QTimer.singleShot(0, lambda: ch._show(None))
+            qt.QTimer.singleShot(200, loop.quit)
+            loop.exec()
+            owners.append(parent is win and shiboken6.isValid(parent))
+            return answer
+
+        return up
+
+    monkeypatch.setattr(qt.QFileDialog, "getSaveFileName", dialog((str(wd / "kept"), "")))
+    monkeypatch.setattr(qt.QMessageBox, "question", dialog(qt.QMessageBox.Yes))
+    ch.volume._save()
+    # Gone, the view has no screenshot to save.
+    assert owners == [True, True] and ch.volume is None and kept.read_bytes() == b"the user's"
+
+
 def test_a_3d_view_closed_by_the_tab_or_its_user_is_deleted_with_its_maps(app, win, tmp_path):
     from tomo_pal.gui.charge3d import Charge3D
 

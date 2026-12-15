@@ -61,12 +61,21 @@ def clicked() -> bool:
     return _by_hand.get()
 
 
-def _modal(dialog: Callable[..., T], *args: Any) -> T:
-    """`dialog(*args)`, whose event loop runs what timers, job ends and an
-    agent's commands start: no click's."""
+def _owner(parent: qt.QWidget | None) -> qt.QWidget | None:
+    """The window a dialog asked for `parent` is owned by: its top one, the
+    main window, which nothing closes while a dialog is up. A window of its
+    own, as a 3D view another fit shown closes, would be deleted under it."""
+    while parent is not None and parent.parentWidget() is not None:
+        parent = parent.parentWidget()
+    return parent
+
+
+def _modal(dialog: Callable[..., T], parent: qt.QWidget | None, *args: Any) -> T:
+    """`dialog(owner, *args)`, owned by `parent`'s `_owner`; its event loop
+    runs what timers, job ends and an agent's commands start: no click's."""
     t = _by_hand.set(False)
     try:
-        return dialog(*args)
+        return dialog(_owner(parent), *args)
     finally:
         _by_hand.reset(t)
 
@@ -108,6 +117,8 @@ def save_file(parent: qt.QWidget, title: str, start: str, filter: str, suffix: s
     not end with it; "" for none. One that exists is replaced on its user's
     yes, which the dialog asks of the name picked alone; an agent's is a new
     file in the work directory, where an op writes."""
+    # Its question follows the file dialog, under which `parent` may close.
+    parent = _owner(parent)
     remote, path = _take(title, "a path", str)
     if not remote:
         path = _modal(qt.QFileDialog.getSaveFileName, parent, title, start, filter)[0]
