@@ -509,6 +509,62 @@ def test_a_job_process_that_dies_is_marked_failed(project):
     assert st.status == "failed" and st.error.startswith("the job process ended without a result")
 
 
+@pytest.mark.parametrize("unread", [
+    "exec'ing",  # its /proc cmdline reads empty until exec sets up its argv
+    "another user's",  # hidepid=1, or Windows
+    pytest.param("hidden", marks=pytest.mark.skipif(os.name != "posix", reason="Linux's hidepid=2")),
+])
+def test_a_job_whose_process_cannot_be_read_is_ended_only_once_it_falls_silent(project, sleeper, monkeypatch, unread):
+    st = jobs.wait(project, jobs.submit(project, "test.steps", {"n": 1}, "cli").id, JOB_S)
+    d = jobs.jobs_dir(project) / st.id
+    at = lambda ago: datetime.fromtimestamp(time.time() - ago).astimezone().isoformat(timespec="seconds")  # noqa: E731
+    # The sleeper stands for the job's process, which is there.
+    queued = st.model_copy(update={"status": "queued", "pid": sleeper.pid, "beat": at(0), "finished": None})
+    real = psutil.Process
+
+    class Unread(real):
+        def cmdline(self):
+            if self.pid != sleeper.pid:
+                return super().cmdline()
+            if unread == "exec'ing":
+                return []
+            raise psutil.AccessDenied(self.pid)
+
+    def hidden(pid=None):
+        if pid == sleeper.pid:
+            raise psutil.NoSuchProcess(pid)
+        return real(pid)
+
+    monkeypatch.setattr(psutil, "Process", hidden if unread == "hidden" else Unread)
+    jobs._write(d, queued)
+    assert jobs.get(project, st.id).status == "queued"
+    # Not shown to be the job's: a cancel leaves the process to hear it once it runs.
+    assert jobs.cancel(project, st.id).cancel_sent is not None
+    assert sleeper.poll() is None
+    jobs._write(d, queued.model_copy(update={"status": "running", "beat": at(jobs.SILENT_S - 60)}))
+    assert jobs.get(project, st.id).status == "running"
+    jobs._write(d, queued.model_copy(update={"status": "running", "beat": at(jobs.SILENT_S + 60)}))
+    st = jobs.get(project, st.id)
+    assert st.status == "failed" and re.match(rf"no sign of the job from host {re.escape(jobs.HOST)} for \d+ s", st.error)
+    assert sleeper.poll() is None
+
+
+def test_a_cancel_the_job_process_may_not_receive_waits_for_it_to_run(project, monkeypatch):
+    monkeypatch.setattr(jobs, "COMMAND", [sys.executable, "-c", "import time; time.sleep(60)"])
+    st = jobs.submit(project, "test.steps", {"n": 1}, "cli")
+
+    def denied(self):
+        raise psutil.AccessDenied(self.pid)
+
+    with monkeypatch.context() as m:
+        m.setattr(psutil.Process, "terminate", denied)
+        assert jobs.cancel(project, st.id).cancel_sent is not None
+    assert jobs.get(project, st.id).status == "queued"
+    psutil.Process(st.pid).kill()
+    st = jobs.wait(project, st.id, JOB_S)
+    assert (st.status, st.message) == ("cancelled", "stopped before it ran")
+
+
 def test_a_job_of_another_host_is_left_to_that_host(project, sleeper, monkeypatch):
     monkeypatch.setattr(gpus, "shown", lambda n: True)  # a machine with these cards
     project.commit(lambda f: setattr(f.gpu, "batch", [2, 3]))
