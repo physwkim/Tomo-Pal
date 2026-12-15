@@ -83,6 +83,12 @@ jobs:
           from tomo_pal.ops import recon; import subprocess; exe = recon.tomoxide_cli();
           assert exe.parent == recon.BUNDLED, exe;
           print(subprocess.run([str(exe), '--version'], check=True, capture_output=True, encoding='utf-8').stdout)"
+      - name: the CLI runs from an environment nobody activated
+        shell: pwsh
+        run: |
+          $env:PATH = "$env:SystemRoot\system32;$env:SystemRoot"
+          & "$env:MAMBA_ROOT_PREFIX\envs\tomo-pal\python.exe" -c "from tomo_pal.ops import recon; import subprocess; print(subprocess.run([str(recon.tomoxide_cli()), '--version'], check=True, capture_output=True, encoding='utf-8').stdout)"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: publish the wheel and env-windows.yaml on the tag's release
         if: startsWith(github.ref, 'refs/tags/')
         shell: bash
