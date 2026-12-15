@@ -11,6 +11,7 @@ import os
 import subprocess
 import sys
 from collections.abc import Callable
+from typing import NoReturn
 from pathlib import Path
 
 from tomo_pal import gpus
@@ -38,9 +39,14 @@ def pin(gpu: Callable[[], int]) -> None:
     show it."""
     if ENV in os.environ or not gpus.devices():
         return
-    argv, env = [sys.executable, *sys.orig_argv[1:]], {**os.environ, ENV: str(gpus.device(gpu()))}
+    replace([sys.executable, *sys.orig_argv[1:]], {**os.environ, ENV: str(gpus.device(gpu()))})
+
+
+def replace(argv: list[str], env: dict[str, str]) -> NoReturn:
+    """This process replaced by `argv`, run in `env`. On Windows it runs as a
+    child this process waits for and exits with: Windows's exec ends this
+    process, which whoever started it (an MCP client on its pipes) takes for
+    its end, and joins the arguments unquoted, splitting a path at a space."""
     if os.name == "nt":
-        # Windows's exec ends this process, which whoever started it (an
-        # MCP client on its pipes) takes for the server's end.
         sys.exit(subprocess.call(argv, env=env))
-    os.execve(sys.executable, argv, env)
+    os.execve(argv[0], argv, env)

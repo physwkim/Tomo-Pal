@@ -13,6 +13,7 @@ from silx.gui import qt
 
 from tomo_pal import TomoPalError, jobs, remote
 from tomo_pal.jobs import JobState
+from tomo_pal import launch
 from tomo_pal.launch import ENV
 from tomo_pal.ops.registry import REGISTRY, Result
 from tomo_pal.ops.volume import provenance
@@ -33,7 +34,7 @@ DEBOUNCE_MS = 200
 def _relaunch(path: Path) -> None:
     """This GUI again on project `path`, pinned to that project's GPU."""
     env = {k: v for k, v in os.environ.items() if k != ENV}
-    os.execve(sys.executable, [sys.executable, "-m", "tomo_pal.gui", "--project", str(path)], env)
+    launch.replace([sys.executable, "-m", "tomo_pal.gui", "--project", str(path)], env)
 
 
 def _hangul_in_graphs() -> None:

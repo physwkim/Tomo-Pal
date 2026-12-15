@@ -674,6 +674,18 @@ def test_a_job_is_given_its_card_as_the_device_cuda_shows_it(project, masked, mo
     assert len(jobs.list_(project)) == 2
 
 
+def test_a_process_is_replaced_by_its_argv_whole(monkeypatch, tmp_path):
+    # Windows's own exec joins the arguments unquoted, splitting a path at a
+    # space; the exec stood in for here is POSIX's.
+    monkeypatch.setattr(launch.os, "execve", lambda exe, argv, env: sys.exit(subprocess.call(argv, env=env)))
+    out = tmp_path / "a b" / "said.txt"
+    out.parent.mkdir()
+    write = "import sys; open(sys.argv[1], 'w', encoding='utf-8').write(sys.argv[2])"
+    with pytest.raises(SystemExit) as end:
+        launch.replace([sys.executable, "-c", write, str(out), "two words"], dict(os.environ))
+    assert end.value.code == 0 and out.read_text(encoding="utf-8") == "two words"
+
+
 def test_a_machine_without_nvidias_driver_starts_on_the_cpu(project, monkeypatch):
     def unloaded():
         raise TomoPalError("libnvidia-ml.so.1 does not load")
