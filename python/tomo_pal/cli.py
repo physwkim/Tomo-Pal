@@ -34,6 +34,7 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--project", required=True, help="project.toml")
     r.add_argument("op")
     r.add_argument("params", nargs="?", help="params JSON file, - for stdin; default {}")
+    r.add_argument("--gpu", type=int, help="a GPU job op's batch GPU, the machine's card of that number as the project's [gpu] counts them; default the one TOMOXIDE_CUDA_DEVICES names, else one picked")
     j = sub.add_parser("job")
     j.add_argument("dir")
     a = ap.parse_args(argv)
@@ -58,8 +59,11 @@ def main(argv: list[str] | None = None) -> int:
             params = {}
         else:
             params = json.load(sys.stdin.buffer if a.params == "-" else open(a.params, "rb"))
+        if a.gpu is not None and not (job and op.gpu):
+            raise Refused(f"--gpu: {a.op} is no job op on a GPU")
         if job:
-            st = jobs.submit(project, a.op, params, "cli", gpu=_shell_gpu() if op.gpu else None)
+            gpu = (a.gpu if a.gpu is not None else _shell_gpu()) if op.gpu else None
+            st = jobs.submit(project, a.op, params, "cli", gpu=gpu)
             return _follow(project, st)
         # Stdout is the result's: what an op writes there goes to stderr.
         cancel = _core.CancelToken()

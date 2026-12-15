@@ -46,7 +46,7 @@ from test_scan import _frames
 from vispy.app.canvas import MouseEvent
 from vispy.gloo.gl import _gl2
 
-from tomo_pal import Exists, TomoPalError, _core, dispatch, jobs, remote
+from tomo_pal import Exists, TomoPalError, _core, dispatch, jobs, remote, scans
 from tomo_pal.artifacts import load_h5, save_h5
 from tomo_pal.gui import prompts, status
 from tomo_pal.gui.actions import ACTIONS, RunOpDialog
@@ -63,8 +63,8 @@ from tomo_pal.gui.tree import _key
 from tomo_pal.gui.viewer import Viewer
 from tomo_pal.gui.workflow import WORKFLOWS, NewProjectDialog, detect
 from tomo_pal.jobs import JobState
-from tomo_pal.launch import ENV
-from tomo_pal.ops import REGISTRY, volume
+from tomo_pal.ops import REGISTRY, curve, volume
+from tomo_pal.ops.registry import OutPath, OutputParams, Result, build
 from tomo_pal.ops.align import Rival, SweepResult, Verdict
 from tomo_pal.ops.raw import RangeResult, TiltFlowResult
 from tomo_pal.ops.volume import FocusResult
@@ -186,6 +186,20 @@ def test_a_superseded_call_is_skipped_or_its_result_dropped(app, project, monkey
     # 1 ran on and was dropped; 2 was superseded before it started. No click
     # started them, so none asked.
     assert ran == [1, 3] and done == [3] and asked == []
+
+
+def test_a_call_superseded_after_its_worker_ended_is_dropped_on_the_qt_thread(app, project, monkeypatch):
+    monkeypatch.setattr(dispatch, "run", lambda name, params, **kw: params["i"])
+    runner, done = Runner(project, lambda op: True), []
+    name = next(n for n, o in REGISTRY.items() if not o.gpu and o.cost != "job")
+    runner.run(name, {"i": 1}, done.append, channel="c")
+    # The worker posts the result; with no events processed, the Qt thread
+    # has not run it when the call is superseded.
+    time.sleep(0.5)
+    runner.supersede("c")
+    pump(app, 0.3)
+    runner.shutdown()
+    assert done == []
 
 
 def _blocking_run(started, gate, ran, tokens):
@@ -1713,7 +1727,10 @@ def test_batch_says_when_no_scan_is_selected_and_copies_no_command_without_a_gpu
     tab.table.selectRow(0)
     by_hand(tab.copy)
     gpu = win.project.data.gpu.batch[0]
-    assert says() == f"Batch: 1 commands for GPU {gpu} copied" and f" {ENV}={gpu} tomo-pal run " in clip.text()
+    assert says() == f"Batch: 1 commands for GPU {gpu} copied" and f" --gpu {gpu} recon.run " in clip.text()
+    # The command reads the params it runs from a file a shell takes as it is.
+    params = win.project.work_dir / "batch" / "s.json"
+    assert str(params) in clip.text() and json.loads(params.read_text(encoding="utf-8"))["tag"] == "s"
     # gpu.batch emptied: no GPU to name, and a command naming none would run on none.
     win.project.commit(lambda f: setattr(f.gpu, "batch", []))
     win.on_project()
@@ -2052,6 +2069,44 @@ def test_a_tilt_scan_shows_each_tilts_xz_plane_over_its_depth_under_its_slice(ap
     _click(at.view, 20, 15)
     assert at._picked("tilt_deg") == 21 and framed(at.view) == ["21°", "xz 21°"]
     assert at.plot._getMarker("picked").getXPosition() == 21
+
+
+def test_the_fields_typed_for_one_scan_are_cleared_for_the_next(app, win):
+    pt, at = win.tabs["Preview"], win.tabs["Align"]
+    win._select("scan", "s")
+    pt.center.setText("70")
+    pt.y.setValue(5)
+    at.new_tag.setText("s_mine")
+    at.slice.setText("3")
+    _scan(win.project, "t", shape=(32, 64))
+    win.on_project()
+    win._select("scan", "t")
+    assert (pt.center.text(), pt.y.value(), pt.x.value()) == ("", -1, -1)
+    assert (at.new_tag.text(), at.slice.text(), at.center.text()) == ("", "", "")
+
+
+def test_auto_curve_and_hold_out_take_the_scans_own_volume_or_a_moved_scans(app, win, monkeypatch):
+    at, submitted = win.tabs["Align"], []
+    monkeypatch.setattr(win.runner, "submit", lambda op, p: submitted.append((op, p)))
+    _scan(win.project, "t", shape=(32, 64))
+    win.on_project()
+    # v.h5 is s's: picking scan t keeps it in view.
+    win.set_context(tag="t", volume="v.h5")
+    for press in (at.curve_loop, at.curve_holdout):
+        win.statusBar().clearMessage()
+        press()
+        assert not submitted and "v.h5 is of scan s, not of t or a scan moved from it" in win.statusBar().currentMessage()
+    # s measured against the volume of its frames moved by a curve.
+    _scan(win.project, "s_m", shape=(32, 64))
+    with h5py.File(scans.find(win.project, "s_m")[1], "r+") as f:
+        f.require_group("tomo_pal").attrs[curve.CORRECTED] = json.dumps({"source": "s", "curve": "c.h5"})
+    with h5py.File(win.project.work_dir / "m.h5", "w") as f:
+        f["exchange/data"] = np.zeros((4, 8, 8), "f4")
+        f.require_group("tomo_pal/provenance").attrs.update(tag="s_m", bin=2, center_px=64.5, tilt_deg=20.0)
+    win.on_project()
+    win.set_context(tag="s", volume="m.h5")
+    at.curve_holdout()
+    assert submitted[-1][1] | {"new_tag": None} == {"tag": "s", "volume": "m.h5", "new_tag": None, "method": "climb"}
 
 
 def test_auto_curve_submits_the_picked_method_on_the_volume_in_view_under_a_free_tag(app, win, monkeypatch):
@@ -3465,6 +3520,49 @@ def _control(state, name):
     return next(c for c in state["controls"] if c["name"] == name)
 
 
+class _Put(OutputParams):
+    out: OutPath
+
+
+def _put(ctx, p):
+    """Write nothing."""
+    return Result()
+
+
+def test_an_agents_press_decides_as_the_agent_and_may_not_confirm_its_decisions(app, win):
+    win.set_context(tag="s")
+    (win.project.work_dir / "fig.png").write_bytes(b"")
+    decide = {"field": "roll_deg", "value": -0.25, "evidence": ["fig.png"], "method": "focus"}
+    with prompts.answering([]):
+        win.runner.run("geometry.decide", decide, lambda r: None)
+    assert pump(app, 10, lambda: win.project.reload().geometry.decisions)
+    assert status.source(win.project.reload().geometry, "roll_deg") == "agent"
+    assert pump(app, 10, win.pushButtonConfirm.isVisible)
+    with pytest.raises(TomoPalError, match="Confirm agent decisions makes the agent's decisions the user's: it is its user's to press"):
+        _remote(app, win, "press", scope="Window", control="Confirm agent decisions")
+    assert status.source(win.project.reload().geometry, "roll_deg") == "agent"
+
+
+def test_an_agent_saves_only_to_a_new_file_and_answers_what_exists_within_its_press(app, win, project, monkeypatch):
+    kept = win.project.work_dir / "kept.h5"
+    kept.write_bytes(b"old")
+    with prompts.answering([str(kept)]) as asked:
+        assert prompts.save_file(win, "Save results", str(win.project.work_dir), "*.h5") == ""
+    assert asked[0]["declined"] == f"{kept} exists, and an agent saves only to a new file" and kept.read_bytes() == b"old"
+    # An output that exists is asked about in the press, which answers it.
+    monkeypatch.setattr(qt.QMessageBox, "question", lambda *a: pytest.fail("a dialog opened"))
+    o = build("test.put", cost="instant", params=_Put, result=Result, fn=_put)
+    monkeypatch.setitem(REGISTRY, o.name, o)
+    out = win.project.work_dir / "e.png"
+    out.write_bytes(b"")
+    ran = []
+    monkeypatch.setattr(dispatch, "run", lambda name, params, **kw: ran.append(params) or Result())
+    with prompts.answering([True]) as asked:
+        win.runner.run("test.put", {"out": str(out)}, lambda r: None)
+    assert asked[0]["answer"] is True and pump(app, 10, lambda: ran)
+    assert ran[-1]["overwrite"] is True
+
+
 def test_an_agent_reads_sets_and_presses_a_tabs_controls_as_its_user_does(app, win):
     _remote(app, win, "select", kind="scan", value="s")
     st = _remote(app, win, "controls", scope="Raw")
@@ -3481,7 +3579,7 @@ def test_an_agent_reads_sets_and_presses_a_tabs_controls_as_its_user_does(app, w
     assert _remote(app, win, "press", scope="Raw", control="Mean")["asked"] == []
     assert pump(app, 20, lambda: "mean" in names(win.tabs["Raw"].view))
     log = [json.loads(line) for line in dispatch.log_path(win.project).read_text().splitlines()]
-    assert [(e["caller"], e["params"]["step"]) for e in log if e["op"] == "raw.mean_projection"] == [("gui", 4)]
+    assert [(e["caller"], e["params"]["step"]) for e in log if e["op"] == "raw.mean_projection"] == [("agent", 4)]
     # Text is entered as typed, a choice is one of its list.
     st = _remote(app, win, "set", scope="Align", control="method", value="reprojection rounds")
     assert _control(st, "rounds").get("enabled", True) and _control(st, "method")["value"] == "reprojection rounds"

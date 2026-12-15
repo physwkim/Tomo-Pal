@@ -22,7 +22,11 @@ from tomo_pal import Exists, Refused, TomoPalError, _core, calls, gpus, locks, r
 from tomo_pal.ops.registry import REGISTRY, Op, Params, Result, _In, _Out
 from tomo_pal.project import Project, ProjectFile, is_under
 
-Caller = Literal["gui", "mcp", "cli"]
+# "agent": an agent's press in the GUI, which the GUI runs and shows as its
+# user's clicks; the decisions it makes are the agent's, as an MCP call's are.
+Caller = Literal["gui", "agent", "mcp", "cli"]
+IN_GUI: tuple[Caller, ...] = ("gui", "agent")
+AGENTS: tuple[Caller, ...] = ("agent", "mcp")
 Progress = Callable[[float, str], None]
 
 # The entries of this process's op calls in progress, for a job that exits
@@ -137,11 +141,11 @@ def _run(
         entry["params"] = p.model_dump(mode="json")
         with ExitStack() as held:
             # The GUI's own calls show on its status bar, a job in its state.
-            if op.cost == "interactive" and caller != "gui":
+            if op.cost == "interactive" and caller not in IN_GUI:
                 rec = calls.recording(project, name, caller, process_gpu() if op.gpu else None, cancel, progress)
                 progress = held.enter_context(rec)
             ctx = Context(project, caller, _heeding(cancel, progress), cancel)
-            outs = {getattr(p, k) for k in op.path_fields(_Out)}
+            outs = writes(op, p, project)
             if outs and not job:
                 # A job's submit checked it against the other jobs; a short
                 # call checks here and claims its files until it ends.
@@ -168,7 +172,7 @@ def _run(
             raise TypeError(f"{name} returned {type(r).__name__}, not {op.result.__name__}")
         entry.update(status="ok", result=r.model_dump(mode="json"))
     # Past the log entry and the GPU: a GUI's drawing is not the call's.
-    if caller != "gui" and not job:
+    if caller not in IN_GUI and not job:
         remote.show(project, name, entry["params"], r)
     return r
 
@@ -312,6 +316,19 @@ def resolve(op: Op, params: dict[str, Any] | Params, project: Project) -> Params
     if op.bind is not None:
         p = op.bind(p, project)
     return _resolve_paths(op, p, project)
+
+
+def writes(op: Op, p: Params, project: Project, f: ProjectFile | None = None) -> set[str]:
+    """The files a call of `op` on checked params `p` writes or removes: its
+    output paths, the files its `also_writes` names, and the file each scan
+    it writes has now, which a commit under another name deletes."""
+    w = {getattr(p, k) for k in op.path_fields(_Out) if getattr(p, k) is not None}
+    tags, files = op.also_writes(p, project) if op.also_writes is not None else ([], [])
+    if op.writes_scan and getattr(p, op.writes_scan):
+        tags = [getattr(p, op.writes_scan), *tags]
+    w |= {str(Path(x).resolve()) for x in files}
+    f = f or project.reload()
+    return w | {str((project.work_dir / s.h5).resolve()) for s in f.scan if s.tag in tags}
 
 
 def reads(op: Op, p: Params, project: Project, f: ProjectFile | None = None) -> set[str]:

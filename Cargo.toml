@@ -22,7 +22,7 @@ pyo3 = { version = "0.27", features = ["abi3-py312"], optional = true }
 numpy = { version = "0.27", optional = true }
 rayon = "1.10"
 # The registration framework of energy.register.
-sitk = { git = "https://github.com/physwkim/sitk-rs", rev = "decca48482e4bd3cc0cef00ba226ea5832808b14" }
+sitk = { git = "https://github.com/physwkim/sitk-rs", rev = "9ef778a1dbcf0cf4c182ab94016b0c7e34921111" }
 # tomoxide's; numpy 0.27 brings its own 0.17.
 ndarray = "0.16"
 # Same h5/tiff crates as tomoxide, which reads what bl7c writes.

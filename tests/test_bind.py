@@ -78,6 +78,20 @@ def test_a_binned_stack_is_the_logged_block_mean_of_the_transmission(dxchange):
         s.binned(0)
 
 
+def test_a_volume_two_slices_thick_registers():
+    # sitk's B-spline taps run two samples past an edge, past both of an axis of two.
+    rng = np.random.default_rng(0)
+    shape = (2, 96, 96)
+    _, y, x = np.indices(shape)
+
+    def plate(dx):
+        spots = sum(np.exp(-((y - cy) ** 2 + (x - cx - dx) ** 2) / 6.0) for cy in range(16, 96, 16) for cx in range(16, 96, 16))
+        return (spots + 0.01 * rng.standard_normal(shape)).astype(np.float32)
+
+    found, field = _core.register_volume(plate(0), plate(1.5), (0.3, 0.3), (6, 6, 1), (33, 33, 2))
+    assert json.loads(found)["offset"][0] == pytest.approx(1.5, abs=0.05) and field.shape == (3, 2, 33, 33)
+
+
 def test_register_shift_moves_moving_onto_reference():
     y, x = np.mgrid[:64, :64]
     blob = lambda cy, cx: np.exp(-((y - cy) ** 2 + (x - cx) ** 2) / 20).astype("f4")  # noqa: E731

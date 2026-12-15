@@ -52,9 +52,13 @@ mod python {
     }
 
     /// The devices tomoxide runs CUDA work on: `TOMOXIDE_CUDA_DEVICES`, else
-    /// every visible one; none without the `cuda` feature.
+    /// every visible one; none without the `cuda` feature or a device CUDA
+    /// shows, where tomoxide's own list falls back to device 0.
     #[pyfunction]
     fn cuda_devices() -> Vec<i32> {
+        if tomoxide::cuda::device_name().is_none() {
+            return Vec::new();
+        }
         tomoxide::cuda::selected_devices()
     }
 

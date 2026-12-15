@@ -333,7 +333,7 @@ def spectra(E: np.ndarray, C: dict, core: np.ndarray, labs: np.ndarray) -> dict:
     with np.errstate(divide="ignore", invalid="ignore"):
         nrm = np.where(jump[:, None] > 0, (m - m[:, :1]) / jump[:, None], np.nan)
         edge = np.where(m[:, 0] > 0, jump / m[:, 0], np.nan)
-    out = dict(jump=jump, edge=edge, index=nrm[:, 1:-1].mean(1), n_core=np.bincount(core.ravel(), minlength=core.max() + 1)[labs])
+    out = dict(jump=jump, edge=edge, index=nrm[:, 1:-1].mean(1), n_core=np.bincount(core.ravel(), minlength=labs.max(initial=0) + 1)[labs])
     for lev, nm in ((0.5, "e05"), (0.8, "e08")):
         e = np.full(len(labs), np.nan)
         for i in range(len(labs)):

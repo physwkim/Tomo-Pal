@@ -12,7 +12,7 @@ import numpy as np
 from napari.layers import Points, Shapes
 from silx.gui import qt
 
-from tomo_pal import scans, units
+from tomo_pal import Refused, scans, units
 from tomo_pal.artifacts import load_h5
 from tomo_pal.gui import prompts
 from tomo_pal.gui.actions import figure_name
@@ -20,7 +20,7 @@ from tomo_pal.gui.tabs.base import BAD, GOOD, WARN, Tab, badge, button, dspin, f
 from tomo_pal.gui.viewer import clicked
 from tomo_pal.jobs import JobState
 from tomo_pal.mcp import figures
-from tomo_pal.ops.curve import runout, stage_mean
+from tomo_pal.ops.curve import _moved_from, runout, stage_mean
 from tomo_pal.ops.registry import REGISTRY, Result
 from tomo_pal.ops.volume import provenance
 from tomo_pal.project import ProjectFile, under
@@ -282,8 +282,11 @@ class AlignTab(Tab):
         self._tag = self.win.tag
         self._show_mode(None)
         self.verdict.clear()
-        # The center stated, or estimated, is the last scan's.
+        # The center stated, or estimated, the slice and the new tag are the
+        # last scan's.
         self.center.clear()
+        self.slice.clear()
+        self.new_tag.clear()
         self.estimate_out.clear()
         self._turn = None
         self._open_arc()
@@ -637,11 +640,30 @@ class AlignTab(Tab):
 
     # Shift curve -----------------------------------------------------------
 
-    def curve_loop(self) -> None:
+    def _scan_and_volume(self) -> tuple[str, str] | None:
+        """The scan and the volume in view, the volume the scan's own or of
+        a scan moved from it, as a curve measures frames against their own
+        reconstruction; None, the user told, when they are not."""
         volume = self.need("volume")
         tag = volume and self.need("tag")
         if not tag:
+            return None
+        try:
+            of = provenance(self.project.work_dir / volume).get("tag")
+            s = self.project.data.find_scan(of) if of else None
+            moved = s is not None and _moved_from(self.project.work_dir / s.h5) == tag
+        except (OSError, Refused) as e:
+            self.say(f"Align: {e}")
+            return None
+        if of != tag and not moved:
+            self.say(f"Align: {volume} is of scan {of}, not of {tag} or a scan moved from it: pick {tag}'s volume")
+            return None
+        return tag, volume
+
+    def curve_loop(self) -> None:
+        if (picked := self._scan_and_volume()) is None:
             return
+        tag, volume = picked
         with_roll = self.with_roll.isChecked()
         stem = f"{tag}_{'geometry' if with_roll else 'curve'}"
         new = self.new_tag.text().strip() or self.free_tag(stem)
@@ -765,10 +787,9 @@ class AlignTab(Tab):
             badge(self.verdict, f"{head}; not converged: {left}", WARN)
 
     def curve_holdout(self) -> None:
-        volume = self.need("volume")
-        tag = volume and self.need("tag")
-        if not tag:
+        if (picked := self._scan_and_volume()) is None:
             return
+        tag, volume = picked
 
         def free(t: str) -> bool:
             halves = (f"{t}_{half}{moved}" for half in ("even", "odd") for moved in ("", "_moved"))

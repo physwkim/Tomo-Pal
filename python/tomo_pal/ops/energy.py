@@ -774,8 +774,13 @@ def register(ctx: Context, p: RegisterParams) -> RegisterResult:
 
     with ThreadPoolExecutor(REGISTERING) as pool:
         jobs = [pool.submit(one, s) for s in members]
-        for i, _ in enumerate(as_completed(jobs)):
-            ctx.progress((i + 1) / len(members), f"{i + 1} of {len(members)} energies")
+        try:
+            for i, _ in enumerate(as_completed(jobs)):
+                ctx.progress((i + 1) / len(members), f"{i + 1} of {len(members)} energies")
+        except BaseException:
+            # A cancel raises here: the energies still queued are not run.
+            pool.shutdown(cancel_futures=True)
+            raise
         out = [j.result() for j in jobs]
     r = RegisterResult(
         series=p.series,

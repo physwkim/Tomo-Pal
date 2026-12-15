@@ -104,6 +104,7 @@ class PreviewTab(Tab):
         self.y.setSpecialValueText("middle")
         self.x.setSpecialValueText("middle")
         self._z_set = False
+        self._tag: str | None = None
         self.z.valueChanged.connect(self._z_moved)
         self.y.valueChanged.connect(lambda _: self.preview())
         self.x.valueChanged.connect(lambda _: self.preview())
@@ -242,6 +243,12 @@ class PreviewTab(Tab):
     def on_context(self) -> None:
         super().on_context()
         self._z_set = False
+        if self.win.tag != self._tag:
+            self._tag = self.win.tag
+            # The center and the row and column typed are the last scan's.
+            self.center.clear()
+            self.y.setValue(-1)
+            self.x.setValue(-1)
         self.on_project()
 
     def on_project(self) -> None:

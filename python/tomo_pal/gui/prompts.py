@@ -5,6 +5,7 @@ see. Qt thread only."""
 
 from __future__ import annotations
 
+import os
 from contextlib import contextmanager
 from typing import Any, Iterator
 
@@ -36,6 +37,12 @@ def answering(answers: list[Any]) -> Iterator[list[dict[str, Any]]]:
         raise TomoPalError(f"{len(left)} of the answers were not asked for: {left}")
 
 
+def by_agent() -> bool:
+    """Whether an agent's press is being answered: what it starts is the
+    agent's call, not the user's."""
+    return _answers is not None
+
+
 def _take(question: str, wants: str, fits: type | tuple[type, ...]) -> tuple[bool, Any]:
     """(whether an agent's press is being answered, its answer or None)."""
     if _answers is None:
@@ -63,8 +70,12 @@ def open_files(parent: qt.QWidget, title: str, start: str, filter: str) -> list[
 
 
 def save_file(parent: qt.QWidget, title: str, start: str, filter: str) -> str:
-    """The file picked to save to, "" for none."""
+    """The file picked to save to, "" for none. An agent's is a new file:
+    the dialog would ask its user before replacing one."""
     remote, path = _take(title, "a path", str)
+    if remote and path and os.path.exists(path):
+        _asked[-1].update(answer=None, declined=f"{path} exists, and an agent saves only to a new file")
+        return ""
     return (path or "") if remote else qt.QFileDialog.getSaveFileName(parent, title, start, filter)[0]
 
 

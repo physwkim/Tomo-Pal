@@ -93,7 +93,10 @@ class Scope:
     def __init__(self, win, name: str):
         self.win, self.name = win, name
         # They end the window, and with it what an agent's calls reach.
-        self.ending = {win.actionQuit, win.actionOpen}
+        # What only the user presses, and why.
+        ends = "ends the window your calls reach"
+        self.users = {win.actionQuit: ends, win.actionOpen: ends}
+        self.users[win.pushButtonConfirm] = "makes the agent's decisions the user's"
         roots = {n: [t, t.controls] for n, t in win.tabs.items()}
         if name == WINDOW:
             self.roots = [win]
@@ -265,8 +268,8 @@ def press(scope: Scope, control: str, answers: list[Any]) -> list[dict[str, Any]
     """Button or menu action `control` pressed, the questions it asks taking
     `answers` in turn: what it asked."""
     w = scope.get(control, "button", "action")
-    if w in scope.ending:
-        raise TomoPalError(f"{control} ends the window your calls reach: it is its user's to press")
+    if w in scope.users:
+        raise TomoPalError(f"{control} {scope.users[w]}: it is its user's to press")
     return _answered(f"{scope.name}'s {control}", answers, w.trigger if isinstance(w, qt.QAction) else w.click)
 
 

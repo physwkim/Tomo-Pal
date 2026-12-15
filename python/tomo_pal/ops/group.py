@@ -8,7 +8,7 @@ from typing import Literal
 from pydantic import Field
 
 from tomo_pal import Refused
-from tomo_pal.dispatch import Context
+from tomo_pal.dispatch import AGENTS, Context
 from tomo_pal.ops.registry import Params, Result, op
 from tomo_pal.project import CenterDecision, Decision, GeometryDecision, Method, ProjectFile, ZBand, is_under
 
@@ -41,7 +41,7 @@ def _recorded(ctx: Context, evidence: list[str]) -> tuple[list[str], Literal["us
         if not is_under(path, wd) or not path.exists():
             raise Refused(f"evidence {e}: no such file under the work directory {wd}")
         out.append(path.relative_to(wd.resolve()).as_posix())
-    return out, "agent" if ctx.caller == "mcp" else "user"
+    return out, "agent" if ctx.caller in AGENTS else "user"
 
 
 @op("group.decide", cost="instant", params=DecideParams, result=DecideResult)

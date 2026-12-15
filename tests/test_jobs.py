@@ -17,6 +17,7 @@ import psutil
 import pytest
 
 from tomo_pal import Refused, TomoPalError, artifacts, dispatch, gpus, jobs, launch, scans
+from tomo_pal.cli import main as cli_main
 from tomo_pal.ops import REGISTRY
 from tomo_pal.ops.registry import OutPath, OutputParams, Result, build
 
@@ -197,6 +198,26 @@ def test_busy_names_the_active_job_on_a_file_from_states_already_read(project):
     assert jobs.busy(project, states, set(), {b}) == (states[1], "reading", b)
     assert jobs.busy(project, states, {b}, {"c.txt"}) is None
     assert jobs.busy(project, states[:1], {a, b}, {a, b}) is None
+
+
+def test_a_job_is_busy_on_the_files_it_writes_besides_its_outputs_and_the_scan_file_it_replaces(project):
+    h5 = project.work_dir / "s.h5"
+    with h5py.File(h5, "w") as f:
+        f["exchange/data"] = np.zeros((2, 4, 4), "u2")
+        f["exchange/theta"] = np.zeros(2, "f4")
+    dispatch.run("scan.adopt", {"tag": "s", "h5": str(h5), "bin": 1, "kind": "step"}, project=project, caller="cli")
+    at = {"project": str(project.path), "caller": "cli", "gpu": None, "created": ""}
+    # A hold-out names no output path: its halves' files are all it writes.
+    hold = {"tag": "s", "volume": str(project.work_dir / "v.h5"), "new_tag": "k"}
+    queued = jobs.JobState(id="h", op="align.curve_holdout", params=hold, status="queued", **at)
+    op = REGISTRY["align.curve_holdout"]
+    even = str((project.work_dir / "h5" / "k_even_bin1.h5").resolve())
+    assert jobs.busy(project, [queued], set(), dispatch.writes(op, op.params.model_validate(hold), project)) == (queued, "writing", even)
+    # Imported again under another name, s's file goes while a job reads it.
+    reading = jobs.JobState(id="r", op="recon.run", params={"tag": "s"}, status="running", **at)
+    imp = REGISTRY["scan.import"]
+    again = dispatch.validate(imp, {"raw": "x", "tag": "s", "bin": 2, "overwrite": True}, project)
+    assert jobs.busy(project, [reading], set(), dispatch.writes(imp, again, project)) == (reading, "reading", str(h5.resolve()))
 
 
 def test_a_done_job_answers_a_submit_of_its_params_until_what_it_read_changes(project):
@@ -652,6 +673,33 @@ def test_a_job_is_given_its_card_as_the_device_cuda_shows_it(project, masked, mo
     with pytest.raises(Refused, match=r"CUDA shows this process none of the batch GPUs \[1\]"):
         jobs.submit(project, "test.gpu_steps", {"n": 1, "overwrite": True}, "cli")
     assert len(jobs.list_(project)) == 2
+
+
+def test_run_submits_a_gpu_job_on_the_card_gpu_names(project, monkeypatch, capsys):
+    seen = []
+
+    def submit(project, name, params, caller, gpu=None):
+        seen.append(gpu)
+        raise Refused("not started")
+
+    monkeypatch.setattr(jobs, "submit", submit)
+    monkeypatch.setenv(launch.ENV, "0")
+    run = ["run", "--project", str(project.path)]
+    assert cli_main([*run, "--gpu", "2", "test.gpu_steps"]) == 2 and seen == [2]
+    assert cli_main([*run, "--gpu", "2", "test.steps"]) == 2 and seen == [2]
+    assert "--gpu: test.steps is no job op on a GPU" in capsys.readouterr().err
+
+
+def test_a_process_is_replaced_by_its_argv_whole(monkeypatch, tmp_path):
+    # Windows's own exec joins the arguments unquoted, splitting a path at a
+    # space; the exec stood in for here is POSIX's.
+    monkeypatch.setattr(launch.os, "execve", lambda exe, argv, env: sys.exit(subprocess.call(argv, env=env)))
+    out = tmp_path / "a b" / "said.txt"
+    out.parent.mkdir()
+    write = "import sys; open(sys.argv[1], 'w', encoding='utf-8').write(sys.argv[2])"
+    with pytest.raises(SystemExit) as end:
+        launch.replace([sys.executable, "-c", write, str(out), "two words"], dict(os.environ))
+    assert end.value.code == 0 and out.read_text(encoding="utf-8") == "two words"
 
 
 def test_a_machine_without_nvidias_driver_starts_on_the_cpu(project, monkeypatch):

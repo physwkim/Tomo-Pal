@@ -1336,7 +1336,7 @@ checksum = "3a219298ac11a56ea9a6d2120044824d6f01aeb034955e7af7bc16858527deea"
 [[package]]
 name = "sitk"
 version = "0.0.3"
-source = "git+https://github.com/physwkim/sitk-rs?rev=decca48482e4bd3cc0cef00ba226ea5832808b14#decca48482e4bd3cc0cef00ba226ea5832808b14"
+source = "git+https://github.com/physwkim/sitk-rs?rev=9ef778a1dbcf0cf4c182ab94016b0c7e34921111#9ef778a1dbcf0cf4c182ab94016b0c7e34921111"
 dependencies = [
  "dicom-core",
  "dicom-dictionary-std",

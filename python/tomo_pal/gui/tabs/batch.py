@@ -4,7 +4,9 @@ will be made at, queued as jobs or copied as shell commands for another GPU."""
 from __future__ import annotations
 
 import json
+import os
 import shlex
+import subprocess
 from pathlib import Path
 
 from pydantic import ValidationError
@@ -15,7 +17,6 @@ from tomo_pal.gui.runner import message
 from tomo_pal.gui.table import fill
 from tomo_pal.gui.tabs.base import BAD, GOOD, WARN, Tab, badge, button, tilted
 from tomo_pal.jobs import JobState
-from tomo_pal.launch import ENV
 from tomo_pal.ops.registry import REGISTRY
 from tomo_pal.project import Project, ProjectFile
 
@@ -195,11 +196,17 @@ class BatchTab(Tab):
             self.run("recon.adopt", {"tag": tag, "volume": self._unrecorded[tag]}, lambda r, said=said: self.say(said, 10), channel=f"adopt-{tag}")
 
     def commands(self, tags: list[str], gpu: str) -> str:
-        project = shlex.quote(str(self.project.path))
+        """A `tomo-pal run` line for each of `tags` on card `gpu`, its params
+        written to batch/<tag>.json for it to read: a shell of any OS takes
+        a quoted path as it is, not a JSON text."""
+        q = subprocess.list2cmdline if os.name == "nt" else lambda a: shlex.quote(a[0])
+        at = self.project.work_dir / "batch"
+        at.mkdir(exist_ok=True)
         lines = []
         for tag in tags:
-            js = shlex.quote(json.dumps(self._params[tag]))
-            lines.append(f"echo {js} | {ENV}={gpu} tomo-pal run --project {project} recon.run -")
+            params = at / f"{tag}.json"
+            params.write_text(json.dumps(self._params[tag]), encoding="utf-8")
+            lines.append(f"tomo-pal run --project {q([str(self.project.path)])} --gpu {gpu} recon.run {q([str(params)])}")
         return "\n".join(lines)
 
     def copy(self) -> None:
