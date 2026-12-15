@@ -151,7 +151,7 @@ this motion, as neighbouring frames share it; a half-turn split
 4. `recon_run(new_tag, center_px=next_center_px)`, then measure with the same
    original `tag` against that volume. Stop when a round's smooth curve
    is within 0.1 px, RMS over frames, of the round before's: the band's
-   focus stops rising rounds before the curve stops moving. The volume of
+   focus can stop rising while the curve still moves. The volume of
    an energy a 3D-XANES map is fitted from needs the curve rule below.
 
 `align_curve_loop(tag, volume, new_tag)` runs steps 2-4 to that rule in one

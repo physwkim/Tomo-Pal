@@ -1313,8 +1313,8 @@ def curve_loop(ctx: Context, p: LoopParams, given: tuple[str | None, ...] = ()) 
     and the rounds' files as it found them, an earlier loop's or none: a
     run again of one that left none needs no `overwrite`.
     Every round measures one band, so their `cc_median` compare; read each
-    as `align.curve_measure`'s. The band's focus stops rising rounds before
-    the curve stops moving, so the rounds do not stop on it: on a half of
+    as `align.curve_measure`'s. The band's focus can stop rising while
+    the curve still moves, so the rounds do not stop on it: on a half of
     the 261031 Quartz scan the focus rose 1.1% at round 9 and under 0.5%
     from round 11, with the curve still moving 0.16 and 0.10 px a round,
     0.94 and 0.83 px from `align.curve_climb`'s, and 27 rounds on it was
