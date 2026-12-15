@@ -251,9 +251,8 @@ class PreviewTab(Tab):
         self._hold()
 
     def _hold(self) -> None:
-        """What is shown, another's result, held on the inputs as now set: the
-        preview running on them dropped, a preview replaces it as they change."""
-        self.runner.supersede("preview")
+        """What is shown, another's result, held on the inputs as now set: a
+        preview replaces it as they change."""
         p = self._params() if self.win.tag is not None else None
         self._filled = None if p is None else self._inputs(p)
 
@@ -265,16 +264,24 @@ class PreviewTab(Tab):
             self._clear()
             # The center and the row and column typed are the last scan's.
             self.center.clear()
-            self.y.setValue(-1)
-            self.x.setValue(-1)
-        self.on_project()
+            for s in (self.y, self.x):
+                s.blockSignals(True)
+                s.setValue(-1)
+                s.blockSignals(False)
+        self._placeholders()
+        # Once what brought the context is done: a job picked, or another's
+        # result, shown then holds the inputs, and no preview is made over it.
+        qt.QTimer.singleShot(0, self, self.preview)
 
     def on_project(self) -> None:
+        self._placeholders()
+        self.preview()
+
+    def _placeholders(self) -> None:
         s = self.project.data.find_scan(self.win.tag) if self.win.tag else None
         self.center.setPlaceholderText("" if s is None or s.center_px is None else f"{s.center_px:.2f}")
         t = self.project.data.geometry.tilt_deg
         self.tilt.setPlaceholderText("20" if t is None else f"{t:g}")
-        self.preview()
 
     def showEvent(self, event: qt.QShowEvent) -> None:
         super().showEvent(event)
