@@ -14,6 +14,7 @@ from typing import Any, Callable, Iterator, TypeVar
 from silx.gui import qt
 
 from tomo_pal import TomoPalError
+from tomo_pal.dispatch import message
 from tomo_pal.project import Project, is_under
 
 T = TypeVar("T")
@@ -151,6 +152,18 @@ def confirm(parent: qt.QWidget, question: str) -> bool:
     return _modal(qt.QMessageBox.question, parent, "Tomo-Pal", question) == qt.QMessageBox.Yes
 
 
-def warn(parent: qt.QWidget, title: str, text: str) -> None:
+def warn(parent: qt.QWidget | None, title: str, text: str) -> None:
     """`text` told in a dialog: of a control no agent presses."""
     _modal(qt.QMessageBox.warning, parent, title, text)
+
+
+def project_reads(parent: qt.QWidget | None, path: str) -> bool:
+    """Whether project `path`, picked to open, reads; told in a warning when
+    not. Read before the GUI starts on it again, where its error has no
+    window to be told in."""
+    try:
+        Project(path)
+    except (TomoPalError, OSError, ValueError) as e:
+        warn(parent, "Open project", f"{path}: {message(e)}")
+        return False
+    return True

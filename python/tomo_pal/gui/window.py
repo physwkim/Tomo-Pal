@@ -9,7 +9,7 @@ from typing import Any
 from matplotlib import font_manager, rcParams
 from silx.gui import qt
 
-from tomo_pal import TomoPalError, jobs, remote
+from tomo_pal import jobs, remote
 from tomo_pal.jobs import JobState
 from tomo_pal.ops.registry import REGISTRY, Result
 from tomo_pal.ops.volume import provenance
@@ -529,12 +529,7 @@ class MainWindow(qt.QMainWindow):
 
     def _open(self) -> None:
         path = prompts.open_file(self, "Open project", str(self.project.work_dir), "project.toml")
-        if not path:
-            return
-        try:
-            Project(path)
-        except (TomoPalError, OSError, ValueError) as e:  # read here: the window is gone once it runs again
-            prompts.warn(self, "Open project", f"{path}: {message(e)}")
+        if not path or not prompts.project_reads(self, path):
             return
         self.reopen.emit(Path(path))
         self.close()

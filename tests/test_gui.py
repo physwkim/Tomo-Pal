@@ -1431,6 +1431,47 @@ def test_a_project_that_does_not_load_is_said_in_a_dialog_and_the_window_stays(a
     assert len(said) == 1 and said[0].startswith(f"{bad}: ") and not again and win.isVisible()
 
 
+def test_a_project_chosen_at_start_that_does_not_load_is_said_and_the_choice_asked_again(app, scene, monkeypatch, tmp_path):
+    from tomo_pal.gui import app as gui_app
+
+    bad = tmp_path / "bad" / "project.toml"
+    bad.parent.mkdir()
+    bad.write_text("[project\n")
+    picked, asked, said = [str(bad), str(scene.path)], [], []
+
+    def choose(box):
+        asked.append(box.text())
+        next(b for b in box.buttons() if b.text() == "Open…").click()
+
+    monkeypatch.setattr(qt.QMessageBox, "exec", choose)
+    monkeypatch.setattr(qt.QFileDialog, "getOpenFileName", lambda *a: (picked.pop(0), "project.toml"))
+    monkeypatch.setattr(qt.QMessageBox, "warning", lambda parent, title, text: said.append(text))
+    assert gui_app._choose() == str(scene.path)
+    assert len(asked) == 2 and len(said) == 1 and said[0].startswith(f"{bad}: ")
+
+
+@pytest.mark.parametrize("console", [False, True])
+@pytest.mark.parametrize("argv", [["--project", "bad"], ["--bogus"]])
+def test_a_start_error_is_said_on_the_console_else_in_a_message_box(app, monkeypatch, tmp_path, capsys, argv, console):
+    from tomo_pal.gui import app as gui_app
+
+    bad = tmp_path / "project.toml"
+    bad.write_text("[project\n")
+    argv = [str(bad) if a == "bad" else a for a in argv]
+    said = []
+    monkeypatch.setattr(qt.QMessageBox, "critical", lambda parent, title, text: said.append(text))
+    if not console:
+        # pythonw's.
+        monkeypatch.setattr(sys, "stdout", None)
+        monkeypatch.setattr(sys, "stderr", None)
+    with pytest.raises(SystemExit) as end:
+        gui_app.main(argv)
+    why = "cannot read project" if "--project" in argv else "unrecognized arguments: --bogus"
+    told = capsys.readouterr().err if console else "".join(said)
+    assert end.value.code == 2 and told.startswith("usage: tomo-pal-gui") and why in told
+    assert said == [] if console else len(said) == 1
+
+
 def test_open_project_closes_the_window_as_quit_does_and_starts_nothing_in_its_slot(app, scene, monkeypatch):
     from tomo_pal.gui.window import MainWindow
 
