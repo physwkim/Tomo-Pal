@@ -98,12 +98,14 @@ def app():
 @pytest.fixture
 def scene(project):
     """Scan `s` in group `m` at center 64.5 px and tilt 20, and its volume
-    v.h5 with provenance; the batch GPU is this process's."""
+    v.h5 with provenance; the batch GPU is this process's, if CUDA shows it
+    one."""
     _scan(project, "s", shape=(32, 64))
     dispatch.run("scan.assign_group", {"tags": ["s"], "group": "m"}, project=project, caller="cli")
 
     def decide(f):
-        f.gpu.batch = [GPU]
+        if GPU is not None:
+            f.gpu.batch = [GPU]
         f.find_scan("s").center_px, f.geometry.tilt_deg = 64.5, 20.0
 
     project.commit(decide)
@@ -1710,7 +1712,8 @@ def test_batch_says_when_no_scan_is_selected_and_copies_no_command_without_a_gpu
     assert says() == "Jobs: select a job to cancel"
     tab.table.selectRow(0)
     by_hand(tab.copy)
-    assert says() == f"Batch: 1 commands for GPU {GPU} copied" and f" {ENV}={GPU} tomo-pal run " in clip.text()
+    gpu = win.project.data.gpu.batch[0]
+    assert says() == f"Batch: 1 commands for GPU {gpu} copied" and f" {ENV}={gpu} tomo-pal run " in clip.text()
     # gpu.batch emptied: no GPU to name, and a command naming none would run on none.
     win.project.commit(lambda f: setattr(f.gpu, "batch", []))
     win.on_project()

@@ -149,6 +149,7 @@ def test_a_sweep_of_a_bin_1_scan_reconstructs_at_bin_2_unless_told(project):
     assert (r.verdict.kind, r.verdict.center_px) == ("resolved", pytest.approx(60.5))
 
 
+@pytest.mark.gpu
 def test_a_sweep_at_the_binning_its_z_band_was_read_at_scores_the_band(project):
     _scan(project, "s", [0, 90, 180, 270])
     _group(project, ["s"], z_band=ZBand(z=(2, 6), bin=4, tilt_deg=20.0, depth=10))
@@ -239,6 +240,7 @@ def test_center_halves_refuses_slices_with_nothing_in_them(project, run_job):
         run_job(project, "align.center_halves", {"tag": "e", "center_px": 121.5})
 
 
+@pytest.mark.gpu
 def test_center_halves_refuses_a_half_turn(project, run_job):
     _phantom_scan(project, "h", np.arange(180) * 1.0, 60.5)
     run(project, "project.workflow", kind="tomo", xanes=False)
@@ -263,7 +265,9 @@ def test_a_tomo_center_compare_scores_only_the_bands_rows_in_parallel_beam(proje
         assert c.focus == pytest.approx(by_z[2:6].mean()) and c.z_peak == 2 + int(np.argmax(by_z[2:6]))
 
 
-def test_tilt_scan_without_a_center_and_a_tomo_compare_at_a_tilt_are_refused_at_submit(project):
+def test_tilt_scan_without_a_center_and_a_tomo_compare_at_a_tilt_are_refused_at_submit(project, monkeypatch):
+    # Submit refuses a GPU op first on a core without CUDA; nothing here runs.
+    monkeypatch.setattr(dispatch._core, "cuda_enabled", lambda: True)
     _scan(project, "s", [0, 90, 180, 270])
     with pytest.raises(Refused, match="s has no decided center"):
         jobs.submit(project, "align.tilt_scan", {"tag": "s"}, caller="cli")
@@ -597,7 +601,9 @@ def test_curve_apply_keeps_the_scans_it_does_not_write(project, run_job):
     assert [(s.tag, s.h5) for s in project.reload().scan] == [("a", "a.h5"), ("b", "b.h5")]
 
 
-def test_a_move_into_its_own_scan_and_rolls_out_of_order_are_refused_at_submit(project):
+def test_a_move_into_its_own_scan_and_rolls_out_of_order_are_refused_at_submit(project, monkeypatch):
+    # Submit refuses a GPU op first on a core without CUDA; nothing here runs.
+    monkeypatch.setattr(dispatch._core, "cuda_enabled", lambda: True)
     _scan(project, "a", [0.0, 90, 180, 270])
     # Refused before the inputs, which none of these has, are looked for.
     for name, given in [
