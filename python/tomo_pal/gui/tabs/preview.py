@@ -250,8 +250,9 @@ class PreviewTab(Tab):
         self._hold()
 
     def _hold(self) -> None:
-        """What is shown, another's result, held on the inputs as now set: a
-        preview replaces it as they change."""
+        """What is shown, another's result, held on the inputs as now set: the
+        preview running on them dropped, a preview replaces it as they change."""
+        self.runner.supersede("preview")
         p = self._params() if self.win.tag is not None else None
         self._filled = None if p is None else self._inputs(p)
 

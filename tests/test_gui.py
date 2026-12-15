@@ -2835,6 +2835,41 @@ def test_a_compare_and_a_split_shown_take_the_others_layers_away(app, win):
     assert names(pt.view) == ["variant slice", "variant xz"]
 
 
+def test_a_compare_picked_of_another_scan_stays_as_the_preview_its_pick_started_ends(app, win, monkeypatch):
+    from tomo_pal.ops.recon import PreviewResult
+
+    pt, wd, rng = win.tabs["Preview"], win.project.work_dir, np.random.default_rng(0)
+    r = PreviewResult(center_px=64.5, tilt_deg=20.0, recipe=dict(win.project.data.recon), depth=12, at=(5, 8, 8), window=(0.0, 1.0))
+    r.with_arrays(slice=rng.random((16, 16), dtype="f4"), xz=rng.random((12, 16), dtype="f4"), yz=rng.random((12, 16), dtype="f4"))
+    real, gate, started = dispatch.run, threading.Event(), []
+
+    def run(name, params, **kw):
+        if name != "recon.preview":
+            return real(name, params, **kw)
+        started.append(params["tag"])
+        if params["tag"] == "t":
+            gate.wait(10)
+        return r
+
+    monkeypatch.setattr(dispatch, "run", run)
+    _scan(win.project, "t", shape=(32, 64))
+    win.on_project()
+    win.set_context(tag="s")
+    win.show_tab("Preview")
+    assert pump(app, 10, lambda: "slice" in names(pt.view))
+    save_h5(wd / "cmp.h5", {}, slice=rng.random((2, 8, 8), dtype="f4"), xz=rng.random((2, 4, 8), dtype="f4"))
+    variant = {"label": "a", "signal_mean": None, "background_mean": None, "background_std": None, "cnr": None,
+               "window": [0.0, 1.0]}
+    compared = {"artifacts": [str(wd / "cmp.h5")], "variants": [variant, variant | {"label": "b"}], "at": [1, 2, 3]}
+    monkeypatch.setattr(jobs, "list_", lambda *a, **kw: [_job("recon.compare", {"tag": "t"}, compared)])
+    # The pick brings t into view, which starts its preview.
+    win._artifact("cmp.h5")
+    assert pump(app, 10, lambda: "t" in started)
+    gate.set()
+    pump(app, 0.5)
+    assert win.tag == "t" and names(pt.view) == ["variant slice", "variant xz"] and not pt.cnr.isHidden()
+
+
 @pytest.mark.gpu
 def test_a_preview_is_made_again_only_as_its_inputs_change_and_a_compare_shown_stays(app, win, monkeypatch):
     pt = win.tabs["Preview"]
