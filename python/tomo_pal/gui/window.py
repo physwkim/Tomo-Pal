@@ -127,6 +127,7 @@ class MainWindow(qt.QMainWindow):
         self._progress_said: dict[str, str] = {}  # channel: its call's last progress line
         self._said: tuple[Any, str] | None = None  # the tab that spoke last, and what it said
         self.jobs = JobsWidget(project)
+        self.jobs.says.connect(self.statusBar().showMessage)
         self.layoutJobs.addWidget(self.jobs)
         self.runner.submitted.connect(self.jobs.track)
         self.jobs.ended.connect(self._job_ended)

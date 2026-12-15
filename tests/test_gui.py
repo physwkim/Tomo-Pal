@@ -1580,6 +1580,19 @@ def test_the_jobs_dock_says_once_that_the_jobs_do_not_list_and_tells_none_old_on
     assert bar.currentMessage() == "Jobs: OSError: state.json: unreadable"
 
 
+def test_the_jobs_dock_floated_says_on_the_windows_status_bar(app, win, monkeypatch):
+    win.dockJobs.setFloating(True)
+    pump(app, 0.1)
+    assert win.jobs.window() is win.dockJobs
+    bar = win.statusBar()
+    win.jobs.table.clearSelection()
+    win.jobs.cancel.click()
+    assert bar.currentMessage() == "Jobs: select a job to cancel"
+    monkeypatch.setattr(jobs, "list_", lambda project: (_ for _ in ()).throw(OSError("state.json: unreadable")))
+    win.jobs.poll()
+    assert bar.currentMessage() == "Jobs: OSError: state.json: unreadable"
+
+
 def test_the_jobs_dock_shows_an_mcp_call_while_it_runs_and_cancels_it(app, win, project, held):
     h = held(project, "mcp")
     t = win.jobs.table
