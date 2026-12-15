@@ -2,6 +2,7 @@ import json
 import os
 import time
 import tomllib
+import tracemalloc
 
 import h5py
 import numpy as np
@@ -550,6 +551,36 @@ def test_the_stack_moves_each_energy_onto_the_references_voxels_about_its_object
     p.commit(lambda f: setattr(f.group[0], "z_band", ZBand(z=(4, 50), bin=2, tilt_deg=20.0, depth=64)))
     run_job(p, "energy.register", {"series": "s", "overwrite": True})
     assert run_job(p, "energy.stack", {"series": "s", "overwrite": True}).box[0] == (4, 40)
+
+
+def test_an_energy_is_stacked_as_read_all_at_once_holding_a_few_slices_coordinates(tmp_path, monkeypatch):
+    rng = np.random.default_rng(0)
+    t = np.radians(0.7)
+    m = 1.01 * np.array([[np.cos(t), -np.sin(t), 0], [np.sin(t), np.cos(t), 0], [0, 0, 1]])
+    e = energy_ops.Registered(
+        tag="hi", energy_ev=7000.0, volume="hi.h5", stamp=(0, 0), matrix=tuple(m.ravel()), offset=(1.3, -2.7, 0.9),
+        scale=1.01, turn_deg=0.7, particles=0, bend_vox=1.0, shift_vox=(0, 0, 0), residual_vox=0.1, state="registered",
+    )
+    lattice = ((0.0, 59.0), (0.0, 159.0), (0.0, 159.0))
+    field = (0.8 * ndimage.gaussian_filter(rng.standard_normal((3, 9, 33, 33)), (0, 2, 4, 4))).astype("f4")
+    rows = [(10, 42), (8, 152), (8, 152)]
+    with h5py.File(tmp_path / "hi.h5", "w") as f:
+        d = f.create_dataset("v", data=ndimage.gaussian_filter(rng.standard_normal((60, 160, 160)), 2).astype("f4"))
+        tracemalloc.start()
+        # Every voxel of the block at once, as the stack read one before.
+        q = energy_ops._carried(e, lattice, field, np.meshgrid(*(np.arange(*k) for k in rows), indexing="ij"))
+        read = [(int(np.floor(c.min())) - energy_ops.HALO, int(np.ceil(c.max())) + energy_ops.HALO + 1) for c in q]
+        q -= np.array([k for k, _ in read]).reshape(3, 1, 1, 1)
+        once = ndimage.map_coordinates(energy_ops._block(d, 1, read), q, order=3, mode="nearest")
+        del q
+        once_peak = tracemalloc.get_traced_memory()[1]
+        tracemalloc.reset_peak()
+        monkeypatch.setattr(energy_ops, "STACK_VOXELS", 144 * 144)
+        got = energy_ops._resampled(e, lattice, field, d, rows)
+        peak = tracemalloc.get_traced_memory()[1]
+        tracemalloc.stop()
+    assert np.array_equal(got.view(np.uint32), once.view(np.uint32))
+    assert peak < once_peak / 2
 
 
 def test_a_series_is_refused_energies_a_stacks_names_do_not_tell_apart(energies):

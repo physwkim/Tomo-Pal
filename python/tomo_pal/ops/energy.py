@@ -844,6 +844,7 @@ def registration(project: Project, series: str) -> tuple[RegisterResult, set[str
 
 
 STACK_ROWS = 32  # slices of an energy moved and written at a time
+STACK_VOXELS = 1 << 21  # voxels of those slices whose coordinates in the energy's volume are held at once
 HALO = 8  # voxels read past what a block reads for the spline: its prefilter's tail is below 3e-5 there
 MARGIN = 24  # full-resolution voxels the stack keeps about the reference's object
 
@@ -976,13 +977,7 @@ def stack(ctx: Context, p: StackParams) -> StackResult:
                 for a in range(0, shape[0], STACK_ROWS):
                     b = min(shape[0], a + STACK_ROWS)
                     rows = [(box[0][0] + a, box[0][0] + b), *box[1:]]
-                    if e.tag == r.reference:
-                        ds[a:b] = _block(d, 1, rows)
-                    else:
-                        q = _carried(e, r.lattice, field, np.meshgrid(*(np.arange(*k) for k in rows), indexing="ij"))
-                        read = [(int(np.floor(c.min())) - HALO, int(np.ceil(c.max())) + HALO + 1) for c in q]
-                        q -= np.array([k for k, _ in read]).reshape(3, 1, 1, 1)
-                        ds[a:b] = ndimage.map_coordinates(_block(d, 1, read), q, order=3, mode="nearest")
+                    ds[a:b] = _block(d, 1, rows) if e.tag == r.reference else _resampled(e, r.lattice, field, d, rows)
                     ctx.progress((i * shape[0] + b) / (len(r.scans) * shape[0]), f"{e.tag} at {e.energy_ev:g} eV")
         out["energies"] = np.array([e.energy_ev for e in r.scans])
         res = StackResult(
@@ -995,6 +990,34 @@ def stack(ctx: Context, p: StackParams) -> StackResult:
         )
         out.attrs["meta"] = json.dumps(res.model_dump(mode="json", exclude={"artifacts"}))
     return res
+
+
+def _resampled(e: Registered, lattice, field: np.ndarray, d: h5py.Dataset, rows: list[tuple[int, int]]) -> np.ndarray:
+    """Energy `e`'s volume `d` at the reference's voxels `rows`, (z, y, x)
+    [start, stop), by one cubic spline over what they reach and HALO more.
+    Their coordinates are made STACK_VOXELS at a time, once for the reach
+    and again to read at: each voxel reads as it does with all of them at once."""
+    grid = [np.arange(*k) for k in rows]
+    per = max(1, STACK_VOXELS // (len(grid[1]) * len(grid[2])))
+    slabs = [slice(i, i + per) for i in range(0, len(grid[0]), per)]
+
+    def at(s: slice) -> np.ndarray:
+        return _carried(e, lattice, field, np.meshgrid(grid[0][s], *grid[1:], indexing="ij"))
+
+    lo, hi = np.full(3, np.inf), np.full(3, -np.inf)
+    for s in slabs:
+        q = at(s).reshape(3, -1)
+        lo, hi = np.minimum(lo, q.min(1)), np.maximum(hi, q.max(1))
+    read = [(int(np.floor(a)) - HALO, int(np.ceil(b)) + HALO + 1) for a, b in zip(lo, hi)]
+    # map_coordinates' own prefilter, which pads by 12 as the nearest and adds 12 to the coordinates.
+    coeffs = ndimage.spline_filter(np.pad(_block(d, 1, read), 12, mode="edge"), 3, output=np.float64, mode="nearest")
+    out = np.empty([len(k) for k in grid], np.float32)
+    for s in slabs:
+        q = at(s)
+        q -= np.array([k for k, _ in read]).reshape(3, 1, 1, 1)
+        q += 12
+        out[s] = ndimage.map_coordinates(coeffs, q, np.float32, order=3, mode="nearest", prefilter=False)
+    return out
 
 
 def stacked(project: Project, series: str) -> tuple[StackResult, Path]:
