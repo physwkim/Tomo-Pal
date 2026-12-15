@@ -633,10 +633,28 @@ def _apply_out(p: ApplyParams, project: Project) -> dict[str, str]:
     return {"out": f"h5/{p.new_tag}_bin{s.bin}.h5"}
 
 
+def _curve(path: str | Path, name: str, what: str, keys: tuple[str, ...] = ()) -> tuple[dict[str, Any], dict[str, np.ndarray]]:
+    """Curve file `path`, given as `name`, as `load_h5` reads it; refused
+    unless it is `what`: a meta holding `keys`, and theta_deg, dy_px, dx_px."""
+    with h5py.File(path, "r") as f:
+        text = f.attrs.get("meta")
+    try:
+        meta = json.loads(text)
+    except (TypeError, ValueError):
+        meta = None
+    if not isinstance(meta, dict):
+        raise Refused(f"{name}: not {what} (no meta)")
+    a = load_h5(path)[1]
+    lack = [k for k in ("theta_deg", "dy_px", "dx_px") if k not in a] + [k for k in keys if k not in meta]
+    if lack:
+        raise Refused(f"{name}: not {what} (no {', '.join(lack)})")
+    return meta, a
+
+
 def _shifts(scan: Scan, path: Path, curve: str) -> tuple[dict, np.ndarray, np.ndarray]:
     """The `align.curve_measure` artifact `curve` of scan `scan` at `path`:
     its meta and its dy, dx in the scan's own pixels."""
-    meta, arrays = load_h5(curve)
+    meta, arrays = _curve(curve, curve, "an align.curve_measure artifact")
     if meta.get("tag") != scan.tag:
         raise Refused(f"{curve} was measured on scan {meta.get('tag')}, not {scan.tag}")
     if not np.array_equal(scans.theta_deg(path), arrays["theta_deg"]):
@@ -2433,7 +2451,7 @@ def roll_apply(ctx: Context, p: RollApplyParams) -> RollApplyResult:
     or climb takes it as its `roll_deg` and needs neither this nor a roll
     scan of its own. Failed or cancelled, it leaves `new_tag` and
     `volume_out` as it found them, there or not."""
-    meta, _ = load_h5(p.curve)
+    meta, _ = _curve(p.curve, p.curve, "an align.curve_measure artifact", ("next_center_px", "tilt_deg"))
     center, tilt = meta["next_center_px"], meta["tilt_deg"]
     moved = {"tag": p.tag, "curve": p.curve, "new_tag": p.new_tag, "roll_deg": p.roll_deg, "out": p.out}
     _within(ctx, "align.curve_apply", moved | {"overwrite": p.overwrite}, (0.0, 0.5), "moving the frames")
@@ -3090,9 +3108,7 @@ def _seed_curve(seed: str, theta: np.ndarray) -> tuple[dict[str, Any], np.ndarra
     and its dy, dx at angles `theta`, each less its mean. Refused when it
     leaves one of them further from its own angles than a stage curve may
     leave unmeasured: half a turn's curve is none of the other half."""
-    meta, a = load_h5(seed)
-    if not {"theta_deg", "dy_px", "dx_px"} <= set(a):
-        raise Refused(f"seed {seed}: not a stage curve or a curve (no theta_deg, dy_px, dx_px)")
+    meta, a = _curve(seed, f"seed {seed}", "a stage curve or a curve")
     at, off = _uncovered(a["theta_deg"], theta)
     if off > STAGE_GAP_DEG / 2:
         raise Refused(f"seed {seed}: {off:.1f}° from its nearest angle at the scan's {at:.1f}°; it does not cover the scan's angles")
@@ -3118,9 +3134,7 @@ def _whole_turn(path: Path, name: str) -> tuple[dict[str, Any], dict[str, np.nda
     artifact over a whole turn: what a stage curve is made of."""
     if not path.exists():
         raise Refused(f"{name}: {path} does not exist")
-    meta, a = load_h5(path)
-    if not {"theta_deg", "dy_px", "dx_px"} <= set(a) or "tilt_deg" not in meta:
-        raise Refused(f"{name}: not an align.curve_measure artifact (no theta_deg, dy_px, dx_px, tilt_deg)")
+    meta, a = _curve(path, name, "an align.curve_measure artifact", ("tilt_deg",))
     if (gap := _gap(a["theta_deg"])) > STAGE_GAP_DEG:
         raise Refused(f"{name}: leaves {gap:.1f}° of the turn unmeasured; a stage curve needs a whole turn")
     return meta, a

@@ -220,6 +220,15 @@ def test_a_pair_is_refused_on_other_energies_or_a_table_of_an_earlier_stack(stac
         dispatch.validate(REGISTRY["particles.table"], {"series": "s", "segmentation": seg.artifacts[0], "voxel_um": VX, "overwrite": True}, p)
 
 
+def test_a_table_is_refused_a_file_that_is_no_segmentation(project):
+    dispatch.run("project.workflow", {"kind": "lamino", "xanes": True}, project=project, caller="cli")
+    bare = project.work_dir / "x_particles.h5"
+    with h5py.File(bare, "w") as f:
+        f["labels"] = np.zeros((2, 2, 2), np.int32)
+    with pytest.raises(Refused, match="x_particles.h5 is not a segmentation of particles.segment"):
+        dispatch.validate(REGISTRY["particles.table"], {"series": "s", "segmentation": str(bare), "voxel_um": VX}, project)
+
+
 def test_a_particle_with_no_core_voxel_has_spectra_of_none():
     # The highest label's particle lies outside the core, here all of it.
     core = np.zeros((4, 4, 4), np.int32)

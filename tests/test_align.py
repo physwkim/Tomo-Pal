@@ -560,6 +560,10 @@ def test_curve_apply_refuses_another_scans_curve(project, run_job):
     save_h5(project.work_dir / "c.h5", {"tag": "a", "next_center_px": 16.5}, theta_deg=theta, dy_px=np.zeros(4), dx_px=np.zeros(4))
     with pytest.raises(Refused, match="measured on scan a, not b"):
         run_job(project, "align.curve_apply", {"tag": "b", "curve": "c.h5", "new_tag": "n"})
+    with h5py.File(project.work_dir / "bare.h5", "w") as f:
+        f.update({"theta_deg": theta, "dy_px": np.zeros(4), "dx_px": np.zeros(4)})
+    with pytest.raises(Refused, match="bare.h5: not an align.curve_measure artifact \\(no meta\\)"):
+        run_job(project, "align.curve_apply", {"tag": "b", "curve": "bare.h5", "new_tag": "n"})
 
 
 def test_curve_apply_writes_a_float_scan_unrounded(project, run_job):
@@ -1334,6 +1338,20 @@ def test_kept_curves_make_a_stage_curve_in_another_project(project, shelf_dir, t
     assert with_more.curves == r.curves and with_more.arrays["dx_px"].shape == (2, 720)
     half, junk = with_more.left_out
     assert half.startswith("half.h5: leaves 180.6° of the turn unmeasured") and junk.startswith("junk.h5: ")
+    # An h5 without the meta every curve has is left out too, and refused as a curve where it is passed.
+    bare = shelf_dir / "bare.h5"
+    with h5py.File(bare, "w") as f:
+        f.update({"theta_deg": theta, "dy_px": np.zeros(theta.size), "dx_px": np.zeros(theta.size)})
+    with h5py.File(shelf_dir / "odd.h5", "w") as f:
+        f.attrs["meta"] = "not json"
+    left_out = ["bare.h5: not an align.curve_measure artifact (no meta)", half, junk, "odd.h5: not an align.curve_measure artifact (no meta)"]
+    assert run(project, "align.stage_shelf").left_out == left_out
+    (shelf_dir / "odd.h5").unlink()
+    with pytest.raises(Refused, match="not an align.curve_measure artifact \\(no meta\\)"):
+        run(project, "align.stage_curve", curves=[a.kept, str(bare)])
+    with pytest.raises(Refused, match=f"seed {re.escape(str(bare))}: not a stage curve or a curve \\(no meta\\)"):
+        curve._seed_curve(str(bare), theta)
+    bare.unlink()
     # Another beamtime's project makes its stage curve of them where they are.
     raw = tmp_path / "raw2"
     raw.mkdir()

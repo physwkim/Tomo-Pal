@@ -526,7 +526,16 @@ def labels_on(
     return lab_t, sol_t, reg
 
 
+def _segmentation(path: str) -> None:
+    """Refused unless `path` is particles.segment's file."""
+    with h5py.File(path, "r") as f:
+        held = json.loads(f.attrs.get("meta", "{}"))
+        if "voxel_um" not in held or not {"labels", "solid"} <= set(f):
+            raise Refused(f"{Path(path).name} is not a segmentation of particles.segment")
+
+
 def _bind_table(p: TableParams, project: Project) -> TableParams:
+    _segmentation(p.segmentation)
     stacked(project, p.series)
     return p
 
@@ -546,6 +555,7 @@ def table(ctx: Context, p: TableParams) -> TableResult:
     ctx.project.reload()
     stack, path = stacked(ctx.project, p.series)
     stamp = _stamp(path)
+    _segmentation(p.segmentation)
     meta, arr = load_h5(p.segmentation)
     ratio = int(round(p.voxel_um / meta["voxel_um"]))
     if ratio < 1 or abs(p.voxel_um / meta["voxel_um"] - ratio) > 0.05:
