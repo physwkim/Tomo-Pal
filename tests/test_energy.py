@@ -356,7 +356,7 @@ def test_each_energys_final_volume_registers_to_the_references_moved_turned_and_
         run_job(p, "energy.register", {"series": "s"})
     _decided(p)
     os.remove(_final(p, "lo", _sample(seed=1)))
-    with pytest.raises(Refused, match=r"scan lo's final volume \S+/final_lo_\S+\.h5 does not exist"):
+    with pytest.raises(Refused, match=r"scan lo's final volume \S+[/\\]final_lo_\S+\.h5 does not exist"):
         run_job(p, "energy.register", {"series": "s"})
     _final(p, "lo", _sample(seed=1))
     _final(p, "hi", _sample((1.33, -2.71, 4.18), seed=2))

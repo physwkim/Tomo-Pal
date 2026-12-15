@@ -3225,7 +3225,7 @@ def test_a_new_project_takes_the_workflow_picked_its_energies_suggested(app, tmp
     assert detect(str(raw)) == ("2 scans · at 8332.9 eV", False)
     _fly(raw, "c", 8340.0)
     assert detect(str(raw)) == ("3 scans · energies 8332.9–8340.0 eV in 2 steps", True)
-    with pytest.raises(TomoPalError, match="No such file"):
+    with pytest.raises(TomoPalError, match=re.escape(str(tmp_path / "none"))):
         detect(str(tmp_path / "none"))
 
     d = NewProjectDialog()
@@ -3245,7 +3245,7 @@ def test_a_new_project_takes_the_workflow_picked_its_energies_suggested(app, tmp
     # Given project.toml's path, no work directory is asked.
     d = NewProjectDialog(str(tmp_path / "v" / "project.toml"))
     d.set_raw(str(tmp_path / "none"))
-    assert "No such file" in d.detected.text() and d.create_button.isEnabled()
+    assert str(tmp_path / "none") in d.detected.text() and d.create_button.isEnabled()
     d.create_button.click()
     assert d.project.data.geometry.kind == "lamino" and d.project.data.energy is None
 

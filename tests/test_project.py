@@ -339,7 +339,7 @@ def test_what_a_living_process_holds_is_left_to_it(project):
     with subprocess.Popen(
         [sys.executable, "-c", _KILLED, str(project.path), "held"], stdin=subprocess.PIPE, stdout=subprocess.PIPE
     ) as child:
-        assert child.stdout.readline() == b"held\n"
+        assert child.stdout.readline().strip() == b"held"
         assert [(s.tag, s.bin) for s in Project(project.path).data.scan] == [("a", 4), ("n", 2)]
         assert (a.read_bytes(), n.read_bytes()) == (b"new", b"new")
         child.stdin.close()
