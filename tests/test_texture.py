@@ -259,3 +259,30 @@ def test_a_texture_job_holds_every_file_its_parts_read_and_write(fitted, run_job
     for name, doing in held:
         path = str((at / name).resolve())
         assert jobs.busy(p, jobs.list_(p), set(), {path}) == (st, doing, path), name
+
+
+@pytest.mark.slow
+def test_a_texture_job_an_earlier_version_recorded_holds_what_the_project_has_now(fitted):
+    p = fitted
+    # Its params name no volume, base or fit: they are read off the project.
+    d = jobs.jobs_dir(p) / "20260101-000000-chem.texture-abcd"
+    d.mkdir(parents=True)
+    st = jobs.JobState(
+        id=d.name, project=str(p.path), op="chem.texture", params={"series": "s", "overwrite": False}, caller="cli",
+        gpu=None, status="running", created="2026-01-01T00:00:00", host="elsewhere",
+    )
+    (d / "state.json").write_text(st.model_dump_json())
+    at = p.work_dir / "artifacts"
+    held = [
+        (at / "s_stack.h5", "reading"),
+        (at / "s_register.h5", "reading"),
+        (at / "s_chem_fit_wl_quad5.h5", "reading"),
+        (scans.final(p, "e9"), "reading"),
+        (scans.final(p, "e3"), "reading"),
+        (at / "s_particles.h5", "writing"),
+        (at / "s_texture_spectrum.h5", "writing"),
+        (at / "s_chem_fit_wl_quad5_tex.h5", "writing"),
+    ]
+    for path, doing in held:
+        path = str(path.resolve())
+        assert jobs.busy(p, jobs.list_(p), set(), {path}) == (st, doing, path), path

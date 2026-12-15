@@ -110,15 +110,28 @@ def _series_scans(p: Any, project: Project) -> list[str]:
     return [s.tag for s in project.reload().scan if s.series == p.series]
 
 
+def _as_bound(p: Any, project: Project) -> Any:
+    """`p` as its bind fills it in: where no bind did, params a job of an
+    earlier version recorded, with the volume and base fit the project
+    records now; None where it records none."""
+    now: dict[str, Any] = {}
+    if p.volume is None:
+        try:
+            now["volume"] = str(_reference(project, p.series)[1])
+        except Refused:
+            pass  # its submit is refused
+    if "fit" in type(p).model_fields and p.fit is None:
+        found = fits(project, p.series, dichroism=False, box=None)
+        base = project.work_dir / p.base if p.base else next(iter(found), None)
+        if base is not None:
+            now |= {"base": str(base.resolve()), "fit": _asked(base)}
+    return p.model_copy(update=now)
+
+
 def _reference_reads(p: Any, project: Project) -> list[str]:
-    """Of params no bind filled in, the reference's final volume the project
-    records now; a bound `volume` is read as an input."""
-    if p.volume is not None:
-        return []
-    try:
-        return [str(_reference(project, p.series)[1])]
-    except Refused:
-        return []  # its submit is refused
+    """The reference's final volume `volume` (`_as_bound`)."""
+    volume = _as_bound(p, project).volume
+    return [] if volume is None else [volume]
 
 
 def segment(s: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -625,15 +638,17 @@ def _bind_texture(p: TextureParams, project: Project) -> TextureParams:
             raise Exists(e.what, name) from e
         except Refused as e:
             raise Refused(f"{name}: {e}") from e
-    fit = p.fit
-    if fit is None:
-        fit = fit_params(base).model_dump(mode="json", exclude={"series", "dichroism", "out", "overwrite"})
-    return p.model_copy(update={"base": str(base), "fit": fit, "volume": vol})
+    return p.model_copy(update={"base": str(base), "fit": _asked(base) if p.fit is None else p.fit, "volume": vol})
+
+
+def _asked(base: Path) -> dict[str, Any]:
+    """The params fit `base` was asked, as chem.texture's `fit` takes them."""
+    return fit_params(base).model_dump(mode="json", exclude={"series", "dichroism", "out", "overwrite"})
 
 
 def _texture_fit(p: TextureParams) -> FitParams | None:
     """The chem.fit chem.texture runs: `fit` with the dichroism out; None
-    for params no bind filled in."""
+    without `fit`."""
     if p.fit is None:
         return None
     return FitParams.model_validate({**p.fit, "series": p.series, "dichroism": True, "out": None, "overwrite": True})
@@ -642,16 +657,17 @@ def _texture_fit(p: TextureParams) -> FitParams | None:
 def _texture_writes(p: TextureParams, project: Project) -> tuple[list[str], list[Path]]:
     """Its chem.particles', chem.texture_spectrum's and chem.fit's outs."""
     outs = [_particles_out(p, project), _spectrum_out(p, project)]
-    if (fit := _texture_fit(p)) is not None:
+    if (fit := _texture_fit(_as_bound(p, project))) is not None:
         outs.append(_fit_out(fit, project))
     return [], [project.work_dir / o["out"] for o in outs]
 
 
 def _texture_reads(p: TextureParams, project: Project) -> list[str]:
-    """What its chem.particles, chem.texture_spectrum and chem.fit read;
-    `base` is read as an input."""
+    """The fit it starts from, `base`, and what its chem.particles,
+    chem.texture_spectrum and chem.fit read (`_as_bound`)."""
+    p = _as_bound(p, project)
     fit = _texture_fit(p)
-    return [*_particles_reads(p, project), *(_fit_reads(fit, project) if fit else [])]
+    return [*_particles_reads(p, project), *([p.base] if p.base else []), *(_fit_reads(fit, project) if fit else [])]
 
 
 @op(
