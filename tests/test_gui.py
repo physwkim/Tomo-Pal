@@ -2612,6 +2612,12 @@ def _job(op, params, result, id=None, status="done"):
     )
 
 
+def test_the_register_summary_counts_an_energy_unmeasured_as_one_to_check(app, win):
+    scans = [{"state": s} for s in ("reference", "registered", "unmeasured", "check")]
+    win.tabs["Energy"].on_job(_job("energy.register", {"series": "x"}, {"reference": "a", "scans": scans}, id="j"))
+    assert win.statusBar().currentMessage() == "Energy: job j: 1 of 3 energies registered to a; 2 to check"
+
+
 def test_decide_roll_takes_the_picked_tile_else_the_found_one(app, win, monkeypatch):
     at, ran = win.tabs["Align"], []
     monkeypatch.setattr(win.runner, "run", lambda op, p, done, channel=None, failed=None: ran.append((op, p)))
