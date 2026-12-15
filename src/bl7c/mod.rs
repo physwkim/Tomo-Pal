@@ -134,97 +134,184 @@ pub(crate) struct Layout {
     pub theta: Vec<f32>,
 }
 
-/// Every scan folder under `root`, in name order. A scan folder is not
-/// descended into; hidden folders are skipped. A link to a folder inside
-/// the root is not followed: a scan is listed by its folder's own path,
-/// which is its identity. A link that leaves the root is followed unless
-/// the folder was visited already, as one up the tree was.
+/// Every scan folder under `root`, in name order, with the folders laid
+/// out as a scan that cannot be imported.
 pub fn discover(root: &Path) -> Result<Discovery, Error> {
+    let f = folders(root)?;
     let mut d = Discovery {
         scans: Vec::new(),
-        skipped: Vec::new(),
+        skipped: f.skipped,
     };
-    let real = fs::canonicalize(root).map_err(|e| Error::Io(root.to_owned(), e))?;
-    walk(
-        root,
-        root,
-        &real,
-        &mut d,
-        &mut HashSet::from([real.clone()]),
-    )?;
-    Ok(d)
-}
-
-fn walk(
-    root: &Path,
-    dir: &Path,
-    real_root: &Path,
-    d: &mut Discovery,
-    seen: &mut HashSet<PathBuf>,
-) -> Result<(), Error> {
-    // One folder or name it cannot read is skipped and said; the rest is listed.
-    let at = |name: &str| {
-        [rel(root, dir), name.to_owned()]
-            .join("/")
-            .trim_start_matches('/')
-            .to_owned()
-    };
-    let listed = fs::read_dir(dir).and_then(|it| it.collect::<Result<Vec<_>, _>>());
-    let entries = match listed {
-        Ok(v) => v,
-        Err(e) if dir != root => {
-            d.skipped
-                .push((rel(root, dir), Error::Io(dir.to_owned(), e).to_string()));
-            return Ok(());
-        }
-        Err(e) => return Err(Error::Io(dir.to_owned(), e)),
-    };
-    let mut names = Vec::new();
-    for e in entries {
-        match e.file_name().into_string() {
-            Ok(name) if !name.starts_with('.') => names.push(name),
-            Ok(_) => {}
-            Err(name) => d
-                .skipped
-                .push((at(&name.to_string_lossy()), "name is not UTF-8".into())),
-        }
-    }
-    names.sort();
-    for name in names {
-        let path = dir.join(&name);
-        if !path.is_dir() {
-            continue;
-        }
-        match fs::canonicalize(&path) {
-            Ok(real) => {
-                if link_in(&path, &real, real_root) || !seen.insert(real) {
-                    continue;
-                }
-            }
-            Err(e) => {
-                d.skipped
-                    .push((rel(root, &path), Error::Io(path, e).to_string()));
-                continue;
-            }
-        }
-        if !is_scan_dir(&path) {
-            walk(root, &path, real_root, d, seen)?;
-            continue;
-        }
-        let raw = rel(root, &path);
+    for raw in f.scans {
         match open(root, &raw) {
             Ok(l) => d.scans.push(l.scan),
             Err(e) => d.skipped.push((raw, e.to_string())),
         }
     }
-    Ok(())
+    d.skipped.sort();
+    Ok(d)
 }
 
-/// Whether `path`, really `real`, is a link to a folder inside the root,
-/// really `real_root`: that folder is a scan's by its own path alone.
-fn link_in(path: &Path, real: &Path, real_root: &Path) -> bool {
-    real.starts_with(real_root)
-        && fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
+/// Refused unless `raw` is a scan folder `discover` names so: a name it
+/// does not give may lead to another folder once a link changes.
+pub(crate) fn listed(root: &Path, raw: &str) -> Result<(), Error> {
+    let f = folders(root)?;
+    if f.scans.iter().any(|name| name == raw) {
+        return Ok(());
+    }
+    Err(Error::Refused(
+        match f.skipped.into_iter().find(|(name, _)| name == raw) {
+            Some((_, why)) => format!("raw {raw:?}: {why}"),
+            None => format!(
+                "raw {raw:?} is no scan folder under the raw root; pass it as scan.discover \
+                 lists it: names match byte for byte, and a Mac writes Korean as NFD"
+            ),
+        },
+    ))
+}
+
+/// The scan folders under `root` by name, and the folders skipped.
+struct Folders {
+    /// In name order.
+    scans: Vec<String>,
+    skipped: Vec<(String, String)>,
+}
+
+/// A scan folder is named by its path from the root, and by one only. A
+/// scan folder is not descended into; hidden folders are skipped. A link
+/// is not followed to the root, into it or to a folder holding it or the
+/// link (another name of a folder the walk names by its own path, or a
+/// loop), nor straight to a scan folder, whose name a re-pointed link
+/// would give another folder. A folder links reach by two names has
+/// neither: which one is the scan's cannot be told by their order.
+fn folders(root: &Path) -> Result<Folders, Error> {
+    let real = fs::canonicalize(root).map_err(|e| Error::Io(root.to_owned(), e))?;
+    let mut w = Walk {
+        root,
+        real_root: real.clone(),
+        seen: HashSet::from([real.clone()]),
+        again: Vec::new(),
+        to_scans: Vec::new(),
+        scans: Vec::new(),
+        skipped: Vec::new(),
+    };
+    w.walk(root, &real)?;
+    let mut f = Folders {
+        scans: Vec::new(),
+        skipped: w.skipped,
+    };
+    for (raw, real) in &w.scans {
+        let mut all = vec![raw.clone()];
+        for (dir, name) in &w.again {
+            if let Ok(rest) = real.strip_prefix(dir) {
+                let parts = std::iter::once(name.clone())
+                    .chain(rest.iter().map(|c| c.to_string_lossy().into_owned()))
+                    .filter(|p| !p.is_empty());
+                all.push(parts.collect::<Vec<_>>().join("/"));
+            }
+        }
+        if all.len() == 1 {
+            f.scans.push(raw.clone());
+            continue;
+        }
+        let why = format!(
+            "{} are one folder: remove all but one of the links that name it",
+            all.join(" and ")
+        );
+        f.skipped
+            .extend(all.into_iter().map(|name| (name, why.clone())));
+    }
+    let named: HashSet<_> = w.scans.iter().map(|(_, real)| real).collect();
+    for (raw, real) in w.to_scans {
+        if !named.contains(&real) {
+            f.skipped.push((
+                raw,
+                "a link to a scan folder, which is named by its own path: link the folder holding it"
+                    .into(),
+            ));
+        }
+    }
+    Ok(f)
+}
+
+struct Walk<'a> {
+    root: &'a Path,
+    real_root: PathBuf,
+    /// Each folder visited, by its real path.
+    seen: HashSet<PathBuf>,
+    /// A folder visited that a second name reached, not visited again.
+    again: Vec<(PathBuf, String)>,
+    /// Links straight to a scan folder, not followed.
+    to_scans: Vec<(String, PathBuf)>,
+    scans: Vec<(String, PathBuf)>,
+    skipped: Vec<(String, String)>,
+}
+
+impl Walk<'_> {
+    fn walk(&mut self, dir: &Path, real_dir: &Path) -> Result<(), Error> {
+        let root = self.root;
+        // One folder or name it cannot read is skipped and said; the rest is listed.
+        let listed = fs::read_dir(dir).and_then(|it| it.collect::<Result<Vec<_>, _>>());
+        let entries = match listed {
+            Ok(v) => v,
+            Err(e) if dir != root => {
+                self.skipped
+                    .push((rel(root, dir), Error::Io(dir.to_owned(), e).to_string()));
+                return Ok(());
+            }
+            Err(e) => return Err(Error::Io(dir.to_owned(), e)),
+        };
+        let mut names = Vec::new();
+        for e in entries {
+            match e.file_name().into_string() {
+                Ok(name) if !name.starts_with('.') => names.push(name),
+                Ok(_) => {}
+                Err(name) => {
+                    let at = [rel(root, dir), name.to_string_lossy().into_owned()].join("/");
+                    let at = at.trim_start_matches('/').to_owned();
+                    self.skipped.push((at, "name is not UTF-8".into()));
+                }
+            }
+        }
+        names.sort();
+        for name in names {
+            let path = dir.join(&name);
+            if !path.is_dir() {
+                continue;
+            }
+            let raw = rel(root, &path);
+            let real = match fs::canonicalize(&path) {
+                Ok(real) => real,
+                Err(e) => {
+                    self.skipped.push((raw, Error::Io(path, e).to_string()));
+                    continue;
+                }
+            };
+            let scan = is_scan_dir(&path);
+            if fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
+                if real.starts_with(&self.real_root)
+                    || self.real_root.starts_with(&real)
+                    || real_dir.starts_with(&real)
+                {
+                    continue;
+                }
+                if scan {
+                    self.to_scans.push((raw, real));
+                    continue;
+                }
+            }
+            if !self.seen.insert(real.clone()) {
+                self.again.push((real, raw));
+                continue;
+            }
+            if scan {
+                self.scans.push((raw, real));
+            } else {
+                self.walk(&path, &real)?;
+            }
+        }
+        Ok(())
+    }
 }
 
 fn is_scan_dir(path: &Path) -> bool {
@@ -286,18 +373,6 @@ pub(crate) fn open(root: &Path, raw: &str) -> Result<Layout, Error> {
              lists it: names match byte for byte, and a Mac writes Korean as NFD"
         )));
     };
-    let real_root = fs::canonicalize(root).map_err(|e| Error::Io(root.to_owned(), e))?;
-    let mut at = root.to_path_buf();
-    for name in raw.split('/') {
-        at.push(name);
-        let real = fs::canonicalize(&at).map_err(|e| Error::Io(at.clone(), e))?;
-        if link_in(&at, &real, &real_root) {
-            return Err(Error::Refused(format!(
-                "raw {raw:?} goes through the link {name:?} into the raw root; pass the \
-                 folder's own path, as scan.discover lists it"
-            )));
-        }
-    }
     let lay = if dir.join("metadata.txt").is_file() {
         open_fly(dir.clone(), raw)
     } else if dir.join(DB_META).is_file() {
@@ -675,17 +750,9 @@ mod tests {
         assert_eq!(skipped, ["fly/G_00001"]);
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn a_scan_is_named_by_its_own_path_and_only_links_out_of_the_root_are_followed() {
-        use std::os::unix::fs::symlink;
-        let tmp = tempdir();
-        let (root, away) = (tmp.join("raw"), tmp.join("away"));
-        tree(&root);
-        // Uppercase sorts before the folders they lead to.
-        symlink(root.join("fly/F_00001"), root.join("Latest")).unwrap();
-        symlink(root.join("fly"), root.join("Beamtime")).unwrap();
-        touch(&away.join("K_00001/metadata.txt"), &meta(4, 180.0));
+    /// A four-frame fly scan folder.
+    fn fly4(dir: &Path) {
+        touch(&dir.join("metadata.txt"), &meta(4, 180.0));
         for f in [
             "TOMO_00000",
             "TOMO_00001",
@@ -693,30 +760,83 @@ mod tests {
             "TOMO_00003",
             "FF_00000",
         ] {
-            touch(&away.join("K_00001").join(format!("{f}.tif")), "");
+            touch(&dir.join(format!("{f}.tif")), "");
         }
-        // Another disk, linked in twice, that links back in.
+    }
+
+    fn named(d: &Discovery) -> (Vec<&str>, Vec<&str>) {
+        let scans = d.scans.iter().map(|s| s.raw.as_str()).collect();
+        (
+            scans,
+            d.skipped.iter().map(|(raw, _)| raw.as_str()).collect(),
+        )
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_scan_is_named_by_its_own_path_whatever_links_lead_to_it() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempdir();
+        let (root, away) = (tmp.join("raw"), tmp.join("away"));
+        tree(&root);
+        fly4(&away.join("K_00001"));
+        fly4(&away.join("K_00002"));
+        // Uppercase sorts before the folders they lead to.
+        symlink(root.join("fly/F_00001"), root.join("Latest")).unwrap();
+        symlink(root.join("fly"), root.join("Beamtime")).unwrap();
         symlink(&away, root.join("disk2")).unwrap();
-        symlink(&away, root.join("disk3")).unwrap();
+        symlink(away.join("K_00002"), root.join("Last")).unwrap();
+        symlink(&tmp, root.join("up")).unwrap();
         symlink(root.join("fly"), away.join("back")).unwrap();
+        symlink(&away, away.join("loop")).unwrap();
         let d = discover(&root).unwrap();
-        let raws: Vec<_> = d.scans.iter().map(|s| s.raw.as_str()).collect();
-        assert_eq!(
-            raws,
-            [
-                "360도 step/S_N3_proj",
-                "disk2/K_00001",
-                "fly/F_00001",
-                "fly/H_00001"
-            ]
-        );
-        let skipped: Vec<_> = d.skipped.iter().map(|(raw, _)| raw.as_str()).collect();
-        assert_eq!(skipped, ["fly/G_00001"]);
-        for raw in ["Latest", "Beamtime/F_00001"] {
-            let e = open(&root, raw).err().unwrap();
+        let scans = [
+            "360도 step/S_N3_proj",
+            "disk2/K_00001",
+            "disk2/K_00002",
+            "fly/F_00001",
+            "fly/H_00001",
+        ];
+        assert_eq!(named(&d), (scans.to_vec(), vec!["fly/G_00001"]));
+        for raw in [
+            "Latest",
+            "Beamtime/F_00001",
+            "Last",
+            "up/raw/fly/F_00001",
+            "disk2/back/F_00001",
+            "disk2/loop/K_00001",
+        ] {
+            let e = listed(&root, raw).err().unwrap();
             assert!(matches!(e, Error::Refused(_)), "{e}");
         }
-        assert!(open(&root, "disk2/K_00001").is_ok());
+        let out = tmp.join("x.h5");
+        let e = import(&root, "up/raw/fly/F_00001", &out, 1, &mut |_, _| true);
+        assert!(matches!(e, Err(Error::Refused(_))));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_two_links_lead_to_is_named_by_neither_whatever_their_order() {
+        use std::os::unix::fs::symlink;
+        for other in ["A", "z"] {
+            let tmp = tempdir();
+            let (root, away) = (tmp.join("raw"), tmp.join("away"));
+            fs::create_dir_all(&root).unwrap();
+            fly4(&away.join("x/K_00001"));
+            fly4(&tmp.join("lone/K_00009"));
+            symlink(&away, root.join("disk2")).unwrap();
+            symlink(away.join("x"), root.join(other)).unwrap();
+            // Its scan named by no path of its own.
+            symlink(tmp.join("lone/K_00009"), root.join("Latest")).unwrap();
+            let d = discover(&root).unwrap();
+            let mut two: [String; 2] = [format!("{other}/K_00001"), "disk2/x/K_00001".into()];
+            two.sort();
+            let mut skipped = vec!["Latest", &two[0], &two[1]];
+            skipped.sort();
+            assert_eq!(named(&d), (vec![], skipped));
+            let e = listed(&root, "disk2/x/K_00001").err().unwrap();
+            assert!(e.to_string().contains("are one folder"), "{e}");
+        }
     }
 
     #[test]

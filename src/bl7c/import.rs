@@ -13,7 +13,7 @@ use tiff::decoder::{Decoder, DecodingResult};
 use tiff::ColorType;
 
 use super::bin::bin_mean;
-use super::{h5, h5_dims, open, Error, Frame, Layout, Scan};
+use super::{h5, h5_dims, listed, open, Error, Frame, Layout, Scan};
 
 /// Frames decoded in parallel per h5 write, cut to whole angles (at least one).
 const BATCH: usize = 32;
@@ -51,6 +51,7 @@ pub fn import(
     if bin == 0 {
         return Err(Error::Refused("bin must be at least 1".into()));
     }
+    listed(root, raw)?;
     let lay = open(root, raw)?;
     let (Some(parent), Some(_)) = (out.parent(), out.file_name()) else {
         return Err(Error::Refused(format!(
