@@ -265,13 +265,16 @@ def recover(
     removed."""
     root = beside.parent
     for journal in root.glob(f".{glob.escape(beside.name)}.*.scratch"):
-        with suppress(FileNotFoundError):
-            with locks.locked(journal, "r+", 0) as f:
-                if f is None:
-                    continue
-                for x in _lines(f):
-                    (root / x["scratch"]).unlink(missing_ok=True)
-            _forget(journal)
+        with ExitStack() as lock:
+            try:
+                f = lock.enter_context(locks.locked(journal, "r+", 0))
+            except FileNotFoundError:
+                continue
+            if f is None:
+                continue
+            for x in _lines(f):
+                (root / x["scratch"]).unlink(missing_ok=True)
+            _drop(journal, lock)
     dead: list[tuple[Path, ExitStack, list[dict[str, Any]], bool | None]] = []
     try:
         # A process's inner blocks before its outer ones.
@@ -316,13 +319,24 @@ def recover(
                 pins = [(root / p).with_name(x["pin"]) for x in lines if "pin" in x for p in x["put"]]
                 for old in [*files.values(), *pins]:
                     old.unlink(missing_ok=True)
-            lock.close()
-            # Windows removes no file its maker has open: an empty one's lives.
-            with suppress(PermissionError):
-                journal.unlink(missing_ok=True)
+            _drop(journal, lock)
     finally:
         for _, lock, _, _ in dead:
             lock.close()
+
+
+def _drop(journal: Path, lock: ExitStack) -> None:
+    """A dead holder's `journal`, which `lock` holds, removed and let go:
+    removed first, so a maker that takes the lock next finds the name gone
+    and makes it again (`_journal`). Windows removes no open file: there it
+    is removed once let go, unless its maker has it open."""
+    try:
+        journal.unlink(missing_ok=True)
+    except PermissionError:
+        lock.close()
+        with suppress(PermissionError):
+            journal.unlink(missing_ok=True)
+    lock.close()
 
 
 @contextmanager
