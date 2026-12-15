@@ -7,6 +7,7 @@ import h5py
 import numpy as np
 import pytest
 import tomli_w
+from conftest import JOB_S
 from pydantic import ValidationError
 from scipy import ndimage
 
@@ -476,7 +477,7 @@ def test_a_done_registration_answers_its_params_again_until_a_final_volume_chang
     old = time.time() - 60
     for f in [*finals, *(p.work_dir / s.h5 for s in p.data.scan)]:
         os.utime(f, (old, old))
-    done = jobs.wait(p, jobs.submit(p, "energy.register", {"series": "s"}, "cli").id, 30)
+    done = jobs.wait(p, jobs.submit(p, "energy.register", {"series": "s"}, "cli").id, JOB_S)
     assert done.status == "done"
     assert jobs.answering(p, "energy.register", {"series": "s"}).id == done.id
     _final(p, "hi", _sample((0.5, 0.0, 0.0), seed=3))

@@ -12,7 +12,7 @@ from pathlib import Path
 import h5py
 import jobops
 import numpy as np
-from conftest import GPU
+from conftest import GPU, JOB_S
 import psutil
 import pytest
 
@@ -61,7 +61,7 @@ def test_a_job_runs_detached_and_records_its_result(project):
     assert (st.status in jobs.ACTIVE, st.gpu) == (True, None)
     if os.name == "posix":
         assert os.getpgid(st.pid) == st.pid
-    st = jobs.wait(project, st.id, 20)
+    st = jobs.wait(project, st.id, JOB_S)
     assert (st.status, st.progress, st.message, st.error) == ("done", 1.0, "", None)
     out = project.work_dir / "artifacts/steps4.txt"
     assert st.result["artifacts"] == [str(out)] and out.read_text() == "4"
@@ -73,7 +73,7 @@ def test_a_job_runs_detached_and_records_its_result(project):
 
 
 def test_a_failing_op_fails_its_job(project):
-    st = jobs.wait(project, jobs.submit(project, "test.steps", {"fail_at": 1}, "gui").id, 20)
+    st = jobs.wait(project, jobs.submit(project, "test.steps", {"fail_at": 1}, "gui").id, JOB_S)
     assert (st.status, st.error, st.message) == ("failed", "RuntimeError: failed at step 1", "step 1")
     assert "RuntimeError: failed at step 1" in (jobs.jobs_dir(project) / st.id / "out.log").read_text()
 
@@ -81,7 +81,7 @@ def test_a_failing_op_fails_its_job(project):
 def test_a_jobs_out_log_is_utf8_whatever_the_locale(project, monkeypatch):
     # Windows' locale encoding, which has no Korean.
     monkeypatch.setenv("PYTHONIOENCODING", "cp1252")
-    st = jobs.wait(project, jobs.submit(project, "test.steps", {"n": 1, "say": "단면 slice"}, "gui").id, 20)
+    st = jobs.wait(project, jobs.submit(project, "test.steps", {"n": 1, "say": "단면 slice"}, "gui").id, JOB_S)
     assert st.status == "done"
     assert "단면 slice" in (jobs.jobs_dir(project) / st.id / "out.log").read_text(encoding="utf-8")
 
@@ -117,10 +117,10 @@ def test_an_existing_or_queued_output_is_refused_at_submit(project):
     with pytest.raises(Refused, match=f"job {first.id} is writing .*{out}"):
         jobs.submit(project, "test.steps", {"n": 2}, "cli")
     assert last_log(project)["status"] == "refused"
-    assert jobs.wait(project, first.id, 20).status == "done"
+    assert jobs.wait(project, first.id, JOB_S).status == "done"
     with pytest.raises(Refused, match="steps2.txt exists; pass overwrite"):
         jobs.submit(project, "test.steps", {"n": 2}, "cli")
-    st = jobs.wait(project, jobs.submit(project, "test.steps", {"n": 2, "overwrite": True}, "cli").id, 20)
+    st = jobs.wait(project, jobs.submit(project, "test.steps", {"n": 2, "overwrite": True}, "cli").id, JOB_S)
     assert st.status == "done"
 
 
@@ -152,8 +152,8 @@ def test_what_an_active_job_writes_or_reads_is_refused_to_the_other_calls(projec
             dispatch.run("test.touch", {"out": str(out), "overwrite": True}, project=project, caller="cli")
         assert out.read_text() == "old"
     assert jobs.list_(project) == [jobs.get(project, job.id)]
-    assert jobs.wait(project, job.id, 20).status == "done"
-    assert jobs.wait(project, jobs.submit(project, "test.steps", {"n": 3, "src": str(a)}, "cli").id, 20).status == "done"
+    assert jobs.wait(project, job.id, JOB_S).status == "done"
+    assert jobs.wait(project, jobs.submit(project, "test.steps", {"n": 3, "src": str(a)}, "cli").id, JOB_S).status == "done"
     dispatch.run("test.touch", {"out": "b.txt", "overwrite": True}, project=project, caller="cli")
     assert b.read_text() == "touched"
 
@@ -169,7 +169,7 @@ def test_a_file_a_job_writes_is_not_adopted_nor_written_while_adopted(project, m
     for name, params in [("scan.adopt", {"tag": "v", "h5": str(v), "bin": 1, "kind": "step"}), ("recon.adopt", {"tag": "s", "volume": str(v)})]:
         with pytest.raises(Refused, match=f"job {job.id} is writing .*v.h5"):
             dispatch.run(name, params, project=project, caller="cli")
-    assert jobs.wait(project, job.id, 20).status == "done"
+    assert jobs.wait(project, job.id, JOB_S).status == "done"
 
     def meanwhile(path, scan):
         with pytest.raises(Refused, match=r"a call of recon.adopt \(cli\) is reading .*v.h5"):
@@ -200,14 +200,14 @@ def test_busy_names_the_active_job_on_a_file_from_states_already_read(project):
 
 
 def test_a_done_job_answers_a_submit_of_its_params_until_what_it_read_changes(project):
-    first = jobs.wait(project, jobs.submit(project, "test.steps", {"n": 2}, "cli").id, 20)
+    first = jobs.wait(project, jobs.submit(project, "test.steps", {"n": 2}, "cli").id, JOB_S)
     assert jobs.answering(project, "test.steps", {"n": 2, "overwrite": False}).id == first.id
     assert jobs.answering(project, "test.steps", {"n": 2, "overwrite": True}) is None
     assert jobs.answering(project, "test.steps", {"n": 2, "dt": 0.01}) is None
     assert jobs.answering(project, "test.steps", {"n": 3}) is None
     # The newest job writing the output answers, or none.
     second = jobs.submit(project, "test.steps", {"n": 2, "dt": 0.01, "overwrite": True}, "cli")
-    assert jobs.wait(project, second.id, 20).status == "done"
+    assert jobs.wait(project, second.id, JOB_S).status == "done"
     assert jobs.answering(project, "test.steps", {"n": 2}) is None
     assert jobs.answering(project, "test.steps", {"n": 2, "dt": 0.01}).id == second.id
     out = project.work_dir / "artifacts/steps2.txt"
@@ -224,7 +224,7 @@ def test_a_done_job_answers_a_submit_of_its_params_until_what_it_read_changes(pr
 
 def test_a_done_job_answers_after_its_own_commit_and_not_after_anothers_while_it_ran(project):
     mine = {"n": 2, "note": True}
-    st = jobs.wait(project, jobs.submit(project, "test.steps", mine, "cli").id, 20)
+    st = jobs.wait(project, jobs.submit(project, "test.steps", mine, "cli").id, JOB_S)
     assert st.status == "done" and st.project_left == project.digest()
     assert jobs.answering(project, "test.steps", mine).id == st.id
     slow = {"n": 4, "dt": 0.5, "note": True}
@@ -233,7 +233,7 @@ def test_a_done_job_answers_after_its_own_commit_and_not_after_anothers_while_it
     while not jobs.get(project, jid).message.startswith("step") and time.monotonic() < deadline:
         time.sleep(0.05)
     project.commit(lambda f: None)
-    st = jobs.wait(project, jid, 20)
+    st = jobs.wait(project, jid, JOB_S)
     assert st.status == "done" and st.project_left is None
     assert jobs.answering(project, "test.steps", slow) is None
 
@@ -253,7 +253,7 @@ def test_cancel_stops_the_job_and_its_children_only(project, sleeper):
     child = int(until(lambda: pid_file.exists() and pid_file.read_text()))
     assert until(lambda: jobs.get(project, st.id).eta_s) > 0
     jobs.cancel(project, st.id)
-    st = jobs.wait(project, st.id, 20)
+    st = jobs.wait(project, st.id, JOB_S)
     assert (st.status, st.result) == ("cancelled", None)
     assert (last_log(project)["status"], last_log(project)["error"]) == ("cancelled", "Cancelled: cancelled")
     until(lambda: gone(child))
@@ -268,7 +268,7 @@ def test_a_job_whose_op_fails_because_the_cancel_killed_its_child_is_cancelled(p
     until((project.work_dir / "artifacts/steps1.txt.child").exists)
     t0 = time.monotonic()
     jobs.cancel(project, st.id)
-    st = jobs.wait(project, st.id, 20)
+    st = jobs.wait(project, st.id, JOB_S)
     assert (st.status, st.error) == ("cancelled", None)
     assert time.monotonic() - t0 < 5
     assert last_log(project)["status"] == "cancelled"
@@ -279,7 +279,7 @@ def test_a_job_deaf_inside_a_call_is_stopped_after_the_grace_and_leaves_no_part(
     until(lambda: list((project.work_dir / "artifacts").glob(".steps1.*.part.txt")))
     t0 = time.monotonic()
     jobs.cancel(project, st.id)
-    st = jobs.wait(project, st.id, 20)
+    st = jobs.wait(project, st.id, JOB_S)
     assert (st.status, st.message) == ("cancelled", "stopped inside a call")
     assert time.monotonic() - t0 < 5
     entry = last_log(project)
@@ -295,7 +295,7 @@ def test_a_job_stopped_inside_a_commit_leaves_the_files_as_the_commit_found_them
     st = jobs.submit(project, "test.held", {"n": 1, "overwrite": True}, "cli")
     until(lambda: out.read_text() == "new")
     jobs.cancel(project, st.id)
-    st = jobs.wait(project, st.id, 20)
+    st = jobs.wait(project, st.id, JOB_S)
     assert (st.status, st.message) == ("cancelled", "stopped inside a call")
     # With no open of the project by anyone.
     until(lambda: out.read_text() == "old", 5)
@@ -313,7 +313,7 @@ def test_a_tidy_that_fails_after_a_stopped_job_leaves_the_jobs_end_and_raises_no
     st = jobs.submit(project, "test.steps", {"n": 1, "dt": 60}, "cli")
     until(lambda: list((project.work_dir / "artifacts").glob(".steps1.*.part.txt")))
     jobs.cancel(project, st.id)
-    jobs.wait(project, st.id, 20)
+    jobs.wait(project, st.id, JOB_S)
     until(lambda: opened)
     st = jobs.get(project, st.id)
     assert (st.status, st.message, st.error) == ("cancelled", "stopped inside a call", None)
@@ -340,7 +340,7 @@ def test_cancel_refuses_a_pid_that_is_not_the_jobs(project, sleeper):
     assert sleeper.poll() is None
     jobs._write(d, real)
     jobs.cancel(project, st.id)
-    assert jobs.wait(project, st.id, 20).status == "cancelled"
+    assert jobs.wait(project, st.id, JOB_S).status == "cancelled"
 
 
 def test_a_job_cancelled_before_its_process_runs_it_is_cancelled(project, monkeypatch):
@@ -348,7 +348,7 @@ def test_a_job_cancelled_before_its_process_runs_it_is_cancelled(project, monkey
     monkeypatch.setattr(jobs, "COMMAND", [sys.executable, "-c", "import time; time.sleep(60)"])
     st = jobs.submit(project, "test.steps", {"n": 1}, "cli")
     assert jobs.cancel(project, st.id).cancel_sent is not None
-    st = jobs.wait(project, st.id, 20)
+    st = jobs.wait(project, st.id, JOB_S)
     assert (st.status, st.message, st.error) == ("cancelled", "stopped before it ran", None)
 
 
@@ -371,7 +371,7 @@ def test_a_cancel_while_the_job_process_starts_waits_for_its_pid(project, monkey
     st = jobs.submit(project, "test.steps", {"n": 1, "dt": 60}, "cli")
     t.join(10)
     assert cancelled[0].pid == st.pid and cancelled[0].cancel_sent is not None
-    assert jobs.wait(project, st.id, 20).status == "cancelled"
+    assert jobs.wait(project, st.id, JOB_S).status == "cancelled"
 
 
 def idle(project, monkeypatch, params):
@@ -450,7 +450,7 @@ def test_a_submit_that_fails_after_starting_the_process_leaves_none_running(proj
     assert not list((project.work_dir / "artifacts").glob(".steps1.*"))
     # Its output is free again.
     again = jobs.submit(project, "test.steps", {"n": 1}, "cli")
-    assert jobs.wait(project, again.id, 20).status == "done"
+    assert jobs.wait(project, again.id, JOB_S).status == "done"
 
 
 def test_a_job_starts_under_its_own_pid_unless_it_was_ended_meanwhile(project, monkeypatch):
@@ -472,7 +472,7 @@ def test_a_job_starts_under_its_own_pid_unless_it_was_ended_meanwhile(project, m
 
 
 def test_a_job_whose_submitter_died_before_starting_it_is_failed(project):
-    st = jobs.wait(project, jobs.submit(project, "test.steps", {"n": 1}, "cli").id, 20)
+    st = jobs.wait(project, jobs.submit(project, "test.steps", {"n": 1}, "cli").id, JOB_S)
     jobs._write(jobs.jobs_dir(project) / st.id, st.model_copy(update={"status": "queued", "pid": None}))
     with pytest.raises(Refused, match=f"job {st.id} is failed"):
         jobs.cancel(project, st.id)
@@ -484,14 +484,14 @@ def test_a_job_process_that_dies_is_marked_failed(project):
     st = jobs.submit(project, "test.steps", {"n": 1, "dt": 60}, "cli")
     until(lambda: jobs.get(project, st.id).status == "running")
     psutil.Process(st.pid).kill()
-    st = jobs.wait(project, st.id, 20)
+    st = jobs.wait(project, st.id, JOB_S)
     assert st.status == "failed" and st.error.startswith("the job process ended without a result")
 
 
 def test_a_job_of_another_host_is_left_to_that_host(project, sleeper, monkeypatch):
     monkeypatch.setattr(gpus, "shown", lambda n: True)  # a machine with these cards
     project.commit(lambda f: setattr(f.gpu, "batch", [2, 3]))
-    st = jobs.wait(project, jobs.submit(project, "test.steps", {"n": 1}, "cli").id, 20)
+    st = jobs.wait(project, jobs.submit(project, "test.steps", {"n": 1}, "cli").id, JOB_S)
     # Queued there on its GPU 2, under a pid that here is the sleeper's.
     there = st.model_copy(update={"status": "queued", "host": "elsewhere", "pid": sleeper.pid, "gpu": 2})
     jobs._write(jobs.jobs_dir(project) / st.id, there)
@@ -567,7 +567,7 @@ def test_a_short_call_claims_its_files_while_it_runs_and_holds_no_submit_back(pr
         t = threading.Thread(target=lambda: other.append(jobs.submit(project, "test.steps", {"n": 1}, "cli")))
         t.start()
         t.join(10)
-        assert other and jobs.wait(project, other[0].id, 20).status == "done"
+        assert other and jobs.wait(project, other[0].id, JOB_S).status == "done"
         # nor another short call; one on its file is refused, a job or not.
         started.clear()
         second = threading.Thread(target=lambda: ended.append(call(out="artifacts/w2.txt")))
@@ -587,12 +587,12 @@ def test_a_short_call_claims_its_files_while_it_runs_and_holds_no_submit_back(pr
     assert len(ended) == 2 and not list((jobs.jobs_dir(project) / "claims").iterdir())
     # A call that died left its claim: it is unlocked, and holds nothing.
     (jobs.jobs_dir(project) / "claims/1-dead.json").write_text(json.dumps({"what": "x", "reads": [], "writes": [out]}))
-    assert jobs.wait(project, jobs.submit(project, "test.steps", {"n": 1, "out": out}, "cli").id, 20).status == "done"
+    assert jobs.wait(project, jobs.submit(project, "test.steps", {"n": 1, "out": out}, "cli").id, JOB_S).status == "done"
     assert not list((jobs.jobs_dir(project) / "claims").iterdir())
 
 
 def test_a_job_of_a_host_gone_silent_is_ended_and_frees_its_output(project, sleeper):
-    st = jobs.wait(project, jobs.submit(project, "test.steps", {"n": 1}, "cli").id, 20)
+    st = jobs.wait(project, jobs.submit(project, "test.steps", {"n": 1}, "cli").id, JOB_S)
     d = jobs.jobs_dir(project) / st.id
     at = lambda ago: datetime.fromtimestamp(time.time() - ago).astimezone().isoformat(timespec="seconds")  # noqa: E731
     there = st.model_copy(update={"status": "running", "host": "elsewhere", "pid": sleeper.pid})
@@ -608,7 +608,7 @@ def test_a_job_of_a_host_gone_silent_is_ended_and_frees_its_output(project, slee
     assert st.status == "failed" and re.match(r"no sign of the job from host elsewhere for \d+ s", st.error)
     assert sleeper.poll() is None
     again = jobs.submit(project, "test.steps", {"n": 1, "overwrite": True}, "cli")
-    assert jobs.wait(project, again.id, 20).status == "done"
+    assert jobs.wait(project, again.id, JOB_S).status == "done"
 
 
 def test_a_running_job_renews_its_sign_of_life(project, monkeypatch):
@@ -629,7 +629,7 @@ def test_a_gpu_job_takes_a_free_batch_gpu(project):
     with dispatch.gpu_lock(0, 0):
         st = jobs.submit(project, "test.gpu_steps", {"n": 1}, "cli")
         assert st.gpu == 1
-        assert jobs.wait(project, st.id, 30).result["gpu"] == 1
+        assert jobs.wait(project, st.id, JOB_S).result["gpu"] == 1
 
 
 def test_a_job_is_given_its_card_as_the_device_cuda_shows_it(project, masked, monkeypatch):
@@ -678,7 +678,7 @@ def test_a_gpu_job_waits_for_its_busy_batch_gpu(project):
         until(lambda: jobs.get(project, st.id).message == f"waiting for GPU {GPU}")
         time.sleep(0.5)
         assert jobs.get(project, st.id).status == "running"
-    st = jobs.wait(project, st.id, 30)
+    st = jobs.wait(project, st.id, JOB_S)
     assert (st.status, st.result["gpu"]) == ("done", GPU)
 
 
@@ -688,14 +688,14 @@ def test_a_gpu_job_refuses_a_gpu_outside_the_batch(project, monkeypatch):
     monkeypatch.setattr(jobs, "_pick_gpu", lambda project: GPU)
     st = jobs.submit(project, "test.gpu_steps", {"n": 1}, "cli")
     project.commit(lambda f: setattr(f.gpu, "batch", [GPU + 1]))
-    st = jobs.wait(project, st.id, 30)
+    st = jobs.wait(project, st.id, JOB_S)
     assert st.status == "failed" and f"runs on a batch GPU [{GPU + 1}]; this process's CUDA runs on GPU {GPU}" in st.error
 
 
 def test_a_job_whose_state_is_unreadable_is_listed_failed_and_hides_no_other(project, monkeypatch):
     synced = []
     monkeypatch.setattr(jobs.os, "fsync", lambda fd: synced.append(fd))
-    first = jobs.wait(project, jobs.submit(project, "test.steps", {"n": 1}, "cli").id, 20)
+    first = jobs.wait(project, jobs.submit(project, "test.steps", {"n": 1}, "cli").id, JOB_S)
     # Every state is on the disk before it takes the name.
     assert synced
     # As a power loss left it; and as another version wrote it.
@@ -704,7 +704,7 @@ def test_a_job_whose_state_is_unreadable_is_listed_failed_and_hides_no_other(pro
     other = jobs.jobs_dir(project) / "20200101-000000-test.steps-0000"
     other.mkdir()
     (other / "state.json").write_text('{"id": 1}')
-    second = jobs.wait(project, jobs.submit(project, "test.steps", {"n": 2}, "cli").id, 20)
+    second = jobs.wait(project, jobs.submit(project, "test.steps", {"n": 2}, "cli").id, JOB_S)
     listed = jobs.list_(project)
     assert sorted((s.id, s.op, s.status) for s in listed) == sorted(
         [(other.name, "test.steps", "failed"), (first.id, "test.steps", "failed"), (second.id, "test.steps", "done")]
@@ -734,7 +734,7 @@ def test_a_state_that_fails_to_be_read_is_raised_and_frees_no_file_of_a_running_
             call()
     failing.clear()
     jobs.cancel(project, st.id)
-    assert jobs.wait(project, st.id, 20).status == "cancelled"
+    assert jobs.wait(project, st.id, JOB_S).status == "cancelled"
     assert len(jobs.list_(project)) == 1
 
 

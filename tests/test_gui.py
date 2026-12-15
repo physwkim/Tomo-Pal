@@ -30,7 +30,7 @@ import numpy as np
 import PySide6.QtCore  # noqa: F401  # silx takes the binding napari's qtpy is pinned to
 import pytest
 import shiboken6
-from conftest import GPU, band_at, pump
+from conftest import GPU, JOB_S, band_at, pump
 from napari._vispy.canvas import VispyCanvas
 from napari._vispy.utils.visual import create_vispy_overlay
 from napari.layers import Image
@@ -2795,7 +2795,7 @@ def test_a_job_another_process_submits_shows_its_end_in_its_tab(app, win, projec
     win.jobs.ended.connect(ended.append)
     win._select("volume", "v.h5")
     # Ended before a poll sees it running: told all the same.
-    st = jobs.wait(project, jobs.submit(project, "export.mip", {"volume": "v.h5", "z": [0, 4]}, "mcp").id, 60)
+    st = jobs.wait(project, jobs.submit(project, "export.mip", {"volume": "v.h5", "z": [0, 4]}, "mcp").id, JOB_S)
     assert st.status == "done"
     assert pump(app, 5, lambda: ended) and [s.id for s in ended] == [st.id]
     assert ex.exported.text().startswith(f"job {st.id}: MIPs of slices [0, 4)")
@@ -2805,7 +2805,7 @@ def test_a_job_another_process_submits_shows_its_end_in_its_tab(app, win, projec
 
 def test_a_volumes_jobs_artifact_picked_shows_with_its_volume_brought_into_view(app, win, project):
     ex = win.tabs["Export"]
-    st = jobs.wait(project, jobs.submit(project, "export.mip", {"volume": "v.h5", "z": [0, 4]}, "mcp").id, 60)
+    st = jobs.wait(project, jobs.submit(project, "export.mip", {"volume": "v.h5", "z": [0, 4]}, "mcp").id, JOB_S)
     assert st.status == "done"
     pump(app, 1.5)
     assert win.volume is None and ex.exported.text() == ""
