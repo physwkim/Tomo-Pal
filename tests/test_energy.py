@@ -608,3 +608,26 @@ def test_the_stack_is_refused_while_the_registration_does_not_hold_or_reads_chec
     run(p, "energy.series", tags=["mid"], series="s", energies_ev=[6500.0])
     with pytest.raises(Refused, match="series s's registration does not hold for mid: register it again"):
         run_job(p, "energy.stack", {"series": "s"})
+
+
+def _apart(shift=(0.0, 0.0, 0.0), seed=0):
+    """Four balls of radius 4 in slice 20, one in each corner of a 104-voxel square."""
+    z, y, x = np.indices(SHAPE)
+    at = [(20, b, c) for b in (12, 116) for c in (12, 116)]
+    balls = sum(1 / (1 + np.exp(2 * (np.sqrt((z - a) ** 2 + (y - b) ** 2 + (x - c) ** 2) - 4))) for a, b, c in at)
+    return _seen(balls, 0, shift, 1.0, seed, SHAPE, 0.0)
+
+
+def test_an_energy_whose_residual_cannot_be_measured_reads_unmeasured_and_is_not_stacked(energies, run_job):
+    p = energies
+    run(p, "energy.reference", ref_ev=6000.0)
+    _decided(p)
+    # A band too thin for a block, whose balls fill under 2 % of each quarter of their outline.
+    p.commit(lambda f: setattr(f.group[0], "z_band", ZBand(z=(15, 24), bin=2, tilt_deg=20.0, depth=40)))
+    _final(p, "lo", _apart(seed=1))
+    _final(p, "hi", _apart((1.0, -2.0, 3.0), seed=2))
+    for limit in (0.5, 100.0):
+        hi = run_job(p, "energy.register", {"series": "s", "residual_limit_vox": limit, "overwrite": True}).scans[1]
+        assert (hi.residual_vox, hi.residual_by, hi.state) == (None, None, "unmeasured")
+    with pytest.raises(Refused, match="hi of series s read unmeasured: the reference's object in slices 15-24 cuts into under 12"):
+        run_job(p, "energy.stack", {"series": "s"})
