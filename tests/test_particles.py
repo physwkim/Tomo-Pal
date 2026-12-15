@@ -214,3 +214,15 @@ def test_a_pair_is_refused_on_other_energies_or_a_table_of_an_earlier_stack(stac
     (p.work_dir / "artifacts/s_stack.h5").unlink()
     with pytest.raises(Refused, match="series s has no stack: stack it with energy.stack"):
         dispatch.validate(REGISTRY["particles.table"], {"series": "s", "segmentation": seg.artifacts[0], "voxel_um": VX, "overwrite": True}, p)
+
+
+def test_a_particle_with_no_core_voxel_has_spectra_of_none():
+    # The highest label's particle lies outside the core, here all of it.
+    core = np.zeros((4, 4, 4), np.int32)
+    core[0, 0, 0] = 1
+    E = np.array([8330.0, 8340.0])
+    C = {8330.0: np.ones((4, 4, 4), np.float32), 8340.0: np.full((4, 4, 4), 2, np.float32)}
+    with np.errstate(invalid="ignore"):
+        s = P.spectra(E, C, core, np.array([1, 2]))
+    assert list(s["n_core"]) == [1, 0] and s["jump"][0] == 1 and np.isnan(s["jump"][1])
+
