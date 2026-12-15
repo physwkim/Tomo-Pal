@@ -156,7 +156,7 @@ def test_the_ops_follow_the_particles_of_a_series_into_itself(stacked, run_job):
     """The test stack's ball and bead: segmented, tabled, and paired with the
     same series: the same region, no change, no motion. The speck not every
     projection saw is left out of the structure."""
-    p, _ = stacked
+    p, box = stacked
     *_, density, _ = _model()
     density = density - 1 / (1 + np.exp(2 * (_speck() - 3)))
     src = p.work_dir / "structure.h5"
@@ -181,6 +181,10 @@ def test_the_ops_follow_the_particles_of_a_series_into_itself(stacked, run_job):
     assert abs(pr.d_index_median) < 1e-3
     if pr.motion_median_um is not None:
         assert pr.motion_median_um < 0.02
+    # The field radius is from the reconstruction's middle, not the stack's.
+    with h5py.File(pr.artifacts[0], "r") as f:
+        y, x, r = f["y"][()], f["x"][()], f["r_um"][()]
+    np.testing.assert_allclose(r, np.hypot(y + box[1][0] - 31.5, x + box[2][0] - 31.5) * VX)
 
 
 @pytest.mark.slow

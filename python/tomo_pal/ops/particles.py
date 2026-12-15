@@ -27,10 +27,10 @@ from numpy.fft import irfftn, rfftn
 from pydantic import Field
 from scipy import ndimage
 
-from tomo_pal import Refused
+from tomo_pal import Refused, scans
 from tomo_pal.artifacts import load_h5, save_h5
 from tomo_pal.dispatch import Context
-from tomo_pal.ops.energy import StackParams, _stack_out, _stack_reads, _stamp, stack_keys, stacked
+from tomo_pal.ops.energy import StackParams, StackResult, _stack_out, _stack_reads, _stamp, stack_keys, stacked
 from tomo_pal.ops.registry import InPath, OptOutPath, OutputParams, Result, ZRange, op
 from tomo_pal.project import Project, Tag
 
@@ -612,13 +612,13 @@ def _table(path: Path) -> dict:
     return held
 
 
-def _to_pair(project: Project, p: PairParams) -> tuple[dict, Path, Path]:
-    """Table `table`'s meta and both states' stacks; refused while the table is
+def _to_pair(project: Project, p: PairParams) -> tuple[dict, StackResult, Path, Path]:
+    """Table `table`'s meta, A's StackResult and both states' stacks; refused while the table is
     of an earlier stack of A's or follows no NCM particle, or B's stack does
     not hold or is of other energies: at particles.pair's submit and again
     at its run."""
     meta = _table(p.table)
-    _, path_a = stacked(project, meta["series"])
+    stack_a, path_a = stacked(project, meta["series"])
     if list(_stamp(path_a)) != list(meta["stack"]):
         raise Refused(f"{Path(p.table).name} is of an earlier stack of series {meta['series']}: table it again with particles.table")
     with h5py.File(p.table, "r") as f:
@@ -629,7 +629,7 @@ def _to_pair(project: Project, p: PairParams) -> tuple[dict, Path, Path]:
         e_b = h["energies"][()]
     if e_b.shape != np.shape(meta["energies"]) or np.abs(e_b - meta["energies"]).max() >= 0.005:
         raise Refused(f"series {p.series_b}'s energies are not series {meta['series']}'s: the index compares the same energies")
-    return meta, path_a, path_b
+    return meta, stack_a, path_a, path_b
 
 
 def _bind_pair(p: PairParams, project: Project) -> PairParams:
@@ -667,7 +667,7 @@ def pair(ctx: Context, p: PairParams) -> PairResult:
     floor is the same pairing of two independent halves of one state
     (recon.run frames even / odd)."""
     ctx.project.reload()
-    meta_a, path_a, path_b = _to_pair(ctx.project, p)
+    meta_a, stack_a, path_a, path_b = _to_pair(ctx.project, p)
     A = load_h5(p.table)[1]
     ok = A["ok"].astype(bool)
     # One correction for both states: the table's.
@@ -718,8 +718,10 @@ def pair(ctx: Context, p: PairParams) -> PairResult:
         com = collective(pos, disp, good, p.collective_sigma_um, 3 * p.collective_sigma_um)
         own = disp - com
         mag = np.where(good, np.linalg.norm(own, axis=1), np.nan)
-        ny, nx = lab.shape[1:]
-        rf = np.hypot(cols["y"] - (ny - 1) / 2, cols["x"] - (nx - 1) / 2) * voxel_um
+        with h5py.File(scans.final(ctx.project, stack_a.reference), "r") as h:
+            ny, nx = h["exchange/data"].shape[1:]
+        _, (y0, _), (x0, _) = stack_a.box
+        rf = np.hypot(cols["y"] + y0 - (ny - 1) / 2, cols["x"] + x0 - (nx - 1) / 2) * voxel_um
         cols.update(dz=disp[:, 0], dy=disp[:, 1], dx=disp[:, 2], match=cc_, common_dz=com[:, 0], common_dy=com[:, 1], common_dx=com[:, 2], own_um=mag, r_um=rf)
         mm = float(np.nanmedian(mag)) if np.isfinite(mag).any() else None
         edges = np.linspace(0, np.nanmax(rf) + 1e-6, 6)
