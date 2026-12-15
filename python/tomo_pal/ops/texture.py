@@ -106,20 +106,22 @@ def _spectrum_out(p: Any, project: Project) -> dict[str, str]:
 
 
 def _series_scans(p: Any, project: Project) -> list[str]:
-    """The series' scans: its frames are read."""
-    return [s.tag for s in project.reload().scan if s.series == p.series]
+    """The series' scans `scans` (`_as_bound`): their frames are read."""
+    return _as_bound(p, project).scans or []
 
 
 def _as_bound(p: Any, project: Project) -> Any:
     """`p` as its bind fills it in: where no bind did, params a job of an
-    earlier version recorded, with the volume and base fit the project
-    records now; None where it records none."""
+    earlier version recorded, with the volume, series scans and base fit
+    the project records now; None where it records none."""
     now: dict[str, Any] = {}
     if p.volume is None:
         try:
             now["volume"] = str(_reference(project, p.series)[1])
         except Refused:
             pass  # its submit is refused
+    if "scans" in type(p).model_fields and p.scans is None:
+        now["scans"] = [s.tag for s in project.reload().scan if s.series == p.series]
     if "fit" in type(p).model_fields and p.fit is None:
         found = fits(project, p.series, dichroism=False, box=None)
         base = project.work_dir / p.base if p.base else next(iter(found), None)
@@ -455,6 +457,7 @@ def _shift_to(ref: np.ndarray, img: np.ndarray, near: int) -> list[float]:
 class SpectrumParams(OutputParams):
     series: Tag
     volume: OptInPath = None  # the reference energy's final volume; default: the one recorded at the submit
+    scans: list[str] | None = None  # the series' scans, whose frames it reads; default: those it holds at the submit
     stride: int = Field(10, ge=1)  # every `stride`th angle is read
     out: OptOutPath = None  # default artifacts/<series>_texture_spectrum.h5
 
@@ -473,13 +476,19 @@ def _particles_reads(p: Any, project: Project) -> list[str]:
     return [str(project.work_dir / _particles_out(p, project)["out"]), *_reference_reads(p, project)]
 
 
-def _frames(project: Project, series: str) -> tuple[list[Scan], list[Path], tuple[int, int, int], np.ndarray]:
+def _frames(
+    project: Project, series: str, tags: list[str] | None
+) -> tuple[list[Scan], list[Path], tuple[int, int, int], np.ndarray]:
     """Series `series`' scans in energy order, their files, and the frames'
-    shape and angles they share; refused while one is not at the reference's
-    magnification or its frames or angles differ: at chem.texture_spectrum's
-    submit and again at its run. Its particles are not asked for here: chem.texture
-    submits it before they are made."""
+    shape and angles they share; refused while the series holds others than
+    `tags`, one is not at the reference's magnification or its frames or
+    angles differ: at chem.texture_spectrum's submit and again at its run.
+    Its particles are not asked for here: chem.texture submits it before
+    they are made."""
     members = _members(project, series)
+    if tags is not None and set(tags) != {s.tag for s in members}:
+        now = ", ".join(s.tag for s in members)
+        raise Refused(f"series {series} holds {now} now, not the scans submitted: submit it again")
     off = off_reference(project, series)
     if off:
         raise Refused(
@@ -496,8 +505,9 @@ def _frames(project: Project, series: str) -> tuple[list[Scan], list[Path], tupl
 
 
 def _bind_spectrum(p: SpectrumParams, project: Project) -> SpectrumParams:
-    _frames(project, p.series)
-    return p.model_copy(update={"volume": str(_reference(project, p.series, p.volume)[1])})
+    members = _frames(project, p.series, p.scans)[0]
+    vol = str(_reference(project, p.series, p.volume)[1])
+    return p.model_copy(update={"volume": vol, "scans": [s.tag for s in members]})
 
 
 @op(
@@ -526,7 +536,7 @@ def spectrum(ctx: Context, p: SpectrumParams) -> SpectrumResult:
     dichroism in proportion to the edge jump moves no white line. The frames
     are those at the reference's magnification (energy.apply's): with the
     magnification stated, refused while a scan's are not."""
-    members, paths, shape, theta = _frames(ctx.project, p.series)
+    members, paths, shape, theta = _frames(ctx.project, p.series, p.scans)
     parts = _parts(ctx.project, p.series, p.volume)
     index = list(range(0, shape[0], p.stride))
     ctx.progress(0.0, "the unit texture's lines")
@@ -612,6 +622,7 @@ def _base_fit(project: Project, series: str, at: Path | None = None) -> Path:
 class TextureParams(OutputParams):
     series: Tag
     volume: OptInPath = None  # the reference energy's final volume; default: the one recorded at the submit
+    scans: list[str] | None = None  # the series' scans, whose frames it reads; default: those it holds at the submit
     base: OptInPath = None  # the fit it starts from, of the whole stack with the dichroism left in; default: the newest
     fit: dict[str, Any] | None = None  # chem.fit's params; default: those of `base`
 
@@ -627,18 +638,21 @@ class TextureResult(Result):
 def _bind_texture(p: TextureParams, project: Project) -> TextureParams:
     """Refused as its chem.particles and chem.texture_spectrum are: a file
     of theirs that exists is replaced only with `overwrite`. Fills in
-    `volume`, `base` and `fit`: what a job reads and writes is told by them,
-    not by the volumes and fits there are as it runs."""
+    `volume`, `scans`, `base` and `fit`: what a job reads and writes is told
+    by them, not by the volumes, series and fits there are as it runs."""
     base = _base_fit(project, p.series, None if p.base is None else project.work_dir / p.base)
     vol = str(_reference(project, p.series, p.volume)[1])
-    for name in ("chem.particles", "chem.texture_spectrum"):
+    over = {"series": p.series, "overwrite": p.overwrite, "volume": vol}
+    bound = {}
+    for name, more in (("chem.particles", {}), ("chem.texture_spectrum", {"scans": p.scans})):
         try:
-            validate(REGISTRY[name], {"series": p.series, "overwrite": p.overwrite, "volume": vol}, project)
+            bound[name] = validate(REGISTRY[name], over | more, project)
         except Exists as e:
             raise Exists(e.what, name) from e
         except Refused as e:
             raise Refused(f"{name}: {e}") from e
-    return p.model_copy(update={"base": str(base), "fit": _asked(base) if p.fit is None else p.fit, "volume": vol})
+    fit = _asked(base) if p.fit is None else p.fit
+    return p.model_copy(update={"base": str(base), "fit": fit, "volume": vol, "scans": bound["chem.texture_spectrum"].scans})
 
 
 def _asked(base: Path) -> dict[str, Any]:
@@ -696,7 +710,7 @@ def texture(ctx: Context, p: TextureParams) -> TextureResult:
     base, fit = Path(p.base), _texture_fit(p)
     over = {"series": p.series, "overwrite": p.overwrite, "volume": p.volume}
     _within(ctx, "chem.particles", over, (0.0, 0.05), "the particles")
-    _within(ctx, "chem.texture_spectrum", over, (0.05, 0.5), "the coefficients")
+    _within(ctx, "chem.texture_spectrum", over | {"scans": p.scans}, (0.05, 0.5), "the coefficients")
     made = Path(_within(ctx, "chem.fit", fit.model_dump(mode="json"), (0.5, 1.0), "the fit").artifacts[0])
     parts = _parts(ctx.project, p.series, p.volume)
     box = stacked(ctx.project, p.series)[0].box

@@ -259,6 +259,14 @@ def test_a_texture_job_holds_every_file_its_parts_read_and_write(fitted, run_job
     for name, doing in held:
         path = str((at / name).resolve())
         assert jobs.busy(p, jobs.list_(p), set(), {path}) == (st, doing, path), name
+    # A scan taken out of the series while it runs is read all the same; these params submitted again are refused.
+    spectrum = dispatch.validate(REGISTRY["chem.texture_spectrum"], {"series": "s"}, p)
+    e3 = str(scans.find(p, "e3")[1].resolve())
+    run(p, "energy.series", tags=["e3"], series=None)
+    assert jobs.busy(p, jobs.list_(p), set(), {e3}) == (st, "reading", e3)
+    assert e3 in dispatch.reads(REGISTRY["chem.texture_spectrum"], spectrum, p)
+    with pytest.raises(Refused, match="^series s holds e0, e1, e2, e4, .* now, not the scans submitted: submit it again$"):
+        dispatch.validate(REGISTRY["chem.texture_spectrum"], spectrum.model_dump(mode="json"), p)
 
 
 @pytest.mark.slow
@@ -279,6 +287,7 @@ def test_a_texture_job_an_earlier_version_recorded_holds_what_the_project_has_no
         (at / "s_chem_fit_wl_quad5.h5", "reading"),
         (scans.final(p, "e9"), "reading"),
         (scans.final(p, "e3"), "reading"),
+        (scans.find(p, "e3")[1], "reading"),
         (at / "s_particles.h5", "writing"),
         (at / "s_texture_spectrum.h5", "writing"),
         (at / "s_chem_fit_wl_quad5_tex.h5", "writing"),
