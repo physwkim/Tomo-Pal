@@ -33,7 +33,7 @@ from scipy.optimize import minimize, minimize_scalar
 from tomo_pal import Exists, Refused, _core, dxchange, scans, units
 from tomo_pal.artifacts import load_h5, save_h5, staged, written
 from tomo_pal.dispatch import AGENTS, Context, refuse_record, validate
-from tomo_pal.ops.align import Recipe, TiltFocus, TiltScanResult, _band_as_read, _checked, _digest, _padded, _stem
+from tomo_pal.ops.align import Recipe, TiltFocus, TiltScanResult, _band_as_read, _digest, _padded, _project_recipe, _recipe_at, _stem, _tilt
 from tomo_pal.ops.recon import _build_cli
 from tomo_pal.ops.registry import LAMINO, REGISTRY, InPath, OptInPath, OptOutPath, OutputParams, Params, Result, ZRange, op
 from tomo_pal.ops.scan import _import_lock, _put, _relative
@@ -869,6 +869,30 @@ def _loop_out(p: LoopParams | ClimbParams | RollApplyParams | GeometryParams, pr
     return {"out": f"h5/{p.new_tag}_bin{s.bin}.h5", "volume_out": f"final_{p.new_tag}_bin{s.bin}.h5"}
 
 
+def _start_recipe(project: Project, prov: dict[str, Any]) -> dict[str, Any]:
+    """The recipe a curve op reconstructs by from a volume of provenance
+    `prov`: the volume's, else the project's [recon]; checked as recon.run
+    checks it, at a tilt in a lamino project."""
+    project.reload()
+    tilt = _tilt(project, None)
+    return _recipe_at(json.loads(prov["recipe"]), tilt) if "recipe" in prov else _project_recipe(project, tilt)
+
+
+def _bind_start(p: LoopParams | ClimbParams | HoldoutParams | GeometryParams, project: Project) -> Any:
+    """Refused at submit for the recipe `volume` starts the op at, which
+    recon.run would refuse once the frames are moved."""
+    path = project.work_dir / p.volume
+    if not path.exists():
+        # The dispatcher refuses a missing volume.
+        return p
+    try:
+        prov = provenance(path)
+    except OSError as e:
+        raise Refused(f"volume: {path} does not read as an h5 volume ({e})") from e
+    _start_recipe(project, prov)
+    return p
+
+
 def _within(ctx: Context, name: str, params: dict[str, Any], span: tuple[float, float], what: str, **part: Any) -> Result:
     """Op `name` run in this job on the GPU it holds, its params checked as a
     call of its own would be, reporting progress over `span` of this op's.
@@ -952,6 +976,7 @@ def _bound(p: LoopParams, bin: int) -> LoopParams:
 
 
 def _bind_loop(p: LoopParams, project: Project) -> LoopParams:
+    _bind_start(p, project)
     if p.stop_rule == "change":
         return _bound(p, 1)
     s = project.reload().find_scan(p.tag)
@@ -1463,7 +1488,7 @@ def curve_loop(ctx: Context, p: LoopParams, given: tuple[str | None, ...] = ()) 
     if "center_px" not in prov:
         raise Refused(missing)
     tilt_of(prov, missing)
-    recipe = json.loads(prov["recipe"]) if "recipe" in prov else _checked(dict(ctx.project.data.recon))
+    recipe = _start_recipe(ctx.project, prov)
     measure = REGISTRY["align.curve_measure"]
 
     def params(k: int, z: tuple[int, int] | None) -> MeasureParams:
@@ -2002,6 +2027,7 @@ def _settled(r: Any) -> bool:
     result=ClimbResult,
     gpu=True,
     default_out=_climb_out,
+    bind=_bind_start,
     prepare=_build_cli,
     writes_scan="new_tag",
     scans=("tag", "new_tag"),
@@ -2083,7 +2109,7 @@ def curve_climb(ctx: Context, p: ClimbParams) -> ClimbResult:
     if "center_px" not in prov:
         raise Refused(missing)
     center, tilt = float(prov["center_px"]), tilt_of(prov, missing)
-    recipe = json.loads(prov["recipe"]) if "recipe" in prov else _checked(dict(ctx.project.data.recon))
+    recipe = _start_recipe(ctx.project, prov)
     theta = scans.theta_deg(path)
     with h5py.File(path, "r") as f:
         rows, cols = f["exchange/data"].shape[1:]
@@ -2293,6 +2319,7 @@ def _write_half(path: Path, dst: Path, frames: np.ndarray) -> None:
     params=HoldoutParams,
     result=HoldoutResult,
     gpu=True,
+    bind=_bind_start,
     prepare=_build_cli,
     also_writes=_holdout_writes,
     scans=lambda p, _: [p.tag, *(h + moved for h in _halves(p) for moved in ("", "_moved"))],
@@ -2335,7 +2362,7 @@ def curve_holdout(ctx: Context, p: HoldoutParams) -> HoldoutResult:
     if "center_px" not in prov:
         raise Refused(missing)
     center, tilt = float(prov["center_px"]), tilt_of(prov, missing)
-    recipe = json.loads(prov["recipe"]) if "recipe" in prov else _checked(dict(ctx.project.data.recon))
+    recipe = _start_recipe(ctx.project, prov)
     theta = scans.theta_deg(path)
     frames = _half_frames(theta, _half_turn(theta) if ctx.project.data.geometry.kind == "tomo" else 0)
     tags, files = _halves(p), _half_files(ctx.project, p)
@@ -2420,12 +2447,14 @@ class RollApplyResult(Result):
 
 def _bind_roll(p: RollApplyParams, project: Project) -> RollApplyParams:
     upd: dict[str, Any] = {}
+    geometry = project.reload().geometry
     if p.roll_deg is None:
-        if project.data.geometry.roll_deg is None:
+        if geometry.roll_deg is None:
             raise Refused("the project has no decided roll: pass roll_deg")
-        upd["roll_deg"] = project.data.geometry.roll_deg
-    if p.recipe is None:
-        upd["recipe"] = _checked(dict(project.data.recon))
+        upd["roll_deg"] = geometry.roll_deg
+    # In a lamino project, as this op is, recon.run reconstructs at a tilt.
+    tilt = _tilt(project, None)
+    upd["recipe"] = _project_recipe(project, tilt) if p.recipe is None else _recipe_at(p.recipe, tilt)
     return p.model_copy(update=upd)
 
 
@@ -2787,6 +2816,7 @@ _GEOMETRY_NAMES = rf"cycle\d+-({'|'.join(_KEPT)})|curve\d+|rounds"
     result=GeometryResult,
     gpu=True,
     default_out=_loop_out,
+    bind=_bind_start,
     prepare=_build_cli,
     writes_scan="new_tag",
     also_writes=lambda p, project: ([], [_kept(project, p.new_tag, k, w) for k in range(1, p.max_cycles + 1) for w in _KEPT]),
@@ -2876,7 +2906,7 @@ def geometry_loop(ctx: Context, p: GeometryParams) -> GeometryResult:
     scan, path = scans.find(ctx.project, p.tag)
     group = scans.group_of(ctx.project, scan)
     prov = provenance(p.volume)
-    recipe = json.loads(prov["recipe"]) if "recipe" in prov else _checked(dict(ctx.project.data.recon))
+    recipe = _start_recipe(ctx.project, prov)
 
     def kept(k: int, what: str) -> str:
         return str(_kept(ctx.project, p.new_tag, k, what))

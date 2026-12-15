@@ -284,6 +284,50 @@ def test_center_halves_and_the_angle_sweep_refuse_a_recipe_at_submit(project):
     assert dispatch.validate(halves, {"tag": "s", "recipe": {"algorithm": "fourierrec"}}, project).recipe == {"algorithm": "fourierrec"}
 
 
+    # Nor the [recon] as this object last read it: as the file has it now.
+    Project(project.path).commit(lambda f: f.recon.update(rotation_axis=1))
+    for op in (halves, sweep):
+        with pytest.raises(Refused, match="Tomo-Pal sets rotation_axis itself"):
+            dispatch.validate(op, {"tag": "s"}, project)
+
+
+def test_every_op_that_reconstructs_at_a_tilt_refuses_ring_removal_at_submit(project, monkeypatch):
+    # Submit refuses a GPU op first on a core without CUDA; nothing here runs.
+    monkeypatch.setattr(dispatch._core, "cuda_enabled", lambda: True)
+    theta = np.arange(16) * 22.5
+    _scan(project, "s", theta)
+    _group(project, ["s"], center_px=15.5)
+    # No provenance: the curve ops start at the project's [recon].
+    save_h5(project.work_dir / "c.h5", {"tag": "s", "next_center_px": 16.5, "tilt_deg": 20.0}, theta_deg=theta, dy_px=np.zeros(16), dx_px=np.zeros(16))
+    curve_ops = [
+        ("align.curve_loop", {"volume": "c.h5", "new_tag": "n"}),
+        ("align.curve_climb", {"volume": "c.h5", "new_tag": "n"}),
+        ("align.curve_holdout", {"volume": "c.h5", "new_tag": "n"}),
+    ]
+    tilted = [
+        ("align.angle_sweep", {}),
+        ("align.roll_apply", {"curve": "c.h5", "new_tag": "n", "roll_deg": 0.0}),
+        ("align.geometry_loop", {"volume": "c.h5", "new_tag": "n"}),
+        *curve_ops,
+    ]
+    with pytest.raises(Refused, match="remove_ring is not supported with a laminography tilt"):
+        jobs.submit(project, "align.roll_apply", {"tag": "s", "curve": "c.h5", "new_tag": "n", "roll_deg": 0.0, "recipe": {"remove_ring": True}}, "cli")
+    # Another process sets it: each submit reads the file as it is now.
+    Project(project.path).commit(lambda f: f.recon.update(remove_ring=True))
+    for name, more in tilted:
+        with pytest.raises(Refused, match="remove_ring is not supported with a laminography tilt"):
+            jobs.submit(project, name, {"tag": "s", **more}, "cli")
+    # A volume whose recipe cannot be read is refused as well.
+    (project.work_dir / "x.h5").touch()
+    with pytest.raises(Refused, match="x.h5 does not read as an h5 volume"):
+        jobs.submit(project, "align.curve_climb", {"tag": "s", "volume": "x.h5", "new_tag": "n"}, "cli")
+    assert jobs.list_(project) == []
+    # In parallel beam the rings are removed.
+    run(project, "project.workflow", kind="tomo", xanes=False)
+    for name, more in [("align.angle_sweep", {}), *curve_ops]:
+        dispatch.validate(REGISTRY[name], {"tag": "s", **more}, project)
+
+
 @pytest.mark.gpu
 def test_a_tomo_center_compare_scores_only_the_bands_rows_in_parallel_beam(project, run_job):
     _scan(project, "s", np.arange(16) * 22.5, shape=(8, 32))
@@ -2040,7 +2084,7 @@ def test_each_stop_rule_binds_its_own_limits_in_full_px(project):
             f["exchange/data_dark"] = np.zeros((1, 8, 16), "u2")
             f["exchange/theta"] = np.arange(4, dtype="f4") * 90
         run(project, "scan.adopt", tag=tag, h5=f"{tag}.h5", bin=bin, kind="step")
-    (project.work_dir / "v.h5").touch()
+    h5py.File(project.work_dir / "v.h5", "w").close()
     op = REGISTRY["align.curve_loop"]
     limits = ("max_update_px", "stall_px", "min_gain", "max_center_px")
 
