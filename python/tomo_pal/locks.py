@@ -149,17 +149,25 @@ def locked(
     encoding: str = "utf-8",
     opener: Callable[[str, int], int] | None = None,
     waiting: Callable[[], None] | None = None,
+    heed: Callable[[], None] | None = None,
 ) -> Iterator[IO | None]:
     """`path` open in `mode` and locked: waited for for good with None, else
     None once `wait_s` passes with another holding it. `waiting` is called
-    before a wait for good, and not where the lock is free."""
+    before a wait for good, and not where the lock is free; `heed` between
+    its tries, and what it raises ends the wait."""
     with open(path, mode, encoding=encoding, opener=opener) as f:
         if wait_s is None:
-            if waiting is None:
+            if waiting is None and heed is None:
                 _wait(f)
             elif not _try(f):
-                waiting()
-                _wait(f)
+                if waiting is not None:
+                    waiting()
+                if heed is None:
+                    _wait(f)
+                else:
+                    while not _try(f):
+                        heed()
+                        time.sleep(0.05)
         else:
             deadline = time.monotonic() + wait_s
             while not _try(f):

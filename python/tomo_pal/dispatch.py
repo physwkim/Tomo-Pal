@@ -91,6 +91,11 @@ class Context:
         `what`. The message the op reports with the lock held ends it."""
         return lambda: self.progress(0.0, f"waiting for {what}")
 
+    def heed(self) -> None:
+        """Raises `Cancelled` once `cancel` fired, reporting nothing."""
+        if self.cancel.is_cancelled():
+            raise Cancelled("cancelled")
+
 
 def run(
     name: str,
