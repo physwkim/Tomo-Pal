@@ -225,6 +225,21 @@ class PreviewTab(Tab):
             f"center {r.center_px:.2f} px, {units.beam(r.tilt_deg)}, z {z} y {y} x {x} of depth {r.depth}; {fields}"
         )
 
+    def _clear(self) -> None:
+        """Nothing shown, on no inputs: what was is the last scan's."""
+        for name in ("slice", "xz", "yz"):
+            if name in self.view.model.layers:
+                self.view.model.layers.remove(name)
+        self._drop_job_layers()
+        self._result(None)
+        self._job = None
+        self._filled = None
+        self.z.blockSignals(True)
+        self.z.setRange(0, 0)
+        self.z.blockSignals(False)
+        self.zl.setText("z: z band middle")
+        self.info.clear()
+
     def _drop_job_layers(self) -> None:
         """The layers of the compare or split shown, which the next shown replaces."""
         for name in [lay.name for lay in self.view.model.layers if lay.name.startswith(("variant ", "half "))]:
@@ -245,6 +260,7 @@ class PreviewTab(Tab):
         self._z_set = False
         if self.win.tag != self._tag:
             self._tag = self.win.tag
+            self._clear()
             # The center and the row and column typed are the last scan's.
             self.center.clear()
             self.y.setValue(-1)

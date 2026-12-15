@@ -2166,6 +2166,40 @@ def test_the_fields_typed_for_one_scan_are_cleared_for_the_next(app, win):
     assert (at.new_tag.text(), at.slice.text(), at.center.text()) == ("", "", "")
 
 
+def test_a_failed_preview_of_the_scan_picked_shows_nothing_of_the_last_one(app, win, monkeypatch):
+    from tomo_pal.ops.recon import PreviewResult
+
+    pt, rng, asked = win.tabs["Preview"], np.random.default_rng(0), []
+    r = PreviewResult(center_px=64.5, tilt_deg=20.0, recipe=dict(win.project.data.recon), depth=12, at=(5, 8, 8), window=(0.0, 1.0))
+    r.with_arrays(slice=rng.random((16, 16), dtype="f4"), xz=rng.random((12, 16), dtype="f4"), yz=rng.random((12, 16), dtype="f4"))
+
+    def run(op, p, done=None, channel=None, failed=None):
+        asked.append(p["tag"])
+        if p["tag"] == "s":
+            pt._show(r)
+        else:
+            failed("refused")
+
+    monkeypatch.setattr(pt, "run", run)
+    _scan(win.project, "t", shape=(32, 64))
+    win.on_project()
+    win._select("scan", "s")
+    win.show_tab("Preview")
+    pump(app, 0.2)
+    assert names(pt.view) == ["slice", "xz", "yz"] and pt.z.maximum() == 11
+    # Picked away and back while hidden: shown again, it is made again.
+    win.show_tab("Data")
+    win._select("scan", "t")
+    win._select("scan", "s")
+    win.show_tab("Preview")
+    pump(app, 0.2)
+    assert asked == ["s", "s"] and names(pt.view) == ["slice", "xz", "yz"]
+    win._select("scan", "t")
+    pump(app, 0.2)
+    assert asked[-1] == "t" and names(pt.view) == [] and pt.z.maximum() == 0 and pt.zl.text() == "z: z band middle"
+    assert pt.info.text() == "refused"
+
+
 def test_auto_curve_and_hold_out_take_the_scans_own_volume_or_a_moved_scans(app, win, monkeypatch):
     at, submitted = win.tabs["Align"], []
     monkeypatch.setattr(win.runner, "submit", lambda op, p: submitted.append((op, p)))
