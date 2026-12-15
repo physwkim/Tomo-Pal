@@ -1240,22 +1240,48 @@ def test_a_fits_box_thinner_than_its_3d_views_cubes_is_drawn_whole(app, tmp_path
 
 
 def test_the_3d_views_screenshot_is_a_png_whatever_its_name_and_a_failed_save_is_said(app, tmp_path, monkeypatch):
-    from tomo_pal.gui import prompts
     from tomo_pal.gui.charge3d import Charge3D
 
     v = Charge3D(_fit_of(tmp_path / "fit.h5", ((0, 2), (0, 2), (0, 2)), (2, 2, 2)), 8340.0, 8360.0)
     v.show()
     pump(app, 0.2)
     for name in ("shot", "shot.v2"):
-        monkeypatch.setattr(prompts, "save_file", lambda *a, name=name: str(tmp_path / name))
+        monkeypatch.setattr(qt.QFileDialog, "getSaveFileName", lambda *a, name=name: (str(tmp_path / name), ""))
         v._save()
         assert (tmp_path / f"{name}.png").read_bytes()[:4] == b"\x89PNG" and v.said.text() == f"Saved {tmp_path / name}.png."
-    monkeypatch.setattr(prompts, "save_file", lambda *a: str(tmp_path / "none" / "shot.png"))
+    monkeypatch.setattr(qt.QFileDialog, "getSaveFileName", lambda *a: (str(tmp_path / "none" / "shot.png"), ""))
     v._save()
     assert v.said.text() == f"Not saved: {tmp_path / 'none' / 'shot.png'} could not be written."
     # The next draw says the view again.
     v.map.setCurrentText("e50")
     assert v.said.text().startswith("e50, ")
+    v.close()
+
+
+def test_a_screenshot_replaces_the_png_it_names_only_on_its_users_yes_and_an_agents_none(app, win, tmp_path, monkeypatch):
+    from tomo_pal.gui.charge3d import Charge3D
+
+    wd, asked = win.project.work_dir, []
+    kept = wd / "kept.png"
+    kept.write_bytes(b"the user's")
+    v = Charge3D(_fit_of(tmp_path / "fit.h5", ((0, 2), (0, 2), (0, 2)), (2, 2, 2)), 8340.0, 8360.0)
+    # The dialog asked of "kept", which does not exist; the png is what would be written.
+    monkeypatch.setattr(qt.QFileDialog, "getSaveFileName", lambda *a: (str(wd / "kept"), ""))
+    monkeypatch.setattr(qt.QMessageBox, "question", lambda parent, title, q: asked.append(q) or qt.QMessageBox.No)
+    v._save()
+    assert asked == [f"{kept} exists. Replace it?"] and kept.read_bytes() == b"the user's"
+    for answer, why in (
+        ("kept", f"{kept} exists, and an agent saves only to a new file"),
+        (str(tmp_path / "shot"), f"{tmp_path / 'shot.png'} is outside the work directory {wd}"),
+    ):
+        with prompts.answering([answer], win.project) as said:
+            v._save()
+        assert said[0]["declined"] == why
+    assert kept.read_bytes() == b"the user's" and not (tmp_path / "shot.png").exists()
+    # Named from the work directory, as an op's output is.
+    with prompts.answering(["shot"], win.project):
+        v._save()
+    assert (wd / "shot.png").read_bytes()[:4] == b"\x89PNG"
     v.close()
 
 
@@ -1710,7 +1736,7 @@ def test_a_job_resubmitted_on_a_done_jobs_params_shows_that_job_until_its_input_
     failed = []
     win.runner.failed.connect(lambda op, m: failed.append(m))
     out = jobs.list_(win.project)[0].params["out"]
-    with prompts.answering([False]) as asked:
+    with prompts.answering([False], win.project) as asked:
         assert win.runner.submit("export.bin", {"volume": "v.h5"}) is None
     assert [q["question"] for q in asked] == [f"{out} exists. Replace it?"]
     assert failed == [f"out: {out} exists; pass overwrite to replace it"]
@@ -3769,7 +3795,7 @@ def test_an_agents_press_decides_as_the_agent_and_may_not_confirm_its_decisions(
     win.set_context(tag="s")
     (win.project.work_dir / "fig.png").write_bytes(b"")
     decide = {"field": "roll_deg", "value": -0.25, "evidence": ["fig.png"], "method": "focus"}
-    with prompts.answering([]):
+    with prompts.answering([], win.project):
         win.runner.run("geometry.decide", decide, lambda r: None)
     assert pump(app, 10, lambda: win.project.reload().geometry.decisions)
     assert status.source(win.project.reload().geometry, "roll_deg") == "agent"
@@ -3782,7 +3808,7 @@ def test_an_agents_press_decides_as_the_agent_and_may_not_confirm_its_decisions(
 def test_an_agent_saves_only_to_a_new_file_and_answers_what_exists_within_its_press(app, win, project, monkeypatch):
     kept = win.project.work_dir / "kept.h5"
     kept.write_bytes(b"old")
-    with prompts.answering([str(kept)]) as asked:
+    with prompts.answering([str(kept)], win.project) as asked:
         assert prompts.save_file(win, "Save results", str(win.project.work_dir), "*.h5") == ""
     assert asked[0]["declined"] == f"{kept} exists, and an agent saves only to a new file" and kept.read_bytes() == b"old"
     # An output that exists is asked about in the press, which answers it.
@@ -3793,7 +3819,7 @@ def test_an_agent_saves_only_to_a_new_file_and_answers_what_exists_within_its_pr
     out.write_bytes(b"")
     ran = []
     monkeypatch.setattr(dispatch, "run", lambda name, params, **kw: ran.append(params) or Result())
-    with prompts.answering([True]) as asked:
+    with prompts.answering([True], win.project) as asked:
         win.runner.run("test.put", {"out": str(out)}, lambda r: None)
     assert asked[0]["answer"] is True and pump(app, 10, lambda: ran)
     assert ran[-1]["overwrite"] is True

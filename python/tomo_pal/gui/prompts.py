@@ -7,32 +7,36 @@ from __future__ import annotations
 
 import os
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Any, Iterator
 
 from silx.gui import qt
 
 from tomo_pal import TomoPalError
+from tomo_pal.project import Project, is_under
 
-# The press being answered: its answers left, and what it asked.
+# The press being answered: its answers left, what it asked, and the
+# project whose work directory a path it answers is named from.
 _answers: list[Any] | None = None
 _asked: list[dict[str, Any]] = []
+_project: Project | None = None
 
 
 @contextmanager
-def answering(answers: list[Any]) -> Iterator[list[dict[str, Any]]]:
+def answering(answers: list[Any], project: Project) -> Iterator[list[dict[str, Any]]]:
     """Within it each question takes the next of `answers` and no dialog
     opens; one with no answer, or one of another kind, is declined as its
     Cancel or No does. Yields what was asked, each {question, wants, answer},
     with `declined` saying why; refused once left if an answer is unused."""
-    global _answers, _asked
+    global _answers, _asked, _project
     if _answers is not None:
         raise TomoPalError("another press is being answered")
-    _answers, _asked = list(answers), []
+    _answers, _asked, _project = list(answers), [], project
     try:
         yield _asked
         left = _answers
     finally:
-        _answers = None
+        _answers = _project = None
     if left:
         raise TomoPalError(f"{len(left)} of the answers were not asked for: {left}")
 
@@ -69,14 +73,34 @@ def open_files(parent: qt.QWidget, title: str, start: str, filter: str) -> list[
     return (paths or []) if remote else qt.QFileDialog.getOpenFileNames(parent, title, start, filter)[0]
 
 
-def save_file(parent: qt.QWidget, title: str, start: str, filter: str) -> str:
-    """The file picked to save to, "" for none. An agent's is a new file:
-    the dialog would ask its user before replacing one."""
+def save_file(parent: qt.QWidget, title: str, start: str, filter: str, suffix: str = "") -> str:
+    """The file to save to, picked and given `suffix` where its name does
+    not end with it; "" for none. One that exists is replaced on its user's
+    yes, which the dialog asks of the name picked alone; an agent's is a new
+    file in the work directory, where an op writes."""
     remote, path = _take(title, "a path", str)
-    if remote and path and os.path.exists(path):
-        _asked[-1].update(answer=None, declined=f"{path} exists, and an agent saves only to a new file")
+    if not remote:
+        path = qt.QFileDialog.getSaveFileName(parent, title, start, filter)[0]
+    if not path:
         return ""
-    return (path or "") if remote else qt.QFileDialog.getSaveFileName(parent, title, start, filter)[0]
+    if remote:
+        path = str((_project.work_dir / path).resolve())
+    final = path if path.lower().endswith(suffix) else path + suffix
+    if remote:
+        wd, raw = _project.work_dir, _project.raw_root
+        if os.path.exists(final):
+            why = f"{final} exists, and an agent saves only to a new file"
+        elif not is_under(Path(final), wd):
+            why = f"{final} is outside the work directory {wd}"
+        elif is_under(Path(final), raw):
+            why = f"{final} is under the raw root {raw}"
+        else:
+            return final
+        _asked[-1].update(answer=None, declined=why)
+        return ""
+    if final != path and os.path.exists(final) and not confirm(parent, f"{final} exists. Replace it?"):
+        return ""
+    return final
 
 
 def confirm(parent: qt.QWidget, question: str) -> bool:

@@ -204,10 +204,10 @@ def _value(w: qt.QObject) -> dict[str, Any]:
     return {}
 
 
-def _answered(what: str, answers: list[Any], work: Callable[[], None]) -> list[dict[str, Any]]:
+def _answered(scope: Scope, what: str, answers: list[Any], work: Callable[[], None]) -> list[dict[str, Any]]:
     """`work` done, the questions it asks its user taking `answers` in turn:
     what it asked. Refused after it once a question went unanswered."""
-    with prompts.answering(answers) as asked:
+    with prompts.answering(answers, scope.win.project) as asked:
         work()
     for a in asked:
         if "declined" in a:
@@ -223,7 +223,7 @@ def set_(scope: Scope, control: str, value: Any, answers: list[Any]) -> list[dic
     entered, a number or a slider set within its range, a choice picked from
     its list, a box checked or cleared. What it asked."""
     w = scope.get(control, "text", "lines", "number", "slider", "choice", "pages", "check")
-    return _answered(f"{scope.name}'s {control}", answers, lambda: _set(w, f"{scope.name}'s {control}", value))
+    return _answered(scope, f"{scope.name}'s {control}", answers, lambda: _set(w, f"{scope.name}'s {control}", value))
 
 
 def _set(w: qt.QWidget, what: str, value: Any) -> None:
@@ -270,7 +270,7 @@ def press(scope: Scope, control: str, answers: list[Any]) -> list[dict[str, Any]
     w = scope.get(control, "button", "action")
     if w in scope.users:
         raise TomoPalError(f"{control} {scope.users[w]}: it is its user's to press")
-    return _answered(f"{scope.name}'s {control}", answers, w.trigger if isinstance(w, qt.QAction) else w.click)
+    return _answered(scope, f"{scope.name}'s {control}", answers, w.trigger if isinstance(w, qt.QAction) else w.click)
 
 
 def _columns(t: qt.QTableWidget) -> list[str]:
@@ -301,7 +301,7 @@ def table(
     cell: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     out: dict[str, Any] = {}
-    _answered(f"{scope.name}'s {control}", [], lambda: out.update(_table(scope, control, select, check, cell)))
+    _answered(scope, f"{scope.name}'s {control}", [], lambda: out.update(_table(scope, control, select, check, cell)))
     return out
 
 
