@@ -2000,16 +2000,21 @@ def test_a_graph_at_the_windows_least_size_draws_all_its_text_and_a_plot(app, wi
     pt.frc.addCurve(np.arange(256) / 512, np.linspace(1, 0, 256), legend="FRC")
     pt._result(pt.frc)
     _every_tab_shown(win)
+
+    def fits(g):
+        b = g.getBackend()
+        b.fig.canvas.draw()
+        text, page = b.fig.get_tightbbox(b.fig.canvas.get_renderer()), b.fig.bbox_inches.padded(0.01)
+        return page.contains(*text.min) and page.contains(*text.max)
+
     for tab in win.tabs.values():
         win.show_tab(tab.NAME)
-        pump(app, 0.2)
+        # A draw raises a graph's least height to its text; the window grows to it as events come.
+        pump(app, 5, lambda: all(fits(g) for g in tab.graphs.values()))
         for name, g in tab.graphs.items():
+            assert fits(g), name
             b = g.getBackend()
-            b.fig.canvas.draw()
-            renderer = b.fig.canvas.get_renderer()
-            text, page = b.fig.get_tightbbox(renderer), b.fig.bbox_inches.padded(0.01)
-            assert page.contains(*text.min) and page.contains(*text.max), name
-            plot = b.ax.get_window_extent(renderer)
+            plot = b.ax.get_window_extent(b.fig.canvas.get_renderer())
             assert min(plot.width, plot.height) >= 80, name
 
 
