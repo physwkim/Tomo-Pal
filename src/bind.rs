@@ -140,12 +140,8 @@ fn register_volume<'py>(
     lattice: [usize; 3],
 ) -> PyResult<(String, Bound<'py, PyAny>)> {
     let (f, m) = (array3(&fixed), array3(&moving));
-    let (nz, ny, nx) = f.dim();
     let r = py
-        .detach(|| {
-            let (f, m) = (f.as_slice().expect("owned"), m.as_slice().expect("owned"));
-            crate::register::register(f, m, [nx, ny, nz], levels, mesh, lattice)
-        })
+        .detach(|| crate::register::register(f.view(), m.view(), levels, mesh, lattice))
         .map_err(TomoPalError::new_err)?;
     let field =
         PyArray1::from_vec(py, r.field.clone()).reshape([3, lattice[2], lattice[1], lattice[0]])?;

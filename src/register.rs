@@ -11,6 +11,7 @@
 //! squares, what the paired particles still lie apart by, each control point
 //! held as one more particle that lies where it should.
 
+use ndarray::ArrayView3;
 use rayon::prelude::*;
 use serde::Serialize;
 use sitk::core::Image;
@@ -62,8 +63,9 @@ pub struct Registered {
     pub field: Vec<f32>,
 }
 
-fn image(v: &[f32], size: [usize; 3]) -> Result<Image, String> {
-    Image::from_vec(&size, v.to_vec()).map_err(|e| e.to_string())
+fn image(v: ArrayView3<f32>) -> Result<Image, String> {
+    let (nz, ny, nx) = v.dim();
+    Image::from_vec(&[nx, ny, nz], v.iter().copied().collect()).map_err(|e| e.to_string())
 }
 
 /// A correlation's method over the pyramid levels of `levels`, `(shrink, sigma)`, that leave
@@ -272,27 +274,27 @@ fn bent(
     Ok(spline)
 }
 
-/// `moving` registered onto `fixed`, both `size` `(x, y, z)` voxels with x
-/// fastest and with particles above `levels`, `fixed`'s and `moving`'s; the
-/// deformation's B-spline has `mesh` patches an axis at most and is returned
-/// at `lattice` points an axis, evenly from the first voxel to the last.
+/// `moving` registered onto `fixed`, both `[z, y, x]` of one shape and with
+/// particles above `levels`, `fixed`'s and `moving`'s; the deformation's
+/// B-spline has `mesh` patches an axis at most and is returned at `lattice`
+/// points an axis, evenly from the first voxel to the last.
 pub fn register(
-    fixed: &[f32],
-    moving: &[f32],
-    size: [usize; 3],
+    fixed: ArrayView3<f32>,
+    moving: ArrayView3<f32>,
     levels: [f64; 2],
     mesh: [usize; 3],
     lattice: [usize; 3],
 ) -> Result<Registered, String> {
-    let n = size.iter().product::<usize>();
-    if fixed.len() != n || moving.len() != n {
+    if moving.dim() != fixed.dim() {
         return Err(format!(
-            "volumes of {} and {} voxels are not {size:?}",
-            fixed.len(),
-            moving.len()
+            "moving volume {:?} is not of the fixed volume's shape {:?}",
+            moving.shape(),
+            fixed.shape()
         ));
     }
-    let (f, m) = (image(fixed, size)?, image(moving, size)?);
+    let (nz, ny, nx) = fixed.dim();
+    let size = [nx, ny, nz];
+    let (f, m) = (image(fixed)?, image(moving)?);
     let e = |e: sitk::registration::RegistrationError| e.to_string();
 
     let at = std::time::Instant::now();
@@ -413,8 +415,14 @@ pub fn register(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ndarray::Array3;
 
     const SIZE: [usize; 3] = [48, 40, 14];
+
+    /// Voxels `(x, y, z)`, x fastest, as a `[z, y, x]` volume of `SIZE`.
+    fn volume(v: Vec<f32>) -> Array3<f32> {
+        Array3::from_shape_vec((SIZE[2], SIZE[1], SIZE[0]), v).unwrap()
+    }
 
     /// Twelve blobs of two values on a 10-voxel pitch, each off it its own way.
     fn middles() -> Vec<[f64; 3]> {
@@ -474,7 +482,8 @@ mod tests {
             ]
         };
         // The field at every voxel: the lattice is the grid.
-        let r = register(&blobs(|p| p), &blobs(inv), SIZE, [0.5; 2], [3, 3, 1], SIZE).unwrap();
+        let (f, m) = (volume(blobs(|p| p)), volume(blobs(inv)));
+        let r = register(f.view(), m.view(), [0.5; 2], [3, 3, 1], SIZE).unwrap();
         assert_eq!((r.particles, r.mesh), (12, [1, 1, 1]));
         assert!((r.scale - scale).abs() < 2e-3, "scale {}", r.scale);
         assert!((r.turn_deg - 1.5).abs() < 0.1, "turn {}", r.turn_deg);
@@ -511,7 +520,8 @@ mod tests {
                 })
                 .collect()
         };
-        let r = register(&one(0.0), &one(1.0), SIZE, [0.5; 2], [3, 3, 1], [5, 5, 2]).unwrap();
+        let (f, m) = (volume(one(0.0)), volume(one(1.0)));
+        let r = register(f.view(), m.view(), [0.5; 2], [3, 3, 1], [5, 5, 2]).unwrap();
         assert_eq!(
             (r.particles, r.mesh, r.scale, r.turn_deg),
             (0, [0; 3], 1.0, 0.0)
@@ -521,6 +531,19 @@ mod tests {
             (r.offset[0] - 2.0).abs() < 0.1 && (r.offset[1] - 1.0).abs() < 0.1,
             "{:?}",
             r.offset
+        );
+    }
+
+    #[test]
+    fn a_moving_volume_of_the_voxels_of_another_shape_is_refused() {
+        let f = Array3::<f32>::zeros((10, 20, 30));
+        let m = Array3::<f32>::zeros((10, 30, 20));
+        let e = register(f.view(), m.view(), [0.5; 2], [3, 3, 1], [5, 5, 2])
+            .err()
+            .unwrap();
+        assert_eq!(
+            e,
+            "moving volume [10, 30, 20] is not of the fixed volume's shape [10, 20, 30]"
         );
     }
 }
