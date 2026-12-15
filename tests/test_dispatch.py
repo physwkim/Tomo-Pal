@@ -389,6 +389,14 @@ def test_a_gpu_op_runs_only_on_the_gpu_this_process_is_pinned_to(project, monkey
     assert seen == [str(GPU)]
 
 
+def test_a_process_cuda_shows_no_device_works_on_none():
+    # tomoxide's own list falls back to device 0, which is none here.
+    env = {k: v for k, v in os.environ.items() if k != "TOMOXIDE_CUDA_DEVICES"} | {"CUDA_VISIBLE_DEVICES": ""}
+    code = "from tomo_pal import _core, dispatch; print(_core.cuda_devices(), dispatch.process_gpu())"
+    run = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, encoding="utf-8", check=True)
+    assert run.stdout.split() == ["[]", "None"]
+
+
 def test_a_gpu_is_the_machines_card_whatever_cuda_numbers_it(project, masked, monkeypatch):
     # What a lock and the project's numbers name: the card, not CUDA's index.
     assert dispatch.process_gpu() == 2
