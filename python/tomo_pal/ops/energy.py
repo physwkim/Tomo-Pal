@@ -380,6 +380,7 @@ UNIT: Matrix = ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
 class RegisterParams(OutputParams):
     series: Tag
     residual_limit_vox: float = Field(0.5, gt=0)  # an energy whose residual exceeds it reads "check"
+    finals: dict[str, str] | None = None  # by tag, the final volumes it registers; default: those recorded at the submit
     out: OptOutPath = None  # default artifacts/<series>_register.h5
 
 
@@ -419,7 +420,10 @@ def _register_out(p: RegisterParams, _: Project) -> dict[str, str]:
 
 
 def _register_reads(p: RegisterParams, project: Project) -> list[str]:
-    """The final volumes of series `series` there are now."""
+    """The final volumes `finals`; of params no bind filled in, those of
+    series `series` there are now."""
+    if p.finals is not None:
+        return list(p.finals.values())
     out = []
     for s in project.data.scan:
         if s.series == p.series:
@@ -428,6 +432,17 @@ def _register_reads(p: RegisterParams, project: Project) -> list[str]:
             except Refused:
                 pass  # its submit is refused
     return out
+
+
+def registered_volumes(project: Project, series: str) -> dict[str, Path]:
+    """By tag, the final volumes series `series`' registration file names:
+    those a stack of it is made of; none while there is no file."""
+    path = project.work_dir / _register_out(RegisterParams(series=series), project)["out"]
+    if not path.is_file():
+        return {}
+    with h5py.File(path, "r") as h:
+        r = RegisterResult.model_validate_json(h.attrs["meta"])
+    return {e.tag: project.work_dir / e.volume for e in r.scans}
 
 
 def _stamp(path: Path) -> tuple[int, int]:
@@ -677,11 +692,13 @@ class _Reference:
         ), field
 
 
-def _to_register(project: Project, series: str) -> tuple[list[Scan], Scan, dict[str, Path], tuple[int, int]]:
+def _to_register(
+    project: Project, series: str, finals: dict[str, str] | None
+) -> tuple[list[Scan], Scan, dict[str, Path], tuple[int, int]]:
     """Series `series`' scans in energy order, the reference energy's one,
-    their final volumes and the slices registered; refused while one is
-    missing or the volumes' shapes differ: at energy.register's submit and
-    again at its run."""
+    their final volumes, `finals` (`scans.submitted_final`), and the slices
+    registered; refused while one is missing or the volumes' shapes differ:
+    at energy.register's submit and again at its run."""
     f = project.reload()
     members = sorted((s for s in f.scan if s.series == series), key=lambda s: s.energy_ev)
     if not members:
@@ -691,7 +708,9 @@ def _to_register(project: Project, series: str) -> tuple[list[Scan], Scan, dict[
     ref = next((s for s in members if s.energy_ev == f.energy.ref_ev), None)
     if ref is None:
         raise Refused(f"series {series} does not hold the reference energy {f.energy.ref_ev:g} eV")
-    vols = {s.tag: scans.final_of(project, s) for s in members}
+    if finals is not None and set(finals) != {s.tag for s in members}:
+        raise Refused(f"series {series} holds {', '.join(s.tag for s in members)} now, not the scans submitted: submit it again")
+    vols = {s.tag: scans.submitted_final(project, s, None if finals is None else finals[s.tag]) for s in members}
     shapes = {}
     for s in members:
         with h5py.File(vols[s.tag], "r") as h:
@@ -704,8 +723,8 @@ def _to_register(project: Project, series: str) -> tuple[list[Scan], Scan, dict[
 
 
 def _bind_register(p: RegisterParams, project: Project) -> RegisterParams:
-    _to_register(project, p.series)
-    return p
+    vols = _to_register(project, p.series, p.finals)[2]
+    return p.model_copy(update={"finals": {t: str(v) for t, v in vols.items()}})
 
 
 @op(
@@ -745,7 +764,7 @@ def register(ctx: Context, p: RegisterParams) -> RegisterResult:
     reference's object, `residual_by` outline: at most `residual_limit_vox` reads
     "registered", more "check"; with under four quarters as well the
     residual is unmeasured, and reads "unmeasured"."""
-    members, ref, vols, z = _to_register(ctx.project, p.series)
+    members, ref, vols, z = _to_register(ctx.project, p.series, p.finals)
     stamps = {t: _stamp(v) for t, v in vols.items()}
     with h5py.File(vols[ref.tag], "r") as h:
         reference = _Reference(h["exchange/data"], z)
@@ -915,9 +934,9 @@ def _bind_stack(p: StackParams, project: Project) -> StackParams:
 
 
 def _stack_reads(p: StackParams, project: Project) -> list[str]:
-    """The final volumes of series `series` there are now and its registration."""
-    reg = RegisterParams(series=p.series)
-    return [*_register_reads(reg, project), str(project.work_dir / _register_out(reg, project)["out"])]
+    """Series `series`' registration and the final volumes it names."""
+    reg = project.work_dir / _register_out(RegisterParams(series=p.series), project)["out"]
+    return [*map(str, registered_volumes(project, p.series).values()), str(reg)]
 
 
 @op(

@@ -27,10 +27,10 @@ from numpy.fft import irfftn, rfftn
 from pydantic import Field
 from scipy import ndimage
 
-from tomo_pal import Refused, scans
+from tomo_pal import Refused
 from tomo_pal.artifacts import load_h5, save_h5
 from tomo_pal.dispatch import Context
-from tomo_pal.ops.energy import StackParams, StackResult, _stack_out, _stack_reads, _stamp, stack_keys, stacked
+from tomo_pal.ops.energy import StackParams, StackResult, _stack_out, _stack_reads, _stamp, registered_volumes, stack_keys, stacked
 from tomo_pal.ops.registry import InPath, OptOutPath, OutputParams, Result, ZRange, op
 from tomo_pal.project import Project, Tag
 
@@ -728,7 +728,7 @@ def pair(ctx: Context, p: PairParams) -> PairResult:
         com = collective(pos, disp, good, p.collective_sigma_um, 3 * p.collective_sigma_um)
         own = disp - com
         mag = np.where(good, np.linalg.norm(own, axis=1), np.nan)
-        with h5py.File(scans.final(ctx.project, stack_a.reference), "r") as h:
+        with h5py.File(registered_volumes(ctx.project, meta_a["series"])[stack_a.reference], "r") as h:
             ny, nx = h["exchange/data"].shape[1:]
         _, (y0, _), (x0, _) = stack_a.box
         rf = np.hypot(cols["y"] + y0 - (ny - 1) / 2, cols["x"] + x0 - (nx - 1) / 2) * voxel_um

@@ -15,11 +15,11 @@ from pydantic import Field, model_validator
 from scipy import ndimage, signal
 from scipy.interpolate import CubicSpline
 
-from tomo_pal import Refused, _core, scans
+from tomo_pal import Refused, _core
 from tomo_pal.artifacts import load_h5, written
 from tomo_pal.dispatch import Context
 from tomo_pal.ops import cap
-from tomo_pal.ops.energy import StackParams, _stack_out, _stack_reads, _stamp, stack_keys, stacked
+from tomo_pal.ops.energy import StackParams, _stack_out, _stack_reads, _stamp, registered_volumes, stack_keys, stacked
 from tomo_pal.ops.registry import OptOutPath, OutputParams, Result, op
 from tomo_pal.ops.volume import seen
 from tomo_pal.project import Project, Tag
@@ -346,7 +346,8 @@ def _to_fit(
     if any(b <= a for a, b in box):
         raise Refused(f"box {p.box} holds no voxel of series {p.series}'s stack, {full}")
     # The box alone, in the reference's final volume: a submit reads no more of it than the fit does.
-    disk = seen(project, scans.final(project, stack.reference), [(o + a, o + b) for (o, _), (a, b) in zip(stack.box, box)])
+    reference = registered_volumes(project, p.series)[stack.reference]
+    disk = seen(project, reference, [(o + a, o + b) for (o, _), (a, b) in zip(stack.box, box)])
     if not disk.any():
         of = f"series {p.series}'s stack" if p.box is None else f"box {p.box} of series {p.series}'s stack"
         raise Refused(f"{of} lies outside what every projection saw")

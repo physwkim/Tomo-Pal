@@ -60,19 +60,21 @@ def _members(project: Project, series: str) -> list[Scan]:
     return out
 
 
-def _reference(project: Project, series: str) -> tuple[Scan, Path]:
-    """Series `series`' scan at the reference energy and its final volume."""
+def _reference(project: Project, series: str, volume: str | None = None) -> tuple[Scan, Path]:
+    """Series `series`' scan at the reference energy and its final volume,
+    `volume` (`scans.submitted_final`)."""
     e = project.reload().energy
     if e is None or e.ref_ev is None:
         raise Refused("the reference energy is undecided: decide it with energy.reference")
     ref = next((s for s in _members(project, series) if s.energy_ev == e.ref_ev), None)
     if ref is None:
         raise Refused(f"series {series} does not hold the reference energy {e.ref_ev:g} eV")
-    return ref, scans.final_of(project, ref)
+    return ref, scans.submitted_final(project, ref, volume)
 
 
 class ParticlesParams(OutputParams):
     series: Tag
+    volume: OptInPath = None  # the reference energy's final volume; default: the one recorded at the submit
     # Slices [start, stop) of the reference's final volume. Default: its
     # group's sample band and 80 full-resolution voxels each side.
     z: ZRange | None = None
@@ -109,6 +111,10 @@ def _series_scans(p: Any, project: Project) -> list[str]:
 
 
 def _reference_reads(p: Any, project: Project) -> list[str]:
+    """Of params no bind filled in, the reference's final volume the project
+    records now; a bound `volume` is read as an input."""
+    if p.volume is not None:
+        return []
     try:
         return [str(_reference(project, p.series)[1])]
     except Refused:
@@ -152,7 +158,7 @@ def _cut(project: Project, p: ParticlesParams) -> tuple[Scan, Path, int, tuple[i
     """Series `series`' reference scan, its final volume and that one's bin,
     its group's sample band there (slices [start, stop); None with none) and
     the slices chem.particles cuts: `z`, refused outside the volume."""
-    ref, vol = _reference(project, p.series)
+    ref, vol = _reference(project, p.series, p.volume)
     prov = provenance(vol)
     _refuse_part(str(vol), prov)
     b = prov.get("bin", ref.bin)
@@ -173,7 +179,8 @@ def _cut(project: Project, p: ParticlesParams) -> tuple[Scan, Path, int, tuple[i
 
 
 def _bind_particles(p: ParticlesParams, project: Project) -> ParticlesParams:
-    return p.model_copy(update={"z": _cut(project, p)[4]})
+    _, vol, _, _, z = _cut(project, p)
+    return p.model_copy(update={"z": z, "volume": str(vol)})
 
 
 @op(
@@ -232,13 +239,13 @@ def particles(ctx: Context, p: ParticlesParams) -> ParticlesResult:
     return res
 
 
-def _found(project: Project, series: str) -> tuple[Path, Scan, Path] | None:
+def _found(project: Project, series: str, volume: str | None = None) -> tuple[Path, Scan, Path] | None:
     """Series `series`' particles file, its reference scan and that one's
-    final volume; None while there are no particles of that volume as it
-    stands. Refused where the file is another op's: particles.table's
-    default out had this name."""
+    final volume, `volume` (`_reference`); None while there are no particles
+    of that volume as it stands. Refused where the file is another op's:
+    particles.table's default out had this name."""
     path = _left(project, series, "particles")
-    ref, vol = _reference(project, series)
+    ref, vol = _reference(project, series, volume)
     if not path.is_file():
         return None
     with h5py.File(path, "r") as f:
@@ -290,13 +297,14 @@ class _Parts:
         return _density(self.volume, self.meta.z, self.meta.floor)
 
 
-def _parts(project: Project, series: str) -> _Parts:
+def _parts(project: Project, series: str, volume: str | None = None) -> _Parts:
     """Series `series`' particles at chem.particles' default out; refused
-    while there are none or the reference's volume is another."""
+    while there are none or the reference's volume, `volume` (`_reference`),
+    is another."""
     path = _left(project, series, "particles")
     if not path.is_file():
         raise Refused(f"series {series} has no particles: find them with chem.particles")
-    at = _found(project, series)
+    at = _found(project, series, volume)
     if at is None:
         raise Refused(f"series {series}'s particles are of another reference volume: find them again")
     _, ref, vol = at
@@ -433,6 +441,7 @@ def _shift_to(ref: np.ndarray, img: np.ndarray, near: int) -> list[float]:
 
 class SpectrumParams(OutputParams):
     series: Tag
+    volume: OptInPath = None  # the reference energy's final volume; default: the one recorded at the submit
     stride: int = Field(10, ge=1)  # every `stride`th angle is read
     out: OptOutPath = None  # default artifacts/<series>_texture_spectrum.h5
 
@@ -475,7 +484,7 @@ def _frames(project: Project, series: str) -> tuple[list[Scan], list[Path], tupl
 
 def _bind_spectrum(p: SpectrumParams, project: Project) -> SpectrumParams:
     _frames(project, p.series)
-    return p
+    return p.model_copy(update={"volume": str(_reference(project, p.series, p.volume)[1])})
 
 
 @op(
@@ -505,7 +514,7 @@ def spectrum(ctx: Context, p: SpectrumParams) -> SpectrumResult:
     are those at the reference's magnification (energy.apply's): with the
     magnification stated, refused while a scan's are not."""
     members, paths, shape, theta = _frames(ctx.project, p.series)
-    parts = _parts(ctx.project, p.series)
+    parts = _parts(ctx.project, p.series, p.volume)
     index = list(range(0, shape[0], p.stride))
     ctx.progress(0.0, "the unit texture's lines")
     s = parts.density()
@@ -589,6 +598,7 @@ def _base_fit(project: Project, series: str, at: Path | None = None) -> Path:
 
 class TextureParams(OutputParams):
     series: Tag
+    volume: OptInPath = None  # the reference energy's final volume; default: the one recorded at the submit
     base: OptInPath = None  # the fit it starts from, of the whole stack with the dichroism left in; default: the newest
     fit: dict[str, Any] | None = None  # chem.fit's params; default: those of `base`
 
@@ -603,13 +613,14 @@ class TextureResult(Result):
 
 def _bind_texture(p: TextureParams, project: Project) -> TextureParams:
     """Refused as its chem.particles and chem.texture_spectrum are: a file
-    of theirs that exists is replaced only with `overwrite`. Fills in `base`
-    and `fit`: what a job reads and writes is told by them, not by the fits
-    there are as it runs."""
+    of theirs that exists is replaced only with `overwrite`. Fills in
+    `volume`, `base` and `fit`: what a job reads and writes is told by them,
+    not by the volumes and fits there are as it runs."""
     base = _base_fit(project, p.series, None if p.base is None else project.work_dir / p.base)
+    vol = str(_reference(project, p.series, p.volume)[1])
     for name in ("chem.particles", "chem.texture_spectrum"):
         try:
-            validate(REGISTRY[name], {"series": p.series, "overwrite": p.overwrite}, project)
+            validate(REGISTRY[name], {"series": p.series, "overwrite": p.overwrite, "volume": vol}, project)
         except Exists as e:
             raise Exists(e.what, name) from e
         except Refused as e:
@@ -617,7 +628,7 @@ def _bind_texture(p: TextureParams, project: Project) -> TextureParams:
     fit = p.fit
     if fit is None:
         fit = fit_params(base).model_dump(mode="json", exclude={"series", "dichroism", "out", "overwrite"})
-    return p.model_copy(update={"base": str(base), "fit": fit})
+    return p.model_copy(update={"base": str(base), "fit": fit, "volume": vol})
 
 
 def _texture_fit(p: TextureParams) -> FitParams | None:
@@ -667,11 +678,11 @@ def texture(ctx: Context, p: TextureParams) -> TextureResult:
     dichroism left in reads positive there, one overdone negative; a chemical
     shell reads 0."""
     base, fit = Path(p.base), _texture_fit(p)
-    over = {"series": p.series, "overwrite": p.overwrite}
+    over = {"series": p.series, "overwrite": p.overwrite, "volume": p.volume}
     _within(ctx, "chem.particles", over, (0.0, 0.05), "the particles")
     _within(ctx, "chem.texture_spectrum", over, (0.05, 0.5), "the coefficients")
     made = Path(_within(ctx, "chem.fit", fit.model_dump(mode="json"), (0.5, 1.0), "the fit").artifacts[0])
-    parts = _parts(ctx.project, p.series)
+    parts = _parts(ctx.project, p.series, p.volume)
     box = stacked(ctx.project, p.series)[0].box
     read = [contrast(parts, q, box) for q in (base, made)]
     own = (read[0][1] >= VOXELS).all(-1) & (read[1][1] >= VOXELS).all(-1)

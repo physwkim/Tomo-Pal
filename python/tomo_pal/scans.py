@@ -75,6 +75,21 @@ def final_of(project: Project, s: Scan) -> Path:
     return path.resolve()
 
 
+def submitted_final(project: Project, s: Scan, path: str | None) -> Path:
+    """Scan `s`'s final volume as a job reads it: `path`, the one recorded
+    at its submit, else the one the project records now (`final_of`), which
+    a submit records; refused where `path` no longer exists or is no final
+    volume of `s`."""
+    if path is None:
+        return final_of(project, s)
+    at = project.work_dir / path
+    if not at.is_file():
+        raise Refused(f"scan {s.tag}'s final volume {at}, recorded at the submit, does not exist")
+    if why := why_not_final(at, s):
+        raise Refused(f"scan {s.tag}'s final volume {at}, recorded at the submit, {why}")
+    return at.resolve()
+
+
 def why_not_final(path: Path, s: Scan) -> str | None:
     """Why volume `path` is not one recon.run made of scan `s` whole, which
     is what a final volume is: its provenance names the scan, its bin and
