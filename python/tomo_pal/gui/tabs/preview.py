@@ -226,8 +226,9 @@ class PreviewTab(Tab):
         )
 
     def _clear(self) -> None:
-        """Nothing shown, on no inputs: what was is the last scan's."""
-        for name in ("slice", "xz", "yz"):
+        """Nothing shown, on no inputs: what was is the last scan's, and the
+        ROI rectangles were drawn on its slice."""
+        for name in ("slice", "xz", "yz", "ROI"):
             if name in self.view.model.layers:
                 self.view.model.layers.remove(name)
         self._drop_job_layers()

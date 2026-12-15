@@ -1049,8 +1049,13 @@ def test_the_grains_found_of_one_series_go_when_another_is_picked(app, win, monk
     ch.series.addItems(["a", "b"])
     by_hand(ch.find)
     assert ch.grains.count() == 1 and ch._region_form.isRowVisible(ch.grains)
+    ch.grains.setCurrentIndex(0)
+    ch.grains.activated.emit(0)
+    assert (ch.box.text(), ch.neck.value()) == ("z 0-4, y 2-6, x 4-8", 3)
     ch.series.setCurrentText("b")
     assert ch.grains.count() == 0 and not ch._region_form.isRowVisible(ch.grains)
+    # The box and neck were a's grain's, in a's stack.
+    assert (ch.box.text(), ch.neck.value()) == ("", 0)
 
 
 def test_a_scan_file_a_tab_refuses_is_said_and_the_tabs_after_it_are_told(app, win, monkeypatch):
@@ -2213,11 +2218,15 @@ def test_the_fields_typed_for_one_scan_are_cleared_for_the_next(app, win):
     pt.y.setValue(5)
     at.new_tag.setText("s_mine")
     at.slice.setText("3")
+    pt._roi_layer()
+    pt.view.model.layers["ROI"].add([[0, 0], [0, 4], [4, 4], [4, 0]], shape_type="rectangle")
     _scan(win.project, "t", shape=(32, 64))
     win.on_project()
     win._select("scan", "t")
     assert (pt.center.text(), pt.y.value(), pt.x.value()) == ("", -1, -1)
     assert (at.new_tag.text(), at.slice.text(), at.center.text()) == ("", "", "")
+    # Its rectangles were drawn on s's slice: a compare of t would measure there.
+    assert "ROI" not in pt.view.model.layers
 
 
 def test_a_failed_preview_of_the_scan_picked_shows_nothing_of_the_last_one(app, win, monkeypatch):

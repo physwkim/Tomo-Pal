@@ -250,10 +250,13 @@ class ChemistryTab(Tab):
 
     def _see(self, series: str) -> None:
         """Series `series` the one seen, as `_newest_of` finds it now: the
-        grains Find grains listed of another go."""
+        grains Find grains listed of another go, and the box and neck, of
+        one of its grains or typed for its stack."""
         if self._seen is None or self._seen[0] != series:
             self.grains.clear()
             self._region_form.setRowVisible(self.grains, False)
+            self._filled.reset(self.box, "")
+            self._filled.reset(self.neck, 0)
         self._seen = self._newest_of(series)
 
     def _newest(self) -> None:
