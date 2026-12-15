@@ -1,19 +1,19 @@
 """The interactive op calls of other processes in progress, for the GUI to
 list beside the jobs: a call the MCP server or `tomo-pal run` makes keeps
 `work_dir/calls/<id>.json` while it runs, with its progress, and holds
-`<id>.lock` from before the record is written until after it is removed. A
-record whose lock a reader can take is a gone process's. `<id>.cancel` asks
-the call to stop. The GUI's own calls are on its status bar instead.
+`<id>.lock` from before the record is written until after it is removed.
+`<id>.cancel` asks the call to stop. A call whose lock a reader can take, or
+that has none, is a gone process's, whichever of its files it left. The
+GUI's own calls are on its status bar instead.
 """
 
 from __future__ import annotations
 
 import json
-import os
 import secrets
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Callable, Iterator
@@ -100,7 +100,7 @@ def recording(
                 except OSError:
                     pass  # the next tick's write, or none: the record is no part of the call
 
-    with locks.locked(d / f"{cid}.lock"):
+    with locks.made(d / f"{cid}.lock"):
         _write(d, rec)
         t = threading.Thread(target=tick, name=f"call {cid}", daemon=True)
         t.start()
@@ -114,21 +114,29 @@ def recording(
 
 
 def list_(project: Project) -> list[Call]:
-    """The calls in progress, oldest first; the record of a call whose
-    process is gone is removed."""
+    """The calls in progress, oldest first; the files of a call whose
+    process is gone are removed."""
     d = calls_dir(project)
     if not d.is_dir():
         return []
     out = []
-    for f in d.glob("*.json"):
-        with locks.locked(d / f"{f.stem}.lock", wait_s=0) as gone:
-            if gone is None:
+    # A cancel asked as its call ended outlives the call's record, as a lock
+    # does a process killed before writing its record or after removing it.
+    cids = {f.stem for f in d.iterdir() if f.suffix in (".json", ".cancel", ".lock", ".tmp")}
+    for cid in cids:
+        with ExitStack() as held:
+            try:
+                live = held.enter_context(locks.locked(d / f"{cid}.lock", "r+", 0)) is None
+            except FileNotFoundError:
+                live = False
+            if live:
                 try:
-                    out.append(Call.model_validate_json(f.read_text(encoding="utf-8")))
+                    out.append(Call.model_validate_json((d / f"{cid}.json").read_text(encoding="utf-8")))
                 except (OSError, ValidationError):
-                    pass  # it ended since the glob
-        if gone is not None:
-            _remove(d, f.stem, "json", "cancel", "lock")
+                    pass  # not written yet, or ended since it was listed
+                continue
+            _remove(d, cid, "json", "cancel", "tmp")
+            locks.drop(d / f"{cid}.lock", held)
     return sorted(out, key=lambda c: c.started)
 
 
@@ -142,7 +150,7 @@ def cancel_call(project: Project, cid: str) -> None:
 
 
 def _write(d: Path, rec: Call) -> None:
-    tmp = d / f".{rec.id}.{os.getpid()}.tmp"
+    tmp = d / f"{rec.id}.tmp"
     tmp.write_text(json.dumps(rec.model_dump(mode="json")), encoding="utf-8")
     locks.replace(tmp, d / f"{rec.id}.json")
 
@@ -152,4 +160,4 @@ def _remove(d: Path, cid: str, *suffixes: str) -> None:
         try:
             (d / f"{cid}.{s}").unlink(missing_ok=True)
         except OSError:
-            pass  # Windows: another holds it open; list_ removes a record left, a lock left locks nothing
+            pass  # Windows: another holds it open; list_ removes what a call left

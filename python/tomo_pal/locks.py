@@ -8,7 +8,7 @@ import os
 import stat
 import tempfile
 import time
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 from typing import IO, Callable, Iterator
 
@@ -172,6 +172,38 @@ def locked(
         finally:
             f.flush()
             _unlock(f)
+
+
+@contextmanager
+def made(path: str | os.PathLike[str]) -> Iterator[IO]:
+    """`path` made and locked for the block, which is how long its maker
+    lives: one another can lock is a dead maker's, to `drop`. Made again
+    where another locked it first, before its maker, and dropped it."""
+    while True:
+        with locked(path, "x") as f:
+            try:
+                ours = os.path.samestat(os.fstat(f.fileno()), os.stat(path))
+            except FileNotFoundError:
+                ours = False
+            if ours:
+                yield f
+                return
+
+
+def drop(path: str | os.PathLike[str], held: ExitStack) -> None:
+    """`path`, a dead maker's file of `made` locked in `held`, removed and
+    let go: removed first, so a maker that locks it next finds the name
+    gone and makes it again. Windows removes no open file: there it is
+    removed once let go, unless its maker has it open."""
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
+    except PermissionError:
+        held.close()
+        with suppress(FileNotFoundError, PermissionError):
+            os.unlink(path)
+    held.close()
 
 
 # Windows replaces no file another handle has open, and a reader of ours holds
