@@ -63,7 +63,6 @@ from tomo_pal.gui.tree import _key
 from tomo_pal.gui.viewer import Viewer
 from tomo_pal.gui.workflow import WORKFLOWS, NewProjectDialog, detect
 from tomo_pal.jobs import JobState
-from tomo_pal.launch import ENV
 from tomo_pal.ops import REGISTRY, curve, volume
 from tomo_pal.ops.registry import OutPath, OutputParams, Result, build
 from tomo_pal.ops.align import Rival, SweepResult, Verdict
@@ -1728,7 +1727,10 @@ def test_batch_says_when_no_scan_is_selected_and_copies_no_command_without_a_gpu
     tab.table.selectRow(0)
     by_hand(tab.copy)
     gpu = win.project.data.gpu.batch[0]
-    assert says() == f"Batch: 1 commands for GPU {gpu} copied" and f" {ENV}={gpu} tomo-pal run " in clip.text()
+    assert says() == f"Batch: 1 commands for GPU {gpu} copied" and f" --gpu {gpu} recon.run " in clip.text()
+    # The command reads the params it runs from a file a shell takes as it is.
+    params = win.project.work_dir / "batch" / "s.json"
+    assert str(params) in clip.text() and json.loads(params.read_text(encoding="utf-8"))["tag"] == "s"
     # gpu.batch emptied: no GPU to name, and a command naming none would run on none.
     win.project.commit(lambda f: setattr(f.gpu, "batch", []))
     win.on_project()

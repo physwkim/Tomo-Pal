@@ -17,6 +17,7 @@ import psutil
 import pytest
 
 from tomo_pal import Refused, TomoPalError, artifacts, dispatch, gpus, jobs, launch, scans
+from tomo_pal.cli import main as cli_main
 from tomo_pal.ops import REGISTRY
 from tomo_pal.ops.registry import OutPath, OutputParams, Result, build
 
@@ -672,6 +673,21 @@ def test_a_job_is_given_its_card_as_the_device_cuda_shows_it(project, masked, mo
     with pytest.raises(Refused, match=r"CUDA shows this process none of the batch GPUs \[1\]"):
         jobs.submit(project, "test.gpu_steps", {"n": 1, "overwrite": True}, "cli")
     assert len(jobs.list_(project)) == 2
+
+
+def test_run_submits_a_gpu_job_on_the_card_gpu_names(project, monkeypatch, capsys):
+    seen = []
+
+    def submit(project, name, params, caller, gpu=None):
+        seen.append(gpu)
+        raise Refused("not started")
+
+    monkeypatch.setattr(jobs, "submit", submit)
+    monkeypatch.setenv(launch.ENV, "0")
+    run = ["run", "--project", str(project.path)]
+    assert cli_main([*run, "--gpu", "2", "test.gpu_steps"]) == 2 and seen == [2]
+    assert cli_main([*run, "--gpu", "2", "test.steps"]) == 2 and seen == [2]
+    assert "--gpu: test.steps is no job op on a GPU" in capsys.readouterr().err
 
 
 def test_a_process_is_replaced_by_its_argv_whole(monkeypatch, tmp_path):

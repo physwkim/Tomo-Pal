@@ -261,9 +261,9 @@ job이 끝나며 남긴 그대로(`project_left`, 도는 동안 그 job 말고 �
   (`--config` = `[recon]`, `--center` = `units.center_for_scan`, `--lamino_angle`,
   `--progress_json`).
 - job 프로세스는 `python -m tomo_pal.cli job <dir>`이고 `dispatch.run_job`으로
-  op를 돌린다. `tomo-pal run --project P <op> [params.json]`은 job op를 caller
-  cli인 job으로 제출하고(셸이 `TOMOXIDE_CUDA_DEVICES`에 준 batch GPU, 없으면 고른
-  GPU), 끝날 때까지 진행률과 `out.log`를 stderr로 보이며 기다린다. Ctrl-C는 그
+  op를 돌린다. `tomo-pal run --project P [--gpu N] <op> [params.json]`은 job op를
+  caller cli인 job으로 제출하고(`--gpu`의 batch GPU, 없으면 셸이
+  `TOMOXIDE_CUDA_DEVICES`에 준 것, 그도 없으면 고른 GPU), 끝날 때까지 진행률과 `out.log`를 stderr로 보이며 기다린다. Ctrl-C는 그
   job을 취소한다. job은 `out.log`를 다 쓴 뒤에 끝을 적는다.
 - 취소는 state.json에 `cancel_sent`를 적는다. 실행 중인 job 프로세스는 0.2초마다
   그것을 읽어 cancel token을 끊고 자기 자식 프로세스를 끝낸다. 아직 op를 시작하지
