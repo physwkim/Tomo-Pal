@@ -227,9 +227,10 @@ def test_the_correction_starts_from_the_newest_fit_that_left_the_dichroism_in(fi
 
 
 @pytest.mark.slow
-def test_a_texture_job_holds_every_file_its_parts_read_and_write(fitted):
+def test_a_texture_job_holds_every_file_its_parts_read_and_write(fitted, run_job):
     p = fitted
     params = dispatch.validate(REGISTRY["chem.texture"], {"series": "s"}, p).model_dump(mode="json")
+    assert params["base"] == str(p.work_dir / "artifacts/s_chem_fit_wl_quad5.h5")
     d = jobs.jobs_dir(p) / "20260101-000000-chem.texture-abcd"
     d.mkdir(parents=True)
     st = jobs.JobState(
@@ -241,14 +242,20 @@ def test_a_texture_job_holds_every_file_its_parts_read_and_write(fitted):
         jobs.submit(p, "energy.stack", {"series": "s", "overwrite": True}, "cli")
     at = p.work_dir / "artifacts"
     final = scans.final(p, "e9")
-    for name, doing in [
+    held = [
         ("s_stack.h5", "reading"),
         ("s_register.h5", "reading"),
         ("s_chem_fit_wl_quad5.h5", "reading"),
         ("s_particles.h5", "writing"),
         ("s_texture_spectrum.h5", "writing"),
         ("s_chem_fit_wl_quad5_tex.h5", "writing"),
-    ]:
+    ]
+    for name, doing in held:
         path = str((at / name).resolve())
         assert jobs.busy(p, jobs.list_(p), set(), {path}) == (st, doing, path), name
     assert jobs.busy(p, jobs.list_(p), set(), {str(final)}) == (st, "reading", str(final))
+    # A newer fit of other params made while it runs is not the one it started from.
+    run_job(p, "chem.fit", {**FIT, "wl": "kernel"})
+    for name, doing in held:
+        path = str((at / name).resolve())
+        assert jobs.busy(p, jobs.list_(p), set(), {path}) == (st, doing, path), name

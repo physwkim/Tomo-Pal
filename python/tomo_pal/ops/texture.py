@@ -26,10 +26,10 @@ from skimage.segmentation import watershed
 from tomo_pal import Exists, Refused, _core, scans, units
 from tomo_pal.artifacts import save_h5, written
 from tomo_pal.dispatch import Context, validate
-from tomo_pal.ops.chem import Box, FitParams, _fit_out, _fit_reads, fit_holds, fits, spectrum_path
+from tomo_pal.ops.chem import Box, FitParams, _fit_out, _fit_reads, fit_holds, fit_params, fits, spectrum_path
 from tomo_pal.ops.curve import _refuse_part, _within
 from tomo_pal.ops.energy import _stamp, off_reference, stacked
-from tomo_pal.ops.registry import REGISTRY, OptOutPath, OutputParams, Result, ZRange, op
+from tomo_pal.ops.registry import REGISTRY, OptInPath, OptOutPath, OutputParams, Result, ZRange, op
 from tomo_pal.ops.volume import provenance, seen, tilt_of
 from tomo_pal.project import Project, Scan, Tag
 
@@ -573,20 +573,24 @@ def spectrum(ctx: Context, p: SpectrumParams) -> SpectrumResult:
     return res
 
 
-def _base_fit(project: Project, series: str) -> Path:
-    """Series `series`' newest fit of its whole stack with its dichroism left
-    in, while it is of the stack as that stands."""
+def _base_fit(project: Project, series: str, at: Path | None = None) -> Path:
+    """Series `series`' fit of its whole stack with its dichroism left in,
+    `at` or else its newest, while it is of the stack as that stands."""
     found = fits(project, series, dichroism=False, box=None)
     if not found:
         raise Refused(f"series {series} has no fit: fit it with chem.fit")
-    if not fit_holds(project, found[0]):
-        raise Refused(f"series {series}'s fit {found[0].name} is of an earlier stack: fit it again")
-    return found[0]
+    base = found[0] if at is None else next((q for q in found if q.resolve() == at.resolve()), None)
+    if base is None:
+        raise Refused(f"base: {at} is no fit of series {series}'s whole stack with the dichroism left in")
+    if not fit_holds(project, base):
+        raise Refused(f"series {series}'s fit {base.name} is of an earlier stack: fit it again")
+    return base
 
 
 class TextureParams(OutputParams):
     series: Tag
-    fit: dict[str, Any] | None = None  # chem.fit's params; default: those of the series' newest fit
+    base: OptInPath = None  # the fit it starts from, of the whole stack with the dichroism left in; default: the newest
+    fit: dict[str, Any] | None = None  # chem.fit's params; default: those of `base`
 
 
 class TextureResult(Result):
@@ -599,8 +603,10 @@ class TextureResult(Result):
 
 def _bind_texture(p: TextureParams, project: Project) -> TextureParams:
     """Refused as its chem.particles and chem.texture_spectrum are: a file
-    of theirs that exists is replaced only with `overwrite`."""
-    _base_fit(project, p.series)
+    of theirs that exists is replaced only with `overwrite`. Fills in `base`
+    and `fit`: what a job reads and writes is told by them, not by the fits
+    there are as it runs."""
+    base = _base_fit(project, p.series, None if p.base is None else project.work_dir / p.base)
     for name in ("chem.particles", "chem.texture_spectrum"):
         try:
             validate(REGISTRY[name], {"series": p.series, "overwrite": p.overwrite}, project)
@@ -608,41 +614,33 @@ def _bind_texture(p: TextureParams, project: Project) -> TextureParams:
             raise Exists(e.what, name) from e
         except Refused as e:
             raise Refused(f"{name}: {e}") from e
-    return p
-
-
-def _texture_fit(p: TextureParams, base: Path | None) -> FitParams | None:
-    """The chem.fit chem.texture runs from series `series`' fit `base`:
-    `fit`, else the params of `base`, with the dichroism out; None with
-    neither."""
     fit = p.fit
     if fit is None:
-        if base is None:
-            return None
-        with h5py.File(base, "r") as h:
-            fit = json.loads(h.attrs["params"])
-    return FitParams.model_validate({**fit, "series": p.series, "dichroism": True, "out": None, "overwrite": True})
+        fit = fit_params(base).model_dump(mode="json", exclude={"series", "dichroism", "out", "overwrite"})
+    return p.model_copy(update={"base": str(base), "fit": fit})
 
 
-def _newest_base(project: Project, p: TextureParams) -> Path | None:
-    """The fit `_base_fit` gives while it holds."""
-    return next(iter(fits(project, p.series, dichroism=False, box=None)), None)
+def _texture_fit(p: TextureParams) -> FitParams | None:
+    """The chem.fit chem.texture runs: `fit` with the dichroism out; None
+    for params no bind filled in."""
+    if p.fit is None:
+        return None
+    return FitParams.model_validate({**p.fit, "series": p.series, "dichroism": True, "out": None, "overwrite": True})
 
 
 def _texture_writes(p: TextureParams, project: Project) -> tuple[list[str], list[Path]]:
     """Its chem.particles', chem.texture_spectrum's and chem.fit's outs."""
     outs = [_particles_out(p, project), _spectrum_out(p, project)]
-    if (fit := _texture_fit(p, _newest_base(project, p))) is not None:
+    if (fit := _texture_fit(p)) is not None:
         outs.append(_fit_out(fit, project))
     return [], [project.work_dir / o["out"] for o in outs]
 
 
 def _texture_reads(p: TextureParams, project: Project) -> list[str]:
-    """The fit it starts from, and what its chem.particles,
-    chem.texture_spectrum and chem.fit read."""
-    base = _newest_base(project, p)
-    fit = _texture_fit(p, base)
-    return [*([str(base)] if base else []), *_particles_reads(p, project), *(_fit_reads(fit, project) if fit else [])]
+    """What its chem.particles, chem.texture_spectrum and chem.fit read;
+    `base` is read as an input."""
+    fit = _texture_fit(p)
+    return [*_particles_reads(p, project), *(_fit_reads(fit, project) if fit else [])]
 
 
 @op(
@@ -668,8 +666,7 @@ def texture(ctx: Context, p: TextureParams) -> TextureResult:
     (g_z² < 0.15) less that at mid-latitude (0.3-0.6), before and after: a
     dichroism left in reads positive there, one overdone negative; a chemical
     shell reads 0."""
-    base = _base_fit(ctx.project, p.series)
-    fit = _texture_fit(p, base)
+    base, fit = Path(p.base), _texture_fit(p)
     over = {"series": p.series, "overwrite": p.overwrite}
     _within(ctx, "chem.particles", over, (0.0, 0.05), "the particles")
     _within(ctx, "chem.texture_spectrum", over, (0.05, 0.5), "the coefficients")
