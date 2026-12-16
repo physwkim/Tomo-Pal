@@ -295,3 +295,19 @@ def test_a_texture_job_an_earlier_version_recorded_holds_what_the_project_has_no
     for path, doing in held:
         path = str(path.resolve())
         assert jobs.busy(p, jobs.list_(p), set(), {path}) == (st, doing, path), path
+
+
+@pytest.mark.slow
+def test_a_texture_job_an_earlier_version_recorded_with_a_fit_of_its_own_holds_the_newest_fit(fitted):
+    p = fitted
+    # Its run started from the series' newest fit, whatever `fit` it was asked.
+    d = jobs.jobs_dir(p) / "20260101-000000-chem.texture-abcd"
+    d.mkdir(parents=True)
+    fit = {k: list(v) if isinstance(v, tuple) else v for k, v in FIT.items() if k != "series"}
+    st = jobs.JobState(
+        id=d.name, project=str(p.path), op="chem.texture", params={"series": "s", "overwrite": False, "fit": fit},
+        caller="cli", gpu=None, status="running", created="2026-01-01T00:00:00", host="elsewhere",
+    )
+    (d / "state.json").write_text(st.model_dump_json())
+    base = str((p.work_dir / "artifacts/s_chem_fit_wl_quad5.h5").resolve())
+    assert jobs.busy(p, jobs.list_(p), set(), {base}) == (st, "reading", base)

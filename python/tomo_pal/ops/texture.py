@@ -122,11 +122,12 @@ def _as_bound(p: Any, project: Project) -> Any:
             pass  # its submit is refused
     if "scans" in type(p).model_fields and p.scans is None:
         now["scans"] = [s.tag for s in project.reload().scan if s.series == p.series]
-    if "fit" in type(p).model_fields and p.fit is None:
-        found = fits(project, p.series, dichroism=False, box=None)
-        base = project.work_dir / p.base if p.base else next(iter(found), None)
+    if "base" in type(p).model_fields:
+        base = p.base or next((str(q.resolve()) for q in fits(project, p.series, dichroism=False, box=None)), None)
         if base is not None:
-            now |= {"base": str(base.resolve()), "fit": _asked(base)}
+            now["base"] = base
+            if p.fit is None:
+                now["fit"] = _asked(project.work_dir / base)
     return p.model_copy(update=now)
 
 
