@@ -269,6 +269,16 @@ def _bind_halves(p: HalvesParams, project: Project) -> HalvesParams:
     return p
 
 
+def _bar(stages: list[tuple[float, float]]) -> Callable[[int, float], float]:
+    """How far through `stages`, run in turn, stage `k` is after `done` of
+    its steps, 0 to 1. Each stage, (what a step costs, the steps it may
+    take), has the share of the bar its steps may cost: one that stops
+    short leaves the rest of its share, and the next starts at its own."""
+    cost = [c * n for c, n in stages]
+    before = np.cumsum([0.0, *cost])
+    return lambda k, done: float((before[k] + cost[k] * min(done / stages[k][1], 1.0)) / before[-1])
+
+
 @op(
     "align.center_halves",
     cost="job",
@@ -318,11 +328,11 @@ def center_halves(ctx: Context, p: HalvesParams) -> HalvesResult:
     q = slice(n // 2 - int(0.28 * n), n // 2 + int(0.28 * n))
     score: dict[float, float] = {}
 
-    def at(c: float) -> None:
+    def at(c: float, done: float) -> None:
         c = round(float(c), 4)
         if c in score:
             return
-        ctx.progress(min(0.95, 0.1 + 0.03 * len(score)), f"center {units.center_full(scan, c):.2f} px")
+        ctx.progress(0.1 + 0.85 * done, f"center {units.center_full(scan, c):.2f} px")
         x = np.asarray(a.band(recipe, c, None, z))[:, q, q].ravel()
         y = np.asarray(b.band(recipe, c, None, z))[:, q, q].ravel()
         if x.std() == 0 or y.std() == 0:
@@ -334,17 +344,20 @@ def center_halves(ctx: Context, p: HalvesParams) -> HalvesResult:
     # In steps of one a grid narrower than two a side has no inside: a scan
     # binned 8 or more would start on one or two centers, all of them edges.
     w = max(p.search_px / scan.bin, 2.0)
-    for c in np.arange(s0 - w, s0 + w + 1e-6, 1.0):
-        at(c)
-    for _ in range(4):
+    first = np.arange(s0 - w, s0 + w + 1e-6, 1.0)
+    # Every center is two reconstructions of the band: the first grid, four moves of one, the quarter-pixel grid.
+    bar = _bar([(1, first.size), (1, 4 * first.size), (1, 7)])
+    for i, c in enumerate(first):
+        at(c, bar(0, i))
+    for move in range(4):
         best = max(score, key=score.__getitem__)
         if best not in (min(score), max(score)):
             break
-        for c in np.arange(best - w, best + w + 1e-6, 1.0):
-            at(c)
+        for i, c in enumerate(np.arange(best - w, best + w + 1e-6, 1.0)):
+            at(c, bar(1, move * first.size + i))
     best = max(score, key=score.__getitem__)
-    for c in np.arange(best - 0.75, best + 0.76, 0.25):
-        at(c)
+    for i, c in enumerate(np.arange(best - 0.75, best + 0.76, 0.25)):
+        at(c, bar(2, i))
     best = max(score, key=score.__getitem__)
     cands = sorted(score)
     r = HalvesResult(

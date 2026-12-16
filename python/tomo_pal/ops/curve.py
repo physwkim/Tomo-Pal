@@ -33,7 +33,7 @@ from scipy.optimize import minimize, minimize_scalar
 from tomo_pal import Exists, Refused, _core, dxchange, scans, units
 from tomo_pal.artifacts import load_h5, save_h5, staged, written
 from tomo_pal.dispatch import AGENTS, Context, refuse_record, validate, write_target
-from tomo_pal.ops.align import Recipe, TiltFocus, TiltScanResult, _band_as_read, _digest, _padded, _project_recipe, _recipe_at, _stem, _tilt
+from tomo_pal.ops.align import Recipe, TiltFocus, TiltScanResult, _band_as_read, _bar, _digest, _padded, _project_recipe, _recipe_at, _stem, _tilt
 from tomo_pal.ops.recon import _build_cli
 from tomo_pal.ops.registry import LAMINO, REGISTRY, InPath, OptInPath, OptOutPath, OutputParams, Params, Result, ZRange, _Housekeeping, op
 from tomo_pal.ops.scan import _import_lock, _put, _relative
@@ -2054,6 +2054,13 @@ def _rows(z: tuple[int, int], depth: int, f: int, depth_f: int) -> tuple[int, in
     return z0, min(max(at(z[1]) - 1, z0), depth_f - 1)
 
 
+def _levels_bar(z: tuple[int, int], cols: int) -> Callable[[int, float], float]:
+    """`_bar` over LEVELS climbing band `z` of frames `cols` wide: a level's
+    evaluation back-projects every frame into the band's rows binned by its
+    factor, each (cols // factor)² pixels."""
+    return _bar([((z[1] - z[0]) / f * (cols // f) ** 2, cap) for f, cap, _ in LEVELS])
+
+
 def _climb(
     score: Callable[[np.ndarray], tuple[float, np.ndarray]],
     q0: np.ndarray,
@@ -2265,15 +2272,15 @@ def curve_climb(ctx: Context, p: ClimbParams) -> ClimbResult:
     q = np.zeros(len(names))
     levels: list[ClimbLevel] = []
     seed_gain = None
-    # One tick a level for holding its frames, one an evaluation.
-    budget, tick = sum(k + 1 for _, k, _ in LEVELS), count(1)
-    for factor, maxfun, climbed in LEVELS:
+    lo, hi, bar = 0.05, 0.6, _levels_bar(z, cols)
+    for level, (factor, maxfun, climbed) in enumerate(LEVELS):
         free = np.r_[0, harmonics if climbed == "harmonics" else frames]
         binned = stack.binned(factor) if factor > 1 else stack
         band = _rows(z, depth, factor, binned.depth(tilt))
         at = scan.model_copy(update={"bin": scan.bin * factor})
         name = f"bin {at.bin} {climbed}"
-        ctx.progress(0.05 + 0.55 * min(next(tick) / budget, 1), f"{name}: holding the frames")
+        evals = count(1)
+        ctx.progress(lo + (hi - lo) * bar(level, 0), f"{name}: holding the frames")
         bf = binned.band_focus(json.dumps(recipe), tilt, band, p.frames_on_gpu)
         del binned
 
@@ -2287,7 +2294,7 @@ def curve_climb(ctx: Context, p: ClimbParams) -> ClimbResult:
             return float(np.mean(prof)), grad[free] / at.bin
 
         def on_eval(gain: float) -> None:
-            ctx.progress(0.05 + 0.55 * min(next(tick) / budget, 1), f"{name}: band focus {gain:.4f}× the level's start")
+            ctx.progress(lo + (hi - lo) * bar(level, next(evals)), f"{name}: band focus {gain:.4f}× the level's start")
 
         tried, r = _climb(score, q[free], bound[free], maxfun, on_eval)
         if p.seed and not levels:
