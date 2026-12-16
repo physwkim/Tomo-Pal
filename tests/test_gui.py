@@ -684,6 +684,16 @@ def test_a_tomo_project_hides_what_only_a_tilted_axis_has_and_empties_its_tilts(
     assert energy <= set(RunOpDialog(win, None)._names)
 
 
+def test_chemistry_shows_in_a_xanes_project_only_as_the_workflow_switches(app, win):
+    for kind, xanes in (("lamino", False), ("tomo", False), ("tomo", True), ("lamino", True), ("lamino", False)):
+        dispatch.run("project.workflow", {"kind": kind, "xanes": xanes}, project=win.project, caller="gui")
+        win.on_project()
+        assert win.shown("Chemistry") is xanes, (kind, xanes)
+    # particles.segment, which a single-energy volume takes, is run from the dialog, under Volume.
+    d = RunOpDialog(win, "particles.segment")
+    assert d.combo.currentText().startswith("Volume · particles.segment")
+
+
 def test_aligns_sections_are_numbered_in_the_order_shown(app, win):
     align = win.tabs["Align"]
     boxes = align.method.parentWidget().parentWidget().findChildren(qt.QGroupBox)
@@ -782,6 +792,7 @@ def test_energy_registers_a_series_to_the_reference_and_shows_what_each_energy_m
         "Energy", "register the energies to the reference",
     )
     assert energy.register_all.text() == "Register all to 8333.00 eV"
+    assert _control(_remote(app, win, "controls", scope="Energy"), "Register all to the reference")["kind"] == "button"
     energy.limit.setText("x")
     by_hand(energy.register)
     assert win.statusBar().currentMessage() == "Energy: could not convert string to float: 'x'"
@@ -1546,6 +1557,38 @@ def test_a_start_error_is_said_on_the_console_else_in_a_message_box(app, monkeyp
     told = capsys.readouterr().err if console else "".join(said)
     assert end.value.code == 2 and told.startswith("usage: tomo-pal-gui") and why in told
     assert said == [] if console else len(said) == 1
+
+
+def test_the_gui_asking_its_user_for_a_new_project_refuses_an_agent_and_opens_one_project_open_made(
+    app, monkeypatch, tmp_path
+):
+    from tomo_pal.gui import app as gui_app
+
+    path = tmp_path / "w" / "project.toml"
+    monkeypatch.setattr(launch, "pin", lambda gpu: None)
+    told = []
+
+    def asked(dialog):
+        with pytest.raises(TomoPalError) as e:
+            _elsewhere(app, lambda: remote.call(path, "controls", {"scope": "Window"}))
+        told.append(str(e.value))
+        return qt.QDialog.Rejected
+
+    with monkeypatch.context() as m:
+        m.setattr(NewProjectDialog, "exec", asked)
+        assert gui_app.main(["--project", str(path)]) == 1
+    assert told == [
+        f"the GUI on {path} waits in its New project dialog for its user to create the project: "
+        "create it with project_open, and the GUI opens on it"
+    ]
+    with pytest.raises(remote.NoGui):
+        remote.call(path, "state")
+    # Made meanwhile, as project_open makes it, it is the dialog's project.
+    d = NewProjectDialog(str(path))
+    qt.QTimer.singleShot(100, lambda: Project.create(path, str(tmp_path / "raw"), "tomo", True))
+    qt.QTimer.singleShot(10000, d.reject)
+    assert d.exec() == qt.QDialog.Accepted
+    assert d.project.path == path and (d.project.data.geometry.kind, d.project.data.energy) == ("tomo", Energy())
 
 
 def test_open_project_closes_the_window_as_quit_does_and_starts_nothing_in_its_slot(app, scene, monkeypatch):
@@ -2863,6 +2906,41 @@ def test_a_curve_climb_shows_each_levels_focus_and_its_curve_feeds_the_roll_scan
     dispatch.run("project.workflow", {"kind": "tomo", "xanes": False}, project=win.project, caller="gui")
     at.on_job(done("align.curve_climb", {"tag": "s", "new_tag": "s_curve"}, stopped))
     assert "it is scan s_curve's" in at.verdict.text()
+
+
+@pytest.mark.parametrize(
+    "message, tail_gain, said",
+    [
+        # Stopped at its cap, the focus flat over its last evaluations.
+        (
+            "STOP: TOTAL NO. of ITERATIONS REACHED LIMIT",
+            2.23e-4,
+            "converged (STOP: TOTAL NO. of ITERATIONS REACHED LIMIT, focus +0.02% over the last 20)",
+        ),
+        # L-BFGS-B's own convergence, the focus still rising at its end.
+        (
+            "CONVERGENCE: REL_REDUCTION_OF_F_<=_FACTR*EPSMCH",
+            4.1e-3,
+            "converged (CONVERGENCE: REL_REDUCTION_OF_F_<=_FACTR*EPSMCH)",
+        ),
+    ],
+    ids=["cap_on_a_plateau", "optimizer_converged"],
+)
+def test_a_converged_climb_says_why_its_last_level_stopped_to_its_user_and_an_agent(app, win, message, tail_gain, said):
+    win.set_context(tag="s")
+    at = win.tabs["Align"]
+    r = _climbed("c.h5", message=message)
+    r["levels"][-1]["tail_gain"] = tail_gain
+    st = JobState(
+        id="j", project="", op="align.curve_climb", params={"tag": "s"}, caller="mcp", gpu=None, status="done",
+        created="", result=r,
+    )
+    win.show_tab("Align")
+    at.on_job(st)
+    shown = qt.QTextDocument()
+    shown.setHtml(at.verdict.text())
+    assert shown.toPlainText().endswith(f"; {said}")
+    assert _remote(app, win, "controls", scope="Align")["says"]["verdict"].endswith(f"; {said}")
 
 
 def test_a_curve_loop_shows_each_rounds_focus_and_its_last_curve_feeds_the_roll_scan(app, win, monkeypatch):
@@ -4257,8 +4335,8 @@ def test_an_agent_reads_sets_and_presses_a_tabs_controls_as_its_user_does(app, w
     step = {"name": "every n-th", "kind": "number", "value": 10, "range": [1, 1000], "section": "Mean projection"}
     assert _control(st, "every n-th") == step and _control(st, "Mean")["kind"] == "button"
     # Names met twice carry their section; Qt's own buttons are no control.
-    sweep = [c["name"] for c in _remote(app, win, "controls", scope="Align")["controls"] if "± px" in c["name"]]
-    assert sweep == ["2. Center sweep: ± px (half)", "2. Center sweep: ± px (cstep)", "2. Center sweep: ± px (bin)"]
+    st = _remote(app, win, "controls", scope="Align")
+    assert _control(st, "Shift curve: method")["section"] == "Shift curve"
     assert not [c for c in _remote(app, win, "controls", scope="Window")["controls"] if c["name"].startswith("button")]
     # Set and pressed, the op runs as the user's click runs it.
     st = _remote(app, win, "set", scope="Raw", control="every n-th", value=4)
@@ -4268,14 +4346,15 @@ def test_an_agent_reads_sets_and_presses_a_tabs_controls_as_its_user_does(app, w
     log = [json.loads(line) for line in dispatch.log_path(win.project).read_text().splitlines()]
     assert [(e["caller"], e["params"]["step"]) for e in log if e["op"] == "raw.mean_projection"] == [("agent", 4)]
     # Text is entered as typed, a choice is one of its list.
-    st = _remote(app, win, "set", scope="Align", control="method", value="reprojection rounds")
-    assert _control(st, "rounds").get("enabled", True) and _control(st, "method")["value"] == "reprojection rounds"
+    st = _remote(app, win, "set", scope="Align", control="Shift curve: method", value="reprojection rounds")
+    assert _control(st, "at most rounds").get("enabled", True)
+    assert _control(st, "Shift curve: method")["value"] == "reprojection rounds"
     st = _remote(app, win, "set", scope="Align", control="tilt °", value="19.5")
     assert win.tabs["Align"].tilt.text() == "19.5" and _control(st, "tilt °")["value"] == "19.5"
     for args, why in (
         ({"scope": "Raw", "control": "every n-th", "value": 0}, "Raw's every n-th takes 1 to 1000, not 0"),
         ({"scope": "Raw", "control": "every n-th", "value": "4"}, "takes a number, not '4'"),
-        ({"scope": "Align", "control": "method", "value": "guess"}, "choices: focus climb, reprojection rounds"),
+        ({"scope": "Align", "control": "Shift curve: method", "value": "guess"}, "choices: focus climb, reprojection rounds"),
         ({"scope": "Raw", "control": "Mean", "value": 1}, "Raw's Mean is a button, not a text or"),
         ({"scope": "Raw", "control": "Median", "value": 1}, "Raw has no control Median; controls: every n-th, Mean,"),
         ({"scope": "Rwa", "control": "Mean", "value": 1}, "no tab Rwa; tabs: Data, Raw,"),
@@ -4287,6 +4366,35 @@ def test_an_agent_reads_sets_and_presses_a_tabs_controls_as_its_user_does(app, w
         with pytest.raises(TomoPalError, match="ends the window"):
             _remote(app, win, "press", scope="Window", control=name)
     assert win.isVisible()
+
+
+def test_a_control_is_named_by_the_label_its_user_reads_whatever_it_shows_or_the_workflow(app, win, monkeypatch):
+    names = lambda scope: [c["name"] for c in _remote(app, win, "controls", scope=scope)["controls"]]
+    # Fields that share a row go by the label before each, as their user reads them.
+    at = win.tabs["Align"]
+    sweep = {"center px": "60.5", "slice": "7", "± px": 12, "step px": 0.25, "bin": 4}
+    assert [n for n in names("Align") if n in sweep] == list(sweep)
+    for name, value in sweep.items():
+        _remote(app, win, "set", scope="Align", control=name, value=value)
+    assert (at.center.text(), at.slice.text(), at.half.value(), at.cstep.value(), at.bin.value()) == tuple(sweep.values())
+    # A label or button that also says a value keeps its name as the value moves.
+    pt = win.tabs["Preview"]
+    monkeypatch.setattr(pt, "preview", lambda again=False: None)
+    pt.z.setRange(0, 40)
+    before = names("Preview")
+    st = _remote(app, win, "set", scope="Preview", control="z", value=12)
+    assert pt.zl.text() == "z: 12" and _control(st, "z")["value"] == 12 and names("Preview") == before
+    assert win.pushButtonNext.text().startswith("Next: ") and "Next" in names("Window")
+    _remote(app, win, "press", scope="Window", control="Next")
+    assert win.current_tab().NAME == win._status_now.next_tab
+    # A label met twice is named by its section's title, its step number aside,
+    # whether the workflow shows the other or not.
+    assert "Shift curve: method" in names("Align") and "Center estimate: method" not in names("Align")
+    dispatch.run("project.workflow", {"kind": "tomo", "xanes": False}, project=win.project, caller="gui")
+    win.on_project()
+    assert {"Center estimate: method", "Shift curve: method"} <= set(names("Align"))
+    st = _remote(app, win, "set", scope="Align", control="Shift curve: method", value="reprojection rounds")
+    assert at.method.currentText() == "reprojection rounds"
 
 
 def test_what_a_press_asks_its_user_takes_the_agents_answers_and_opens_no_dialog(app, win, monkeypatch, shelf_dir):

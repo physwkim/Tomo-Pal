@@ -42,12 +42,16 @@ class Eta:
     """Seconds left of a run by its progress, measured from a phase's first
     report: the share it opens with (a stack load, a reserved step) took no
     time in proportion. Each restart from 0 (after a GPU wait, a stack
-    load) restarts it."""
+    load) restarts it. None throughout the run of an `open_ended` op, whose
+    progress foretells no time."""
 
-    def __init__(self) -> None:
+    def __init__(self, open_ended: bool = False) -> None:
+        self._open_ended = open_ended
         self._since: tuple[float, float] | None = None  # (time, fraction)
 
     def __call__(self, frac: float) -> float | None:
+        if self._open_ended:
+            return None
         now = time.monotonic()
         if frac <= 0:
             self._since = None
@@ -70,16 +74,17 @@ def recording(
     gpu: int | None,
     cancel: _core.CancelToken,
     progress: Callable[[float, str], None] | None,
+    open_ended: bool = False,
 ) -> Iterator[Callable[[float, str], None]]:
     """A record of this call of `op` through the block; yields `progress`
     also reporting there. A cancel asked through `cancel_call` fires
-    `cancel`."""
+    `cancel`. `open_ended`: the op's (`Eta`)."""
     d = calls_dir(project)
     d.mkdir(parents=True, exist_ok=True)
     now = datetime.now().astimezone()
     cid = f"{now:%Y%m%d-%H%M%S}-{op}-{secrets.token_hex(2)}"
     rec = Call(id=cid, op=op, caller=caller, gpu=gpu, started=now.isoformat(timespec="microseconds"))
-    latest, eta, stop = [rec], Eta(), threading.Event()
+    latest, eta, stop = [rec], Eta(open_ended), threading.Event()
 
     def report(frac: float, msg: str) -> None:
         latest[0] = latest[0].model_copy(update={"progress": frac, "message": msg, "eta_s": eta(frac)})

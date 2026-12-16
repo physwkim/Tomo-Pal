@@ -34,7 +34,7 @@ from tomo_pal.artifacts import load_h5
 from tomo_pal.mcp import figures
 from tomo_pal.ops import REGISTRY, load_all
 from tomo_pal.ops.registry import Op
-from tomo_pal.project import Project
+from tomo_pal.project import Kind, Project
 
 WAIT_MAX_S = 45.0  # one job_wait call, under Codex's default 60 s tool timeout
 PROGRESS_EVERY_S = 0.2
@@ -208,21 +208,35 @@ def build(project: Project | None) -> MCPServer:
     )
 
     @server.tool()
-    def project_open(path: str, raw_root: str | None = None) -> dict[str, Any]:
+    def project_open(
+        path: str, raw_root: str | None = None, kind: Kind | None = None, xanes: bool | None = None
+    ) -> dict[str, Any]:
         """Open project.toml `path` for every tool from now on, or create it
-        with raw data root `raw_root` when it does not exist. Returns
-        project_info. GPU ops run only when this server's GPU (process_gpu) is
-        the project's interactive GPU, fixed when the server started."""
+        when it does not exist with raw data root `raw_root`, geometry `kind`
+        (tomo: the axis perpendicular to the beam; lamino: a tilted axis) and
+        `xanes` (whether its scans form energy series), the workflow the GUI's
+        New project dialog asks for: no metadata tells the geometry. Each
+        given for a project that exists must be its own; project_workflow
+        changes kind and xanes. Returns project_info. GPU ops run only when
+        this server's GPU (process_gpu) is the project's interactive GPU,
+        fixed when the server started."""
         with _errors():
             p = Path(path)
             if p.exists():
                 opened = Project(p)
                 if raw_root is not None and Path(raw_root).resolve() != opened.raw_root.resolve():
                     raise ToolError(f"{opened.path} exists with raw root {opened.raw_root}, not {raw_root}")
-            elif raw_root is None:
-                raise ToolError(f"{p} does not exist: pass raw_root to create it")
+                for name, given, own in (
+                    ("kind", kind, opened.data.geometry.kind),
+                    ("xanes", xanes, opened.data.energy is not None),
+                ):
+                    if given is not None and given != own:
+                        said = f"{name} {str(own).lower()}, not {str(given).lower()}"
+                        raise ToolError(f"{opened.path} exists with {said}: project_workflow changes it")
+            elif raw_root is None or kind is None or xanes is None:
+                raise ToolError(f"{p} does not exist: pass raw_root, kind and xanes to create it")
             else:
-                opened = Project.create(p, raw_root)
+                opened = Project.create(p, raw_root, kind, xanes)
             session.project = opened
             return _info(opened)
 
@@ -363,7 +377,8 @@ def build(project: Project | None) -> MCPServer:
         tab's labels say, the status bar's line and the ops running. Scope
         `Window` is what is no tab's: the menus, the workflow switches, the
         jobs table and the dialogs open. A name is what the user reads on
-        the control; names met twice carry their section."""
+        the control or just before it, without the value it shows; names met
+        twice carry their section."""
         return await anyio.to_thread.run_sync(gui, "controls", {"scope": scope})
 
     @server.tool()

@@ -139,6 +139,11 @@ class Op:
     # params -> the scan whose final volume the call makes and records, or
     # None: the one scan whose recorded final its outputs may replace.
     records_final: Callable[[Any], str | None] | None = None
+    # Its work has no amount known when it starts (an optimizer up to its
+    # evaluation cap, a loop up to its rounds, or such an op run inside): its
+    # progress counts against caps it may stop short of and foretells no
+    # time, so its run gives no ETA (`calls.Eta`).
+    open_ended: bool = False
 
     def refusal(self, f: ProjectFile) -> str | None:
         """Why the dispatcher refuses this op in project file `f`; None if not."""
@@ -188,6 +193,7 @@ def build(
     reads: Callable[[Any, Any], list[str]] | None = None,
     scans: tuple[str, ...] | Callable[[Any, Any], Iterable[str]] | None = None,
     records_final: Callable[[Any], str | None] | None = None,
+    open_ended: bool = False,
 ) -> Op:
     if not _NAME.match(name):
         raise ValueError(f"op name {name!r} is not `area.verb`")
@@ -203,7 +209,7 @@ def build(
         if cost == "job":
             raise TypeError(f"op {name}: a job op states the scans it reads (scans)")
         scans = ()
-    o = Op(name, cost, params, result, fn, gpu, default_out, bind, prepare, writes_scan, also_writes, kinds, xanes, reads, scans, records_final)
+    o = Op(name, cost, params, result, fn, gpu, default_out, bind, prepare, writes_scan, also_writes, kinds, xanes, reads, scans, records_final, open_ended)
     if unknown := set(() if callable(scans) else scans) - set(params.model_fields):
         raise TypeError(f"op {name}: scans names no params field {sorted(unknown)}")
     if (o.path_fields(_Out) or also_writes) and not issubclass(params, OutputParams):
@@ -231,6 +237,7 @@ def op(
     reads: Callable[[Any, Any], list[str]] | None = None,
     scans: tuple[str, ...] | Callable[[Any, Any], Iterable[str]] | None = None,
     records_final: Callable[[Any], str | None] | None = None,
+    open_ended: bool = False,
 ) -> Callable[[Callable[..., Result]], Callable[..., Result]]:
     def register(fn: Callable[..., Result]) -> Callable[..., Result]:
         if name in REGISTRY:
@@ -252,6 +259,7 @@ def op(
             reads=reads,
             scans=scans,
             records_final=records_final,
+            open_ended=open_ended,
         )
         return fn
 

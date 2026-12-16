@@ -89,6 +89,7 @@ class EnergyTab(Tab):
             "over the group's sample band once decided"
         )
         self.register_all = button("Register all to the reference", self.register, tip)
+        self.register_all.setAccessibleName(self.register_all.text())
         reg.addRow(self.register_all)
         self.panel.addStretch(1)
 

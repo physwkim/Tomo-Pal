@@ -98,7 +98,7 @@ class PreviewTab(Tab):
         at = self.section("Planes")
         self.z = qt.QSlider(qt.Qt.Horizontal)
         self.z.setRange(0, 0)
-        self.zl = qt.QLabel("z: z band middle")
+        self.zl = qt.QLabel("z: z band middle", accessibleName="z")
         self.y = spin(-1, 100000, -1)
         self.x = spin(-1, 100000, -1)
         self.y.setSpecialValueText("middle")

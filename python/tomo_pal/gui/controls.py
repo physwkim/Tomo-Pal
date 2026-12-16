@@ -2,14 +2,19 @@
 panel, its page and its dialogs offer the user now, each set or pressed as
 the user's hand does it, so the slots a click or an edit runs run.
 
-A control's name is what the user reads on it: a button's text, a field's
-form label, else the name the tab keeps it under. Names met twice in a scope
-carry their section, `section: name`. Qt thread only."""
+A control's name is what the user reads on it, or before it in its row,
+without the value it shows: a button's text, the label just before a field
+(a form row's label for the row's first field), the text around a spin
+box's number, its tooltip, else its kind. A label, button or box whose text
+also says a value names itself by its accessible name. Names met twice in a
+scope, hidden controls counted, carry their section, `section: name`. Qt
+thread only."""
 
 from __future__ import annotations
 
+import html
 import re
-from typing import Any, Callable, Iterator
+from typing import Any, Callable
 
 from silx.gui import qt
 from silx.gui.plot import PlotWidget
@@ -23,7 +28,7 @@ _TAG = re.compile(r"<[^>]+>")
 
 
 def _plain(text: str) -> str:
-    return _TAG.sub("", text).strip()
+    return html.unescape(_TAG.sub("", text)).strip()
 
 
 def _kind(w: qt.QObject) -> str | None:
@@ -48,43 +53,89 @@ def _kind(w: qt.QObject) -> str | None:
     return None
 
 
-def _ours(w: qt.QWidget, root: qt.QWidget, others: set[qt.QWidget]) -> bool:
-    """Whether `w` under `root` is a control of the scope, shown to its user:
-    not a part of another widget (a spin box's edit, a table's cell editor),
-    of a viewer or a graph, which have their own tools, or of another scope,
-    and not hidden, itself or by what holds it."""
-    p = w
+def _ours(w: qt.QWidget, root: qt.QWidget, others: set[qt.QWidget]) -> bool | None:
+    """Whether `w` under `root` is a control of the scope shown to its user,
+    False for one hidden, itself or by what holds it; None for none of the
+    scope's: a part of another widget (a spin box's edit, a table's cell
+    editor), of a viewer or a graph, which have their own tools, of another
+    scope, or of a dialog closed or a page not shown."""
+    p, shown = w, True
     while p is not root:
         held = p is not w
-        if p is None or p in others or p.isHidden() or p.objectName().startswith("qt_"):
-            return False  # qt_: Qt's own, a dock's float and close buttons
+        if p is None or p in others or p.objectName().startswith("qt_"):
+            return None  # qt_: Qt's own, a dock's float and close buttons
         if isinstance(p, (Viewer, PlotWidget)) or type(p).__module__.startswith("napari"):
-            return False
+            return None
         if held and isinstance(p, (qt.QAbstractSpinBox, qt.QComboBox, qt.QAbstractItemView)):
-            return False
+            return None
+        if p.isHidden():
+            if p.isWindow() or isinstance(p.parentWidget(), qt.QStackedWidget):
+                return None
+            shown = False
         p = p.parentWidget()
-    return True
+    return shown
+
+
+def _said(w: qt.QWidget) -> str:
+    """The name label, button, box or window `w` goes by: its accessible
+    name where its text also says a value, else its text."""
+    if w.accessibleName():
+        return w.accessibleName()
+    if isinstance(w, qt.QGroupBox):
+        return _plain(w.title())
+    if w.isWindow():
+        return w.windowTitle()
+    return _plain(w.text())
 
 
 def _section(w: qt.QWidget, root: qt.QWidget) -> str:
     """The titled box or dialog `w` is in."""
     p = w.parentWidget()
     while p is not None and p is not root:
-        if isinstance(p, qt.QGroupBox) and p.title():
-            return p.title()
-        if p.isWindow():
-            return p.windowTitle()
+        if (isinstance(p, qt.QGroupBox) and p.title()) or p.isWindow():
+            return _said(p)
         p = p.parentWidget()
     return ""
 
 
-def _within(item: qt.QLayoutItem) -> Iterator[qt.QWidget]:
-    if item.widget() is not None:
-        yield item.widget()
-        yield from item.widget().findChildren(qt.QWidget)
-    elif item.layout() is not None:
-        for i in range(item.layout().count()):
-            yield from _within(item.layout().itemAt(i))
+def _item(layout: qt.QLayout, x: qt.QWidget | qt.QLayout) -> tuple[qt.QLayout, int] | None:
+    """The layout, `layout` or one in it, that holds `x`, and its place there."""
+    for i in range(layout.count()):
+        it = layout.itemAt(i)
+        if x in (it.widget(), it.layout()):
+            return layout, i
+        if it.layout() is not None and (found := _item(it.layout(), x)) is not None:
+            return found
+    return None
+
+
+def _label(x: qt.QWidget | qt.QLayout) -> str:
+    """What the label just before field `x`, a widget or a row of them,
+    says: a form row's label, or one before it in a row; a row's first
+    field takes the row's."""
+    on = x.parentWidget()
+    held = None if on is None or on.layout() is None else _item(on.layout(), x)
+    if held is None:
+        # A widget's own row: that widget's label.
+        return _label(on) if isinstance(x, qt.QLayout) and on is not None and on.layout() is x else ""
+    layout, i = held
+    if isinstance(layout, qt.QFormLayout):
+        label = layout.labelForField(x)
+        return _said(label) if isinstance(label, qt.QLabel) else ""
+    if not isinstance(layout, qt.QHBoxLayout):
+        return ""
+    if i == 0:
+        return _label(layout)
+    before = layout.itemAt(i - 1).widget()
+    return _said(before) if isinstance(before, qt.QLabel) else ""
+
+
+def _name(w: qt.QWidget) -> str:
+    """What the user reads on control `w` or before it, without its value."""
+    if isinstance(w, qt.QAbstractButton) and _said(w):
+        return _said(w)
+    around = " ".join((w.prefix() + w.suffix()).split()) if isinstance(w, (qt.QSpinBox, qt.QDoubleSpinBox)) else ""
+    return w.accessibleName() or _label(w) or around or _plain(w.toolTip()) or _kind(w)
 
 
 class Scope:
@@ -107,50 +158,44 @@ class Scope:
             self.roots, others = roots[name], set()
         else:
             raise TomoPalError(f"no tab {name}; tabs: {', '.join(win.tabs)}, and {WINDOW} for what is no tab's")
-        found: list[tuple[qt.QObject, qt.QWidget]] = []  # a control, its root
-        labels: dict[qt.QWidget, str] = {}  # a form row's fields, to its label
+        found: list[tuple[qt.QObject, qt.QWidget, bool]] = []  # a control, its root, whether it is shown
         kept: dict[qt.QObject, str] = {}  # a widget, to the name its owner keeps it under
         self.says: dict[str, str] = {}
         for root in self.roots:
-            mine = [w for w in root.findChildren(qt.QWidget) if _ours(w, root, others)]
+            ours = {w: on for w in root.findChildren(qt.QWidget) if (on := _ours(w, root, others)) is not None}
+            mine = [w for w, on in ours.items() if on]
             for owner in [root, *(w for w in mine if w.isWindow())]:
                 kept.update({v: k.strip("_") for k, v in vars(owner).items() if isinstance(v, qt.QObject)})
-            for form in root.findChildren(qt.QFormLayout):
-                for row in range(form.rowCount()):
-                    roles = (qt.QFormLayout.LabelRole, qt.QFormLayout.FieldRole)
-                    label, field = (form.itemAt(row, role) for role in roles)
-                    if label is not None and field is not None and isinstance(label.widget(), qt.QLabel):
-                        labels.update(dict.fromkeys(_within(field), _plain(label.widget().text())))
             # The window's own pages are its tabs: gui_show_tab's.
-            found += [(w, root) for w in mine if _kind(w) is not None and w is not win.tabWidget]
+            found += [(w, root, on) for w, on in ours.items() if _kind(w) is not None and w is not win.tabWidget]
             for w in mine:
                 if isinstance(w, qt.QLabel) and w in kept and _plain(w.text()):
                     self.says[kept[w]] = _plain(w.text())
         if name == WINDOW:
             for menu in win.menuBar().findChildren(qt.QMenu):
-                found += [(a, win) for a in menu.actions() if a.text() and a.menu() is None]
+                found += [(a, win, True) for a in menu.actions() if a.text() and a.menu() is None]
         named = []
-        for w, root in found:
+        for w, root, on in found:
             if isinstance(w, qt.QAction):
-                own, section = w.text().replace("&", ""), "menu"
+                named.append([w.text().replace("&", ""), "menu", w, on])
             else:
-                on_it = _plain(w.text()) if isinstance(w, qt.QAbstractButton) else ""
-                own = on_it or labels.get(w) or kept.get(w) or w.toolTip() or _kind(w)
-                section = _section(w, root)
-            named.append([own, section, kept.get(w), w])
-        # A name met twice carries its section, then what the tab keeps it under.
-        for more in (lambda n: f"{n[1]}: {n[0]}" if n[1] else n[0], lambda n: f"{n[0]} ({n[2]})" if n[2] else n[0]):
-            names = [n[0] for n in named]
-            for n in named:
-                if names.count(n[0]) > 1:
-                    n[0] = more(n)
+                named.append([_name(w), _section(w, root), w, on])
+        # A name met twice, shown or not, carries its section: what the
+        # workflow or a state shows does not rename another control.
+        names = [n[0] for n in named]
+        for n in named:
+            if names.count(n[0]) > 1 and n[1]:
+                n[0] = f"{n[1]}: {n[0]}"
         self.controls: dict[str, qt.QObject] = {}
         self.sections: dict[str, str] = {}
-        for own, section, _, w in named:
+        taken: set[str] = set()
+        for own, section, w, on in named:
             name_, i = own, 2
-            while name_ in self.controls:
+            while name_ in taken:
                 name_, i = f"{own} #{i}", i + 1
-            self.controls[name_], self.sections[name_] = w, section
+            taken.add(name_)
+            if on:
+                self.controls[name_], self.sections[name_] = w, section
 
     def get(self, control: str, *kinds: str) -> qt.QObject:
         w = self.controls.get(control)

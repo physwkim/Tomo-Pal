@@ -403,7 +403,8 @@ def run(d: Path) -> int:
         print(f"job {d.name} was ended before it started: nothing run")
         return 1
     project = Project(st.project)
-    eta = calls.Eta()
+    op = REGISTRY.get(st.op)
+    eta = calls.Eta(op is not None and op.open_ended)
 
     told = False
 

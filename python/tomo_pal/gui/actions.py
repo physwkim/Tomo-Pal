@@ -35,7 +35,6 @@ ACTIONS = {
     "chem.particles": "Chemistry",
     "chem.texture_spectrum": "Chemistry",
     "chem.texture": "Chemistry",
-    "particles.segment": "Chemistry",
     "particles.table": "Chemistry",
     "particles.pair": "Chemistry",
     "project.workflow": "Data",
@@ -79,6 +78,7 @@ ACTIONS = {
     "export.window": "Export",
     "export.tiff16": "Export",
     "export.bin": "Volume",
+    "particles.segment": "Volume",
     "export.mip": "Export",
     "log.tail": "Tools",
 }

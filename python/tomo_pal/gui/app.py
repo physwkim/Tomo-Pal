@@ -7,9 +7,9 @@ import argparse
 import os
 import sys
 from pathlib import Path
-from typing import TYPE_CHECKING, NoReturn
+from typing import TYPE_CHECKING, Any, NoReturn
 
-from tomo_pal import TomoPalError, artifacts, dispatch, jobs, launch
+from tomo_pal import TomoPalError, artifacts, dispatch, jobs, launch, remote
 
 if TYPE_CHECKING:
     from tomo_pal.gui.runner import Runner
@@ -77,6 +77,24 @@ def _choose():
             return None
 
 
+def _asking(path: str) -> remote.Server | None:
+    """Project `path`'s socket while the GUI asks its user to create the
+    project: an agent's command is refused, told why. The question is no
+    agent press's, and only a press carries answers (`prompts.answering`)."""
+    where = Path(path).resolve()
+
+    def refuse(cmd: str, args: dict[str, Any]) -> NoReturn:
+        raise TomoPalError(
+            f"the GUI on {where} waits in its New project dialog for its user to create the project: "
+            "create it with project_open, and the GUI opens on it"
+        )
+
+    try:
+        return remote.Server(where, refuse)
+    except OSError:
+        return None
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = _Parser(prog="tomo-pal-gui")
     ap.add_argument("--project", help="project.toml, asked for when missing; created when it does not exist")
@@ -100,8 +118,14 @@ def main(argv: list[str] | None = None) -> int:
             _relaunch(path)
         return 1
     if project is None:
-        dialog = NewProjectDialog(a.project)
-        if dialog.exec() != qt.QDialog.Accepted:
+        asking = _asking(a.project)
+        try:
+            dialog = NewProjectDialog(a.project)
+            accepted = dialog.exec() == qt.QDialog.Accepted
+        finally:
+            if asking is not None:
+                asking.close()
+        if not accepted:
             return 1
         project = dialog.project
     load_all()

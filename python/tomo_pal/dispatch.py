@@ -191,7 +191,7 @@ def _run(
         with ExitStack() as held:
             # The GUI's own calls show on its status bar, a job in its state.
             if op.cost == "interactive" and caller not in IN_GUI:
-                rec = calls.recording(project, name, caller, process_gpu() if op.gpu else None, cancel, progress)
+                rec = calls.recording(project, name, caller, process_gpu() if op.gpu else None, cancel, progress, op.open_ended)
                 progress = held.enter_context(rec)
             ctx = Context(project, caller, _heeding(cancel, progress), cancel)
             outs = writes(op, p, project)

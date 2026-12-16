@@ -279,6 +279,7 @@ def _bind_halves(p: HalvesParams, project: Project) -> HalvesParams:
     bind=_bind_halves,
     kinds=TOMO,
     scans=("tag",),
+    open_ended=True,
 )
 def center_halves(ctx: Context, p: HalvesParams) -> HalvesResult:
     """The rotation axis of a full-turn scan `tag` where its two half turns,

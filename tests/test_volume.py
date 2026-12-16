@@ -11,6 +11,7 @@ from test_recon import _scan, run
 from tomo_pal import Refused, _core, dispatch, dxchange, locks
 from tomo_pal.artifacts import written
 from tomo_pal.ops import curve, volume
+from tomo_pal.project import Project
 
 
 def _volume(path, vol, **kw):
@@ -131,6 +132,35 @@ def test_focus_by_z_scores_every_slice_and_finds_the_textured_band(project, step
     assert seen[-1] == "slice 150/150"
 
 
+def _needle(depth=160, n=64):
+    """A fly scan's empty top slices showing rings (z 0-29), air (30-49), a
+    weak textured particle (50-99) on a dense rod down to the last slice."""
+    rng = np.random.default_rng(2)
+    y, x = np.ogrid[:n, :n]
+    r = np.hypot(y - n / 2, x - n / 2)
+    vol = np.tile(0.01 * (np.floor(r / 3) % 2), (depth, 1, 1))
+    vol[:30] *= 30
+    vol[50:100] += 0.3 * np.kron(rng.integers(0, 2, (50, n // 4, n // 4)), np.ones((1, 4, 4))) * (r < 20)
+    vol[100:] += r < 5
+    return vol.astype(np.float32)
+
+
+def test_focus_by_z_of_a_tomo_volume_suggests_the_whole_object_and_no_wrap(project, tmp_path):
+    vol = _needle()
+    tomo = Project.create(tmp_path / "tomo" / "project.toml", str(tmp_path / "raw"), kind="tomo")
+    path = _volume(tomo.work_dir / "v.h5", vol)
+    r = run(tomo, "volume.focus_by_z", volume=path)
+    # In parallel beam a slice holds only its own rows: the rings above the
+    # object are no wrap, and the rod's sharper edges do not make it the band.
+    assert (r.band, r.air, r.wrap) == ((50, 159), [(30, 49)], None) and r.peak_z >= 100
+    # A volume's provenance names the geometry it was made in.
+    lamino = _volume(project.work_dir / "v.h5", vol)
+    assert run(project, "volume.focus_by_z", volume=lamino).wrap == (0, 29)
+    with h5py.File(lamino, "r+") as f:
+        f.require_group("tomo_pal/provenance").attrs.update(kind="tomo")
+    assert run(project, "volume.focus_by_z", volume=lamino).band == (50, 159)
+
+
 def test_z_regions_take_the_longest_run_and_none_of_a_blank_volume():
     f = np.r_[np.ones(40), np.zeros(40), np.ones(60), np.zeros(10)]
     # The sharp run at z 0 is not wrap: the band's run reaches neither end.
@@ -148,6 +178,8 @@ def test_z_regions_mark_the_wrap_at_the_end_the_bands_run_does_not_reach():
 def test_z_regions_mark_no_air_where_the_least_focus_reaches_a_quarter_of_the_peak():
     f = np.r_[np.full(30, 0.3), np.full(40, 0.25), np.ones(80)]
     assert volume.z_regions(f) == ((70, 149), [], None)
+    # Without air every slice of a tomo volume holds the object.
+    assert volume.z_regions(f, tomo=True) == ((0, 149), [], None)
 
 
 def test_valid_fov_takes_the_scan_center_and_tilt_from_the_provenance(project):

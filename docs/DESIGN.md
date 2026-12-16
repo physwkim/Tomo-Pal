@@ -241,7 +241,11 @@ fbp다). scan, geometry,
 
 **job.** job은 detached 프로세스다. GUI를 닫아도 batch는 계속 돌고, GUI와
 MCP가 같은 job을 본다. 상태는 `work_dir/jobs/<id>/state.json`(pid, op, params,
-progress, eta, result)에 있다. pid 재사용은 그 프로세스의 마지막 인자가 job
+progress, eta, result)에 있다. eta는 진행률로 외삽한 남은 시간이라, 할 일의
+양을 시작할 때 모르는 op(`open_ended`: 상한까지 도는 최적화나 round·cycle
+loop, 그런 op를 안에서 돌리는 op)의 job에는 없다. Quartz step3600의
+`align.curve_climb` job은 level들이 상한보다 일찍 멈춰 406 s에 eta 2219 s를
+냈지만 505 s에 끝났다. pid 재사용은 그 프로세스의 마지막 인자가 job
 디렉터리인지로 가린다(시작 시각은 시스템 시계를 따라 움직인다). pid와 GPU는 그 job을
 띄운 호스트의 것이라(`host`), 프로세스가 사라진 job은 그 호스트에서만 끝난 것으로
 적고 취소도 그 호스트에서만 프로세스를 끝낸다.
@@ -329,7 +333,9 @@ group·scan·volume을 클릭처럼 고르고, viewer camera와 graph 범위를 
 처음 그려질 때의 refit에 덮이지 않는다.
 
 agent는 사용자가 쓰는 조작도 그대로 쓴다(`gui/controls.py`). `gui_controls`는 탭 하나의
-버튼·입력칸·표를 사용자가 읽는 이름(버튼 글자, form label)으로 나열하고, `gui_set`,
+버튼·입력칸·표를 사용자가 읽는 이름(버튼 글자, 칸 바로 앞의 label, 줄 첫 칸이면 form 줄의
+label)으로, 그 칸이 보이는 값은 빼고 나열한다. 두 번 나오는 이름은 숨은 것까지 세어 section
+제목(단계 번호 없이)을 앞에 붙이니, 값이나 workflow가 바뀌어도 이름은 그대로다. `gui_set`,
 `gui_press`, `gui_table`이 그것을 사용자의 손처럼 움직여 클릭과 입력에 걸린 slot이
 돈다. 탭이 연 dialog는 그 탭의 것이고, 탭 밖의 것(메뉴, workflow 전환, job 표)은
 scope `Window`다. napari와 silx의 자체 도구는 control이 아니다: viewer의 것(drag mode, 2D/3D, grid, 축 순서)은
@@ -393,7 +399,10 @@ viewer에서는 `gui_click`이 data pixel에 클릭·더블클릭·drag를 canva
 맨 위 줄은 프로젝트의 workflow(geometry Tomo|Lamino, energy Single|XANES)를
 보여주고 `project.workflow`로 바꾼다. 새 프로젝트는 New project 창이 네
 workflow 중 하나로 만든다. raw root scan의 energy가 여럿이면 XANES를 제안하고,
-tilt는 metadata에 없어 geometry는 제안하지 않는다.
+tilt는 metadata에 없어 geometry는 제안하지 않는다. 그 창이 떠 있는 동안 GUI는 project의
+socket을 열어 agent의 명령마다 까닭을 말하며 거절한다: 그 물음은 agent의 press가 낸 것이
+아니어서 `answers`로 답할 곳이 없다. 그 사이 `project_open`이 그 `project.toml`을 만들면
+창은 그것을 새 프로젝트로 받는다.
 
 그 아래 bar는 선택한 group 상태를 보여준다: 보고 있는 scan의 center
 ✓(rings/halves/sweep/eye/curve/agent), scan을 고르지 않았으면 center가 정해진 scan 수 n/m,
@@ -477,7 +486,11 @@ Chemistry의 피팅이 온다.
      (meta의 `slice`, `shift_px`, `match`).
      climb이 끝나면 단계(bin과 harmonics 또는 frames)별로 각 평가의
      band focus를 그 단계 시작값에 대한 비로 이어 그리고, 오른 center와
-     focus 변화, 수렴 여부를 보인다. 수렴하지 않았으면 경계에 닿은
+     focus 변화, 수렴 여부를 보인다. 단계는 L-BFGS-B가 수렴했거나, 평가 상한에
+     멈췄어도 마지막 20번 평가에서 최고 focus가 0.1% 미만 올랐으면(`tail_gain`,
+     curve rule의 `min_gain`) 수렴한 것이다. 수렴했으면 마지막 단계가 멈춘 까닭으로
+     L-BFGS-B의 message를, focus가 평평해서였으면 마지막 20번의 상승도 함께 적는다
+     (`converged (STOP: …, focus +0.02% over the last 20)`). 수렴하지 않았으면 경계에 닿은
      parameter를(셋이 넘으면 앞의 셋과 나머지 개수), 없으면 L-BFGS-B의
      message를 적는다.
      "Hold-out"은 같은 volume과 method 칸의 방식(climb 또는 loop),
@@ -620,12 +633,19 @@ Chemistry의 피팅이 온다.
      축이다. 위치는 `[z, y, x]` 하나가 갖고, 그 값과 같은 step event는 무시한다
      (napari는 한 step에 event를 여러 번 보낸다).
    - focus-by-z curve(silx)에 peak와 band 경계 marker 두 개(끌어서 조정)를
-     그리고, 제안 band와 air, z wrap을 음영으로 칠한다(`z_regions`). band는
-     median-filter한 focus가 최대의 절반 이상인 가장 긴 구간, air는 그 밖에서
-     최소 focus의 두 배 이하인 구간이다(그 두 배가 최대의 절반에 닿으면 air는
-     없다). Fourier reconstruction의 z는 주기적이라 볼륨 한쪽 끝에서 잘린
-     sample은 반대쪽 끝에 나타난다: band를 품은 air보다 선명한 구간이 한쪽
-     끝에 닿으면 반대쪽 끝의 선명한 구간이 z wrap이다. 사용자가 band를 확정한다.
+     그리고, 제안 band와 air, z wrap을 음영으로 칠한다(`z_regions`). 기하는 볼륨
+     provenance가 적은 것, 없으면 project의 것이다. air는 band 밖에서
+     median-filter한 focus가 최소의 두 배 이하인 구간이다(그 두 배가 최대의
+     절반에 닿으면 air는 없다). laminography의 band는 focus가 최대의 절반 이상인
+     가장 긴 구간이다. Fourier reconstruction의 z는 주기적이라 볼륨 한쪽 끝에서
+     잘린 sample은 반대쪽 끝에 나타난다: band를 품은 air보다 선명한 구간이 한쪽
+     끝에 닿으면 반대쪽 끝의 선명한 구간이 z wrap이다. tomography에서는 slice가
+     모두 같은 방식으로 재구성되어 focus가 물체와 공기는 가르지만 sample과
+     mount는 가르지 못한다(260224 NCM needle: 밀한 needle이 입자보다 선명해 절반
+     규칙은 needle 628–764를 골랐다). 그래서 band는 air보다 선명한 가장 긴 구간,
+     곧 물체 전체(air가 없으면 볼륨 전체)이고 z wrap은 없다(같은 볼륨에서 입자와
+     needle 288–796; ring만 보이는 위쪽 빈 slice 0–228은 band 밖). 사용자가
+     band를 확정한다.
    - valid FOV 원과 z 한계는 napari Shapes overlay로 그린다. window 기본값은
      p0.5/p99.5(`contrast_limits`)이다.
    - 3D: 따로 둔 viewer page에 볼륨의 `export.bin` 결과 `<stem>_binned.h5`를
@@ -673,7 +693,9 @@ Chemistry의 피팅이 온다.
 `tomo-pal-mcp [--project PATH]`, Python `mcp` SDK 2.3의 `MCPServer`, stdio.
 서버는 그 project의 interactive GPU에서 돈다. `TOMOXIDE_CUDA_DEVICES`가 비어
 있으면 그 GPU로 채워 자신을 다시 실행한다. 아직 없는 경로면 새 project의 기본
-GPU로 뜨고, `project_open`이 project를 만든다.
+GPU로 뜨고, `project_open`이 project를 만든다. New project 창처럼 raw root와
+workflow(`kind` tomo|lamino, `xanes`)를 모두 받아야 만들고, 있는 project에 그와
+다른 값을 주면 거절한다(바꾸는 것은 `project_workflow`).
 
 **tool 생성.** registry를 순회하며 op마다 tool 하나를 만든다. 이름은
 `align.center_sweep` → `align_center_sweep`, 설명은 op docstring(영문), 입력

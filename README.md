@@ -118,10 +118,12 @@ asks for one.
 
 `tomo-pal-mcp` serves every op as an MCP tool over stdio. `--project` is the
 project the tools act on; without it the agent opens or creates one with
-`project_open`. With a GUI open on the same project, the `gui_*` tools show
-its user a tab, a viewer's zoom or a graph's range, and work the window's
-buttons, fields, tables, viewers and graphs as its user does, and
-`gui_screenshot` shows the agent the window.
+`project_open`, which creates one only in the workflow it is told, as the
+GUI's New project dialog does: its raw root, geometry `kind` (tomo or
+lamino) and whether it is `xanes`. With a GUI open on the same project, the
+`gui_*` tools show its user a tab, a viewer's zoom or a graph's range, and
+work the window's buttons, fields, tables, viewers and graphs as its user
+does, and `gui_screenshot` shows the agent the window.
 
 Claude Code, for every directory:
 

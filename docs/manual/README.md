@@ -16,7 +16,10 @@ tomo-pal-gui --project ~/work/lamino_pal_guide/project.toml
 raw root에서 찾은 scan의 energy가 여럿이면 XANES를 미리 고른다(0.15 eV 안의
 값은 한 energy: step scan의 E0는 설정값, fly scan의 것은 읽은 값이다). tilt는
 metadata에 없어서 geometry는 직접 고른다. 띄운 뒤에는 File ▸ Open project…로
-바꾼다. GUI는 그 프로젝트의 GPU에 묶여 다시 실행된다.
+바꾼다. GUI는 그 프로젝트의 GPU에 묶여 다시 실행된다. New project 창이 떠 있는
+동안 agent의 `gui_*` 호출은 창이 사용자를 기다린다는 말과 함께 거절된다. 그 사이
+agent가 `project_open`으로 같은 `project.toml`을 만들면 창이 닫히고 GUI가 그
+프로젝트로 열린다.
 
 ## 0. 화면 구성
 
@@ -69,7 +72,9 @@ metadata에 없어서 geometry는 직접 고른다. 띄운 뒤에는 File ▸ Op
   사각형을 그리는 레이어(ROI)가 선택돼 있으면 왼쪽 끌기는 그 레이어가 쓴다.
   3D는 6절 5번에 있다.
 - **아래 Jobs / Log**: 탭 아래에 있다. GPU 작업의 상태·진행률·남은 시간·GPU와
-  진행 메시지. 끝난(`done`) 작업의 메시지 칸은 비고, 결과는 그 작업의 탭에
+  진행 메시지. 몇 번 돌지 미리 모르는 정렬 작업(curve climb·loop, geometry
+  loop, holdout, center halves)은 진행률이 시간에 비례하지 않아 남은 시간이
+  비어 있다. 끝난(`done`) 작업의 메시지 칸은 비고, 결과는 그 작업의 탭에
   나온다. MCP나 `tomo-pal run`이 낸 작업도 그렇다. 실패하거나 취소된 작업은 멈춘 곳의 메시지를 남긴다. 작업을 고르고
   **Cancel selected**로 취소한다. MCP나 `tomo-pal run`이 돌리는 짧은 op도
   도는 동안 맨 위에 `running`으로 나오고, 같은 버튼으로 취소한다. 그 op가 끝나면
@@ -390,7 +395,9 @@ Replace it?`라고 물어 Yes면 그 결과 파일을 덮어쓰며 다시 돌린
    그래프가 나오고 **first slice**, **last slice**가 제안 band로 채워진다(이
    예에서는 376, 1072). 그래프의 음영은 제안 band(회색), 시료 밖 공기(파랑),
    z wrap(주황)이고, 회색 선은 focus 봉우리(peak), 두 파란 선은 first/last
-   slice이며 끌어서 옮길 수 있다. 값을 확인하거나 고친 뒤 **Decide z band**를
+   slice이며 끌어서 옮길 수 있다. tomography 프로젝트에서는 z wrap이 없고, 제안
+   band가 공기보다 선명한 가장 긴 구간, 곧 시료를 받친 needle 같은 mount까지
+   포함한 물체 전체이므로 시료만 남기려면 first/last slice를 옮긴다. 값을 확인하거나 고친 뒤 **Decide z band**를
    누르면 그 범위(양 끝 포함)가 group의 z band가 되어 상태 줄이 `z band:
    376–1072 (bin 2) (focus)`, `Next: Export — export the finals`가 된다.
 

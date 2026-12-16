@@ -184,6 +184,7 @@ class Tab(qt.QWidget):
         if step:
             self._steps.append((box, title))
             box.setTitle(f"{len(self._steps)}. {title}")
+            box.setAccessibleName(title)
         if ops:
             self.gate(box.setVisible, offers(*ops))
         return form
