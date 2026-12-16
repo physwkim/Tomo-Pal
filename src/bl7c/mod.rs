@@ -187,16 +187,18 @@ struct RawData {
     /// not followed that is a scan, and every folder the walk cannot read
     /// or name.
     trees: Vec<PathBuf>,
-    /// The folder holding each of their step scans' `.dat`, at any place
-    /// met, and the folder of the file each such `.dat` is.
+    /// The folder holding each of their step scans' `.dat`, and of a link
+    /// to one whose target is missing, at any place met, and the folder of
+    /// the file each such `.dat` is.
     dat_dirs: Vec<PathBuf>,
 }
 
 impl RawData {
-    /// Scan folder `real`, met at `places` ([`chain`]).
-    fn met(&mut self, places: &[PathBuf], real: &Path) {
-        self.trees.push(real.to_owned());
-        let places = places.iter().map(PathBuf::as_path).chain([real]);
+    /// Scan folder `real`, or a link to one whose target is missing (None),
+    /// met at `places` ([`chain`]).
+    fn met(&mut self, places: &[PathBuf], real: Option<&Path>) {
+        self.trees.extend(real.map(Path::to_owned));
+        let places = places.iter().map(PathBuf::as_path).chain(real);
         for dat in places.filter_map(step_dat).filter(|d| d.is_file()) {
             let beside = dat.parent().and_then(|d| fs::canonicalize(d).ok());
             let file = fs::canonicalize(&dat).ok();
@@ -219,7 +221,8 @@ impl RawData {
 /// passed over when it leads onto the line of the root or of the disk it is
 /// in, where the walk names each folder by its own path; else it is
 /// skipped, as is a link straight to a scan folder, whose name a re-pointed
-/// link would give another folder. A folder two disks reach is named by
+/// link would give another folder, or one its own place or a hop's tells is
+/// a scan when its target is missing. A folder two disks reach is named by
 /// neither: which name is the scan's cannot be told. A folder the walk
 /// cannot read, or would walk or name but for a name not UTF-8, is skipped
 /// and held whole as raw data.
@@ -263,6 +266,7 @@ fn folders(root: &Path) -> Result<Folders, Error> {
 
 const TO_SCAN: &str =
     "a link to a scan folder, which is named by its own path: link the folder holding it";
+const TO_GONE: &str = "a link to a scan folder whose target is missing";
 const NOT_TOP: &str = "only links in the raw root itself are followed: link the disk there";
 const NOT_UTF8: &str = "name is not UTF-8";
 
@@ -296,9 +300,12 @@ impl Walk<'_> {
             }
             Err(e) => return Err(Error::Io(dir.to_owned(), e)),
         };
-        let mut names: Vec<_> = entries.iter().map(fs::DirEntry::file_name).collect();
+        let mut names: Vec<_> = entries
+            .iter()
+            .map(|e| (e.file_name(), e.file_type().is_ok_and(|t| t.is_symlink())))
+            .collect();
         names.sort();
-        for name in names {
+        for (name, link) in names {
             let path = dir.join(&name);
             // None: a name not UTF-8, said here once.
             let raw = match name.to_str() {
@@ -312,6 +319,11 @@ impl Walk<'_> {
                 }
             };
             if !path.is_dir() {
+                let places = link.then(|| chain(&path));
+                if let Some(places) = places.filter(|p| is_scan(p, None)) {
+                    self.raw_data.met(&places, None);
+                    self.skipped.extend(raw.map(|raw| (raw, TO_GONE.into())));
+                }
                 continue;
             }
             let real = match fs::canonicalize(&path) {
@@ -322,18 +334,17 @@ impl Walk<'_> {
                     continue;
                 }
             };
-            let link = fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink());
             let on_line = |top: &Path| real.starts_with(top) || top.starts_with(&real);
             let lined = on_line(&self.real) || disk.is_some_and(on_line);
             let places = chain(&path);
-            match (link, is_scan(&places, &real)) {
+            match (link, is_scan(&places, Some(&real))) {
                 (false, true) => {
-                    self.raw_data.met(&places, &real);
+                    self.raw_data.met(&places, Some(&real));
                     self.scans.extend(raw.map(|raw| (raw, real)));
                 }
                 (false, false) => self.enter(&path, raw.is_some(), &real, disk)?,
                 (true, true) => {
-                    self.raw_data.met(&places, &real);
+                    self.raw_data.met(&places, Some(&real));
                     if !lined {
                         self.skipped.extend(raw.map(|raw| (raw, TO_SCAN.into())));
                     }
@@ -368,14 +379,13 @@ impl Walk<'_> {
 /// A fly scan's metadata is in the folder `real`, or it is `<scan>_proj`
 /// with `<scan>.dat` beside it at one of `places` ([`chain`]) or at `real`:
 /// frames moved to another disk and linked back leave the `.dat` beside
-/// the link.
-fn is_scan(places: &[PathBuf], real: &Path) -> bool {
-    real.join("metadata.txt").is_file()
-        || real.join(DB_META).is_file()
+/// the link, which tells it with that disk away (`real` None).
+fn is_scan(places: &[PathBuf], real: Option<&Path>) -> bool {
+    real.is_some_and(|r| r.join("metadata.txt").is_file() || r.join(DB_META).is_file())
         || places
             .iter()
             .map(PathBuf::as_path)
-            .chain([real])
+            .chain(real)
             .filter_map(step_dat)
             .any(|d| d.is_file())
 }
@@ -1108,6 +1118,7 @@ mod tests {
     #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
     enum Why {
         ToScan,
+        ToGone,
         NotTop,
         NotUtf8,
         Shut,
@@ -1120,6 +1131,7 @@ mod tests {
         fn of(text: &str) -> Why {
             match text {
                 TO_SCAN => Why::ToScan,
+                TO_GONE => Why::ToGone,
                 NOT_TOP => Why::NotTop,
                 NOT_UTF8 => Why::NotUtf8,
                 t if t.ends_with("Permission denied (os error 13)") => Why::Shut,
@@ -1142,10 +1154,11 @@ mod tests {
         PathBuf::from(std::ffi::OsString::from_vec(parts.join(&0xff)))
     }
 
-    /// A folder held whole as raw data, and the places it is met at as a
-    /// scan, (folder, name), if it is one.
+    /// The places a scan is met at, (folder, name), and the folder held
+    /// whole as raw data, None for a link to a scan whose target is
+    /// missing; no places for a folder held that is no scan.
     #[cfg(unix)]
-    type Held<'a> = (Vec<(usize, &'a str)>, usize);
+    type Held<'a> = (Vec<(usize, &'a str)>, Option<usize>);
 
     #[cfg(unix)]
     impl Model {
@@ -1501,7 +1514,8 @@ mod tests {
         /// root's line that is no scan, that folder: a disk. Every scan
         /// folder met in one is found by its path there; every other link
         /// met in one is passed over onto the line of the root or of that
-        /// disk, else skipped. A scan folder found by two names is skipped
+        /// disk, else skipped; one that leads to nothing is passed over
+        /// unless it is a scan. A scan folder found by two names is skipped
         /// by both. Every name met that is not UTF-8 is skipped for that
         /// alone; a folder it names that would be walked is held whole, as
         /// is one that cannot be listed or entered. Last, what is held: each
@@ -1516,15 +1530,20 @@ mod tests {
                 if !utf8(name) {
                     skipped.push((name.clone(), Why::NotUtf8));
                 }
-                let Some(t) = self.real(*to) else { continue };
                 let scan = self.link_scan(i);
                 if scan {
-                    held.push((self.hops(i), t));
+                    held.push((self.hops(i), self.real(*to)));
                 }
+                let Some(t) = self.real(*to) else {
+                    if scan && utf8(name) {
+                        skipped.push((name.clone(), Why::ToGone));
+                    }
+                    continue;
+                };
                 match (self.on_line(t, RAW), scan, utf8(name)) {
                     (false, true, true) => skipped.push((name.clone(), Why::ToScan)),
                     (false, false, true) => walked.push((t, name.clone())),
-                    (false, false, false) => held.push((vec![], t)),
+                    (false, false, false) => held.push((vec![], Some(t))),
                     _ => {}
                 }
             }
@@ -1537,7 +1556,7 @@ mod tests {
                 };
                 if !self.read(*base, *base) {
                     skipped.push((top.clone(), Why::Shut));
-                    held.push((vec![], *base));
+                    held.push((vec![], Some(*base)));
                 }
                 for n in 0..self.dirs.len() {
                     if !self.seen(*base, n) {
@@ -1548,15 +1567,15 @@ mod tests {
                         skipped.push((name(n, ""), Why::NotUtf8));
                     }
                     if self.scan(n) {
-                        held.push((vec![(parent.unwrap(), dname.as_str())], n));
+                        held.push((vec![(parent.unwrap(), dname.as_str())], Some(n)));
                         if utf8(dname) {
                             found.push((name(n, ""), n));
                         }
                     } else if !utf8(dname) {
-                        held.push((vec![], n));
+                        held.push((vec![], Some(n)));
                     } else if self.is_shut(n) {
                         skipped.push((name(n, ""), Why::Shut));
-                        held.push((vec![], n));
+                        held.push((vec![], Some(n)));
                     }
                 }
                 for &a in &self.odd {
@@ -1576,11 +1595,16 @@ mod tests {
                     if !utf8(lname) {
                         skipped.push((name(*at, lname), Why::NotUtf8));
                     }
-                    let Some(t) = self.real(*to) else { continue };
                     let scan = self.link_scan(i);
                     if scan {
-                        held.push((self.hops(i), t));
+                        held.push((self.hops(i), self.real(*to)));
                     }
+                    let Some(t) = self.real(*to) else {
+                        if scan && utf8(lname) {
+                            skipped.push((name(*at, lname), Why::ToGone));
+                        }
+                        continue;
+                    };
                     if utf8(lname) && !self.on_line(t, RAW) && !self.on_line(t, *base) {
                         let why = if scan { Why::ToScan } else { Why::NotTop };
                         skipped.push((name(*at, lname), why));
@@ -1604,10 +1628,8 @@ mod tests {
         /// a scan is met at or the file such a `.dat` links to.
         fn raw(&self, held: &[Held], dir: usize) -> bool {
             let places = held.iter().flat_map(|(hops, t)| {
-                let (parent, tname, _) = &self.dirs[*t];
-                hops.iter()
-                    .copied()
-                    .chain(parent.map(|p| (p, tname.as_str())))
+                let at = t.and_then(|t| Some((self.dirs[t].0?, self.dirs[t].1.as_str())));
+                hops.iter().copied().chain(at)
             });
             let mut dats = places.flat_map(|(d, name)| {
                 let stem = name.strip_suffix("_proj");
@@ -1617,7 +1639,9 @@ mod tests {
                 self.dats.iter().filter(at)
             });
             self.within(dir, RAW)
-                || held.iter().any(|&(_, t)| self.within(dir, t))
+                || held
+                    .iter()
+                    .any(|&(_, t)| t.is_some_and(|t| self.within(dir, t)))
                 || dats.any(|(d, _, is)| {
                     *d == dir || matches!(is, Dat::Link(k) if self.stores[*k].0 == dir)
                 })
