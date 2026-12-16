@@ -29,10 +29,17 @@
          <property name="text">
           <string>no group</string>
          </property>
+         <property name="textFormat">
+          <enum>Qt::RichText</enum>
+         </property>
         </widget>
        </item>
        <item>
-        <widget class="QLabel" name="labelCenter"/>
+        <widget class="QLabel" name="labelCenter">
+         <property name="textFormat">
+          <enum>Qt::RichText</enum>
+         </property>
+        </widget>
        </item>
        <item>
         <widget class="QLabel" name="labelTilt"/>

@@ -19,6 +19,7 @@ from tomo_pal.gui import prompts
 from tomo_pal.gui.charge3d import Charge3D
 from tomo_pal.gui.filled import Filled
 from tomo_pal.gui.tabs.base import GOOD, WARN, Tab, badge, button, dspin, floats, refill, spin
+from tomo_pal.gui.text import esc
 from tomo_pal.gui.viewer import clicked
 from tomo_pal.jobs import JobState
 from tomo_pal.ops.chem import FitParams, FitResult, fit_holds, fit_params, fits
@@ -54,7 +55,7 @@ class ChemistryTab(Tab):
         self.series = qt.QComboBox()
         self.series.currentTextChanged.connect(lambda _: self._newest())
         self.held = qt.QLabel()
-        self.info = qt.QLabel(wordWrap=True)
+        self.info = qt.QLabel(wordWrap=True, textFormat=qt.Qt.RichText)
         self.energy = qt.QComboBox()
         self.energy.setToolTip("the energy of the Absorbance layer, eV")
         self.energy.currentTextChanged.connect(lambda _: self._draw(levels=True))
@@ -286,7 +287,7 @@ class ChemistryTab(Tab):
             badge(self.held, "")
             series = self.series.currentText()
             self.info.setText(
-                f"Series {series} has no fit yet: state its edge and Run fit."
+                f"Series {esc(series)} has no fit yet: state its edge and Run fit."
                 if series
                 else "Put scans in an energy series in Data first."
             )
@@ -305,7 +306,7 @@ class ChemistryTab(Tab):
             how += ", each voxel's dichroism taken out"
         m = self.meta
         self.info.setText(
-            f"<b>{path.name}</b>: {len(m.energies_ev)} energies; white line by {how}, in {lo:g}–{hi:g} eV; "
+            f"<b>{esc(path.name)}</b>: {len(m.energies_ev)} energies; white line by {how}, in {lo:g}–{hi:g} eV; "
             f"{m.voxels} voxels in the mask, of {m.objects} object{'s' if m.objects != 1 else ''}; "
             "its white line and e50 transparent out of it"
             + ("" if m.e50_ev else f"<br>{self._no_e50(p.pre_below_ev)}")

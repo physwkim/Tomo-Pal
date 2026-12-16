@@ -5,7 +5,6 @@ figure it was read from."""
 
 from __future__ import annotations
 
-import html
 import json
 from pathlib import Path
 
@@ -18,6 +17,7 @@ from tomo_pal.artifacts import load_h5
 from tomo_pal.gui import prompts
 from tomo_pal.gui.actions import figure_name
 from tomo_pal.gui.tabs.base import BAD, GOOD, WARN, Tab, badge, button, dspin, floats, offers, spin, tilted
+from tomo_pal.gui.text import as_is
 from tomo_pal.gui.viewer import clicked
 from tomo_pal.jobs import JobState
 from tomo_pal.mcp import figures
@@ -416,7 +416,7 @@ class AlignTab(Tab):
             return
         else:
             params = {"tag": tag, "method": method}
-        self.run(op, params, failed=self.estimate_out.setText)
+        self.run(op, params, failed=lambda msg: badge(self.estimate_out, msg))
 
     def _show_estimate(self, r: Result) -> None:
         name = next(n for n, (_, m) in ESTIMATES.items() if m == r.method)
@@ -492,8 +492,8 @@ class AlignTab(Tab):
         except ValueError as e:
             self.say(f"Align: {e}")
             return
-        self.verdict.setText(f"sweeping {tag} …")
-        self.run("align.center_sweep", params, failed=self.verdict.setText)
+        badge(self.verdict, f"sweeping {tag} …")
+        self.run("align.center_sweep", params, failed=lambda msg: badge(self.verdict, msg))
 
     def _show_sweep(self, p: dict, r: Result) -> None:
         self.keep("sweep", p, r)
@@ -616,9 +616,10 @@ class AlignTab(Tab):
             self.plot.addCurve(x, [t["focus"] for t in rows], legend="focus", symbol="o", color="gray")
             self.plot.setGraphTitle(PICKED)
             self.plot.getXAxis().setLabel("tilt °")
-            self.verdict.setText(
+            badge(
+                self.verdict,
                 f"job {st.id}: each tilt's band-middle slice at center {st.result['center_px']:.2f} px,"
-                f" its xz plane below. The focus is {TILT_FOCUS}"
+                f" its xz plane below. The focus is {TILT_FOCUS}",
             )
         else:
             self._show_mode("centers")
@@ -628,7 +629,7 @@ class AlignTab(Tab):
             self.plot.addCurve(x, [c["focus"] for c in rows], legend="focus", symbol="o", color="black")
             self.plot.setGraphTitle(PICKED)
             self.plot.getXAxis().setLabel("center px (full resolution)")
-            self.verdict.setText(f"job {st.id}: each center's band-middle slice, {units.beam(st.result['tilt_deg'])}")
+            badge(self.verdict, f"job {st.id}: each center's band-middle slice, {units.beam(st.result['tilt_deg'])}")
 
     def decide_tilt(self) -> None:
         st = self.kept("job")
@@ -746,8 +747,7 @@ class AlignTab(Tab):
         if r.get("seed_gain") is not None:
             head += f"; the stage curve gave the band focus {r['seed_gain']:+.0%}"
         last = levels[-1]
-        # L-BFGS-B's, as "CONVERGENCE: REL_REDUCTION_OF_F_<=_FACTR*EPSMCH", in a rich-text label.
-        stop = html.escape(last["message"])
+        stop = last["message"]
         if r["converged"]:
             gain = last.get("tail_gain")
             flat = f", focus {gain:+.2%} over the last {PLATEAU_EVALS}" if gain is not None and gain < PLATEAU_GAIN else ""
@@ -827,7 +827,7 @@ class AlignTab(Tab):
         elif any(h["held_gain"] <= h["center_gain"] for h in halves):
             badge(self.verdict, f"{head}; a curve does no more than its center on the half it never saw: noise", BAD)
         else:
-            self.verdict.setText(f"{head}; the stage's where the first two are near and well over the third")
+            badge(self.verdict, f"{head}; the stage's where the first two are near and well over the third")
 
     def _pick_seed(self) -> None:
         path = self.pick_curve("Stage curve")
@@ -863,7 +863,7 @@ class AlignTab(Tab):
         self.plot.getYAxis().setLabel("shift px (full resolution)")
         if meta.get("kind") != "stage_curve":
             less = " less the drift its climb read" if "dx_drift" in a else ""
-            self.verdict.setText(f"{name}: scan {meta.get('tag')}'s curve, its smooth part{less}")
+            badge(self.verdict, f"{name}: scan {meta.get('tag')}'s curve, its smooth part{less}")
             return
         rs = ", ".join(f"{s['tag']} {s['r_dx']:.2f}/{s['r_dy']:.2f}" for s in meta["sources"])
         head = f"{name}: the mean of {meta['n_curves']} curves, r dx/dy {rs}"
@@ -994,7 +994,7 @@ class StageDialog(qt.QDialog):
         self.tab = tab
         self.setWindowTitle("Stage curve")
         self.resize(900, 760)
-        self.where = qt.QLabel(wordWrap=True)
+        self.where = qt.QLabel(wordWrap=True, textFormat=qt.Qt.PlainText)
         self.table = qt.QTableWidget(0, len(self.COLUMNS))
         self.table.setHorizontalHeaderLabels(self.COLUMNS)
         self.table.setSelectionBehavior(qt.QAbstractItemView.SelectRows)
@@ -1007,7 +1007,7 @@ class StageDialog(qt.QDialog):
         empty = "check kept curves to draw them and their mean"
         self.dx = tab.graph("stage dx", "stage angle °", "dx px (full resolution)", empty=empty)
         self.dy = tab.graph("stage dy", "stage angle °", "dy px (full resolution)", empty=empty)
-        self.made = qt.QLabel(wordWrap=True)
+        self.made = qt.QLabel(wordWrap=True, textFormat=qt.Qt.PlainText)
         tip = "curve files kept on the shelf: last curves of converged loops, of this stage and detector"
         add = button("Add files…", self._add, tip)
         make = button("Make", self._make, "the checked curves' mean written under artifacts and put in the field")
@@ -1044,7 +1044,7 @@ class StageDialog(qt.QDialog):
             tag = qt.QTableWidgetItem(c.tag or "")
             tag.setFlags(tag.flags() | qt.Qt.ItemIsUserCheckable)
             tag.setCheckState(qt.Qt.Checked if c.curve in was else qt.Qt.Unchecked)
-            tag.setToolTip(f"{c.curve}\nkept from {c.kept_from}")
+            tag.setToolTip(as_is(f"{c.curve}\nkept from {c.kept_from}"))
             cc = "" if c.cc_median is None else f"{c.cc_median:.2f}"
             kept = (c.kept_at or "")[:10]
             project = Path(c.kept_project).name if c.kept_project else ""

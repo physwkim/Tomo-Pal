@@ -52,11 +52,11 @@ class RawTab(Tab):
         mean.addRow("every n-th", self.step)
         mean.addRow(button("Mean", self.mean))
         drift = self.section("Drift over one turn")
-        self.drift_out = qt.QLabel(wordWrap=True)
+        self.drift_out = qt.QLabel(wordWrap=True, textFormat=qt.Qt.PlainText)
         drift.addRow(button("Drift", self.drift, "the projection at first + 360° against the first"))
         drift.addRow(self.drift_out)
         flow = self.section("Tilt from optical flow", "raw.tilt_flow")
-        self.flow_out = qt.QLabel(wordWrap=True)
+        self.flow_out = qt.QLabel(wordWrap=True, textFormat=qt.Qt.PlainText)
         flow.addRow(button("Tilt flow", self.tilt_flow, "a cross-check of the tilt scan, not a decision"))
         flow.addRow(self.flow_out)
         self.panel.addStretch(1)
@@ -96,7 +96,7 @@ class RawTab(Tab):
         if r.turn_index is not None:
             text += f", first + 360° at {r.turn_index}"
         color = GOOD if r.kind == "full" and not r.warnings else WARN if r.kind == "full" else BAD
-        badge(self.range, text + "".join(f"<br>⚠ {w}" for w in r.warnings), color)
+        badge(self.range, text + "".join(f"\n⚠ {w}" for w in r.warnings), color)
 
     def mean(self) -> None:
         tag = self.need("tag")

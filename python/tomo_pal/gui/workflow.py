@@ -14,6 +14,7 @@ from tomo_pal import TomoPalError, _core
 from tomo_pal.gui import prompts
 from tomo_pal.gui.prompts import by_hand
 from tomo_pal.gui.runner import message
+from tomo_pal.gui.text import as_is, esc
 from tomo_pal.project import TILTED, Kind, Project
 
 NAMES: dict[tuple[Kind, bool], str] = {
@@ -73,7 +74,7 @@ class WorkflowBar(qt.QFrame):
         self.win = win
         lay = qt.QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
-        self.name = qt.QLabel()
+        self.name = qt.QLabel(textFormat=qt.Qt.RichText)
         lay.addWidget(self.name)
         lay.addStretch(1)
         self.geometry = _toggles(lay, "Geometry", ("Tomo", "Lamino"), self)
@@ -93,8 +94,8 @@ class WorkflowBar(qt.QFrame):
         kind, xanes = workflow_of(p)
         self.geometry.button(KINDS.index(kind)).setChecked(True)
         self.energy.button(int(xanes)).setChecked(True)
-        self.name.setText(f"<b>{p.work_dir.name}</b>")
-        self.name.setToolTip(str(p.path))
+        self.name.setText(f"<b>{esc(p.work_dir.name)}</b>")
+        self.name.setToolTip(as_is(str(p.path)))
         self.workflow.setText(f"<b>{NAMES[kind, xanes]}</b>")
         e = p.data.energy
         hint = f'[geometry] kind = "{kind}"'
@@ -139,8 +140,8 @@ class NewProjectDialog(qt.QDialog):
             work = self._browse(self.work, "Work directory (project.toml goes here)", self.set_work)
             form.addRow("work directory", work)
         else:
-            form.addRow("project", qt.QLabel(path))
-        self.detected = qt.QLabel(wordWrap=True)
+            form.addRow("project", qt.QLabel(path, textFormat=qt.Qt.PlainText))
+        self.detected = qt.QLabel(wordWrap=True, textFormat=qt.Qt.RichText)
         form.addRow("detected", self.detected)
 
         grid = qt.QGridLayout()
@@ -166,7 +167,7 @@ class NewProjectDialog(qt.QDialog):
             "Written to project.toml as [geometry] kind and [energy]; changed later in the window's header.",
             wordWrap=True,
         )
-        self.error = qt.QLabel(wordWrap=True, styleSheet="color:#b00")
+        self.error = qt.QLabel(wordWrap=True, styleSheet="color:#b00", textFormat=qt.Qt.PlainText)
         buttons = qt.QDialogButtonBox(qt.QDialogButtonBox.Cancel)
         self.create_button = buttons.addButton("Create", qt.QDialogButtonBox.ActionRole)
         self.create_button.clicked.connect(self._create)
@@ -202,7 +203,7 @@ class NewProjectDialog(qt.QDialog):
         try:
             said, xanes = detect(raw)
         except TomoPalError as e:
-            self.detected.setText(f"<span style='color:#b00'>{message(e)}</span>")
+            self.detected.setText(f"<span style='color:#b00'>{esc(message(e))}</span>")
         else:
             if xanes is not None:
                 self.cards.button(WORKFLOWS.index((self.chosen()[0], xanes))).setChecked(True)

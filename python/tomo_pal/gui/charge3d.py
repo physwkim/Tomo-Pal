@@ -92,7 +92,7 @@ class Charge3D(qt.QWidget):
         self.at = qt.QSlider(qt.Qt.Horizontal)
         self.at.valueChanged.connect(lambda _: self._clip())
         self.at_said = qt.QLabel()
-        self.said = qt.QLabel()
+        self.said = qt.QLabel(textFormat=qt.Qt.PlainText)
         save = qt.QPushButton("Save screenshot")
         save.clicked.connect(lambda _=False: self._save())
         row = qt.QHBoxLayout()

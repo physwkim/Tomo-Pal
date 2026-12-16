@@ -15,6 +15,7 @@ from silx.gui import qt
 
 from tomo_pal import TomoPalError, launch
 from tomo_pal.dispatch import message
+from tomo_pal.gui.text import as_is
 from tomo_pal.project import Project, is_under
 
 T = TypeVar("T")
@@ -149,12 +150,12 @@ def confirm(parent: qt.QWidget, question: str) -> bool:
     remote, yes = _take(question, "true or false", bool)
     if remote:
         return bool(yes)
-    return _modal(qt.QMessageBox.question, parent, "Tomo-Pal", question) == qt.QMessageBox.Yes
+    return _modal(qt.QMessageBox.question, parent, "Tomo-Pal", as_is(question)) == qt.QMessageBox.Yes
 
 
 def warn(parent: qt.QWidget | None, title: str, text: str) -> None:
     """`text` told in a dialog: of a control no agent presses."""
-    _modal(qt.QMessageBox.warning, parent, title, text)
+    _modal(qt.QMessageBox.warning, parent, title, as_is(text))
 
 
 def project_reads(parent: qt.QWidget | None, path: str) -> bool:

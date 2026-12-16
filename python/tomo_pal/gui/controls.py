@@ -12,8 +12,6 @@ thread only."""
 
 from __future__ import annotations
 
-import html
-import re
 from typing import Any, Callable
 
 from silx.gui import qt
@@ -24,11 +22,16 @@ from tomo_pal.gui import prompts
 from tomo_pal.gui.viewer import Viewer
 
 WINDOW = "Window"  # the scope of what is no tab's: the menus, the workflow, the jobs
-_TAG = re.compile(r"<[^>]+>")
 
 
-def _plain(text: str) -> str:
-    return html.unescape(_TAG.sub("", text)).strip()
+def _shown(text: str, fmt: qt.Qt.TextFormat = qt.Qt.AutoText) -> str:
+    """What the user reads of `text` shown in format `fmt`: rich text as Qt
+    draws it, which Qt reads `text` as in AutoText when it might be."""
+    if fmt == qt.Qt.RichText or (fmt == qt.Qt.AutoText and qt.Qt.mightBeRichText(text)):
+        doc = qt.QTextDocument()
+        doc.setHtml(text)
+        text = doc.toPlainText()
+    return text.strip()
 
 
 def _kind(w: qt.QObject) -> str | None:
@@ -53,6 +56,17 @@ def _kind(w: qt.QObject) -> str | None:
     return None
 
 
+def _qts(p: qt.QWidget) -> bool:
+    """Whether `p` is a part Qt makes of the widget holding it, named qt_: a
+    dock's float and close buttons, a scroll bar's box, a tab bar. Not a
+    scroll area's viewport or a tab widget's stack: they hold the user's."""
+    on = p.parentWidget()
+    holds = (isinstance(on, qt.QAbstractScrollArea) and on.viewport() is p) or (
+        isinstance(on, qt.QTabWidget) and isinstance(p, qt.QStackedWidget)
+    )
+    return p.objectName().startswith("qt_") and not holds
+
+
 def _ours(w: qt.QWidget, root: qt.QWidget, others: set[qt.QWidget]) -> bool | None:
     """Whether `w` under `root` is a control of the scope shown to its user,
     False for one hidden, itself or by what holds it; None for none of the
@@ -62,8 +76,8 @@ def _ours(w: qt.QWidget, root: qt.QWidget, others: set[qt.QWidget]) -> bool | No
     p, shown = w, True
     while p is not root:
         held = p is not w
-        if p is None or p in others or p.objectName().startswith("qt_"):
-            return None  # qt_: Qt's own, a dock's float and close buttons
+        if p is None or p in others or _qts(p):
+            return None
         if isinstance(p, (Viewer, PlotWidget)) or type(p).__module__.startswith("napari"):
             return None
         if held and isinstance(p, (qt.QAbstractSpinBox, qt.QComboBox, qt.QAbstractItemView)):
@@ -82,10 +96,10 @@ def _said(w: qt.QWidget) -> str:
     if w.accessibleName():
         return w.accessibleName()
     if isinstance(w, qt.QGroupBox):
-        return _plain(w.title())
+        return w.title().strip()
     if w.isWindow():
         return w.windowTitle()
-    return _plain(w.text())
+    return _shown(w.text(), w.textFormat()) if isinstance(w, qt.QLabel) else w.text().strip()
 
 
 def _section(w: qt.QWidget, root: qt.QWidget) -> str:
@@ -135,7 +149,7 @@ def _name(w: qt.QWidget) -> str:
     if isinstance(w, qt.QAbstractButton) and _said(w):
         return _said(w)
     around = " ".join((w.prefix() + w.suffix()).split()) if isinstance(w, (qt.QSpinBox, qt.QDoubleSpinBox)) else ""
-    return w.accessibleName() or _label(w) or around or _plain(w.toolTip()) or _kind(w)
+    return w.accessibleName() or _label(w) or around or _shown(w.toolTip()) or _kind(w)
 
 
 class Scope:
@@ -169,8 +183,8 @@ class Scope:
             # The window's own pages are its tabs: gui_show_tab's.
             found += [(w, root, on) for w, on in ours.items() if _kind(w) is not None and w is not win.tabWidget]
             for w in mine:
-                if isinstance(w, qt.QLabel) and w in kept and _plain(w.text()):
-                    self.says[kept[w]] = _plain(w.text())
+                if isinstance(w, qt.QLabel) and w in kept and (said := _shown(w.text(), w.textFormat())):
+                    self.says[kept[w]] = said
         if name == WINDOW:
             for menu in win.menuBar().findChildren(qt.QMenu):
                 found += [(a, win, True) for a in menu.actions() if a.text() and a.menu() is None]
@@ -218,7 +232,7 @@ class Scope:
             if not w.isEnabled():
                 c["enabled"] = False
             if w.toolTip():
-                c["tip"] = _plain(w.toolTip())
+                c["tip"] = _shown(w.toolTip())
             out.append(c)
         return {
             "scope": self.name,

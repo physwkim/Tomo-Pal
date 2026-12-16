@@ -156,7 +156,7 @@ class RunOpDialog(qt.QDialog):
         self.text = qt.QPlainTextEdit(readOnly=True)
         self.image = qt.QLabel()
         self.image.setAlignment(qt.Qt.AlignCenter)
-        self.caption = qt.QLabel(wordWrap=True)
+        self.caption = qt.QLabel(wordWrap=True, textFormat=qt.Qt.PlainText)
         out = qt.QSplitter(qt.Qt.Vertical)
         out.addWidget(self.text)
         pic = qt.QScrollArea()

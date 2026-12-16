@@ -29,7 +29,7 @@ class DataTab(Tab):
         self.on_result("scan.discover", lambda p, r: self._show(r))
         self._found: list[dict] = []
         self._shown = False
-        self.root = qt.QLabel()
+        self.root = qt.QLabel(textFormat=qt.Qt.PlainText)
         self.root.setTextInteractionFlags(qt.Qt.TextSelectableByMouse)
         self.table = qt.QTableWidget(0, len(COLUMNS))
         self.table.setHorizontalHeaderLabels(COLUMNS)
@@ -41,7 +41,7 @@ class DataTab(Tab):
         self.table.itemDelegate().closeEditor.connect(lambda *_: qt.QTimer.singleShot(0, self._edited))
         series = COLUMNS.index("series")
         self.gate(lambda on: self.table.setColumnHidden(series, not on), offers("energy.series"))
-        self.skipped = qt.QLabel(wordWrap=True)
+        self.skipped = qt.QLabel(wordWrap=True, textFormat=qt.Qt.PlainText)
         layout = qt.QVBoxLayout(self)
         layout.addWidget(self.root)
         layout.addWidget(self.table, 1)

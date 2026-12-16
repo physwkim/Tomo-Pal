@@ -7,6 +7,7 @@ from typing import Iterator
 
 from silx.gui import qt
 
+from tomo_pal.gui.text import as_is
 from tomo_pal.ops.volume import provenance
 from tomo_pal.project import Project
 
@@ -104,7 +105,7 @@ class ProjectTree(qt.QObject):
     @staticmethod
     def _item(parent, label: str, key: tuple[str, str] | None) -> qt.QTreeWidgetItem:
         item = qt.QTreeWidgetItem(parent, [label])
-        item.setToolTip(0, label)
+        item.setToolTip(0, as_is(label))
         if key is not None:
             item.setData(0, KIND, key[0])
             item.setData(0, VALUE, key[1])

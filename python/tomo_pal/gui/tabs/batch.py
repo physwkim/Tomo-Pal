@@ -16,6 +16,7 @@ from tomo_pal import TomoPalError, _core, dispatch, jobs, scans
 from tomo_pal.gui.runner import message
 from tomo_pal.gui.table import fill
 from tomo_pal.gui.tabs.base import BAD, GOOD, WARN, Tab, badge, button, tilted
+from tomo_pal.gui.text import as_is, esc
 from tomo_pal.jobs import JobState
 from tomo_pal.ops.registry import REGISTRY
 from tomo_pal.project import Project, ProjectFile
@@ -39,7 +40,7 @@ class BatchTab(Tab):
         self.table.horizontalHeader().setStretchLastSection(True)
         tilt = COLUMNS.index("tilt °")
         self.gate(lambda on: self.table.setColumnHidden(tilt, not on), tilted)
-        self.head = qt.QLabel(wordWrap=True)
+        self.head = qt.QLabel(wordWrap=True, textFormat=qt.Qt.RichText)
         self.gpus = qt.QLabel()
         layout = qt.QVBoxLayout(self)
         layout.addWidget(self.head)
@@ -102,7 +103,7 @@ class BatchTab(Tab):
             return
         recipe = self.project.data.recon
         fields = ", ".join(f"{k} = {v!r}" for k, v in recipe.items()) or "tomoxide's defaults"
-        self.head.setText(f"group <b>{g.name}</b>: recipe [recon] {fields}")
+        self.head.setText(f"group <b>{esc(g.name)}</b>: recipe [recon] {esc(fields)}")
         op = REGISTRY["recon.run"]
         # The project's file and the jobs' files read once for every row.
         project = self.project.as_read()
@@ -133,7 +134,7 @@ class BatchTab(Tab):
             items = []
             for col, text in enumerate(cells):
                 item = qt.QTableWidgetItem(text)
-                item.setToolTip(text)
+                item.setToolTip(as_is(text))
                 if col == len(cells) - 1 and color is not None:
                     item.setForeground(qt.QColor(color))
                 items.append(item)

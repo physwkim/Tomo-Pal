@@ -232,8 +232,13 @@ def test_center_halves_finds_the_axis_where_one_pair_misses_it(project, run_job)
     run(project, "project.workflow", kind="tomo", xanes=False)
     pc = run(project, "align.center_estimate", tag="s", method="pc")
     assert pc.center_px == pytest.approx(124.5, abs=0.5)
-    r = run_job(project, "align.center_halves", {"tag": "s"})
+    shown = []
+    r = run_job(project, "align.center_halves", {"tag": "s"}, progress=lambda at, m: shown.append((at, m)))
     assert (r.method, r.start_from, r.slices) == ("halves", "pc", (0, 7))
+    # Five centers and no move: the bar skips the four moves' 20 and shows the fine grid's six new of seven at 25-31 of 32.
+    centers = [at for at, m in shown if m.startswith("center")]
+    assert len(centers) == len(r.candidates_px) == 11 and centers == sorted(centers)
+    np.testing.assert_allclose(centers, 0.1 + 0.85 * np.array([0, 1, 2, 3, 4, 25, 26, 27, 29, 30, 31]) / 32)
     assert r.start_px == pc.center_px and r.center_px == pytest.approx(121.5, abs=0.5)
     assert r.agreement[r.candidates_px.index(r.center_px)] == max(r.agreement) > r.agreement_at_start
     assert r.trustworthy
@@ -1075,6 +1080,20 @@ def test_a_climb_level_stopped_at_its_cap_converged_only_once_its_focus_is_flat(
     assert curve._settled(SimpleNamespace(success=True, status=0), FRAMES_FOCUS[:41])
 
 
+def test_a_climbs_levels_share_its_progress_by_what_their_evaluations_may_cost():
+    # That job's levels, of bin-2 frames 1024 wide and band 400-600, ran 22, 7, 7 and 61 evaluations.
+    at = curve._levels_bar((400, 600), 1024)
+    shown = [at(k, done) for k, ran in enumerate((22, 7, 7, len(FRAMES_FOCUS))) for done in range(ran + 1)]
+    assert shown == sorted(shown) and shown[-1] == 1.0
+    # An evaluation back-projects the band's rows at the level's binning: 50 of 256², 100 of 512², 200 of 1024².
+    cost = np.array([50 * 256**2 * 300, 100 * 512**2 * 100, 200 * 1024**2 * 30, 200 * 1024**2 * 60])
+    starts = [at(k, 0) for k in range(4)]
+    np.testing.assert_allclose(np.diff([*starts, 1.0]), cost / cost.sum())
+    assert at(3, 30) == pytest.approx((starts[3] + 1) / 2)
+    # A tick for each level and evaluation of the caps' 494 had put the frames level's start at 40 / 494, 0.081.
+    assert starts[3] == pytest.approx(0.4402, abs=1e-4)
+
+
 @pytest.mark.gpu
 def test_curve_climb_climbs_the_curve_the_frames_were_moved_by(project, run_job):
     _, c, _, tilt, dy, dx = _curve_scan(project)
@@ -1093,9 +1112,15 @@ def test_curve_climb_climbs_the_curve_the_frames_were_moved_by(project, run_job)
             f["tomo_pal/provenance"].attrs["center_px"] = at
         with pytest.raises(Refused, match=rf"center {at:g} px is not on scan m's frames, whose columns are at 0.5 to 254.5 px"):
             run_job(project, "align.curve_climb", {"tag": "m", "volume": str(off), "new_tag": "m2"})
-    r = run_job(project, "align.curve_climb", {"tag": "m", "volume": v, "new_tag": "m2"})
+    shown = []
+    r = run_job(project, "align.curve_climb", {"tag": "m", "volume": v, "new_tag": "m2"}, progress=lambda at, m: shown.append((at, m)))
     climbed = [(b.bin, b.climbed) for b in r.levels]
     assert climbed == [(8, "harmonics"), (4, "harmonics"), (2, "harmonics"), (2, "frames")]
+    # The bar never goes back, and each level starts at the share of the levels' 0.05-0.6 the levels before it may cost.
+    assert [at for at, _ in shown] == sorted(at for at, _ in shown)
+    cost = np.cumsum([0, *((r.z[1] - r.z[0]) / f * (128 // f) ** 2 * cap for f, cap, _ in curve.LEVELS)])
+    held = [at for at, m in shown if m.endswith("holding the frames")]
+    np.testing.assert_allclose(held, 0.05 + 0.55 * cost[:-1] / cost[-1])
     assert r.converged and r.levels[-1].center_px == r.center_px
     assert max(r.levels[0].focus) > 1.1 * r.levels[0].focus[0] and r.end_focus > r.start_focus
     assert r.center_px == pytest.approx(c, abs=0.5)

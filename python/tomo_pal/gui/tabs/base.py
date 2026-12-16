@@ -21,6 +21,7 @@ from tomo_pal.artifacts import load_h5
 from tomo_pal.gui import prompts
 from tomo_pal.gui.actions import figure_name, job_figure, save_figure
 from tomo_pal.gui.prompts import by_hand
+from tomo_pal.gui.text import esc
 from tomo_pal.gui.viewer import Viewer
 from tomo_pal.jobs import JobState
 from tomo_pal.ops.registry import REGISTRY, Result
@@ -86,7 +87,10 @@ def _blank(p: PlotWidget, clear: Callable[[], None], name: str, empty: str) -> N
 
 
 def badge(label: qt.QLabel, text: str, color: str | None = None) -> None:
-    label.setText(text if color is None else f"<span style='color:{color}'><b>{text}</b></span>")
+    """`text` on `label` as it is, in `color` and bold if given. `label` is
+    rich text from then on: whatever else it shows goes through here too."""
+    label.setTextFormat(qt.Qt.RichText)
+    label.setText(esc(text) if color is None else f"<span style='color:{color}'><b>{esc(text)}</b></span>")
 
 
 def refill(combo: qt.QComboBox, names: list[str]) -> None:
