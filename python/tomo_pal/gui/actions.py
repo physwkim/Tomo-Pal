@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from datetime import datetime
+from itertools import count
 from typing import Any
 
 from silx.gui import qt
@@ -82,6 +83,8 @@ ACTIONS = {
     "log.tail": "Tools",
 }
 
+_dialogs = count()
+
 
 def figure_name(op: str, st: JobState | None = None) -> str:
     """The name a figure is saved under: the job's id, else the time."""
@@ -126,6 +129,7 @@ class RunOpDialog(qt.QDialog):
         # Else each one made stays the window's child, hearing every job's end.
         self.setAttribute(qt.Qt.WA_DeleteOnClose)
         self._gone = False  # closed: the call it waits on answers no one
+        self._channel = f"dialog-{next(_dialogs)}"
         self.setWindowTitle("Run op")
         self.resize(900, 700)
         self.combo = qt.QComboBox()
@@ -201,7 +205,7 @@ class RunOpDialog(qt.QDialog):
             if not self._gone:
                 self.text.setPlainText(msg)
 
-        self.win.runner.run(name, params, lambda r: self._show(name, r), channel="dialog", failed=fail)
+        self.win.runner.run(name, params, lambda r: self._show(name, r), channel=self._channel, failed=fail)
 
     def done(self, r: int) -> None:
         self._gone = True

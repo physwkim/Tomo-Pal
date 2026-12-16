@@ -1781,6 +1781,41 @@ def test_an_instant_op_shows_its_figure_and_a_job_its_end(app, win):
     dialog.close()
 
 
+def test_an_op_dialogs_run_leaves_another_dialogs_call_running(app, win, monkeypatch):
+    started, gate, asked = threading.Event(), threading.Event(), []
+
+    def run(name, params, *, cancel, **kw):
+        """The first call waits for the gate or its cancel."""
+        if not started.is_set():
+            started.set()
+            while not (gate.is_set() or cancel.is_cancelled()):
+                time.sleep(0.01)
+            if cancel.is_cancelled():
+                raise TomoPalError("cancelled")
+        return Result()
+
+    monkeypatch.setattr(dispatch, "run", run)
+    monkeypatch.setattr(qt.QMessageBox, "question", lambda *a: asked.append(a[-1]) or qt.QMessageBox.Yes)
+    first, second = RunOpDialog(win, "log.tail"), RunOpDialog(win, "log.tail")
+    first.run.click()
+    assert started.wait(10)
+    second.run.click()
+    gate.set()
+    shown = json.dumps(Result().model_dump(mode="json"), indent=1)
+    assert pump(app, 10, lambda: first.text.toPlainText() == shown == second.text.toPlainText())
+    assert asked == []
+    # Its own next run asks, as a click's call does.
+    gate.clear()
+    started.clear()
+    first.run.click()
+    assert started.wait(10)
+    first.run.click()
+    gate.set()
+    assert asked == ["log.tail is still running. Cancel it?"]
+    first.close()
+    second.close()
+
+
 def test_the_op_dialog_opens_on_its_first_op_when_the_project_refuses_the_one_asked(app, win):
     assert REGISTRY["chem.fit"].refusal(win.project.data) is not None
     dialog = RunOpDialog(win, win.tabs["Chemistry"].default_op)
