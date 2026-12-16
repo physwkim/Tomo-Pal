@@ -377,7 +377,8 @@ def build(project: Project | None) -> MCPServer:
         tab's labels say, the status bar's line and the ops running. Scope
         `Window` is what is no tab's: the menus, the workflow switches, the
         jobs table and the dialogs open. A name is what the user reads on
-        the control; names met twice carry their section."""
+        the control or just before it, without the value it shows; names met
+        twice carry their section."""
         return await anyio.to_thread.run_sync(gui, "controls", {"scope": scope})
 
     @server.tool()

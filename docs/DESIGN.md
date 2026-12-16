@@ -333,7 +333,9 @@ group·scan·volume을 클릭처럼 고르고, viewer camera와 graph 범위를 
 처음 그려질 때의 refit에 덮이지 않는다.
 
 agent는 사용자가 쓰는 조작도 그대로 쓴다(`gui/controls.py`). `gui_controls`는 탭 하나의
-버튼·입력칸·표를 사용자가 읽는 이름(버튼 글자, form label)으로 나열하고, `gui_set`,
+버튼·입력칸·표를 사용자가 읽는 이름(버튼 글자, 칸 바로 앞의 label, 줄 첫 칸이면 form 줄의
+label)으로, 그 칸이 보이는 값은 빼고 나열한다. 두 번 나오는 이름은 숨은 것까지 세어 section
+제목(단계 번호 없이)을 앞에 붙이니, 값이나 workflow가 바뀌어도 이름은 그대로다. `gui_set`,
 `gui_press`, `gui_table`이 그것을 사용자의 손처럼 움직여 클릭과 입력에 걸린 slot이
 돈다. 탭이 연 dialog는 그 탭의 것이고, 탭 밖의 것(메뉴, workflow 전환, job 표)은
 scope `Window`다. napari와 silx의 자체 도구는 control이 아니다: viewer의 것(drag mode, 2D/3D, grid, 축 순서)은

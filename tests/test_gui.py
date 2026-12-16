@@ -782,6 +782,7 @@ def test_energy_registers_a_series_to_the_reference_and_shows_what_each_energy_m
         "Energy", "register the energies to the reference",
     )
     assert energy.register_all.text() == "Register all to 8333.00 eV"
+    assert _control(_remote(app, win, "controls", scope="Energy"), "Register all to the reference")["kind"] == "button"
     energy.limit.setText("x")
     by_hand(energy.register)
     assert win.statusBar().currentMessage() == "Energy: could not convert string to float: 'x'"
@@ -4257,8 +4258,8 @@ def test_an_agent_reads_sets_and_presses_a_tabs_controls_as_its_user_does(app, w
     step = {"name": "every n-th", "kind": "number", "value": 10, "range": [1, 1000], "section": "Mean projection"}
     assert _control(st, "every n-th") == step and _control(st, "Mean")["kind"] == "button"
     # Names met twice carry their section; Qt's own buttons are no control.
-    sweep = [c["name"] for c in _remote(app, win, "controls", scope="Align")["controls"] if "± px" in c["name"]]
-    assert sweep == ["2. Center sweep: ± px (half)", "2. Center sweep: ± px (cstep)", "2. Center sweep: ± px (bin)"]
+    st = _remote(app, win, "controls", scope="Align")
+    assert _control(st, "Shift curve: method")["section"] == "Shift curve"
     assert not [c for c in _remote(app, win, "controls", scope="Window")["controls"] if c["name"].startswith("button")]
     # Set and pressed, the op runs as the user's click runs it.
     st = _remote(app, win, "set", scope="Raw", control="every n-th", value=4)
@@ -4268,14 +4269,15 @@ def test_an_agent_reads_sets_and_presses_a_tabs_controls_as_its_user_does(app, w
     log = [json.loads(line) for line in dispatch.log_path(win.project).read_text().splitlines()]
     assert [(e["caller"], e["params"]["step"]) for e in log if e["op"] == "raw.mean_projection"] == [("agent", 4)]
     # Text is entered as typed, a choice is one of its list.
-    st = _remote(app, win, "set", scope="Align", control="method", value="reprojection rounds")
-    assert _control(st, "rounds").get("enabled", True) and _control(st, "method")["value"] == "reprojection rounds"
+    st = _remote(app, win, "set", scope="Align", control="Shift curve: method", value="reprojection rounds")
+    assert _control(st, "at most rounds").get("enabled", True)
+    assert _control(st, "Shift curve: method")["value"] == "reprojection rounds"
     st = _remote(app, win, "set", scope="Align", control="tilt °", value="19.5")
     assert win.tabs["Align"].tilt.text() == "19.5" and _control(st, "tilt °")["value"] == "19.5"
     for args, why in (
         ({"scope": "Raw", "control": "every n-th", "value": 0}, "Raw's every n-th takes 1 to 1000, not 0"),
         ({"scope": "Raw", "control": "every n-th", "value": "4"}, "takes a number, not '4'"),
-        ({"scope": "Align", "control": "method", "value": "guess"}, "choices: focus climb, reprojection rounds"),
+        ({"scope": "Align", "control": "Shift curve: method", "value": "guess"}, "choices: focus climb, reprojection rounds"),
         ({"scope": "Raw", "control": "Mean", "value": 1}, "Raw's Mean is a button, not a text or"),
         ({"scope": "Raw", "control": "Median", "value": 1}, "Raw has no control Median; controls: every n-th, Mean,"),
         ({"scope": "Rwa", "control": "Mean", "value": 1}, "no tab Rwa; tabs: Data, Raw,"),
@@ -4287,6 +4289,35 @@ def test_an_agent_reads_sets_and_presses_a_tabs_controls_as_its_user_does(app, w
         with pytest.raises(TomoPalError, match="ends the window"):
             _remote(app, win, "press", scope="Window", control=name)
     assert win.isVisible()
+
+
+def test_a_control_is_named_by_the_label_its_user_reads_whatever_it_shows_or_the_workflow(app, win, monkeypatch):
+    names = lambda scope: [c["name"] for c in _remote(app, win, "controls", scope=scope)["controls"]]
+    # Fields that share a row go by the label before each, as their user reads them.
+    at = win.tabs["Align"]
+    sweep = {"center px": "60.5", "slice": "7", "± px": 12, "step px": 0.25, "bin": 4}
+    assert [n for n in names("Align") if n in sweep] == list(sweep)
+    for name, value in sweep.items():
+        _remote(app, win, "set", scope="Align", control=name, value=value)
+    assert (at.center.text(), at.slice.text(), at.half.value(), at.cstep.value(), at.bin.value()) == tuple(sweep.values())
+    # A label or button that also says a value keeps its name as the value moves.
+    pt = win.tabs["Preview"]
+    monkeypatch.setattr(pt, "preview", lambda again=False: None)
+    pt.z.setRange(0, 40)
+    before = names("Preview")
+    st = _remote(app, win, "set", scope="Preview", control="z", value=12)
+    assert pt.zl.text() == "z: 12" and _control(st, "z")["value"] == 12 and names("Preview") == before
+    assert win.pushButtonNext.text().startswith("Next: ") and "Next" in names("Window")
+    _remote(app, win, "press", scope="Window", control="Next")
+    assert win.current_tab().NAME == win._status_now.next_tab
+    # A label met twice is named by its section's title, its step number aside,
+    # whether the workflow shows the other or not.
+    assert "Shift curve: method" in names("Align") and "Center estimate: method" not in names("Align")
+    dispatch.run("project.workflow", {"kind": "tomo", "xanes": False}, project=win.project, caller="gui")
+    win.on_project()
+    assert {"Center estimate: method", "Shift curve: method"} <= set(names("Align"))
+    st = _remote(app, win, "set", scope="Align", control="Shift curve: method", value="reprojection rounds")
+    assert at.method.currentText() == "reprojection rounds"
 
 
 def test_what_a_press_asks_its_user_takes_the_agents_answers_and_opens_no_dialog(app, win, monkeypatch, shelf_dir):
