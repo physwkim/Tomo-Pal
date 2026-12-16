@@ -53,7 +53,7 @@ pub fn import(
     }
     let folders = listed(root, raw)?;
     let lay = open(root, raw)?;
-    let (Some(parent), Some(name)) = (out.parent(), out.file_name()) else {
+    let (Some(parent), Some(_)) = (out.parent(), out.file_name()) else {
         return Err(Error::Refused(format!(
             "{} is not a file path",
             out.display()
@@ -62,10 +62,10 @@ pub fn import(
     let at = parent
         .canonicalize()
         .map_err(|e| Error::Io(parent.to_owned(), e))?;
-    if folders.raw_data.holds(&at.join(name)) {
+    if folders.raw_data.holds(&at) {
         return Err(Error::Refused(format!(
-            "{} is in raw data: under the raw root or a scan folder, beside a step scan's .dat, \
-             or the file a .dat links to",
+            "{} is in raw data: under the raw root or a scan folder, or beside a step scan's \
+             .dat or the file a .dat links to",
             out.display()
         )));
     }
@@ -810,19 +810,21 @@ mod tests {
         let dats = [away.join("s/S_N3.dat"), store.join("S_N3.dat")];
         let read_dats = || -> Vec<_> { dats.iter().map(|d| fs::read(d).unwrap()).collect() };
         let was = read_dats();
+        // scan.import writes a scratch name beside `out` and renames it.
         for out in [
             away.join("s/x.h5"),
             dats[0].clone(),
             big.join("S_N3_proj/x.h5"),
             away.join("t/x.h5"),
             dats[1].clone(),
+            store.join(".S_N3.1.part.dat"),
         ] {
             let e = import(&root, fly, &out, 1, &mut |_, _| true).err().unwrap();
             assert!(matches!(e, Error::Refused(_)), "{out:?}: {e}");
             assert!(dats.contains(&out) || !out.exists(), "{out:?}");
         }
         assert_eq!(read_dats(), was);
-        let out = store.join("x.h5");
+        let out = tmp.join("x.h5");
         import(&root, fly, &out, 1, &mut |_, _| true).unwrap();
         assert!(out.exists());
     }

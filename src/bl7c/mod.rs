@@ -185,10 +185,9 @@ struct RawData {
     /// The root, every scan folder met, and the target of every link met
     /// and not followed that is a scan.
     trees: Vec<PathBuf>,
-    /// The folder holding each of their step scans' `.dat`, at either place.
+    /// The folder holding each of their step scans' `.dat`, at either place,
+    /// and the folder of the file each such `.dat` is.
     dat_dirs: Vec<PathBuf>,
-    /// The file each such `.dat` is, or links to.
-    dats: Vec<PathBuf>,
 }
 
 impl RawData {
@@ -197,23 +196,17 @@ impl RawData {
         self.trees.push(real.to_owned());
         let dats = [place, real].into_iter().filter_map(step_dat);
         for dat in dats.filter(|d| d.is_file()) {
-            let dir = dat.parent().map(fs::canonicalize);
-            if let (Some(Ok(dir)), Ok(file)) = (dir, fs::canonicalize(&dat)) {
-                self.dat_dirs.push(dir);
-                self.dats.push(file);
-            }
+            let beside = dat.parent().and_then(|d| fs::canonicalize(d).ok());
+            let file = fs::canonicalize(&dat).ok();
+            let file_dir = file.as_deref().and_then(Path::parent).map(Path::to_owned);
+            self.dat_dirs.extend(beside.into_iter().chain(file_dir));
         }
     }
 
-    /// `file`, in a real folder, is raw data: under the root or a scan
-    /// folder, beside a step scan's `.dat`, or the file a `.dat` is.
-    fn holds(&self, file: &Path) -> bool {
-        let dir = file.parent();
-        self.trees
-            .iter()
-            .any(|t| dir.is_some_and(|d| d.starts_with(t)))
-            || self.dat_dirs.iter().any(|d| dir == Some(d.as_path()))
-            || self.dats.iter().any(|d| d == file)
+    /// A new file in real folder `dir` is raw data: under the root or a scan
+    /// folder, or beside a step scan's `.dat` or the file a `.dat` is.
+    fn holds(&self, dir: &Path) -> bool {
+        self.trees.iter().any(|t| dir.starts_with(t)) || self.dat_dirs.iter().any(|d| d == dir)
     }
 }
 
@@ -1266,11 +1259,10 @@ mod tests {
             (scans, skipped, met)
         }
 
-        /// A new file in folder `dir`, or store file `store` there, is raw
-        /// data by the rule: under the root or a scan folder `met`, beside a
-        /// step scan's `.dat` at either place it is met at, or the file such
-        /// a `.dat` links to.
-        fn raw(&self, met: &[Met], dir: usize, store: Option<usize>) -> bool {
+        /// A new file in folder `dir` is raw data by the rule: under the root
+        /// or a scan folder `met`, or beside a step scan's `.dat` at either
+        /// place it is met at or the file such a `.dat` links to.
+        fn raw(&self, met: &[Met], dir: usize) -> bool {
             let places = met.iter().flat_map(|&(at, name, t)| {
                 let (parent, tname, _) = &self.dirs[t];
                 [(at, name), (parent.unwrap(), tname.as_str())]
@@ -1284,7 +1276,7 @@ mod tests {
             });
             self.within(dir, RAW)
                 || met.iter().any(|&(_, _, t)| self.within(dir, t))
-                || dats.any(|(d, _, link)| *d == dir || store.is_some() && *link == store)
+                || dats.any(|(d, _, link)| *d == dir || link.is_some_and(|k| self.stores[k] == dir))
         }
     }
 
@@ -1313,12 +1305,9 @@ mod tests {
             let raw_data = folders(&root).unwrap().raw_data;
             let real = fs::canonicalize(&*tmp).unwrap();
             let at = |n: usize| real.join(m.down(0, n).join("/"));
-            let files = (1..m.dirs.len()).map(|n| (n, None, at(n).join("x.h5")));
-            let stores = m.stores.iter().enumerate();
-            let stores = stores.map(|(k, &n)| (n, Some(k), at(n).join(format!("t{k}.txt"))));
-            for (n, store, file) in files.chain(stores) {
-                let want = m.raw(&met, n, store);
-                assert_eq!(raw_data.holds(&file), want, "seed {seed}: {file:?} {m:?}");
+            for n in 1..m.dirs.len() {
+                let want = m.raw(&met, n);
+                assert_eq!(raw_data.holds(&at(n)), want, "seed {seed}: {n} {m:?}");
             }
         }
     }
