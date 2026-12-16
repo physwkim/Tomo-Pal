@@ -182,8 +182,9 @@ struct Folders {
 /// Real paths a write must not reach.
 #[derive(Default)]
 struct RawData {
-    /// The root, every scan folder met, and the target of every link met
-    /// and not followed that is a scan.
+    /// The root, every scan folder met, the target of every link met and
+    /// not followed that is a scan, and every folder the walk cannot read
+    /// or name.
     trees: Vec<PathBuf>,
     /// The folder holding each of their step scans' `.dat`, at any place
     /// met, and the folder of the file each such `.dat` is.
@@ -218,20 +219,22 @@ impl RawData {
 /// in, where the walk names each folder by its own path; else it is
 /// skipped, as is a link straight to a scan folder, whose name a re-pointed
 /// link would give another folder. A folder two disks reach is named by
-/// neither: which name is the scan's cannot be told.
+/// neither: which name is the scan's cannot be told. A folder the walk
+/// cannot read, or would walk or name but for a name not UTF-8, is skipped
+/// and held whole as raw data.
 fn folders(root: &Path) -> Result<Folders, Error> {
     let real = fs::canonicalize(root).map_err(|e| Error::Io(root.to_owned(), e))?;
     let mut w = Walk {
         root,
         real: real.clone(),
         raw_data: RawData {
-            trees: vec![real],
+            trees: vec![real.clone()],
             ..RawData::default()
         },
         scans: Vec::new(),
         skipped: Vec::new(),
     };
-    w.walk(root, None)?;
+    w.walk(root, &real, None)?;
     let mut names: HashMap<&Path, Vec<&str>> = HashMap::new();
     for (raw, real) in &w.scans {
         names.entry(real).or_default().push(raw);
@@ -260,6 +263,7 @@ fn folders(root: &Path) -> Result<Folders, Error> {
 const TO_SCAN: &str =
     "a link to a scan folder, which is named by its own path: link the folder holding it";
 const NOT_TOP: &str = "only links in the raw root itself are followed: link the disk there";
+const NOT_UTF8: &str = "name is not UTF-8";
 
 struct Walk<'a> {
     root: &'a Path,
@@ -272,43 +276,44 @@ struct Walk<'a> {
 }
 
 impl Walk<'_> {
-    /// `disk`: the real target of the root's link `dir` is reached through.
-    fn walk(&mut self, dir: &Path, disk: Option<&Path>) -> Result<(), Error> {
+    /// Folder `dir`, real path `real`; `disk`: the real target of the root's
+    /// link `dir` is reached through.
+    fn walk(&mut self, dir: &Path, real: &Path, disk: Option<&Path>) -> Result<(), Error> {
         let root = self.root;
-        // One folder or name it cannot read is skipped and said; the rest is listed.
         let listed = fs::read_dir(dir).and_then(|it| it.collect::<Result<Vec<_>, _>>());
         let entries = match listed {
             Ok(v) => v,
             Err(e) if dir != root => {
+                self.raw_data.trees.push(real.to_owned());
                 self.skipped
                     .push((rel(root, dir), Error::Io(dir.to_owned(), e).to_string()));
                 return Ok(());
             }
             Err(e) => return Err(Error::Io(dir.to_owned(), e)),
         };
-        let mut names = Vec::new();
-        for e in entries {
-            match e.file_name().into_string() {
-                Ok(name) if !name.starts_with('.') => names.push(name),
-                Ok(_) => {}
-                Err(name) => {
-                    let at = [rel(root, dir), name.to_string_lossy().into_owned()].join("/");
-                    let at = at.trim_start_matches('/').to_owned();
-                    self.skipped.push((at, "name is not UTF-8".into()));
-                }
-            }
-        }
+        let mut names: Vec<_> = entries.iter().map(fs::DirEntry::file_name).collect();
         names.sort();
         for name in names {
             let path = dir.join(&name);
+            // None: a name not UTF-8, said here once.
+            let raw = match name.to_str() {
+                Some(n) if n.starts_with('.') => continue,
+                Some(_) => Some(rel(root, &path)),
+                None => {
+                    let at = [rel(root, dir), name.to_string_lossy().into_owned()].join("/");
+                    let at = at.trim_start_matches('/').to_owned();
+                    self.skipped.push((at, NOT_UTF8.into()));
+                    None
+                }
+            };
             if !path.is_dir() {
                 continue;
             }
-            let raw = rel(root, &path);
             let real = match fs::canonicalize(&path) {
                 Ok(real) => real,
                 Err(e) => {
-                    self.skipped.push((raw, Error::Io(path, e).to_string()));
+                    let why = Error::Io(path, e).to_string();
+                    self.skipped.extend(raw.map(|raw| (raw, why)));
                     continue;
                 }
             };
@@ -319,20 +324,38 @@ impl Walk<'_> {
             match (link, is_scan(&places, &real)) {
                 (false, true) => {
                     self.raw_data.met(&places, &real);
-                    self.scans.push((raw, real));
+                    self.scans.extend(raw.map(|raw| (raw, real)));
                 }
-                (false, false) => self.walk(&path, disk)?,
+                (false, false) => self.enter(&path, raw.is_some(), &real, disk)?,
                 (true, true) => {
                     self.raw_data.met(&places, &real);
                     if !lined {
-                        self.skipped.push((raw, TO_SCAN.into()));
+                        self.skipped.extend(raw.map(|raw| (raw, TO_SCAN.into())));
                     }
                 }
                 _ if lined => {}
-                (true, false) if dir == root => self.walk(&path, Some(&real))?,
-                (true, false) => self.skipped.push((raw, NOT_TOP.into())),
+                (true, false) if dir == root => {
+                    self.enter(&path, raw.is_some(), &real, Some(&real))?
+                }
+                (true, false) => self.skipped.extend(raw.map(|raw| (raw, NOT_TOP.into()))),
             }
         }
+        Ok(())
+    }
+
+    /// Walks folder `path` if its name is UTF-8 (`named`), else holds it
+    /// whole.
+    fn enter(
+        &mut self,
+        path: &Path,
+        named: bool,
+        real: &Path,
+        disk: Option<&Path>,
+    ) -> Result<(), Error> {
+        if named {
+            return self.walk(path, real, disk);
+        }
+        self.raw_data.trees.push(real.to_owned());
         Ok(())
     }
 }
@@ -1535,6 +1558,33 @@ mod tests {
         touch(&tmp.join("A_proj/A_0002.tif"), "");
         let e = open(&tmp, "A_proj").err().unwrap();
         assert!(e.to_string().ends_with("1 angle rows for 2 frames"), "{e}");
+    }
+
+    /// Folders made unlistable (write and search only), listable again when
+    /// this is dropped, before their [`TempDir`] is removed.
+    #[cfg(unix)]
+    pub(super) struct Shut(Vec<PathBuf>);
+
+    #[cfg(unix)]
+    impl Shut {
+        pub(super) fn new(dirs: Vec<PathBuf>) -> Shut {
+            use std::os::unix::fs::PermissionsExt;
+            let shut = Shut(dirs);
+            for d in &shut.0 {
+                fs::set_permissions(d, fs::Permissions::from_mode(0o300)).unwrap();
+            }
+            shut
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for Shut {
+        fn drop(&mut self) {
+            use std::os::unix::fs::PermissionsExt;
+            for d in &self.0 {
+                let _ = fs::set_permissions(d, fs::Permissions::from_mode(0o755));
+            }
+        }
     }
 
     /// A folder of its own under the system's, removed with this.

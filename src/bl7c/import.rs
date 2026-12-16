@@ -853,6 +853,47 @@ mod tests {
         }
     }
 
+    /// On a linked disk: a scan in a folder that cannot be listed, and one
+    /// in a folder named in EUC-KR, as Windows may write Korean.
+    #[cfg(unix)]
+    #[test]
+    fn import_refuses_an_output_in_a_folder_the_walk_cannot_read_or_name() {
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::fs::symlink;
+        let tmp = tempdir();
+        let (root, away) = (tmp.join("raw"), tmp.join("away"));
+        let korean = away.join(std::ffi::OsStr::from_bytes(b"\xc7\xd1"));
+        fly(&away);
+        fly(&away.join("shut"));
+        fly(&korean);
+        fs::create_dir_all(&root).unwrap();
+        symlink(&away, root.join("disk2")).unwrap();
+        let _shut = super::super::tests::Shut::new(vec![away.join("shut")]);
+        // Root reads it all the same.
+        let shut_out = fs::read_dir(away.join("shut")).is_err();
+        let d = super::super::discover(&root).unwrap();
+        let skipped: Vec<_> = d.skipped.iter().map(|(raw, _)| raw.as_str()).collect();
+        let mut want = vec!["disk2/shut", "disk2/\u{fffd}\u{fffd}"];
+        want.retain(|raw| shut_out || !raw.ends_with("shut"));
+        assert_eq!(skipped, want);
+        let mut outs = vec![
+            korean.join("x.h5"),
+            korean.join("fly/F_00001/x.h5"),
+            away.join("shut/fly/F_00001/x.h5"),
+        ];
+        if shut_out {
+            outs.push(away.join("shut/x.h5"));
+        }
+        for out in outs {
+            let e = import(&root, "disk2/fly/F_00001", &out, 1, &mut |_, _| true);
+            assert!(matches!(e, Err(Error::Refused(_))), "{out:?}");
+            assert!(!out.exists());
+        }
+        let out = away.join("x.h5");
+        import(&root, "disk2/fly/F_00001", &out, 1, &mut |_, _| true).unwrap();
+        assert!(out.exists());
+    }
+
     #[test]
     fn import_refuses_an_output_under_the_raw_root_and_bin_zero() {
         let tmp = tempdir();
