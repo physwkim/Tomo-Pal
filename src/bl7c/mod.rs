@@ -24,6 +24,7 @@ mod fly;
 mod h5;
 mod import;
 
+use std::collections::HashSet;
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -134,17 +135,24 @@ pub(crate) struct Layout {
 }
 
 /// Every scan folder under `root`, in name order. A scan folder is not
-/// descended into; hidden folders are skipped.
+/// descended into; hidden folders are skipped. A link to a folder is
+/// followed unless the folder was visited already, as one up the tree was.
 pub fn discover(root: &Path) -> Result<Discovery, Error> {
     let mut d = Discovery {
         scans: Vec::new(),
         skipped: Vec::new(),
     };
-    walk(root, root, &mut d)?;
+    let real = fs::canonicalize(root).map_err(|e| Error::Io(root.to_owned(), e))?;
+    walk(root, root, &mut d, &mut HashSet::from([real]))?;
     Ok(d)
 }
 
-fn walk(root: &Path, dir: &Path, d: &mut Discovery) -> Result<(), Error> {
+fn walk(
+    root: &Path,
+    dir: &Path,
+    d: &mut Discovery,
+    seen: &mut HashSet<PathBuf>,
+) -> Result<(), Error> {
     // One folder or name it cannot read is skipped and said; the rest is listed.
     let at = |name: &str| {
         [rel(root, dir), name.to_owned()]
@@ -178,8 +186,20 @@ fn walk(root: &Path, dir: &Path, d: &mut Discovery) -> Result<(), Error> {
         if !path.is_dir() {
             continue;
         }
+        match fs::canonicalize(&path) {
+            Ok(real) => {
+                if !seen.insert(real) {
+                    continue;
+                }
+            }
+            Err(e) => {
+                d.skipped
+                    .push((rel(root, &path), Error::Io(path, e).to_string()));
+                continue;
+            }
+        }
         if !is_scan_dir(&path) {
-            walk(root, &path, d)?;
+            walk(root, &path, d, seen)?;
             continue;
         }
         let raw = rel(root, &path);
@@ -250,21 +270,27 @@ pub(crate) fn open(root: &Path, raw: &str) -> Result<Layout, Error> {
              lists it: names match byte for byte, and a Mac writes Korean as NFD"
         )));
     };
-    if dir.join("metadata.txt").is_file() {
-        return open_fly(dir, raw);
-    }
-    if dir.join(DB_META).is_file() {
-        return open_fly_h5(dir, raw);
-    }
-    match step_dat(&dir) {
-        Some(dat) if dat.is_file() => open_step(dir, dat, raw),
-        _ => Err(Error::Format(
-            dir,
+    let lay = if dir.join("metadata.txt").is_file() {
+        open_fly(dir.clone(), raw)
+    } else if dir.join(DB_META).is_file() {
+        open_fly_h5(dir.clone(), raw)
+    } else if let Some(dat) = step_dat(&dir).filter(|d| d.is_file()) {
+        open_step(dir.clone(), dat, raw)
+    } else {
+        Err(Error::Format(
+            dir.clone(),
             "neither a fly scan (metadata.txt or metadata_from_db.txt) nor a step scan \
              (<scan>_proj beside <scan>.dat)"
                 .into(),
-        )),
+        ))
+    }?;
+    if lay.flat.is_empty() {
+        return Err(Error::Format(
+            dir,
+            "no flat frames to correct the projections with".into(),
+        ));
     }
+    Ok(lay)
 }
 
 fn open_step(dir: PathBuf, dat_path: PathBuf, raw: &str) -> Result<Layout, Error> {
@@ -546,7 +572,12 @@ mod tests {
         }
         // 3 frames at 240.24 deg/s: a 240.2 deg/s scan, 3 x 240.24 x 0.5 = 360.36.
         touch(&fly.join("H_00001/metadata.txt"), &meta(3, 240.24));
-        for f in ["TOMO_00000.tif", "TOMO_00001.tif", "TOMO_00002.tif"] {
+        for f in [
+            "TOMO_00000.tif",
+            "TOMO_00001.tif",
+            "TOMO_00002.tif",
+            "FF_00000.tif",
+        ] {
             touch(&fly.join("H_00001").join(f), "");
         }
         // 2 x 100 x 0.5 = 100: not a whole rotation.
@@ -579,6 +610,43 @@ mod tests {
         assert_eq!(skipped.contains(&"shut"), shut_out, "{skipped:?}");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn discover_follows_a_link_to_a_folder_it_has_not_visited_only() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempdir();
+        let (root, away) = (tmp.join("raw"), tmp.join("away"));
+        tree(&root);
+        // A scan on another disk, linked in.
+        touch(&away.join("K_00001/metadata.txt"), &meta(4, 180.0));
+        for f in [
+            "TOMO_00000",
+            "TOMO_00001",
+            "TOMO_00002",
+            "TOMO_00003",
+            "FF_00000",
+        ] {
+            touch(&away.join("K_00001").join(format!("{f}.tif")), "");
+        }
+        symlink(&away, root.join("disk2")).unwrap();
+        // Back up the tree, and to a scan listed already.
+        symlink(&root, root.join("fly/up")).unwrap();
+        symlink(root.join("fly/F_00001"), root.join("latest")).unwrap();
+        let d = discover(&root).unwrap();
+        let raws: Vec<_> = d.scans.iter().map(|s| s.raw.as_str()).collect();
+        assert_eq!(
+            raws,
+            [
+                "360도 step/S_N3_proj",
+                "disk2/K_00001",
+                "fly/F_00001",
+                "fly/H_00001"
+            ]
+        );
+        let skipped: Vec<_> = d.skipped.iter().map(|(raw, _)| raw.as_str()).collect();
+        assert_eq!(skipped, ["fly/G_00001"]);
+    }
+
     #[test]
     fn discover_reads_both_kinds_and_skips_the_unimportable() {
         let tmp = tempdir();
@@ -594,7 +662,7 @@ mod tests {
             [
                 (Kind::Step, "360도 step/S_N3_proj", "step3", 4, 1),
                 (Kind::Fly, "fly/F_00001", "f360_N4_180dps", 4, 1),
-                (Kind::Fly, "fly/H_00001", "f360_N3_240p2dps", 3, 0),
+                (Kind::Fly, "fly/H_00001", "f360_N3_240p2dps", 3, 1),
             ]
         );
         let s = &d.scans[0];

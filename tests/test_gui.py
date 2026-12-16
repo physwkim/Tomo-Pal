@@ -188,6 +188,21 @@ def test_a_superseded_call_is_skipped_or_its_result_dropped(app, project, monkey
     assert ran == [1, 3] and done == [3] and asked == []
 
 
+def test_what_a_calls_result_handler_raises_is_told_as_the_calls_failure(app, project, monkeypatch):
+    monkeypatch.setattr(dispatch, "run", lambda name, params, **kw: params["i"])
+    runner, failed = Runner(project, lambda q: True), []
+    runner.failed.connect(lambda op, text: failed.append((op, text)))
+    name = next(n for n, o in REGISTRY.items() if o.cost != "job")
+
+    def done(r):
+        raise TomoPalError(f"{r}.h5 is not a scan's h5 file")
+
+    runner.run(name, {"i": 1}, done, channel="c")
+    assert pump(app, 10, lambda: failed)
+    runner.shutdown()
+    assert failed == [(name, "1.h5 is not a scan's h5 file")]
+
+
 def test_a_call_superseded_after_its_worker_ended_is_dropped_on_the_qt_thread(app, project, monkeypatch):
     monkeypatch.setattr(dispatch, "run", lambda name, params, **kw: params["i"])
     runner, done = Runner(project, lambda op: True), []
@@ -237,6 +252,48 @@ def test_a_click_asks_whether_to_cancel_the_call_running_on_its_channel(app, pro
     # Cancelled, 1 was superseded and its failure dropped; left to run, it
     # keeps its result and the click's call is dropped.
     assert (ran, done) == (([1, 2], [2]) if answer else ([1], [1]))
+
+
+def test_a_call_running_on_beside_a_later_one_on_its_channel_is_listed_asked_about_and_cancelled(
+    app, project, monkeypatch
+):
+    started, gate, ran, tokens, done, asked = threading.Event(), threading.Event(), [], [], [], []
+    monkeypatch.setattr(dispatch, "run", _blocking_run(started, gate, ran, tokens))
+    runner = Runner(project, lambda op: asked.append(op) or False)
+    # A CPU op: its two threads run the calls side by side, the later ending first.
+    name = next(n for n, o in REGISTRY.items() if not o.gpu and o.cost != "job")
+    try:
+        runner.run(name, {"i": 1}, done.append, channel="c")
+        assert started.wait(10)
+        runner.run(name, {"i": 2}, done.append, channel="c")
+        assert pump(app, 10, lambda: done)
+        assert done == [2] and runner.running() == [name]
+        by_hand(lambda: runner.run(name, {"i": 3}, done.append, channel="c"))
+        assert asked == [f"{name} is still running. Cancel it?"]
+        runner.shutdown()
+        assert tokens[0].is_cancelled() and ran == [1, 2]
+    finally:
+        # Else call 1 runs on and the test process waits for it at exit.
+        gate.set()
+
+
+def test_a_click_asks_about_every_op_running_on_its_channel_and_cancels_them(app, project, monkeypatch):
+    started, gate, ran, tokens, asked = threading.Event(), threading.Event(), [], [], []
+    monkeypatch.setattr(dispatch, "run", _blocking_run(started, gate, ran, tokens))
+    runner = Runner(project, lambda op: asked.append(op) or True)
+    a, b = sorted(n for n, o in REGISTRY.items() if not o.gpu and o.cost != "job")[:2]
+    try:
+        for name in (a, b):
+            started.clear()
+            runner.run(name, {"i": 1}, lambda r: None, channel="dialog")
+            assert started.wait(10)
+        assert runner.running() == [a, b]
+        by_hand(lambda: runner.run(a, {"i": 2}, lambda r: None, channel="dialog"))
+        assert asked == [f"{a} and {b} are still running. Cancel them?"]
+        assert [t.is_cancelled() for t in tokens[:2]] == [True, True]
+    finally:
+        runner.shutdown()
+        gate.set()
 
 
 def test_a_call_the_question_starts_does_not_ask(app, project, monkeypatch):
@@ -984,6 +1041,35 @@ def test_chemistry_finds_grains_and_fits_the_box_of_the_one_picked(app, chem_win
     assert np.isfinite(ch.view.model.layers["White-line energy"].data).any()
 
 
+def test_the_grains_found_of_one_series_go_when_another_is_picked(app, win, monkeypatch):
+    from tomo_pal.gui.tabs import chemistry
+
+    ch = win.tabs["Chemistry"]
+    monkeypatch.setattr(chemistry, "grains", lambda project, series: [(((0, 4), (2, 6), (4, 8)), 64, 2.0)])
+    ch.series.addItems(["a", "b"])
+    by_hand(ch.find)
+    assert ch.grains.count() == 1 and ch._region_form.isRowVisible(ch.grains)
+    ch.series.setCurrentText("b")
+    assert ch.grains.count() == 0 and not ch._region_form.isRowVisible(ch.grains)
+
+
+def test_a_scan_file_a_tab_refuses_is_said_and_the_tabs_after_it_are_told(app, win, monkeypatch):
+    _scan(win.project, "t", shape=(32, 64))
+    for op, params in (
+        ("project.workflow", {"kind": "lamino", "xanes": True}),
+        ("energy.series", {"tags": ["t"], "series": "x", "energies_ev": [8350.0]}),
+    ):
+        dispatch.run(op, params, project=win.project, caller="cli")
+    path = win.project.work_dir / win.project.data.find_scan("t").h5
+    path.write_bytes(b"cut short")
+    after, heard = ("Preview", "Batch", "Volume", "Chemistry", "Export"), []
+    for name in after:
+        monkeypatch.setattr(win.tabs[name], "on_project", lambda name=name: heard.append(name))
+    win.on_project()
+    assert heard == list(after)
+    assert win.statusBar().currentMessage().startswith(f"Energy: {path} is not a scan's h5 file (")
+
+
 def test_an_artifact_that_does_not_read_is_said_by_its_tab_and_the_rest_are_told(app, chem_win, monkeypatch):
     win = chem_win
     p, g, says = win.project, win.project.data.group[0], win.statusBar().currentMessage
@@ -1104,6 +1190,16 @@ def test_chemistry_shows_a_fits_box_in_3d_coloured_as_its_map(app, chem_win):
     by_hand(ch.view3d)
     pump(app, 0.2)
     assert ch.volume is not v and ch.volume.isVisible() and not v.isVisible()
+    # Another fit shown: the view of this one closes, and the new marks color no view.
+    v, other = ch.volume, ch.path.with_name("s_chem_fit_wl_other.h5")
+    other.write_bytes(ch.path.read_bytes())
+    win.on_project()
+    assert ch.path == other and ch.volume is None and not v.isVisible()
+    was = (v.lo, v.hi)
+    ch.hist.sigPlotSignal.emit(prepareMarkerSignal("markerMoved", "left", "start", "marker", True, False, (lo, 0)))
+    ch.range.setText(f"{lo - 1}, {lo + 1}")
+    ch.range.editingFinished.emit()
+    assert (v.lo, v.hi) == was and ch.marks[0] == lo - 1
 
 
 def _fit_of(path, box, shape):
@@ -1281,6 +1377,32 @@ def test_an_agent_shows_a_tab_and_zooms_a_viewer_and_a_graph(app, win):
         _remote(app, win, "graph", tab="Align", graph="FRC")
     with pytest.raises(TomoPalError, match="^unknown command zoom"):
         _remote(app, win, "zoom")
+
+
+def test_a_command_the_gui_does_not_end_in_time_is_not_run_later_or_said_to_run_on(app, win, monkeypatch):
+    from tomo_pal.gui import remote as gui_remote
+
+    monkeypatch.setattr(remote, "TIMEOUT_S", 0.2)
+    win.show_tab("Data")
+    out = {}
+
+    def call(cmd, **args):
+        try:
+            out[cmd] = remote.call(win.project.path, cmd, args)
+        except TomoPalError as e:
+            out[cmd] = str(e)
+
+    # The Qt thread busy past the wait: the command does not run once it is free.
+    t = threading.Thread(target=call, args=("show_tab",), kwargs={"tab": "Raw"})
+    t.start()
+    t.join(10)
+    pump(app, 0.3)
+    assert out["show_tab"] == "the GUI was busy for 0.2 s: show_tab was not run"
+    assert win.current_tab().NAME == "Data"
+    # Started in time and running past it.
+    monkeypatch.setitem(gui_remote.COMMANDS, "state", lambda win: time.sleep(0.5))
+    _elsewhere(app, lambda: call("state"))
+    assert out["state"] == "state still runs in the GUI after 0.2 s: see what it left before asking again"
 
 
 def test_an_agent_selects_a_tree_item_as_a_click_does(app, win):
@@ -1508,6 +1630,19 @@ def test_the_jobs_dock_says_once_that_the_jobs_do_not_list_and_tells_none_old_on
     # Said again when they stop listing again.
     win.jobs.poll()
     listed = None
+    win.jobs.poll()
+    assert bar.currentMessage() == "Jobs: OSError: state.json: unreadable"
+
+
+def test_the_jobs_dock_floated_says_on_the_windows_status_bar(app, win, monkeypatch):
+    win.dockJobs.setFloating(True)
+    pump(app, 0.1)
+    assert win.jobs.window() is win.dockJobs
+    bar = win.statusBar()
+    win.jobs.table.clearSelection()
+    win.jobs.cancel.click()
+    assert bar.currentMessage() == "Jobs: select a job to cancel"
+    monkeypatch.setattr(jobs, "list_", lambda project: (_ for _ in ()).throw(OSError("state.json: unreadable")))
     win.jobs.poll()
     assert bar.currentMessage() == "Jobs: OSError: state.json: unreadable"
 
@@ -2085,6 +2220,40 @@ def test_the_fields_typed_for_one_scan_are_cleared_for_the_next(app, win):
     assert (at.new_tag.text(), at.slice.text(), at.center.text()) == ("", "", "")
 
 
+def test_a_failed_preview_of_the_scan_picked_shows_nothing_of_the_last_one(app, win, monkeypatch):
+    from tomo_pal.ops.recon import PreviewResult
+
+    pt, rng, asked = win.tabs["Preview"], np.random.default_rng(0), []
+    r = PreviewResult(center_px=64.5, tilt_deg=20.0, recipe=dict(win.project.data.recon), depth=12, at=(5, 8, 8), window=(0.0, 1.0))
+    r.with_arrays(slice=rng.random((16, 16), dtype="f4"), xz=rng.random((12, 16), dtype="f4"), yz=rng.random((12, 16), dtype="f4"))
+
+    def run(op, p, done=None, channel=None, failed=None):
+        asked.append(p["tag"])
+        if p["tag"] == "s":
+            pt._show(r)
+        else:
+            failed("refused")
+
+    monkeypatch.setattr(pt, "run", run)
+    _scan(win.project, "t", shape=(32, 64))
+    win.on_project()
+    win._select("scan", "s")
+    win.show_tab("Preview")
+    pump(app, 0.2)
+    assert names(pt.view) == ["slice", "xz", "yz"] and pt.z.maximum() == 11
+    # Picked away and back while hidden: shown again, it is made again.
+    win.show_tab("Data")
+    win._select("scan", "t")
+    win._select("scan", "s")
+    win.show_tab("Preview")
+    pump(app, 0.2)
+    assert asked == ["s", "s"] and names(pt.view) == ["slice", "xz", "yz"]
+    win._select("scan", "t")
+    pump(app, 0.2)
+    assert asked[-1] == "t" and names(pt.view) == [] and pt.z.maximum() == 0 and pt.zl.text() == "z: z band middle"
+    assert pt.info.text() == "refused"
+
+
 def test_auto_curve_and_hold_out_take_the_scans_own_volume_or_a_moved_scans(app, win, monkeypatch):
     at, submitted = win.tabs["Align"], []
     monkeypatch.setattr(win.runner, "submit", lambda op, p: submitted.append((op, p)))
@@ -2441,6 +2610,12 @@ def _job(op, params, result, id=None, status="done"):
     return JobState(
         id=id or op, project="", op=op, params=params, caller="gui", gpu=None, status=status, created="", result=result
     )
+
+
+def test_the_register_summary_counts_an_energy_unmeasured_as_one_to_check(app, win):
+    scans = [{"state": s} for s in ("reference", "registered", "unmeasured", "check")]
+    win.tabs["Energy"].on_job(_job("energy.register", {"series": "x"}, {"reference": "a", "scans": scans}, id="j"))
+    assert win.statusBar().currentMessage() == "Energy: job j: 1 of 3 energies registered to a; 2 to check"
 
 
 def test_decide_roll_takes_the_picked_tile_else_the_found_one(app, win, monkeypatch):

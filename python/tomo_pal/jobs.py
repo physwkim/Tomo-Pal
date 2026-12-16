@@ -23,7 +23,7 @@ import threading
 import time
 import traceback
 from collections import Counter
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterator, Literal, NamedTuple
@@ -298,10 +298,17 @@ def _claims(project: Project) -> list[tuple[str, dict[str, list[str]]]]:
                     c = json.loads(path.read_text(encoding="utf-8"))
                     live.append((c["what"], c))
                     continue
-            path.unlink(missing_ok=True)
+            _unclaim(path)
         except FileNotFoundError:
             pass  # ended since it was listed
     return live
+
+
+def _unclaim(path: Path) -> None:
+    # Windows removes no file another has open, as a `_claims` reading it may:
+    # left, it is a dead call's to the next `_claims`.
+    with suppress(PermissionError):
+        path.unlink(missing_ok=True)
 
 
 @contextmanager
@@ -316,7 +323,7 @@ def claimed(project: Project, what: str, reads: set[str], writes: set[str]) -> I
         with locks.locked(jobs_dir(project) / "submit.lock"):
             refuse_busy(project, reads, writes)
             # Removed once unlocked: Windows removes no open file.
-            held.callback(path.unlink, missing_ok=True)
+            held.callback(_unclaim, path)
             f = held.enter_context(locks.locked(path, "x"))
             json.dump({"what": what, "reads": sorted(reads - {None}), "writes": sorted(writes - {None})}, f)
             f.flush()

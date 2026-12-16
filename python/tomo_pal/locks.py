@@ -8,7 +8,7 @@ import os
 import stat
 import tempfile
 import time
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 from typing import IO, Callable, Iterator
 
@@ -149,17 +149,25 @@ def locked(
     encoding: str = "utf-8",
     opener: Callable[[str, int], int] | None = None,
     waiting: Callable[[], None] | None = None,
+    heed: Callable[[], None] | None = None,
 ) -> Iterator[IO | None]:
     """`path` open in `mode` and locked: waited for for good with None, else
     None once `wait_s` passes with another holding it. `waiting` is called
-    before a wait for good, and not where the lock is free."""
+    before a wait for good, and not where the lock is free; `heed` between
+    its tries, and what it raises ends the wait."""
     with open(path, mode, encoding=encoding, opener=opener) as f:
         if wait_s is None:
-            if waiting is None:
+            if waiting is None and heed is None:
                 _wait(f)
             elif not _try(f):
-                waiting()
-                _wait(f)
+                if waiting is not None:
+                    waiting()
+                if heed is None:
+                    _wait(f)
+                else:
+                    while not _try(f):
+                        heed()
+                        time.sleep(0.05)
         else:
             deadline = time.monotonic() + wait_s
             while not _try(f):
@@ -172,6 +180,38 @@ def locked(
         finally:
             f.flush()
             _unlock(f)
+
+
+@contextmanager
+def made(path: str | os.PathLike[str]) -> Iterator[IO]:
+    """`path` made and locked for the block, which is how long its maker
+    lives: one another can lock is a dead maker's, to `drop`. Made again
+    where another locked it first, before its maker, and dropped it."""
+    while True:
+        with locked(path, "x") as f:
+            try:
+                ours = os.path.samestat(os.fstat(f.fileno()), os.stat(path))
+            except FileNotFoundError:
+                ours = False
+            if ours:
+                yield f
+                return
+
+
+def drop(path: str | os.PathLike[str], held: ExitStack) -> None:
+    """`path`, a dead maker's file of `made` locked in `held`, removed and
+    let go: removed first, so a maker that locks it next finds the name
+    gone and makes it again. Windows removes no open file: there it is
+    removed once let go, unless its maker has it open."""
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
+    except PermissionError:
+        held.close()
+        with suppress(FileNotFoundError, PermissionError):
+            os.unlink(path)
+    held.close()
 
 
 # Windows replaces no file another handle has open, and a reader of ours holds

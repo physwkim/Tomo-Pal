@@ -57,16 +57,16 @@ class Runner(qt.QObject):
         self._cpu = ThreadPoolExecutor(2, "gui-op")
         self._lock = threading.Lock()
         self._gen: dict[str, int] = {}
-        self._running: dict[str, tuple[str, _core.CancelToken]] = {}  # channel: op, its cancel
+        self._running: dict[_core.CancelToken, tuple[str, str]] = {}  # a call's cancel: its channel, op
         self._closed = False  # under the lock: no call starts or tells anything once set
 
     def _may_replace(self, e: Exists, params: dict[str, Any]) -> bool:
         return not params.get("overwrite") and self._ask(f"{e.what} exists. Replace it?")
 
     def running(self) -> list[str]:
-        """The ops running now, one a channel."""
+        """The ops running now, one a call."""
         with self._lock:
-            return sorted(op for op, _ in self._running.values())
+            return sorted(op for _, op in self._running.values())
 
     def run(
         self,
@@ -83,14 +83,20 @@ class Runner(qt.QObject):
         ch = channel or name
         cancel = _core.CancelToken()
         with self._lock:
-            running = self._running.get(ch)
-        if running is not None and _by_hand.get():
+            running = [(op, c) for c, (on, op) in self._running.items() if on == ch]
+        if running and _by_hand.get():
+            ops = sorted({op for op, _ in running})
+            if len(ops) == 1:
+                question = f"{ops[0]} is still running. Cancel it?"
+            else:
+                question = f"{' and '.join(ops)} are still running. Cancel them?"
             # The question's event loop runs other slots, which no click started.
             t = _by_hand.set(False)
             try:
-                if not self._ask(f"{running[0]} is still running. Cancel it?"):
+                if not self._ask(question):
                     return
-                running[1].cancel()
+                for _, c in running:
+                    c.cancel()
             finally:
                 _by_hand.reset(t)
         with self._lock:
@@ -104,10 +110,14 @@ class Runner(qt.QObject):
 
         def on_qt(fn: Callable[..., None], *args: Any) -> None:
             # Superseded between the worker's end and the Qt thread's turn,
-            # it is dropped there.
+            # it is dropped there. What it raises is the call's failure: silx
+            # keeps it in a future no one reads.
             def call() -> None:
                 if current():
-                    fn(*args)
+                    try:
+                        fn(*args)
+                    except Exception as e:
+                        self.failed.emit(name, message(e))
 
             submitToQtMainThread(call)
 
@@ -130,7 +140,7 @@ class Runner(qt.QObject):
             with self._lock:
                 if self._closed or self._gen[ch] != gen:
                     return
-                self._running[ch] = (name, cancel)
+                self._running[cancel] = (ch, name)
             try:
                 r = dispatch.run(
                     name,
@@ -143,8 +153,7 @@ class Runner(qt.QObject):
             except Exists as e:
                 # After an agent's press returned, its question has no answer
                 # and would open a dialog on the user's screen.
-                if current():
-                    submitToQtMainThread(replace, e, not agent)
+                on_qt(replace, e, not agent)
                 return
             except Exception as e:
                 if current():
@@ -154,8 +163,7 @@ class Runner(qt.QObject):
                 return
             finally:
                 with self._lock:
-                    if self._running.get(ch) == (name, cancel):
-                        del self._running[ch]
+                    del self._running[cancel]
                 self._tell(self.ended, ch)
             on_qt(done, r)
 
@@ -202,7 +210,7 @@ class Runner(qt.QObject):
         """Cancel every call running and drop the queued ones."""
         with self._lock:
             self._closed = True
-            for _, cancel in self._running.values():
+            for cancel in self._running:
                 cancel.cancel()
         for pool in (self._gpu, self._cpu):
             pool.shutdown(wait=False, cancel_futures=True)

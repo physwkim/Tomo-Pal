@@ -3,12 +3,13 @@ import multiprocessing as mp
 import os
 import subprocess
 import sys
+import threading
 import tomllib
 
 import pytest
 import tomli_w
 
-from tomo_pal import Refused, _core, artifacts
+from tomo_pal import Refused, _core, artifacts, locks
 from tomo_pal import project as project_file
 from tomo_pal.project import RECIPE, Energy, Group, Project, Scan, ZBand
 
@@ -330,6 +331,60 @@ def test_the_scratch_files_of_a_killed_process_are_removed_by_the_next_to_open_t
     Project(project.path)
     assert list((project.work_dir / "h5").iterdir()) == []
     assert [p.name for p in project.work_dir.iterdir() if p.suffix == ".scratch"] == []
+
+
+@pytest.mark.parametrize("kind", ["held", "scratch"])
+def test_a_journal_recover_took_before_its_maker_locked_it_is_left_to_the_maker(tmp_path, monkeypatch, kind):
+    record = tmp_path / "record.toml"
+    record.write_text("")
+    monkeypatch.setattr(artifacts, "_records", {record})
+    made, taken, entered, done = (threading.Event() for _ in range(4))
+    wait, try_, unlock = locks._wait, locks._try, locks._unlock
+
+    def maker():
+        return threading.current_thread().name == "maker"
+
+    def waiting(f):
+        # The maker has made its journal and not locked it yet as `recover` takes it.
+        if maker() and not made.is_set():
+            made.set()
+            taken.wait(10)
+        wait(f)
+
+    def trying(f):
+        ok = try_(f)
+        if ok and not maker():
+            taken.set()
+        return ok
+
+    def unlocking(f):
+        unlock(f)
+        # The maker locks it as `recover` lets it go, and goes on before `recover` does.
+        if taken.is_set() and not maker():
+            entered.wait(10)
+
+    monkeypatch.setattr(locks, "_wait", waiting)
+    monkeypatch.setattr(locks, "_try", trying)
+    monkeypatch.setattr(locks, "_unlock", unlocking)
+
+    def make():
+        block = artifacts.restored(record, [], lambda: None) if kind == "held" else artifacts.scratch(tmp_path / "part")
+        with block:
+            entered.set()
+            done.wait(10)
+
+    t = threading.Thread(target=make, name="maker")
+    t.start()
+    try:
+        assert made.wait(10)
+        (journal,) = tmp_path.glob(f".record.toml.*.{kind}")
+        artifacts.recover(record, lambda notes: None, lambda notes: None)
+        assert entered.is_set()
+        # Named still: a recover after its maker is killed finds what it holds.
+        assert journal.exists() and journal.read_text()
+    finally:
+        done.set()
+        t.join(10)
 
 
 def test_what_a_living_process_holds_is_left_to_it(project):

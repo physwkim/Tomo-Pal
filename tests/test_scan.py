@@ -1,4 +1,6 @@
 import json
+import threading
+import time
 import unicodedata
 from contextlib import ExitStack
 
@@ -11,6 +13,7 @@ from tomo_pal import Refused, TomoPalError, _core, dispatch, dxchange, jobs, loc
 from tomo_pal import project as project_file
 from tomo_pal.dispatch import import_lock_path
 from tomo_pal.ops import REGISTRY
+from tomo_pal.ops import scan as scan_ops
 from tomo_pal.project import Energy, Project, Scan
 
 STEP = unicodedata.normalize("NFD", "360도 step")
@@ -535,3 +538,16 @@ def test_a_file_written_in_place_in_a_step_that_does_not_end_is_back_as_the_step
     at = path.stat().st_ino
     dispatch.run("scan.conform", {}, project=project, caller="cli")
     assert path.stat().st_ino == at and path.read_bytes() != was
+
+
+def test_a_wait_for_another_import_ends_once_it_is_cancelled(project):
+    cancel = _core.CancelToken()
+    ctx = dispatch.Context(project, "cli", lambda frac, msg: None, cancel)
+    with locks.locked(import_lock_path(project)):
+        threading.Timer(0.2, cancel.cancel).start()
+        began = time.monotonic()
+        with pytest.raises(dispatch.Cancelled):
+            with scan_ops._import_lock(ctx, "raw"):
+                pass
+    assert time.monotonic() - began < 5
+

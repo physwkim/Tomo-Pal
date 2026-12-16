@@ -123,7 +123,7 @@ class EnergyTab(Tab):
             if e is not None:
                 more = 100 * (e.stretch[0][0] - 1)
                 items[cells.index(fit)].setToolTip(f"magnified on top by its blocks' shifts: {more:+.2f} %")
-            if s.tag in stale or (e is not None and e.state == "check"):
+            if s.tag in stale or (e is not None and e.state != "registered"):
                 items[-1].setForeground(qt.QColor(WARN))
             elif s.energy_ev == ref:
                 items[-1].setForeground(qt.QColor(GOOD))
@@ -200,7 +200,7 @@ class EnergyTab(Tab):
             self.say(f"Energy: job {st.id} corrected {said}", 10)
         if st.status == "done" and st.op == "energy.register":
             others = [e for e in st.result["scans"] if e["state"] != "reference"]
-            check = sum(e["state"] == "check" for e in others)
+            check = sum(e["state"] != "registered" for e in others)
             said = f"{len(others) - check} of {len(others)} energies registered to {st.result['reference']}"
             self.say(f"Energy: job {st.id}: {said}" + (f"; {check} to check" if check else ""), 10)
             self.series.setCurrentText(st.params["series"])

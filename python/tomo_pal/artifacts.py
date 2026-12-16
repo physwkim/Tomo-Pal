@@ -41,7 +41,7 @@ def scratch(path: Path) -> Iterator[Path]:
     with ExitStack() as held:
         if beside is not None:
             journal = beside.with_name(f".{beside.name}.{_me}.{next(_kept):08d}.scratch")
-            _line(held.enter_context(_journal(journal)), {"scratch": str(at.relative_to(beside.parent))})
+            _line(held.enter_context(locks.made(journal)), {"scratch": str(at.relative_to(beside.parent))})
             held.callback(_forget, journal)
         _scratch.add(path)
         try:
@@ -143,22 +143,6 @@ def _line(f: IO, d: dict[str, Any]) -> None:
 
 
 @contextmanager
-def _journal(path: Path) -> Iterator[IO]:
-    """`path` made and locked for the block, which is how long its holder
-    lives: `recover` takes a journal it can lock for a dead holder's."""
-    while True:
-        with locks.locked(path, "x") as f:
-            # Not the same file: `recover` locked it first, empty, and removed it.
-            try:
-                ours = os.path.samestat(os.fstat(f.fileno()), os.stat(path))
-            except FileNotFoundError:
-                ours = False
-            if ours:
-                yield f
-                return
-
-
-@contextmanager
 def restored(
     beside: Path, paths: Iterable[Path], back: Callable[[], None], note: Any = None
 ) -> Iterator[Callable[[Any], None]]:
@@ -184,7 +168,7 @@ def restored(
         return str(p.relative_to(root) if p.is_relative_to(root) else p)
 
     try:
-        with _journal(journal) as f:
+        with locks.made(journal) as f:
 
             pins = count()
             # Each path's files put that may have a name yet, by the name this block gave each.
@@ -265,13 +249,16 @@ def recover(
     removed."""
     root = beside.parent
     for journal in root.glob(f".{glob.escape(beside.name)}.*.scratch"):
-        with suppress(FileNotFoundError):
-            with locks.locked(journal, "r+", 0) as f:
-                if f is None:
-                    continue
-                for x in _lines(f):
-                    (root / x["scratch"]).unlink(missing_ok=True)
-            _forget(journal)
+        with ExitStack() as lock:
+            try:
+                f = lock.enter_context(locks.locked(journal, "r+", 0))
+            except FileNotFoundError:
+                continue
+            if f is None:
+                continue
+            for x in _lines(f):
+                (root / x["scratch"]).unlink(missing_ok=True)
+            locks.drop(journal, lock)
     dead: list[tuple[Path, ExitStack, list[dict[str, Any]], bool | None]] = []
     try:
         # A process's inner blocks before its outer ones.
@@ -316,10 +303,7 @@ def recover(
                 pins = [(root / p).with_name(x["pin"]) for x in lines if "pin" in x for p in x["put"]]
                 for old in [*files.values(), *pins]:
                     old.unlink(missing_ok=True)
-            lock.close()
-            # Windows removes no file its maker has open: an empty one's lives.
-            with suppress(PermissionError):
-                journal.unlink(missing_ok=True)
+            locks.drop(journal, lock)
     finally:
         for _, lock, _, _ in dead:
             lock.close()

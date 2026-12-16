@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+from pathlib import Path
 
 import pytest
 from conftest import GPU
@@ -424,6 +425,39 @@ def test_a_gpu_is_the_machines_card_whatever_cuda_numbers_it(project, masked, mo
         dispatch.run("test.gpu", {}, project=project, caller="cli")
 
 
+@pytest.mark.parametrize("cost", ["interactive", "job"])
+def test_a_call_cancelled_as_it_waits_for_its_gpu_stops_waiting(project, masked, monkeypatch, cost):
+    o = build("test.gpu", cost=cost, params=Params, result=Result, fn=_gpu, gpu=True, scans=())
+    monkeypatch.setitem(REGISTRY, "test.gpu", o)
+    project.commit(lambda f: setattr(f.gpu, "interactive", 2))
+    project.commit(lambda f: setattr(f.gpu, "batch", [2]))
+    cancel, raised = _core.CancelToken(), []
+
+    def progress(frac, msg):
+        # A job is cancelled once it waits; a call through its record.
+        if msg == "waiting for GPU 2":
+            cancel.cancel()
+
+    def call():
+        run = dispatch.run_job if cost == "job" else dispatch.run
+        try:
+            run("test.gpu", {}, project=project, caller="cli", progress=progress, cancel=cancel)
+        except BaseException as e:
+            raised.append(e)
+
+    with dispatch.gpu_lock(2, 0):
+        t = threading.Thread(target=call)
+        t.start()
+        if cost == "interactive":
+            assert until(lambda: calls.list_(project))
+            calls.cancel_call(project, calls.list_(project)[0].id)
+        t.join(5)
+        assert not t.is_alive()
+    t.join()
+    assert [type(e) for e in raised] == [dispatch.Cancelled]
+    assert _log(project)[-1]["status"] == "cancelled"
+
+
 @pytest.mark.gpu
 def test_a_process_under_a_mask_names_the_card_it_runs_on():
     """Each card alone, then all in reverse: the driver's answer, in a child."""
@@ -491,6 +525,99 @@ def test_the_record_of_a_call_whose_process_is_gone_is_removed(project):
     assert list(calls.calls_dir(project).iterdir()) == []
 
 
+def test_a_cancel_asked_as_its_call_ends_is_removed_with_its_files(project, held, monkeypatch):
+    h = held(project, "cli")
+    assert until(lambda: calls.list_(project))
+    touch = Path.touch
+
+    def ended_first(path, *args, **kw):
+        # The call ends between the cancel's check and its file.
+        h.release.set()
+        h.join(10)
+        touch(path, *args, **kw)
+
+    with monkeypatch.context() as m:
+        m.setattr(Path, "touch", ended_first)
+        calls.cancel_call(project, calls.list_(project)[0].id)
+    assert h.raised is None and list(calls.calls_dir(project).iterdir())
+    assert calls.list_(project) == []
+    assert list(calls.calls_dir(project).iterdir()) == []
+
+
+_KILLED_CALL = """
+import os, sys
+from tomo_pal import _core, calls, locks
+from tomo_pal.project import Project
+
+def die(*_):
+    os._exit(9)
+
+if sys.argv[2] == "as it starts":
+    locks.replace = die
+else:
+    remove = calls._remove
+    calls._remove = lambda d, cid, *s: (remove(d, cid, *s), "json" in s and die())
+with calls.recording(Project(sys.argv[1]), "test.hold", "mcp", None, _core.CancelToken(), None):
+    pass
+"""
+
+
+@pytest.mark.parametrize("at", ["as it starts", "as it ends"])
+def test_the_files_a_call_killed_without_its_record_leaves_are_removed(project, at):
+    assert subprocess.run([sys.executable, "-c", _KILLED_CALL, str(project.path), at]).returncode == 9
+    assert list(calls.calls_dir(project).iterdir())
+    assert calls.list_(project) == []
+    assert list(calls.calls_dir(project).iterdir()) == []
+
+
+def test_a_call_whose_lock_a_listing_took_before_it_did_is_listed(project, monkeypatch):
+    made, taken, entered, done = (threading.Event() for _ in range(4))
+    wait, try_, unlock = locks._wait, locks._try, locks._unlock
+
+    def maker():
+        return threading.current_thread().name == "maker"
+
+    def waiting(f):
+        # The call has made its lock and not locked it yet as the listing takes it.
+        if maker() and not made.is_set():
+            made.set()
+            taken.wait(10)
+        wait(f)
+
+    def trying(f):
+        ok = try_(f)
+        if ok and not maker():
+            taken.set()
+        return ok
+
+    def unlocking(f):
+        unlock(f)
+        # The call locks it as the listing lets it go, and goes on before the listing does.
+        if taken.is_set() and not maker():
+            entered.wait(10)
+
+    monkeypatch.setattr(locks, "_wait", waiting)
+    monkeypatch.setattr(locks, "_try", trying)
+    monkeypatch.setattr(locks, "_unlock", unlocking)
+
+    def make():
+        with calls.recording(project, "test.hold", "mcp", None, _core.CancelToken(), None):
+            entered.set()
+            done.wait(10)
+
+    t = threading.Thread(target=make, name="maker")
+    t.start()
+    try:
+        assert made.wait(10)
+        assert calls.list_(project) == []
+        assert entered.is_set()
+        assert [c.op for c in calls.list_(project)] == ["test.hold"]
+    finally:
+        done.set()
+        t.join(10)
+    assert calls.list_(project) == []
+
+
 def _nothing(ctx, p):
     """Nothing."""
     return Result()
@@ -532,3 +659,11 @@ def test_a_short_call_from_elsewhere_than_the_gui_is_shown_on_it(project, monkey
     # A job's end reaches the GUI through its state.
     run_job(project, "test.job", {})
     assert shown == [("test.instant", {}), ("test.interactive", {})] * 2
+
+
+def test_the_op_log_reads_whole_lines_and_skips_a_line_cut_short(project):
+    with open(dispatch.log_path(project), "w", encoding="utf-8") as f:
+        f.write('{"op": "a"}\nnot json\n{"op": "b"}\n{"op": "c", "sta')
+    assert [e["op"] for e in dispatch.log_entries(project)] == ["a", "b"]
+    assert [e["op"] for e in dispatch.run("log.tail", {}, project=project, caller="cli").entries][:2] == ["a", "b"]
+

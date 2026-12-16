@@ -156,7 +156,7 @@ def test_the_ops_follow_the_particles_of_a_series_into_itself(stacked, run_job):
     """The test stack's ball and bead: segmented, tabled, and paired with the
     same series: the same region, no change, no motion. The speck not every
     projection saw is left out of the structure."""
-    p, _ = stacked
+    p, box = stacked
     *_, density, _ = _model()
     density = density - 1 / (1 + np.exp(2 * (_speck() - 3)))
     src = p.work_dir / "structure.h5"
@@ -181,6 +181,10 @@ def test_the_ops_follow_the_particles_of_a_series_into_itself(stacked, run_job):
     assert abs(pr.d_index_median) < 1e-3
     if pr.motion_median_um is not None:
         assert pr.motion_median_um < 0.02
+    # The field radius is from the reconstruction's middle, not the stack's.
+    with h5py.File(pr.artifacts[0], "r") as f:
+        y, x, r = f["y"][()], f["x"][()], f["r_um"][()]
+    np.testing.assert_allclose(r, np.hypot(y + box[1][0] - 31.5, x + box[2][0] - 31.5) * VX)
 
 
 @pytest.mark.slow
@@ -214,6 +218,15 @@ def test_a_pair_is_refused_on_other_energies_or_a_table_of_an_earlier_stack(stac
     (p.work_dir / "artifacts/s_stack.h5").unlink()
     with pytest.raises(Refused, match="series s has no stack: stack it with energy.stack"):
         dispatch.validate(REGISTRY["particles.table"], {"series": "s", "segmentation": seg.artifacts[0], "voxel_um": VX, "overwrite": True}, p)
+
+
+def test_a_table_is_refused_a_file_that_is_no_segmentation(project):
+    dispatch.run("project.workflow", {"kind": "lamino", "xanes": True}, project=project, caller="cli")
+    bare = project.work_dir / "x_particles.h5"
+    with h5py.File(bare, "w") as f:
+        f["labels"] = np.zeros((2, 2, 2), np.int32)
+    with pytest.raises(Refused, match="x_particles.h5 is not a segmentation of particles.segment"):
+        dispatch.validate(REGISTRY["particles.table"], {"series": "s", "segmentation": str(bare), "voxel_um": VX}, project)
 
 
 def test_a_particle_with_no_core_voxel_has_spectra_of_none():

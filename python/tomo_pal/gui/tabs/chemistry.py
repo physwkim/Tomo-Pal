@@ -248,8 +248,16 @@ class ChemistryTab(Tab):
         found = fits(self.project, series) if series else []
         return (series, found[0], found[0].stat().st_mtime_ns) if found else (series, None, None)
 
+    def _see(self, series: str) -> None:
+        """Series `series` the one seen, as `_newest_of` finds it now: the
+        grains Find grains listed of another go."""
+        if self._seen is None or self._seen[0] != series:
+            self.grains.clear()
+            self._region_form.setRowVisible(self.grains, False)
+        self._seen = self._newest_of(series)
+
     def _newest(self) -> None:
-        self._seen = self._newest_of(self.series.currentText())
+        self._see(self.series.currentText())
         self._show(self._seen[1])
 
     def _show(self, path: Path | None) -> None:
@@ -262,6 +270,7 @@ class ChemistryTab(Tab):
                 counts, edges = h["histogram"][()], h["histogram_edges"][()]
                 mean = h["mean_spectrum"][()]
             p = FitParams.model_validate_json(attrs["params"])
+        self._close_3d()
         self.path, self.at = path, None
         self.spectrum.clear()
         if path is None:
@@ -668,16 +677,18 @@ class ChemistryTab(Tab):
             self.say("Chemistry: no fit to view: Run fit first")
             return
         # The one window: a fit's box of a wide stack holds the GPU's memory twice over otherwise.
-        if self.volume is not None:
-            self.volume.close_canvas()
+        self._close_3d()
         self.volume = Charge3D(self.path, self.marks[0], self.marks[2], self)
         self.volume.show()
 
-    def close_viewers(self) -> None:
-        super().close_viewers()
+    def _close_3d(self) -> None:
         if self.volume is not None:
             self.volume.close_canvas()
             self.volume = None
+
+    def close_viewers(self) -> None:
+        super().close_viewers()
+        self._close_3d()
 
     def save(self) -> None:
         if self.path is None:
@@ -711,7 +722,7 @@ class ChemistryTab(Tab):
                 self.submit("chem.fit", params)
         if st.status == "done" and st.op == "chem.texture":
             self.series.setCurrentText(st.params["series"])
-            self._seen = self._newest_of(st.params["series"])
+            self._see(st.params["series"])
             self._show(Path(st.result["artifacts"][0]))
             before, after = (
                 ", ".join("-" if x is None else f"{x:+.2f}" for x in st.result[k]) for k in ("before_ev", "after_ev")
@@ -732,7 +743,7 @@ class ChemistryTab(Tab):
         self.series.blockSignals(True)
         self.series.setCurrentText(series)
         self.series.blockSignals(False)
-        self._seen = self._newest_of(series)
+        self._see(series)
         self._show(Path(r["artifacts"][0]))
         wl = "none" if r["white_line_ev"] is None else f"median {r['white_line_ev'][1]:.1f} eV"
         self.say(f"Chemistry: job {st.id} fit {r['voxels']} voxels; white line {wl}", 10)

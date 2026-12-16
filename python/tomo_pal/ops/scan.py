@@ -92,7 +92,7 @@ def _relative(ctx: Context, path: str) -> str:
 def _import_lock(ctx: Context, raw: str) -> Iterator[None]:
     """One import per project at a time, from its checks through its commit:
     an import's output path and tag cannot change hands while it runs."""
-    with locks.locked(import_lock_path(ctx.project), waiting=ctx.waiting("another import")):
+    with locks.locked(import_lock_path(ctx.project), waiting=ctx.waiting("another import"), heed=ctx.heed):
         ctx.progress(0.0, f"importing {raw}")
         yield
 

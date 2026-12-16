@@ -692,6 +692,40 @@ mod tests {
     }
 
     #[test]
+    fn a_scan_without_flats_is_skipped_and_refused_before_a_frame_is_read() {
+        let tmp = tempdir();
+        let (root, work) = (tmp.join("raw"), tmp.join("work"));
+        fly(&root);
+        step(&root);
+        fs::remove_file(root.join("fly/F_00001/FF_00000.tif")).unwrap();
+        for f in ["S_N3_ff_0001.tif", "S_N3_ff_0002.tif"] {
+            fs::remove_file(root.join("S_N3_proj").join(f)).unwrap();
+        }
+        fs::create_dir_all(&work).unwrap();
+        let why = "no flat frames to correct the projections with";
+        let d = super::super::discover(&root).unwrap();
+        assert!(d.scans.is_empty(), "{:?}", d.scans);
+        let skipped: Vec<_> = d
+            .skipped
+            .iter()
+            .map(|(r, w)| (r.as_str(), w.ends_with(why)))
+            .collect();
+        assert_eq!(skipped, [("S_N3_proj", true), ("fly/F_00001", true)]);
+        for raw in ["S_N3_proj", "fly/F_00001"] {
+            let out = work.join("x.h5");
+            let mut read = 0;
+            let e = import(&root, raw, &out, 1, &mut |_, _| {
+                read += 1;
+                true
+            })
+            .err()
+            .unwrap();
+            assert!(e.to_string().ends_with(why), "{e}");
+            assert_eq!((read, out.exists()), (0, false));
+        }
+    }
+
+    #[test]
     fn import_refuses_an_output_under_the_raw_root_and_bin_zero() {
         let tmp = tempdir();
         let root = tmp.join("raw");

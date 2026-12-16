@@ -26,33 +26,10 @@ import tomo_pal
 from tomo_pal import Refused, TomoPalError, _core, dxchange, locks, scans, units
 from tomo_pal.artifacts import in_place, put, save_h5, scratch, staged, written
 from tomo_pal.dispatch import Context
-from tomo_pal.ops.align import _decided_center, _digest, _slice, _stem, _tilt
+from tomo_pal.ops.align import Recipe, _checked, _decided_center, _digest, _slice, _stem, _tilt
 from tomo_pal.ops.registry import InPath, OptOutPath, OutputParams, Params, Result, op
 from tomo_pal.project import Group, Project, ProjectFile, Scan, Tag, under
 from tomo_pal.render import window
-
-# How a scan file is read is Tomo-Pal's too: the previews read its own files
-# their one way, and only the CLI would heed these.
-OWNED = ("file_name", "rotation_axis", "lamino_angle", "output", "save_format", "backend", "file_format", "data_path")
-OWNED += ("image_key_path", "exchange_rank", "ind_tomo", "ind_flat", "ind_dark", "first_deg", "last_deg")
-# The core and the CLI it builds have no distortion feature.
-DISTORTION = ("distortion_file", "distortion_center", "distortion_coeffs", "distortion_crop_edges")
-
-
-def _checked(recipe: dict[str, Any]) -> dict[str, Any]:
-    owned = sorted(set(recipe) & set(OWNED))
-    if owned:
-        raise Refused(f"recipe: Tomo-Pal sets {owned[0]} itself")
-    if bent := sorted(set(recipe) & set(DISTORTION)):
-        raise Refused(f"recipe: {bent[0]}: Tomo-Pal corrects no distortion")
-    if unset := sorted(k for k, v in recipe.items() if v is None):
-        raise Refused(f"recipe: {unset[0]} is null: leave it out for tomoxide's default")
-    _core.recipe_config(json.dumps(recipe))
-    return recipe
-
-
-Recipe = Annotated[dict[str, Any], AfterValidator(_checked)]
-
 
 def _rect(r: tuple[int, int, int, int]) -> tuple[int, int, int, int]:
     y0, y1, x0, x1 = r
@@ -486,7 +463,9 @@ def frame_subset(src: Path, dst: Path, frames: str, exclude_deg: list[tuple[floa
                     b.require_group(name).attrs.update(dict(obj.attrs))
                     return
                 if name in ("exchange/data", "exchange/theta") and obj.shape[:1] == th.shape:
-                    d = b.create_dataset(name, data=obj[np.flatnonzero(keep)], chunks=obj.chunks, compression=obj.compression)
+                    kept = obj[np.flatnonzero(keep)]
+                    chunks = None if obj.chunks is None else tuple(map(min, obj.chunks, kept.shape))
+                    d = b.create_dataset(name, data=kept, chunks=chunks, compression=obj.compression)
                 else:
                     d = b.create_dataset(name, data=obj[()])
                 d.attrs.update(dict(obj.attrs))

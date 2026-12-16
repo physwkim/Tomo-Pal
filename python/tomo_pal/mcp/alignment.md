@@ -386,7 +386,7 @@ The loop leaves the tilt at the volume's. With `tilt_step_deg` a cycle also
 scans the tilt, before the roll, and the tilt moves as the roll does, on a
 resolved verdict that beats the cycle's own tilt by `min_move_gain`; the
 next cycle starts there: that is the focus's pick, not a decision (§4). Read
-artifacts/<new_tag>_cycle<k>_tilts.h5 as a tilt scan's and decide the tilt
+artifacts/<new_tag>_cycle<k>-tilts.h5 as a tilt scan's and decide the tilt
 by eye, with `geometry_decide`; do not follow a railed tilt range.
 Another scan's curve does not transfer: Quartz's took Tape -11% at Tape's
 first center and +0.05% at its loop's, where Tape's own curve gave +284%,

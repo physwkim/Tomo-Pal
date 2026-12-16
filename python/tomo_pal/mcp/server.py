@@ -12,7 +12,6 @@ import base64
 import inspect
 import json
 import time
-from collections import deque
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime
@@ -128,21 +127,17 @@ def _reply(result: dict[str, Any], figure: Figure | None) -> CallToolResult:
 
 def _last_run_s(project: Project, op: str) -> float | None:
     """How long op `op`'s last successful run took, by the op log."""
-    path = dispatch.log_path(project)
-    if not path.exists():
-        return None
-    with open(path, encoding="utf-8") as f:
-        lines = [line for line in f if line.strip()]
-    for line in reversed(lines):
-        e = json.loads(line)
+    for e in reversed(dispatch.log_entries(project)):
         if e.get("op") == op and e.get("status") == "ok":
             return e.get("elapsed_s")
     return None
 
 
 def _submit(project: Project, op: Op, args: dict[str, Any]) -> dict[str, Any]:
+    # Read first: once the job is submitted, nothing may fail the reply.
+    last = _last_run_s(project, op.name)
     st = jobs.submit(project, op.name, args, "mcp")
-    return {"job_id": st.id, "status": st.status, "gpu": st.gpu, "last_run_s": _last_run_s(project, op.name)}
+    return {"job_id": st.id, "status": st.status, "gpu": st.gpu, "last_run_s": last}
 
 
 def _run(project: Project, op: Op, args: dict[str, Any], progress: _Progress) -> list[Any]:
@@ -499,11 +494,7 @@ def build(project: Project | None) -> MCPServer:
         "lamino://log", name="log", description=f"The last {LOG_LINES} op calls", mime_type="application/jsonl"
     )
     def op_log() -> str:
-        path = dispatch.log_path(session.need(ResourceError))
-        if not path.exists():
-            return ""
-        with open(path, encoding="utf-8") as f:
-            return "".join(deque(f, LOG_LINES))
+        return "".join(dispatch.log_lines(session.need(ResourceError))[-LOG_LINES:])
 
     @server.resource(
         "lamino://guide/alignment",

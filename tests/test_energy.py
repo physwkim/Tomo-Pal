@@ -2,6 +2,7 @@ import json
 import os
 import time
 import tomllib
+import tracemalloc
 
 import h5py
 import numpy as np
@@ -552,6 +553,36 @@ def test_the_stack_moves_each_energy_onto_the_references_voxels_about_its_object
     assert run_job(p, "energy.stack", {"series": "s", "overwrite": True}).box[0] == (4, 40)
 
 
+def test_an_energy_is_stacked_as_read_all_at_once_holding_a_few_slices_coordinates(tmp_path, monkeypatch):
+    rng = np.random.default_rng(0)
+    t = np.radians(0.7)
+    m = 1.01 * np.array([[np.cos(t), -np.sin(t), 0], [np.sin(t), np.cos(t), 0], [0, 0, 1]])
+    e = energy_ops.Registered(
+        tag="hi", energy_ev=7000.0, volume="hi.h5", stamp=(0, 0), matrix=tuple(m.ravel()), offset=(1.3, -2.7, 0.9),
+        scale=1.01, turn_deg=0.7, particles=0, bend_vox=1.0, shift_vox=(0, 0, 0), residual_vox=0.1, state="registered",
+    )
+    lattice = ((0.0, 59.0), (0.0, 159.0), (0.0, 159.0))
+    field = (0.8 * ndimage.gaussian_filter(rng.standard_normal((3, 9, 33, 33)), (0, 2, 4, 4))).astype("f4")
+    rows = [(10, 42), (8, 152), (8, 152)]
+    with h5py.File(tmp_path / "hi.h5", "w") as f:
+        d = f.create_dataset("v", data=ndimage.gaussian_filter(rng.standard_normal((60, 160, 160)), 2).astype("f4"))
+        tracemalloc.start()
+        # Every voxel of the block at once, as the stack read one before.
+        q = energy_ops._carried(e, lattice, field, np.meshgrid(*(np.arange(*k) for k in rows), indexing="ij"))
+        read = [(int(np.floor(c.min())) - energy_ops.HALO, int(np.ceil(c.max())) + energy_ops.HALO + 1) for c in q]
+        q -= np.array([k for k, _ in read]).reshape(3, 1, 1, 1)
+        once = ndimage.map_coordinates(energy_ops._block(d, 1, read), q, order=3, mode="nearest")
+        del q
+        once_peak = tracemalloc.get_traced_memory()[1]
+        tracemalloc.reset_peak()
+        monkeypatch.setattr(energy_ops, "STACK_VOXELS", 144 * 144)
+        got = energy_ops._resampled(e, lattice, field, d, rows)
+        peak = tracemalloc.get_traced_memory()[1]
+        tracemalloc.stop()
+    assert np.array_equal(got.view(np.uint32), once.view(np.uint32))
+    assert peak < once_peak / 2
+
+
 def test_a_series_is_refused_energies_a_stacks_names_do_not_tell_apart(energies):
     p = energies
     # 0.004 eV apart: one to the stack's two decimals, so not two of one series.
@@ -607,4 +638,27 @@ def test_the_stack_is_refused_while_the_registration_does_not_hold_or_reads_chec
     _scan(p, "mid")
     run(p, "energy.series", tags=["mid"], series="s", energies_ev=[6500.0])
     with pytest.raises(Refused, match="series s's registration does not hold for mid: register it again"):
+        run_job(p, "energy.stack", {"series": "s"})
+
+
+def _apart(shift=(0.0, 0.0, 0.0), seed=0):
+    """Four balls of radius 4 in slice 20, one in each corner of a 104-voxel square."""
+    z, y, x = np.indices(SHAPE)
+    at = [(20, b, c) for b in (12, 116) for c in (12, 116)]
+    balls = sum(1 / (1 + np.exp(2 * (np.sqrt((z - a) ** 2 + (y - b) ** 2 + (x - c) ** 2) - 4))) for a, b, c in at)
+    return _seen(balls, 0, shift, 1.0, seed, SHAPE, 0.0)
+
+
+def test_an_energy_whose_residual_cannot_be_measured_reads_unmeasured_and_is_not_stacked(energies, run_job):
+    p = energies
+    run(p, "energy.reference", ref_ev=6000.0)
+    _decided(p)
+    # A band too thin for a block, whose balls fill under 2 % of each quarter of their outline.
+    p.commit(lambda f: setattr(f.group[0], "z_band", ZBand(z=(15, 24), bin=2, tilt_deg=20.0, depth=40)))
+    _final(p, "lo", _apart(seed=1))
+    _final(p, "hi", _apart((1.0, -2.0, 3.0), seed=2))
+    for limit in (0.5, 100.0):
+        hi = run_job(p, "energy.register", {"series": "s", "residual_limit_vox": limit, "overwrite": True}).scans[1]
+        assert (hi.residual_vox, hi.residual_by, hi.state) == (None, None, "unmeasured")
+    with pytest.raises(Refused, match="hi of series s read unmeasured: the reference's object in slices 15-24 cuts into under 12"):
         run_job(p, "energy.stack", {"series": "s"})

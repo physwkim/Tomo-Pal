@@ -53,6 +53,29 @@ def log_path(project: Project) -> Path:
     return project.work_dir / "log.jsonl"
 
 
+def log_lines(project: Project) -> list[str]:
+    """The op log's whole lines: a last one without its newline is another
+    process's, still being written."""
+    path = log_path(project)
+    if not path.exists():
+        return []
+    with open(path, encoding="utf-8", errors="replace") as f:
+        lines = f.readlines()
+    return lines if not lines or lines[-1].endswith("\n") else lines[:-1]
+
+
+def log_entries(project: Project) -> list[dict[str, Any]]:
+    """The op log's entries, oldest first; a line that does not parse, as
+    one a process died writing, is none."""
+    entries = []
+    for line in log_lines(project):
+        try:
+            entries.append(json.loads(line))
+        except ValueError:
+            continue
+    return entries
+
+
 def import_lock_path(project: Project) -> Path:
     return project.work_dir / ".import.lock"
 
@@ -90,6 +113,11 @@ class Context:
         """What a lock calls once another holds it: reports waiting for
         `what`. The message the op reports with the lock held ends it."""
         return lambda: self.progress(0.0, f"waiting for {what}")
+
+    def heed(self) -> None:
+        """Raises `Cancelled` once `cancel` fired, reporting nothing."""
+        if self.cancel.is_cancelled():
+            raise Cancelled("cancelled")
 
 
 def run(
@@ -164,7 +192,7 @@ def _run(
                         f"{name} runs on {which} {gpus if job else gpus[0]}; this process's "
                         f"CUDA runs on {on} (start it with TOMOXIDE_CUDA_DEVICES set to one)"
                     )
-                ctx.gpu = held.enter_context(gpu_lock(gpu, gpu_wait_s, ctx.waiting(f"GPU {gpu}")))
+                ctx.gpu = held.enter_context(gpu_lock(gpu, gpu_wait_s, ctx.waiting(f"GPU {gpu}"), cancel))
                 if gpu_wait_s is None:
                     ctx.progress(0.0, f"on GPU {gpu}")
             r = op.fn(ctx, p)
@@ -434,10 +462,15 @@ def gpu_busy(n: int) -> bool:
 
 
 @contextmanager
-def gpu_lock(n: int, wait_s: float | None, waiting: Callable[[], None] | None = None) -> Iterator[int]:
+def gpu_lock(
+    n: int,
+    wait_s: float | None,
+    waiting: Callable[[], None] | None = None,
+    cancel: _core.CancelToken | None = None,
+) -> Iterator[int]:
     """Hold a slot of GPU `n` across processes (one slot unless `gpu_slots`
     says more); refuse after `wait_s`, or wait for good with None, `waiting`
-    called before that wait."""
+    called before that wait; a wait `cancel` fires in raises `Cancelled`."""
     deadline = None if wait_s is None else time.monotonic() + wait_s
     slots, read_at = gpu_slots(n), time.monotonic()
     while True:
@@ -450,6 +483,8 @@ def gpu_lock(n: int, wait_s: float | None, waiting: Callable[[], None] | None = 
                     f.flush()
                     yield n
                     return
+        if cancel is not None and cancel.is_cancelled():
+            raise Cancelled("cancelled")
         if deadline is not None and time.monotonic() >= deadline:
             holder = gpu_lock_path(n).read_text(encoding="utf-8").strip() or "holder unknown"
             raise Refused(f"GPU {n} is busy ({holder})")

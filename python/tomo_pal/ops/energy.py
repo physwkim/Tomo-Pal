@@ -403,7 +403,7 @@ class Registered(BaseModel):
     # that cuts into none, in the quarters of its outline; None: under four.
     residual_vox: float | None
     residual_by: Literal["blocks", "outline"] | None = None
-    state: Literal["reference", "registered", "check"]
+    state: Literal["reference", "registered", "check", "unmeasured"]
 
 
 class RegisterResult(Result):
@@ -743,7 +743,8 @@ def register(ctx: Context, p: RegisterParams) -> RegisterResult:
     blocks, particles apart or a thin band, is fitted no `stretch` and
     checked by the shifts object masks still find in the quarters of the
     reference's object, `residual_by` outline: at most `residual_limit_vox` reads
-    "registered", more or unmeasured "check"."""
+    "registered", more "check"; with under four quarters as well the
+    residual is unmeasured, and reads "unmeasured"."""
     members, ref, vols, z = _to_register(ctx.project, p.series)
     stamps = {t: _stamp(v) for t, v in vols.items()}
     with h5py.File(vols[ref.tag], "r") as h:
@@ -769,8 +770,11 @@ def register(ctx: Context, p: RegisterParams) -> RegisterResult:
             return e, np.zeros((3, *reference.points), np.float32)
         with h5py.File(vols[s.tag], "r") as h:
             e, field = reference.register(h["exchange/data"], e, f"scan {s.tag}'s")
-        held = e.residual_vox is not None and e.residual_vox <= p.residual_limit_vox
-        return e.model_copy(update=dict(state="registered" if held else "check")), field
+        if e.residual_vox is None:
+            state = "unmeasured"
+        else:
+            state = "registered" if e.residual_vox <= p.residual_limit_vox else "check"
+        return e.model_copy(update=dict(state=state)), field
 
     with ThreadPoolExecutor(REGISTERING) as pool:
         jobs = [pool.submit(one, s) for s in members]
@@ -840,6 +844,7 @@ def registration(project: Project, series: str) -> tuple[RegisterResult, set[str
 
 
 STACK_ROWS = 32  # slices of an energy moved and written at a time
+STACK_VOXELS = 1 << 21  # voxels of those slices whose coordinates in the energy's volume are held at once
 HALO = 8  # voxels read past what a block reads for the spline: its prefilter's tail is below 3e-5 there
 MARGIN = 24  # full-resolution voxels the stack keeps about the reference's object
 
@@ -865,7 +870,8 @@ class StackResult(Result):
 
 def _held(project: Project, series: str) -> tuple[RegisterResult, tuple[int, int]]:
     """Series `series`' registration and its file's stamp, while it holds for
-    every scan of the series and reads check for none; refused otherwise."""
+    every scan of the series and reads registered for every energy but the
+    reference; refused otherwise."""
     reg = registration(project, series)
     if reg is None:
         raise Refused(f"series {series} is not registered: register it with energy.register")
@@ -873,6 +879,12 @@ def _held(project: Project, series: str) -> tuple[RegisterResult, tuple[int, int
     left = sorted(stale | ({s.tag for s in project.data.scan if s.series == series} - {e.tag for e in r.scans}))
     if left:
         raise Refused(f"series {series}'s registration does not hold for {', '.join(left)}: register it again")
+    unmeasured = [e.tag for e in r.scans if e.state == "unmeasured"]
+    if unmeasured:
+        raise Refused(
+            f"{', '.join(unmeasured)} of series {series} read unmeasured: the reference's object in slices "
+            f"{r.z[0]}-{r.z[1]} cuts into under 12 blocks and 4 quarters, so nothing checked their registration"
+        )
     check = [e.tag for e in r.scans if e.state == "check"]
     if check:
         raise Refused(
@@ -927,7 +939,7 @@ def stack(ctx: Context, p: StackParams) -> StackResult:
     what chem.fit reads. It keeps the reference's object in the registered
     band and 24 full-resolution voxels about it, and only voxels every
     energy's volume holds. Refused while the registration is missing, does
-    not hold for a scan of the series, or reads check for one."""
+    not hold for a scan of the series, or reads check or unmeasured for one."""
     f = ctx.project.reload()
     r, stamp = _held(ctx.project, p.series)
     keys = stack_keys([e.energy_ev for e in r.scans], f"series {p.series}")
@@ -965,13 +977,7 @@ def stack(ctx: Context, p: StackParams) -> StackResult:
                 for a in range(0, shape[0], STACK_ROWS):
                     b = min(shape[0], a + STACK_ROWS)
                     rows = [(box[0][0] + a, box[0][0] + b), *box[1:]]
-                    if e.tag == r.reference:
-                        ds[a:b] = _block(d, 1, rows)
-                    else:
-                        q = _carried(e, r.lattice, field, np.meshgrid(*(np.arange(*k) for k in rows), indexing="ij"))
-                        read = [(int(np.floor(c.min())) - HALO, int(np.ceil(c.max())) + HALO + 1) for c in q]
-                        q -= np.array([k for k, _ in read]).reshape(3, 1, 1, 1)
-                        ds[a:b] = ndimage.map_coordinates(_block(d, 1, read), q, order=3, mode="nearest")
+                    ds[a:b] = _block(d, 1, rows) if e.tag == r.reference else _resampled(e, r.lattice, field, d, rows)
                     ctx.progress((i * shape[0] + b) / (len(r.scans) * shape[0]), f"{e.tag} at {e.energy_ev:g} eV")
         out["energies"] = np.array([e.energy_ev for e in r.scans])
         res = StackResult(
@@ -984,6 +990,34 @@ def stack(ctx: Context, p: StackParams) -> StackResult:
         )
         out.attrs["meta"] = json.dumps(res.model_dump(mode="json", exclude={"artifacts"}))
     return res
+
+
+def _resampled(e: Registered, lattice, field: np.ndarray, d: h5py.Dataset, rows: list[tuple[int, int]]) -> np.ndarray:
+    """Energy `e`'s volume `d` at the reference's voxels `rows`, (z, y, x)
+    [start, stop), by one cubic spline over what they reach and HALO more.
+    Their coordinates are made STACK_VOXELS at a time, once for the reach
+    and again to read at: each voxel reads as it does with all of them at once."""
+    grid = [np.arange(*k) for k in rows]
+    per = max(1, STACK_VOXELS // (len(grid[1]) * len(grid[2])))
+    slabs = [slice(i, i + per) for i in range(0, len(grid[0]), per)]
+
+    def at(s: slice) -> np.ndarray:
+        return _carried(e, lattice, field, np.meshgrid(grid[0][s], *grid[1:], indexing="ij"))
+
+    lo, hi = np.full(3, np.inf), np.full(3, -np.inf)
+    for s in slabs:
+        q = at(s).reshape(3, -1)
+        lo, hi = np.minimum(lo, q.min(1)), np.maximum(hi, q.max(1))
+    read = [(int(np.floor(a)) - HALO, int(np.ceil(b)) + HALO + 1) for a, b in zip(lo, hi)]
+    # map_coordinates' own prefilter, which pads by 12 as the nearest and adds 12 to the coordinates.
+    coeffs = ndimage.spline_filter(np.pad(_block(d, 1, read), 12, mode="edge"), 3, output=np.float64, mode="nearest")
+    out = np.empty([len(k) for k in grid], np.float32)
+    for s in slabs:
+        q = at(s)
+        q -= np.array([k for k, _ in read]).reshape(3, 1, 1, 1)
+        q += 12
+        out[s] = ndimage.map_coordinates(coeffs, q, np.float32, order=3, mode="nearest", prefilter=False)
+    return out
 
 
 def stacked(project: Project, series: str) -> tuple[StackResult, Path]:

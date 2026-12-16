@@ -29,10 +29,12 @@ class JobsWidget(qt.QWidget):
     MCP server and `tomo-pal run` have in progress; `ended` carries each
     job not ended when the window opened, whoever submitted it, once it
     ends, and each job answering this window's submits; `polled` every
-    job's state at each poll."""
+    job's state at each poll; `says` a line for the window's status bar,
+    and for how many ms (0: until another)."""
 
     ended = qt.Signal(object)
     polled = qt.Signal(object)
+    says = qt.Signal(str, int)
 
     def __init__(self, project: Project, parent: qt.QWidget | None = None):
         super().__init__(parent)
@@ -91,7 +93,7 @@ class JobsWidget(qt.QWidget):
             # The table stays as last listed; the next poll tries again.
             if self._said != (said := f"Jobs: {message(e)}"):
                 self._said = said
-                self.window().statusBar().showMessage(said)
+                self.says.emit(said, 0)
             return
         self._said = ""
         if self._told is None:
@@ -121,7 +123,7 @@ class JobsWidget(qt.QWidget):
     def _cancel(self) -> None:
         rows = self.table.selectionModel().selectedRows()
         if not rows:
-            self.window().statusBar().showMessage("Jobs: select a job to cancel", 10000)
+            self.says.emit("Jobs: select a job to cancel", 10000)
         for idx in rows:
             jid = self.table.item(idx.row(), 0).text()
             try:
@@ -130,7 +132,7 @@ class JobsWidget(qt.QWidget):
                 else:
                     jobs.cancel(self.project, jid)
             except TomoPalError as e:  # it ended meanwhile
-                self.window().statusBar().showMessage(message(e), 10000)
+                self.says.emit(message(e), 10000)
         self.poll()
 
 

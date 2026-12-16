@@ -281,6 +281,17 @@ def test_a_box_fits_one_grain_cut_from_those_it_touches_on_the_stacks_voxels(sta
         FitParams(**FIT, box=((3, 3), (0, 4), (0, 4)))
 
 
+@pytest.mark.slow
+def test_a_box_reads_past_itself_by_the_slice_median_and_the_smoothing_in_space_together(stacked, run_job):
+    p, box = stacked
+    both = {**FIT, "largest": False, "median_px": 5, "space": "median"}
+    whole = _maps(run_job(p, "chem.fit", both).artifacts[0])[0]
+    cut = ((4, 24), (10, 30), (10, 30))
+    inside = tuple(slice(a, b) for a, b in cut)
+    got = _maps(run_job(p, "chem.fit", {**both, "box": cut}).artifacts[0])[0]
+    np.testing.assert_allclose(got["edge_jump"][inside], whole["edge_jump"][inside], atol=1e-5)
+
+
 @pytest.mark.parametrize("how", [{"sigma_vox": 1.5}, {"space": "median"}, {"space": "median", "size": 5}])
 def test_the_fitted_spectra_are_smoothed_among_the_masks_voxels_alone_and_then_each_in_energy(how):
     rng = np.random.default_rng(0)

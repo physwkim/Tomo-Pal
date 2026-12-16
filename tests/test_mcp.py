@@ -245,6 +245,19 @@ async def test_a_job_op_returns_its_job_to_wait_on_cancel_and_read(project, test
         assert r.is_error and "less than or equal to 45" in r.content[0].text
 
 
+async def test_a_log_line_still_being_written_is_no_entry_and_fails_no_submit(project, test_ops):
+    whole = json.dumps({"op": "test.steps", "status": "ok", "elapsed_s": 1.5}) + "\n"
+    dispatch.log_path(project).write_text(whole + '{"op": "test.steps", "sta', encoding="utf-8")
+    async with Client(build(project)) as c:
+        log = (await c.read_resource("lamino://log")).contents[0].text
+        r = await c.call_tool("test_steps", {"n": 1})
+        assert not r.is_error, r.content[0].text
+        sub = r.structured_content
+        r = await c.call_tool("job_wait", {"job_id": sub["job_id"], "timeout_s": 20})
+    assert log == whole and sub["last_run_s"] == 1.5
+    assert r.structured_content["status"] == "done"
+
+
 async def test_a_job_judged_by_eye_returns_its_image_from_its_artifact(project, test_ops):
     vol = np.random.default_rng(0).normal(size=(12, 16, 20)).astype(np.float32)
     path = _volume(project, vol)
