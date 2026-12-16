@@ -281,7 +281,11 @@ impl Walk<'_> {
     /// link `dir` is reached through.
     fn walk(&mut self, dir: &Path, real: &Path, disk: Option<&Path>) -> Result<(), Error> {
         let root = self.root;
-        let listed = fs::read_dir(dir).and_then(|it| it.collect::<Result<Vec<_>, _>>());
+        // An entry's metadata fails in a folder listed but not entered (r--).
+        let listed = fs::read_dir(dir).and_then(|it| {
+            it.map(|e| e.and_then(|e| e.metadata().map(|_| e)))
+                .collect::<Result<Vec<_>, _>>()
+        });
         let entries = match listed {
             Ok(v) => v,
             Err(e) if dir != root => {
