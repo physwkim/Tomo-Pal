@@ -988,14 +988,31 @@ mod tests {
         Dir(usize),
         /// An earlier link.
         Link(usize),
+        /// Nothing: `gone` in the link's folder.
+        Gone,
     }
 
-    /// The node of disk `raw`, the raw root. Node 0 holds it and the disks
-    /// `away` and `other`.
+    /// What a `.dat` is.
     #[cfg(unix)]
-    const RAW: usize = 1;
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Dat {
+        File,
+        /// A link to store file `t<k>.txt`.
+        Link(usize),
+        /// A link to nothing.
+        Gone,
+    }
+
+    /// Node 0 holds `top` and the disks `away` and `other`; `top` holds the
+    /// raw root `raw` and no disk.
+    #[cfg(unix)]
+    const TOP: usize = 1;
+    #[cfg(unix)]
+    const RAW: usize = 2;
 
     /// Folders, scan folders, `.dat`s and links over three disks, by node id.
+    /// A name holding U+FFFD is written with byte 0xff there instead: not
+    /// UTF-8, and said with U+FFFD.
     #[cfg(unix)]
     #[derive(Debug)]
     struct Model {
@@ -1003,10 +1020,14 @@ mod tests {
         dirs: Vec<(Option<usize>, String, bool)>,
         /// (the folder holding it, its name, its target)
         links: Vec<(usize, String, To)>,
-        /// `<stem>.dat`: (its folder, stem, the store file it links to)
-        dats: Vec<(usize, String, Option<usize>)>,
+        /// `<stem>.dat`: (its folder, stem, what it is)
+        dats: Vec<(usize, String, Dat)>,
         /// The folder of store file `t<i>.txt`, a `.dat`'s text.
         stores: Vec<usize>,
+        /// Folders holding a file `n\u{fffd}`.
+        odd: Vec<usize>,
+        /// Folders that cannot be listed.
+        shut: Vec<usize>,
     }
 
     #[cfg(unix)]
@@ -1014,6 +1035,8 @@ mod tests {
     enum Why {
         ToScan,
         NotTop,
+        NotUtf8,
+        Shut,
         Twice,
         Other(String),
     }
@@ -1024,26 +1047,49 @@ mod tests {
             match text {
                 TO_SCAN => Why::ToScan,
                 NOT_TOP => Why::NotTop,
+                NOT_UTF8 => Why::NotUtf8,
+                t if t.ends_with("Permission denied (os error 13)") => Why::Shut,
                 t if t.contains(" are one folder: ") => Why::Twice,
                 t => Why::Other(t.into()),
             }
         }
     }
 
-    /// A scan met: (each place it is met at, (folder, name), its target).
     #[cfg(unix)]
-    type Met<'a> = (Vec<(usize, &'a str)>, usize);
+    fn utf8(name: &str) -> bool {
+        !name.contains('\u{fffd}')
+    }
+
+    /// `path` with each U+FFFD written as byte 0xff.
+    #[cfg(unix)]
+    fn os(path: &str) -> PathBuf {
+        use std::os::unix::ffi::OsStringExt;
+        let parts: Vec<_> = path.split('\u{fffd}').map(str::as_bytes).collect();
+        PathBuf::from(std::ffi::OsString::from_vec(parts.join(&0xff)))
+    }
+
+    /// A folder held whole as raw data, and the places it is met at as a
+    /// scan, (folder, name), if it is one.
+    #[cfg(unix)]
+    type Held<'a> = (Vec<(usize, &'a str)>, usize);
 
     #[cfg(unix)]
     impl Model {
         fn new(rng: &mut Rng) -> Model {
             let mut m = Model {
-                dirs: vec![(None, String::new(), false)],
+                dirs: vec![
+                    (None, String::new(), false),
+                    (Some(0), "top".into(), false),
+                    (Some(TOP), "raw".into(), false),
+                ],
                 links: Vec::new(),
                 dats: Vec::new(),
                 stores: Vec::new(),
+                odd: Vec::new(),
+                shut: Vec::new(),
             };
-            for disk in ["raw", "away", "other"] {
+            m.grow(rng, RAW, 1);
+            for disk in ["away", "other"] {
                 m.dirs.push((Some(0), disk.into(), false));
                 m.grow(rng, m.dirs.len() - 1, 1);
             }
@@ -1058,7 +1104,7 @@ mod tests {
             let off_raw: Vec<_> = plain
                 .iter()
                 .copied()
-                .filter(|&d| !m.within(d, RAW))
+                .filter(|&d| !m.on_line(d, RAW))
                 .collect();
             let disk = |m: &Model, mut d: usize| {
                 while m.dirs[d].0.is_some_and(|p| p != 0) {
@@ -1073,15 +1119,17 @@ mod tests {
                     2 => rng.pick(&raw_holders),
                     _ => rng.pick(&plain),
                 };
-                let to = match rng.below(8) {
+                let to = match rng.below(10) {
                     // A disk in most seeds.
                     _ if i == 0 => To::Dir(rng.pick(&off_raw)),
                     0 => To::Link(rng.below(i)),
-                    1 => {
-                        let t = m.real(To::Link(rng.below(i)));
-                        let under: Vec<_> = (0..n).filter(|&d| m.within(d, t)).collect();
-                        To::Dir(rng.pick(&under))
-                    }
+                    1 => match m.real(To::Link(rng.below(i))) {
+                        Some(t) => {
+                            let under: Vec<_> = (0..n).filter(|&d| m.within(d, t)).collect();
+                            To::Dir(rng.pick(&under))
+                        }
+                        None => To::Gone,
+                    },
                     2 => {
                         let mut up = at;
                         for _ in 0..rng.below(4) {
@@ -1095,32 +1143,48 @@ mod tests {
                             (1..n).filter(|&d| disk(&m, d) == disk(&m, at)).collect();
                         To::Dir(rng.pick(&near))
                     }
+                    5 => To::Dir(TOP),
+                    6 => To::Gone,
                     _ => To::Dir(rng.below(n)),
                 };
                 let t = m.real(to);
-                let tname = m.dirs[t].1.clone();
-                let free = m.dirs[t].0 != Some(at)
+                let tname = t.map_or(String::new(), |t| m.dirs[t].1.clone());
+                let free = t.is_some_and(|t| m.dirs[t].0 != Some(at))
                     && !m.links.iter().any(|(a, l, _)| *a == at && *l == tname);
                 let name = match rng.below(4) {
                     0 if tname.ends_with("_proj") && free => tname,
                     r => format!(
                         "{}l{i}{}",
                         ["A", "e", "z"][r % 3],
-                        ["", "_proj"][rng.below(2)]
+                        ["", "_proj", "", "_proj", "_proj", "\u{fffd}"][rng.below(6)]
                     ),
                 };
                 if let Some(stem) = name.strip_suffix("_proj") {
                     if rng.below(2) == 0 {
-                        m.dats.push((at, stem.into(), None));
+                        m.dats.push((at, stem.into(), Dat::File));
                     }
                 }
                 m.links.push((at, name, to));
             }
             for k in 0..m.dats.len() {
-                if rng.below(3) == 0 {
-                    m.dats[k].2 = Some(m.stores.len());
-                    m.stores.push(1 + rng.below(n - 1));
-                }
+                m.dats[k].2 = match rng.below(6) {
+                    0 | 1 => {
+                        m.stores.push(1 + rng.below(n - 1));
+                        Dat::Link(m.stores.len() - 1)
+                    }
+                    2 => Dat::Gone,
+                    _ => Dat::File,
+                };
+            }
+            let plain: Vec<_> = (1..n).filter(|&d| !m.scan(d)).collect();
+            let below_top: Vec<_> = plain.iter().copied().filter(|&d| d > RAW).collect();
+            for _ in 0..rng.below(3) {
+                m.odd.push(rng.pick(&plain));
+                m.shut.push(rng.pick(&below_top));
+            }
+            for v in [&mut m.odd, &mut m.shut] {
+                v.sort();
+                v.dedup();
             }
             m
         }
@@ -1132,16 +1196,17 @@ mod tests {
             }
             for _ in 0..rng.below(4) {
                 let n = self.dirs.len();
+                let odd = ["", "", "", "", "", "\u{fffd}"][rng.below(6)];
                 match rng.below(7) {
-                    0 => self.dirs.push((Some(at), format!("K_{n}"), true)),
+                    0 => self.dirs.push((Some(at), format!("K_{n}{odd}"), true)),
                     1 => {
                         self.dirs.push((Some(at), format!("S{n}_proj"), false));
-                        self.dats.push((at, format!("S{n}"), None));
+                        self.dats.push((at, format!("S{n}"), Dat::File));
                     }
                     k => {
                         let name = match k {
                             2 => format!("P{n}_proj"),
-                            _ => format!("d{n}"),
+                            _ => format!("d{n}{odd}"),
                         };
                         self.dirs.push((Some(at), name, false));
                         self.grow(rng, n, depth + 1);
@@ -1162,9 +1227,14 @@ mod tests {
             v
         }
 
+        /// Folder `n` with node 0 at `base`.
+        fn path(&self, base: &Path, n: usize) -> PathBuf {
+            base.join(os(&self.down(0, n).join("/")))
+        }
+
         fn build(&self, base: &Path) {
             use std::os::unix::fs::symlink;
-            let path = |n: usize| base.join(self.down(0, n).join("/"));
+            let path = |n: usize| self.path(base, n);
             for n in 1..self.dirs.len() {
                 let p = path(n);
                 fs::create_dir_all(&p).unwrap();
@@ -1178,19 +1248,24 @@ mod tests {
             for k in 0..self.stores.len() {
                 touch(&store(k), DAT);
             }
-            for (d, stem, to) in &self.dats {
+            for (d, stem, is) in &self.dats {
                 let p = path(*d).join(format!("{stem}.dat"));
-                match to {
-                    Some(k) => symlink(store(*k), p).unwrap(),
-                    None => touch(&p, DAT),
+                match is {
+                    Dat::File => touch(&p, DAT),
+                    Dat::Link(k) => symlink(store(*k), p).unwrap(),
+                    Dat::Gone => symlink(p.with_file_name("gone"), p).unwrap(),
                 }
+            }
+            for &d in &self.odd {
+                touch(&path(d).join(os("n\u{fffd}")), "");
             }
             for (at, name, to) in &self.links {
                 let target = match *to {
                     To::Dir(j) => path(j),
-                    To::Link(j) => path(self.links[j].0).join(&self.links[j].1),
+                    To::Link(j) => path(self.links[j].0).join(os(&self.links[j].1)),
+                    To::Gone => path(*at).join("gone"),
                 };
-                symlink(target, path(*at).join(name)).unwrap();
+                symlink(target, path(*at).join(os(name))).unwrap();
             }
         }
 
@@ -1203,10 +1278,12 @@ mod tests {
             self.within(a, b) || self.within(b, a)
         }
 
-        fn real(&self, to: To) -> usize {
+        /// The folder `to` leads to, if any.
+        fn real(&self, to: To) -> Option<usize> {
             match to {
-                To::Dir(j) => j,
+                To::Dir(j) => Some(j),
                 To::Link(j) => self.real(self.links[j].2),
+                To::Gone => None,
             }
         }
 
@@ -1215,7 +1292,7 @@ mod tests {
             let stem = name.strip_suffix("_proj");
             self.dats
                 .iter()
-                .any(|(d, s, _)| *d == dir && Some(s.as_str()) == stem)
+                .any(|(d, s, is)| *d == dir && Some(s.as_str()) == stem && *is != Dat::Gone)
         }
 
         fn scan(&self, n: usize) -> bool {
@@ -1238,60 +1315,108 @@ mod tests {
         fn link_scan(&self, i: usize) -> bool {
             let to = self.links[i].2;
             let mut hops = self.hops(i).into_iter();
-            self.scan(self.real(to)) || hops.any(|(at, name)| self.dat_beside(at, name))
+            self.real(to).is_some_and(|t| self.scan(t))
+                || hops.any(|(at, name)| self.dat_beside(at, name))
+        }
+
+        /// The walk of `base` lists folder `a`: `base` itself or a folder in
+        /// one it lists, that can be listed, is no scan and has a UTF-8 name.
+        fn read(&self, base: usize, a: usize) -> bool {
+            let shut = self.shut.contains(&a);
+            if a == base {
+                return !shut;
+            }
+            self.seen(base, a) && utf8(&self.dirs[a].1) && !shut && !self.scan(a)
+        }
+
+        /// The walk of `base` meets `n`, in a folder it lists.
+        fn seen(&self, base: usize, n: usize) -> bool {
+            n != base && self.dirs[n].0.is_some_and(|p| self.read(base, p))
         }
 
         /// (scans, skipped) by the rule, in name order. Walked are the root
         /// and, under the name of each link in the root to a folder off the
         /// root's line that is no scan, that folder: a disk. Every scan
-        /// folder under one is found by its path there; every other link in
-        /// one is passed over onto the line of the root or of that disk, else
-        /// skipped. A scan folder found by two names is skipped by both.
-        /// Last, each scan folder met, and each link met that is a scan.
-        fn expected(&self) -> (Vec<String>, Vec<(String, Why)>, Vec<Met<'_>>) {
-            let mut walked = vec![(RAW, vec![])];
-            let (mut skipped, mut met) = (Vec::new(), Vec::new());
+        /// folder met in one is found by its path there; every other link
+        /// met in one is passed over onto the line of the root or of that
+        /// disk, else skipped. A scan folder found by two names is skipped
+        /// by both. Every name met that is not UTF-8 is skipped for that
+        /// alone; a folder it names that would be walked is held whole, as
+        /// is one that cannot be listed. Last, what is held: each scan folder
+        /// met, each link met that is a scan, and those folders.
+        fn expected(&self) -> (Vec<String>, Vec<(String, Why)>, Vec<Held<'_>>) {
+            let mut walked = vec![(RAW, String::new())];
+            let (mut skipped, mut held) = (Vec::new(), Vec::new());
             for (i, (at, name, to)) in self.links.iter().enumerate() {
-                let t = self.real(*to);
-                if *at == RAW && self.link_scan(i) {
-                    met.push((self.hops(i), t));
+                if *at != RAW {
+                    continue;
                 }
-                if *at == RAW && !self.on_line(t, RAW) {
-                    match self.link_scan(i) {
-                        true => skipped.push((name.clone(), Why::ToScan)),
-                        false => walked.push((t, vec![name.as_str()])),
-                    }
+                if !utf8(name) {
+                    skipped.push((name.clone(), Why::NotUtf8));
+                }
+                let Some(t) = self.real(*to) else { continue };
+                let scan = self.link_scan(i);
+                if scan {
+                    held.push((self.hops(i), t));
+                }
+                match (self.on_line(t, RAW), scan, utf8(name)) {
+                    (false, true, true) => skipped.push((name.clone(), Why::ToScan)),
+                    (false, false, true) => walked.push((t, name.clone())),
+                    (false, false, false) => held.push((vec![], t)),
+                    _ => {}
                 }
             }
             let mut found = Vec::new();
             for (base, top) in &walked {
-                let name = |n: usize, last: &[&str]| {
-                    [top.as_slice(), self.down(*base, n).as_slice(), last]
-                        .concat()
-                        .join("/")
+                let name = |n: usize, last: &str| {
+                    let parts = [top.as_str()].into_iter().chain(self.down(*base, n));
+                    let parts: Vec<_> = parts.chain([last]).filter(|p| !p.is_empty()).collect();
+                    parts.join("/")
                 };
+                if !self.read(*base, *base) {
+                    skipped.push((top.clone(), Why::Shut));
+                    held.push((vec![], *base));
+                }
                 for n in 0..self.dirs.len() {
-                    if n != *base && self.within(n, *base) && self.scan(n) {
-                        found.push((name(n, &[]), n));
-                        let (parent, name, _) = &self.dirs[n];
-                        met.push((vec![(parent.unwrap(), name.as_str())], n));
+                    if !self.seen(*base, n) {
+                        continue;
+                    }
+                    let (parent, dname, _) = &self.dirs[n];
+                    if !utf8(dname) {
+                        skipped.push((name(n, ""), Why::NotUtf8));
+                    }
+                    if self.scan(n) {
+                        held.push((vec![(parent.unwrap(), dname.as_str())], n));
+                        if utf8(dname) {
+                            found.push((name(n, ""), n));
+                        }
+                    } else if !utf8(dname) {
+                        held.push((vec![], n));
+                    } else if self.shut.contains(&n) {
+                        skipped.push((name(n, ""), Why::Shut));
+                        held.push((vec![], n));
+                    }
+                }
+                for &a in &self.odd {
+                    if self.read(*base, a) {
+                        skipped.push((name(a, "n\u{fffd}"), Why::NotUtf8));
                     }
                 }
                 for (i, (at, lname, to)) in self.links.iter().enumerate() {
-                    let t = self.real(*to);
-                    if *at != RAW && self.within(*at, *base) && self.link_scan(i) {
-                        met.push((self.hops(i), t));
+                    if *at == RAW || !self.read(*base, *at) {
+                        continue;
                     }
-                    if *at != RAW
-                        && self.within(*at, *base)
-                        && !self.on_line(t, RAW)
-                        && !self.on_line(t, *base)
-                    {
-                        let why = match self.link_scan(i) {
-                            true => Why::ToScan,
-                            false => Why::NotTop,
-                        };
-                        skipped.push((name(*at, &[lname.as_str()]), why));
+                    if !utf8(lname) {
+                        skipped.push((name(*at, lname), Why::NotUtf8));
+                    }
+                    let Some(t) = self.real(*to) else { continue };
+                    let scan = self.link_scan(i);
+                    if scan {
+                        held.push((self.hops(i), t));
+                    }
+                    if utf8(lname) && !self.on_line(t, RAW) && !self.on_line(t, *base) {
+                        let why = if scan { Why::ToScan } else { Why::NotTop };
+                        skipped.push((name(*at, lname), why));
                     }
                 }
             }
@@ -1304,14 +1429,14 @@ mod tests {
             }
             scans.sort();
             skipped.sort();
-            (scans, skipped, met)
+            (scans, skipped, held)
         }
 
-        /// A new file in folder `dir` is raw data by the rule: under the root
-        /// or a scan folder `met`, or beside a step scan's `.dat` at either
-        /// place it is met at or the file such a `.dat` links to.
-        fn raw(&self, met: &[Met], dir: usize) -> bool {
-            let places = met.iter().flat_map(|(hops, t)| {
+        /// A new file in folder `dir` is raw data by the rule: under the
+        /// root or a folder `held`, or beside a step scan's `.dat` at a place
+        /// a scan is met at or the file such a `.dat` links to.
+        fn raw(&self, held: &[Held], dir: usize) -> bool {
+            let places = held.iter().flat_map(|(hops, t)| {
                 let (parent, tname, _) = &self.dirs[*t];
                 hops.iter()
                     .copied()
@@ -1319,14 +1444,16 @@ mod tests {
             });
             let mut dats = places.flat_map(|(d, name)| {
                 let stem = name.strip_suffix("_proj");
-                let at = move |(dd, s, _): &&(usize, String, Option<usize>)| {
-                    *dd == d && Some(s.as_str()) == stem
+                let at = move |(dd, s, is): &&(usize, String, Dat)| {
+                    *dd == d && Some(s.as_str()) == stem && *is != Dat::Gone
                 };
                 self.dats.iter().filter(at)
             });
             self.within(dir, RAW)
-                || met.iter().any(|&(_, t)| self.within(dir, t))
-                || dats.any(|(d, _, link)| *d == dir || link.is_some_and(|k| self.stores[k] == dir))
+                || held.iter().any(|&(_, t)| self.within(dir, t))
+                || dats.any(|(d, _, is)| {
+                    *d == dir || matches!(is, Dat::Link(k) if self.stores[*k] == dir)
+                })
         }
     }
 
@@ -1335,10 +1462,16 @@ mod tests {
     fn discover_and_raw_data_follow_the_rule_on_random_linked_trees() {
         for seed in 0..300 {
             let rng = &mut Rng(seed);
-            let m = Model::new(rng);
+            let mut m = Model::new(rng);
             let tmp = tempdir();
             m.build(&tmp);
-            let root = tmp.join("raw");
+            let _shut = Shut::new(m.shut.iter().map(|&n| m.path(&tmp, n)).collect());
+            // Root lists them all the same.
+            let shut = m.shut.iter().copied();
+            m.shut = shut
+                .filter(|&n| fs::read_dir(m.path(&tmp, n)).is_err())
+                .collect();
+            let root = tmp.join("top/raw");
             let d = discover(&root).unwrap();
             let scans: Vec<_> = d.scans.iter().map(|s| s.raw.clone()).collect();
             let skipped: Vec<_> = d
@@ -1346,7 +1479,7 @@ mod tests {
                 .iter()
                 .map(|(raw, why)| (raw.clone(), Why::of(why)))
                 .collect();
-            let (want_scans, want_skipped, met) = m.expected();
+            let (want_scans, want_skipped, held) = m.expected();
             assert_eq!(
                 (scans, skipped),
                 (want_scans, want_skipped),
@@ -1354,10 +1487,10 @@ mod tests {
             );
             let raw_data = folders(&root).unwrap().raw_data;
             let real = fs::canonicalize(&*tmp).unwrap();
-            let at = |n: usize| real.join(m.down(0, n).join("/"));
             for n in 1..m.dirs.len() {
-                let want = m.raw(&met, n);
-                assert_eq!(raw_data.holds(&at(n)), want, "seed {seed}: {n} {m:?}");
+                let want = m.raw(&held, n);
+                let got = raw_data.holds(&m.path(&real, n));
+                assert_eq!(got, want, "seed {seed}: {n} {m:?}");
             }
         }
     }
