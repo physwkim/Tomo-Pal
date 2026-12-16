@@ -361,10 +361,11 @@ def resolve(op: Op, params: dict[str, Any] | Params, project: Project) -> Params
         raise Refused(why)
     if isinstance(params, BaseModel):
         params = params.model_dump()
-    p = op.params.model_validate(params)
+    p = _resolve_inputs(op, op.params.model_validate(params), project)
     if op.bind is not None:
-        p = op.bind(p, project)
-    return _resolve_paths(op, p, project)
+        p = _resolve_inputs(op, op.bind(p, project), project)
+    # Past `bind`: a default name may be made of what it read in an input.
+    return _resolve_outputs(op, p, project)
 
 
 def writes(op: Op, p: Params, project: Project, f: ProjectFile | None = None) -> set[str]:
@@ -407,7 +408,7 @@ def reads(op: Op, p: Params, project: Project, f: ProjectFile | None = None) -> 
     return r
 
 
-def _resolve_paths(op: Op, p: Params, project: Project) -> Params:
+def _resolve_inputs(op: Op, p: Params, project: Project) -> Params:
     wd = project.work_dir
     upd: dict[str, str] = {}
     for k in op.path_fields(_In):
@@ -417,13 +418,15 @@ def _resolve_paths(op: Op, p: Params, project: Project) -> Params:
         if not path.exists():
             raise Refused(f"{k}: {path} does not exist")
         upd[k] = str(path)
-    # Past the inputs: a default name may be made of what `bind` read in one.
+    return p.model_copy(update=upd)
+
+
+def _resolve_outputs(op: Op, p: Params, project: Project) -> Params:
     unset = [k for k in op.path_fields(_Out) if getattr(p, k) is None]
     if unset:
         names = op.default_out(p, project)
         p = p.model_copy(update={k: names[k] for k in unset})
-    for k in op.path_fields(_Out):
-        upd[k] = str(write_target(project, getattr(p, k), k))
+    upd = {k: str(write_target(project, getattr(p, k), k)) for k in op.path_fields(_Out)}
     return p.model_copy(update=upd)
 
 

@@ -223,6 +223,21 @@ def test_a_pair_is_refused_on_other_energies_or_a_table_of_an_earlier_stack(stac
         dispatch.validate(REGISTRY["particles.table"], {"series": "s", "segmentation": seg.artifacts[0], "voxel_um": VX, "overwrite": True}, p)
 
 
+@pytest.mark.slow
+def test_a_table_and_a_pair_are_submitted_with_files_named_from_the_work_directory(stacked, run_job, tmp_path, monkeypatch):
+    p, _ = stacked
+    *_, density, _ = _model()
+    src = p.work_dir / "structure.h5"
+    with h5py.File(src, "w") as f:
+        f["exchange/data"] = (density - 1 / (1 + np.exp(2 * (_speck() - 3)))).astype("f4")
+    seg = run_job(p, "particles.segment", {"volume": str(src), "voxel_um": VX, "z": (0, density.shape[0]), "field_frac": 1.0, "pore_min_d_um": 3.0})
+    tab = run_job(p, "particles.table", {"series": "s", "segmentation": seg.artifacts[0], "voxel_um": VX, "bg_um": 3.0}).artifacts[0]
+    monkeypatch.chdir(tmp_path)
+    t = dispatch.validate(REGISTRY["particles.table"], {"series": "s", "segmentation": "artifacts/structure_particles.h5", "voxel_um": VX, "overwrite": True}, p)
+    assert t.segmentation == seg.artifacts[0]
+    assert dispatch.validate(REGISTRY["particles.pair"], {"table": "artifacts/s_particle_table.h5", "series_b": "s"}, p).table == tab
+
+
 def test_a_table_is_refused_a_file_that_is_no_segmentation(project):
     dispatch.run("project.workflow", {"kind": "lamino", "xanes": True}, project=project, caller="cli")
     bare = project.work_dir / "x_particles.h5"

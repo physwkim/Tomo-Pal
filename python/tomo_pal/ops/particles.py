@@ -439,10 +439,8 @@ def layer_rows(path: Path, margin: int) -> tuple[int, int]:
 
 
 def _bind_segment(p: SegmentParams, project: Project) -> SegmentParams:
-    path = project.work_dir / p.volume
-    # The dispatcher refuses a missing volume.
-    if p.z is not None and path.exists():
-        _within(p.z, data(path).shape[0])
+    if p.z is not None:
+        _within(p.z, data(p.volume).shape[0])
     return p
 
 

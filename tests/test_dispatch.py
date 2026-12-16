@@ -18,6 +18,8 @@ from tomo_pal.ops.registry import (
     LAMINO,
     REGISTRY,
     TOMO,
+    InPath,
+    OptInPath,
     OptOutPath,
     OutPath,
     OutputParams,
@@ -170,6 +172,36 @@ def test_bind_freezes_project_defaults_before_naming_the_output(project, monkeyp
     project.commit(lambda f: f.recon.update(level=2))
     again = dispatch.validate(o, p.model_dump(mode="json"), project)
     assert (again.level, again.out) == (1, p.out)
+
+
+class ReadParams(OutputParams):
+    src: InPath
+    more: OptInPath = None  # default: the file `src` names
+    out: OptOutPath = None
+
+
+def test_bind_reads_its_inputs_from_the_work_directory_and_what_it_fills_in_is_resolved(project, tmp_path, monkeypatch):
+    def bind(p, project):
+        return p if p.more is not None else p.model_copy(update={"more": Path(p.src).read_text()})
+
+    o = build(
+        "test.read",
+        cost="instant",
+        params=ReadParams,
+        result=WriteResult,
+        fn=_write,
+        default_out=lambda p, _: {"out": f"{Path(p.more).stem}.out"},
+        bind=bind,
+    )
+    wd = project.work_dir
+    (wd / "a.txt").write_text("b.txt")
+    (wd / "b.txt").touch()
+    monkeypatch.chdir(tmp_path)
+    p = dispatch.validate(o, {"src": "a.txt"}, project)
+    assert (p.src, p.more, p.out) == (str(wd / "a.txt"), str(wd / "b.txt"), str(wd / "b.out"))
+    (wd / "a.txt").write_text("c.txt")
+    with pytest.raises(Refused, match=r"more: .*/c\.txt does not exist"):
+        dispatch.validate(o, {"src": "a.txt"}, project)
 
 
 def _noop(ctx, p):

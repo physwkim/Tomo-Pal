@@ -67,6 +67,7 @@ def test_z_defaults_to_the_group_band_of_the_volumes_scan(project, run_job):
     _group(project, ["s"], z_band=ZBand(z=(4, 20), bin=2, tilt_deg=20.0, depth=37))
     path, _ = _volume(project, tag="s", bin=2, tilt_deg=20.0)
     assert run(project, "export.window", volume=path).z == (4, 21)
+    assert run(project, "export.window", volume="v.h5").z == (4, 21)
     # A volume at another tilt takes the band carried there.
     other, _ = _volume(project, shape=(41, 12, 10), name="o.h5", tag="s", bin=2, tilt_deg=30.0)
     lo, hi = band_at((4, 20), 37, 20.0, 30.0, 41)
