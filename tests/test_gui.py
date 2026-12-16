@@ -1469,11 +1469,18 @@ HIDDEN = "GPU 0 is hidden from this process by CUDA_VISIBLE_DEVICES=1"
 
 def _cuda_shows_card_1(monkeypatch):
     """A machine of three cards whose CUDA shows this process card 1 only:
-    a project on GPU 0, as a new one is, is refused as the GUI relaunches."""
+    a project on GPU 0 (`_on_gpu_0`) is refused as the GUI relaunches."""
     cards = ["0000:01:00", "0000:21:00", "0000:41:00"]
     monkeypatch.setattr(gpus, "cards", lambda: cards)
     monkeypatch.setattr(gpus, "devices", lambda: cards[1:2])
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "1")
+
+
+def _on_gpu_0(p: Project) -> Project:
+    """`p` on GPU 0, as Project.create makes it outside the tests, which put
+    it on the test process's own card."""
+    p.commit(lambda f: setattr(f.gpu, "interactive", 0))
+    return p
 
 
 def test_a_project_picked_at_start_on_a_gpu_cuda_does_not_show_is_said_and_the_choice_asked_again(
@@ -1482,6 +1489,7 @@ def test_a_project_picked_at_start_on_a_gpu_cuda_does_not_show_is_said_and_the_c
     from tomo_pal.gui import app as gui_app
 
     _cuda_shows_card_1(monkeypatch)
+    _on_gpu_0(project)
     with monkeypatch.context() as m:
         m.delenv(launch.ENV)
         with pytest.raises(TomoPalError, match=HIDDEN):
@@ -1496,7 +1504,7 @@ def test_a_project_picked_at_start_on_a_gpu_cuda_does_not_show_is_said_and_the_c
         next(b for b in box.buttons() if b.text() == text).click()
 
     def create(dialog):
-        dialog.project = Project.create(new, str(project.raw_root))
+        dialog.project = _on_gpu_0(Project.create(new, str(project.raw_root)))
         return qt.QDialog.Accepted
 
     monkeypatch.setattr(qt.QMessageBox, "exec", choose)
@@ -1509,7 +1517,7 @@ def test_a_project_picked_at_start_on_a_gpu_cuda_does_not_show_is_said_and_the_c
 
 def test_a_project_opened_on_a_gpu_cuda_does_not_show_is_said_and_the_window_stays(app, win, monkeypatch, tmp_path):
     _cuda_shows_card_1(monkeypatch)
-    other = Project.create(tmp_path / "other" / "project.toml", str(win.project.raw_root))
+    other = _on_gpu_0(Project.create(tmp_path / "other" / "project.toml", str(win.project.raw_root)))
     said, again = [], []
     monkeypatch.setattr(prompts, "open_file", lambda *a: str(other.path))
     monkeypatch.setattr(qt.QMessageBox, "warning", lambda parent, title, text: said.append(text))
