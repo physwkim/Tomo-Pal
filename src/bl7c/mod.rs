@@ -28,6 +28,7 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fmt;
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
@@ -147,6 +148,8 @@ pub fn discover(root: &Path) -> Result<Discovery, Error> {
     for raw in f.scans {
         match open(root, &raw) {
             Ok(l) => d.scans.push(l.scan),
+            // Gone since listed.
+            Err(_) if find(root, &raw).is_none() => {}
             Err(e) => d.skipped.push((raw, e.to_string())),
         }
     }
@@ -225,7 +228,8 @@ impl RawData {
 /// a scan when its target is missing. A folder two disks reach is named by
 /// neither: which name is the scan's cannot be told. A folder the walk
 /// cannot read, or would walk or name but for a name not UTF-8, is skipped
-/// and held whole as raw data.
+/// and held whole as raw data. A name gone by the time the walk looks at it
+/// is passed over.
 fn folders(root: &Path) -> Result<Folders, Error> {
     let real = fs::canonicalize(root).map_err(|e| Error::Io(root.to_owned(), e))?;
     let mut w = Walk {
@@ -292,6 +296,7 @@ impl Walk<'_> {
             .and_then(|v| fs::metadata(dir.join(".")).map(|_| v));
         let entries = match listed {
             Ok(v) => v,
+            Err(e) if e.kind() == ErrorKind::NotFound && dir != root => return Ok(()),
             Err(e) if dir != root => {
                 self.raw_data.trees.push(real.to_owned());
                 self.skipped
@@ -318,25 +323,34 @@ impl Walk<'_> {
                     None
                 }
             };
-            if !path.is_dir() {
-                let places = link.then(|| chain(&path));
-                if let Some(places) = places.filter(|p| is_scan(p, None)) {
-                    self.raw_data.met(&places, None);
-                    self.skipped.extend(raw.map(|raw| (raw, TO_GONE.into())));
-                }
+            // A link is read once, here, and passed over as gone if it cannot
+            // be: what follows looks at its target, so one not found is missing.
+            let places = if link {
+                chain(&path)
+            } else {
+                vec![path.clone()]
+            };
+            if link && places.len() == 1 {
                 continue;
             }
-            let real = match fs::canonicalize(&path) {
-                Ok(real) => real,
-                Err(e) => {
+            let to = &places[places.len() - 1];
+            let real = match to.is_dir().then(|| fs::canonicalize(to)) {
+                Some(Ok(real)) => real,
+                Some(Err(e)) if e.kind() != ErrorKind::NotFound => {
                     let why = Error::Io(path, e).to_string();
                     self.skipped.extend(raw.map(|raw| (raw, why)));
+                    continue;
+                }
+                _ => {
+                    if link && is_scan(&places, None) {
+                        self.raw_data.met(&places, None);
+                        self.skipped.extend(raw.map(|raw| (raw, TO_GONE.into())));
+                    }
                     continue;
                 }
             };
             let on_line = |top: &Path| real.starts_with(top) || top.starts_with(&real);
             let lined = on_line(&self.real) || disk.is_some_and(on_line);
-            let places = chain(&path);
             match (link, is_scan(&places, Some(&real))) {
                 (false, true) => {
                     self.raw_data.met(&places, Some(&real));
@@ -445,17 +459,21 @@ fn names(dir: &Path) -> Result<Vec<String>, Error> {
     Ok(v)
 }
 
-/// The scan at `raw` under `root`, with its frame lists and angles.
-pub(crate) fn open(root: &Path, raw: &str) -> Result<Layout, Error> {
-    // Each name as its folder lists it, not as the file system finds it: a
-    // Mac's and Windows's also find another normalization or case. "", "."
-    // and ".." are never listed.
+/// The folder `raw` names under `root`, each name as its folder lists it,
+/// not as the file system finds it: a Mac's and Windows's also find another
+/// normalization or case. "", "." and ".." are never listed.
+fn find(root: &Path, raw: &str) -> Option<PathBuf> {
     let dir = raw.split('/').try_fold(root.to_path_buf(), |dir, name| {
         let mut es = fs::read_dir(&dir).ok()?;
         es.any(|e| e.is_ok_and(|e| e.file_name() == name))
             .then(|| dir.join(name))
     });
-    let Some(dir) = dir.filter(|d| d.is_dir()) else {
+    dir.filter(|d| d.is_dir())
+}
+
+/// The scan at `raw` under `root`, with its frame lists and angles.
+pub(crate) fn open(root: &Path, raw: &str) -> Result<Layout, Error> {
+    let Some(dir) = find(root, raw) else {
         return Err(Error::Refused(format!(
             "raw {raw:?} is no folder under the raw root; pass it as scan.discover \
              lists it: names match byte for byte, and a Mac writes Korean as NFD"
@@ -801,24 +819,30 @@ mod tests {
         assert_eq!(skipped.contains(&"shut"), shut_out, "{skipped:?}");
     }
 
-    /// Imports writing a scratch file and renaming it, and files removed, in
-    /// the root and in a folder on a linked disk: a name listed may be gone
-    /// when looked at.
+    /// Writers making a file, a folder and a scan folder under a scratch
+    /// name, renaming it in and later out and away, and removing and making
+    /// again a link that is a scan by the `.dat` beside it, in the root and
+    /// in a folder on a linked disk: a name listed may be gone when looked
+    /// at.
     #[cfg(unix)]
     #[test]
     fn a_name_gone_between_listing_and_looking_is_passed_over() {
+        use std::os::unix::fs::symlink;
         use std::sync::atomic::{AtomicBool, Ordering};
         let tmp = tempdir();
         let (root, work) = (tmp.join("raw"), tmp.join("away/work"));
         fly4(&root.join("fly/F_00001"));
-        fs::create_dir_all(&work).unwrap();
-        std::os::unix::fs::symlink(tmp.join("away"), root.join("disk2")).unwrap();
+        symlink(tmp.join("away"), root.join("disk2")).unwrap();
+        for dir in [&root, &work] {
+            fs::create_dir_all(dir.join("keep")).unwrap();
+            touch(&dir.join("S.dat"), DAT);
+        }
         let stop = AtomicBool::new(false);
         std::thread::scope(|s| {
             for dir in [&root, &work] {
                 let stop = &stop;
                 s.spawn(move || {
-                    for i in 0.. {
+                    for i in 0usize.. {
                         if stop.load(Ordering::Relaxed) {
                             break;
                         }
@@ -826,22 +850,48 @@ mod tests {
                         fs::write(&part, "").unwrap();
                         fs::rename(&part, dir.join(format!("x{}.h5", i % 8))).unwrap();
                         let _ = fs::remove_file(dir.join(format!("x{}.h5", (i + 4) % 8)));
+                        for name in ["d", "F_"] {
+                            let part = dir.join(format!(".{name}{i}.part"));
+                            match name {
+                                "d" => fs::create_dir_all(part.join("sub")).unwrap(),
+                                _ => fly4(&part),
+                            }
+                            fs::rename(&part, dir.join(format!("{name}{i}"))).unwrap();
+                            let Some(old) = i.checked_sub(4) else {
+                                continue;
+                            };
+                            let gone = dir.join(format!(".{name}{i}.gone"));
+                            fs::rename(dir.join(format!("{name}{old}")), &gone).unwrap();
+                            fs::remove_dir_all(gone).unwrap();
+                        }
+                        let _ = fs::remove_file(dir.join("S_proj"));
+                        symlink("keep", dir.join("S_proj")).unwrap();
                     }
                 });
             }
-            let out = work.join("out.h5");
+            let out = tmp.join("away/out.h5");
+            let real_work = fs::canonicalize(&work).unwrap();
             let tries: Vec<_> = (0..200)
                 .map(|_| {
                     let d = discover(&root).map(|d| named(&d).1.join(" "));
                     let e = import(&root, "fly/F_00001", &out, 1, &mut |_, _| true);
+                    let trees = folders(&root).unwrap().raw_data.trees;
+                    let held: Vec<_> = trees
+                        .into_iter()
+                        .filter(|t| {
+                            let t = t.strip_prefix(&real_work);
+                            t.is_ok_and(|t| t.to_string_lossy().starts_with('d'))
+                        })
+                        .collect();
                     (
                         d.map_err(|e| e.to_string()),
                         matches!(e, Err(Error::Refused(_))),
+                        held,
                     )
                 })
                 .collect();
             stop.store(true, Ordering::Relaxed);
-            let clean = (Ok(String::new()), false);
+            let clean = (Ok(String::new()), false, vec![]);
             let bad: Vec<_> = tries.iter().filter(|t| **t != clean).collect();
             assert!(bad.is_empty(), "{} of 200: {:?}", bad.len(), bad[0]);
         });
