@@ -868,7 +868,7 @@ mod tests {
         fly(&korean);
         fs::create_dir_all(&root).unwrap();
         symlink(&away, root.join("disk2")).unwrap();
-        let _shut = super::super::tests::Shut::new(vec![away.join("shut")]);
+        let _shut = super::super::tests::Shut::new(vec![(away.join("shut"), 0o300)]);
         // Root reads it all the same.
         let shut_out = fs::read_dir(away.join("shut")).is_err();
         let d = super::super::discover(&root).unwrap();

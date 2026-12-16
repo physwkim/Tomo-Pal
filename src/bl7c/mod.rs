@@ -1015,6 +1015,16 @@ mod tests {
         Gone,
     }
 
+    /// How a link's target is written: from node 0, or from the link's
+    /// folder by `..`, or so through `via` (a link in node 0 to the root).
+    #[cfg(unix)]
+    #[derive(Clone, Copy, Debug)]
+    enum Form {
+        Abs,
+        Up,
+        Via,
+    }
+
     /// Node 0 holds `top` and the disks `away` and `other`; `top` holds the
     /// raw root `raw` and no disk.
     #[cfg(unix)]
@@ -1030,16 +1040,19 @@ mod tests {
     struct Model {
         /// (parent, name, a fly scan's metadata in it)
         dirs: Vec<(Option<usize>, String, bool)>,
-        /// (the folder holding it, its name, its target)
-        links: Vec<(usize, String, To)>,
+        /// (the folder holding it, its name, its target, how written)
+        links: Vec<(usize, String, To, Form)>,
         /// `<stem>.dat`: (its folder, stem, what it is)
         dats: Vec<(usize, String, Dat)>,
-        /// The folder of store file `t<i>.txt`, a `.dat`'s text.
-        stores: Vec<usize>,
+        /// Store file `t<i>.txt`, a `.dat`'s text: (its folder, the folder
+        /// of link `u<i>.txt` to it the `.dat` leads through, how both
+        /// links are written)
+        stores: Vec<(usize, Option<usize>, Form)>,
         /// Folders holding a file `n\u{fffd}`.
         odd: Vec<usize>,
-        /// Folders that cannot be listed.
-        shut: Vec<usize>,
+        /// Folders that cannot be listed (0o300) or entered (0o400), and
+        /// that mode.
+        shut: Vec<(usize, u32)>,
     }
 
     #[cfg(unix)]
@@ -1118,23 +1131,39 @@ mod tests {
                 .copied()
                 .filter(|&d| !m.on_line(d, RAW))
                 .collect();
+            let form = |rng: &mut Rng| [Form::Abs, Form::Up, Form::Via][rng.below(3)];
             let disk = |m: &Model, mut d: usize| {
                 while m.dirs[d].0.is_some_and(|p| p != 0) {
                     d = m.dirs[d].0.unwrap();
                 }
                 d
             };
-            for i in 0..2 + rng.below(10) {
-                let at = match rng.below(5) {
+            for i in 0..2 + rng.below(14) {
+                let disk0 = m.links.first().and_then(|l| m.real(l.2));
+                let in_disk: Vec<_> = plain
+                    .iter()
+                    .copied()
+                    .filter(|&d| disk0.is_some_and(|t| m.within(d, t)))
+                    .collect();
+                let at = match rng.below(6) {
                     _ if i == 0 => RAW,
                     0 | 1 => RAW,
                     2 => rng.pick(&raw_holders),
+                    3 if !in_disk.is_empty() => rng.pick(&in_disk),
                     _ => rng.pick(&plain),
                 };
                 let to = match rng.below(10) {
                     // A disk in most seeds.
                     _ if i == 0 => To::Dir(rng.pick(&off_raw)),
-                    0 => To::Link(rng.below(i)),
+                    // Through a scan's place in half of these.
+                    0 | 7 => {
+                        let proj = |j: &usize| m.hops(*j).iter().any(|(_, l)| l.ends_with("_proj"));
+                        let proj: Vec<_> = (0..i).filter(proj).collect();
+                        match rng.below(2) {
+                            0 if !proj.is_empty() => To::Link(rng.pick(&proj)),
+                            _ => To::Link(rng.below(i)),
+                        }
+                    }
                     1 => match m.real(To::Link(rng.below(i))) {
                         Some(t) => {
                             let under: Vec<_> = (0..n).filter(|&d| m.within(d, t)).collect();
@@ -1162,13 +1191,13 @@ mod tests {
                 let t = m.real(to);
                 let tname = t.map_or(String::new(), |t| m.dirs[t].1.clone());
                 let free = t.is_some_and(|t| m.dirs[t].0 != Some(at))
-                    && !m.links.iter().any(|(a, l, _)| *a == at && *l == tname);
+                    && !m.links.iter().any(|(a, l, ..)| *a == at && *l == tname);
                 let name = match rng.below(4) {
-                    0 if tname.ends_with("_proj") && free => tname,
+                    0 | 1 if tname.ends_with("_proj") && free => tname,
                     r => format!(
                         "{}l{i}{}",
                         ["A", "e", "z"][r % 3],
-                        ["", "_proj", "", "_proj", "_proj", "\u{fffd}"][rng.below(6)]
+                        ["", "_proj", "", "_proj", "\u{fffd}_proj", "\u{fffd}"][rng.below(6)]
                     ),
                 };
                 if let Some(stem) = name.strip_suffix("_proj") {
@@ -1176,15 +1205,16 @@ mod tests {
                         m.dats.push((at, stem.into(), Dat::File));
                     }
                 }
-                m.links.push((at, name, to));
+                m.links.push((at, name, to, form(rng)));
             }
             for k in 0..m.dats.len() {
                 m.dats[k].2 = match rng.below(6) {
-                    0 | 1 => {
-                        m.stores.push(1 + rng.below(n - 1));
+                    0..=2 => {
+                        let mid = (rng.below(2) == 0).then(|| 1 + rng.below(n - 1));
+                        m.stores.push((1 + rng.below(n - 1), mid, form(rng)));
                         Dat::Link(m.stores.len() - 1)
                     }
-                    2 => Dat::Gone,
+                    3 => Dat::Gone,
                     _ => Dat::File,
                 };
             }
@@ -1192,13 +1222,46 @@ mod tests {
             let below_top: Vec<_> = plain.iter().copied().filter(|&d| d > RAW).collect();
             for _ in 0..rng.below(3) {
                 m.odd.push(rng.pick(&plain));
-                m.shut.push(rng.pick(&below_top));
+                m.shut.push((rng.pick(&below_top), 0o300));
             }
-            for v in [&mut m.odd, &mut m.shut] {
-                v.sort();
-                v.dedup();
+            m.odd.sort();
+            m.odd.dedup();
+            m.shut.sort();
+            m.shut.dedup();
+            for _ in 0..rng.below(3) {
+                let free: Vec<_> = below_top
+                    .iter()
+                    .copied()
+                    .filter(|&d| m.closable(d))
+                    .collect();
+                if !free.is_empty() {
+                    m.shut.push((rng.pick(&free), 0o400));
+                }
             }
             m
+        }
+
+        /// Folder `d` may be made one that cannot be entered: it holds a
+        /// folder, is on no other shut folder's line, and no link, hop or
+        /// `.dat` leads into it.
+        fn closable(&self, d: usize) -> bool {
+            let into = |n: usize| n != d && self.within(n, d);
+            let held = self.dirs.iter().any(|(p, ..)| *p == Some(d));
+            let lined = self.shut.iter().any(|&(s, _)| self.on_line(s, d));
+            let led = self.links.iter().any(|(_, _, to, _)| match *to {
+                To::Dir(j) => into(j),
+                To::Link(j) => self.within(self.links[j].0, d),
+                To::Gone => false,
+            });
+            let stored = self
+                .stores
+                .iter()
+                .any(|&(s, mid, _)| self.within(s, d) || mid.is_some_and(|m| self.within(m, d)));
+            held && !lined && !led && !stored
+        }
+
+        fn is_shut(&self, a: usize) -> bool {
+            self.shut.iter().any(|&(s, _)| s == a)
         }
 
         /// Folders and scan folders under `at`, three deep at most.
@@ -1212,12 +1275,12 @@ mod tests {
                 match rng.below(7) {
                     0 => self.dirs.push((Some(at), format!("K_{n}{odd}"), true)),
                     1 => {
-                        self.dirs.push((Some(at), format!("S{n}_proj"), false));
-                        self.dats.push((at, format!("S{n}"), Dat::File));
+                        self.dirs.push((Some(at), format!("S{n}{odd}_proj"), false));
+                        self.dats.push((at, format!("S{n}{odd}"), Dat::File));
                     }
                     k => {
                         let name = match k {
-                            2 => format!("P{n}_proj"),
+                            2 => format!("P{n}{odd}_proj"),
                             _ => format!("d{n}{odd}"),
                         };
                         self.dirs.push((Some(at), name, false));
@@ -1244,9 +1307,33 @@ mod tests {
             base.join(os(&self.down(0, n).join("/")))
         }
 
+        /// Folder `n` as a link in folder `from` with node 0 at `base`
+        /// names it, written `form`.
+        fn target(&self, base: &Path, from: usize, n: usize, form: Form) -> PathBuf {
+            let up = |to: usize| {
+                let mut p = PathBuf::from(".");
+                for _ in self.down(to, from) {
+                    p.push("..");
+                }
+                p
+            };
+            match form {
+                Form::Abs => self.path(base, n),
+                Form::Up => {
+                    let mut top = from;
+                    while !self.within(n, top) {
+                        top = self.dirs[top].0.unwrap();
+                    }
+                    up(top).join(os(&self.down(top, n).join("/")))
+                }
+                Form::Via => up(0).join("via/../..").join(os(&self.down(0, n).join("/"))),
+            }
+        }
+
         fn build(&self, base: &Path) {
             use std::os::unix::fs::symlink;
             let path = |n: usize| self.path(base, n);
+            let to = |from: usize, n: usize, form: Form| self.target(base, from, n, form);
             for n in 1..self.dirs.len() {
                 let p = path(n);
                 fs::create_dir_all(&p).unwrap();
@@ -1256,26 +1343,36 @@ mod tests {
                     step_frames(&p);
                 }
             }
-            let store = |k: usize| path(self.stores[k]).join(format!("t{k}.txt"));
-            for k in 0..self.stores.len() {
-                touch(&store(k), DAT);
+            symlink("top/raw", base.join("via")).unwrap();
+            for (k, &(s, mid, form)) in self.stores.iter().enumerate() {
+                touch(&path(s).join(format!("t{k}.txt")), DAT);
+                if let Some(m) = mid {
+                    let file = to(m, s, form).join(format!("t{k}.txt"));
+                    symlink(file, path(m).join(format!("u{k}.txt"))).unwrap();
+                }
             }
             for (d, stem, is) in &self.dats {
-                let p = path(*d).join(format!("{stem}.dat"));
-                match is {
+                let p = path(*d).join(os(&format!("{stem}.dat")));
+                match *is {
                     Dat::File => touch(&p, DAT),
-                    Dat::Link(k) => symlink(store(*k), p).unwrap(),
+                    Dat::Link(k) => {
+                        let file = match self.stores[k] {
+                            (s, None, form) => to(*d, s, form).join(format!("t{k}.txt")),
+                            (_, Some(m), form) => to(*d, m, form).join(format!("u{k}.txt")),
+                        };
+                        symlink(file, p).unwrap()
+                    }
                     Dat::Gone => symlink(p.with_file_name("gone"), p).unwrap(),
                 }
             }
             for &d in &self.odd {
                 touch(&path(d).join(os("n\u{fffd}")), "");
             }
-            for (at, name, to) in &self.links {
-                let target = match *to {
-                    To::Dir(j) => path(j),
-                    To::Link(j) => path(self.links[j].0).join(os(&self.links[j].1)),
-                    To::Gone => path(*at).join("gone"),
+            for (at, name, target, form) in &self.links {
+                let target = match *target {
+                    To::Dir(j) => to(*at, j, *form),
+                    To::Link(j) => to(*at, self.links[j].0, *form).join(os(&self.links[j].1)),
+                    To::Gone => to(*at, *at, *form).join("gone"),
                 };
                 symlink(target, path(*at).join(os(name))).unwrap();
             }
@@ -1314,7 +1411,7 @@ mod tests {
 
         /// The places link `i` leads through, (folder, name), its own first.
         fn hops(&self, i: usize) -> Vec<(usize, &str)> {
-            let (at, name, to) = &self.links[i];
+            let (at, name, to, _) = &self.links[i];
             let mut v = vec![(*at, name.as_str())];
             if let To::Link(j) = to {
                 v.extend(self.hops(*j));
@@ -1332,9 +1429,10 @@ mod tests {
         }
 
         /// The walk of `base` lists folder `a`: `base` itself or a folder in
-        /// one it lists, that can be listed, is no scan and has a UTF-8 name.
+        /// one it lists, that can be listed and entered, is no scan and has
+        /// a UTF-8 name.
         fn read(&self, base: usize, a: usize) -> bool {
-            let shut = self.shut.contains(&a);
+            let shut = self.is_shut(a);
             if a == base {
                 return !shut;
             }
@@ -1354,12 +1452,12 @@ mod tests {
         /// disk, else skipped. A scan folder found by two names is skipped
         /// by both. Every name met that is not UTF-8 is skipped for that
         /// alone; a folder it names that would be walked is held whole, as
-        /// is one that cannot be listed. Last, what is held: each scan folder
-        /// met, each link met that is a scan, and those folders.
+        /// is one that cannot be listed or entered. Last, what is held: each
+        /// scan folder met, each link met that is a scan, and those folders.
         fn expected(&self) -> (Vec<String>, Vec<(String, Why)>, Vec<Held<'_>>) {
             let mut walked = vec![(RAW, String::new())];
             let (mut skipped, mut held) = (Vec::new(), Vec::new());
-            for (i, (at, name, to)) in self.links.iter().enumerate() {
+            for (i, (at, name, to, _)) in self.links.iter().enumerate() {
                 if *at != RAW {
                     continue;
                 }
@@ -1404,7 +1502,7 @@ mod tests {
                         }
                     } else if !utf8(dname) {
                         held.push((vec![], n));
-                    } else if self.shut.contains(&n) {
+                    } else if self.is_shut(n) {
                         skipped.push((name(n, ""), Why::Shut));
                         held.push((vec![], n));
                     }
@@ -1414,7 +1512,12 @@ mod tests {
                         skipped.push((name(a, "n\u{fffd}"), Why::NotUtf8));
                     }
                 }
-                for (i, (at, lname, to)) in self.links.iter().enumerate() {
+                for (d, stem, _) in &self.dats {
+                    if !utf8(stem) && self.read(*base, *d) {
+                        skipped.push((name(*d, &format!("{stem}.dat")), Why::NotUtf8));
+                    }
+                }
+                for (i, (at, lname, to, _)) in self.links.iter().enumerate() {
                     if *at == RAW || !self.read(*base, *at) {
                         continue;
                     }
@@ -1464,7 +1567,7 @@ mod tests {
             self.within(dir, RAW)
                 || held.iter().any(|&(_, t)| self.within(dir, t))
                 || dats.any(|(d, _, is)| {
-                    *d == dir || matches!(is, Dat::Link(k) if self.stores[*k] == dir)
+                    *d == dir || matches!(is, Dat::Link(k) if self.stores[*k].0 == dir)
                 })
         }
     }
@@ -1472,18 +1575,27 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn discover_and_raw_data_follow_the_rule_on_random_linked_trees() {
-        for seed in 0..300 {
+        for seed in 0..2000 {
             let rng = &mut Rng(seed);
             let mut m = Model::new(rng);
             let tmp = tempdir();
             m.build(&tmp);
-            let _shut = Shut::new(m.shut.iter().map(|&n| m.path(&tmp, n)).collect());
-            // Root lists them all the same.
-            let shut = m.shut.iter().copied();
+            let _shut = Shut::new(
+                m.shut
+                    .iter()
+                    .map(|&(n, mode)| (m.path(&tmp, n), mode))
+                    .collect(),
+            );
+            // Root lists and enters them all the same.
+            let open = |p: PathBuf| {
+                let mut it = fs::read_dir(p)?;
+                it.try_for_each(|e| e?.metadata().map(drop))
+            };
+            let shut = std::mem::take(&mut m.shut).into_iter();
             m.shut = shut
-                .filter(|&n| fs::read_dir(m.path(&tmp, n)).is_err())
+                .filter(|&(n, _)| open(m.path(&tmp, n)).is_err())
                 .collect();
-            let root = tmp.join("top/raw");
+            let root = tmp.join(["top/raw", "via"][seed as usize % 2]);
             let d = discover(&root).unwrap();
             let scans: Vec<_> = d.scans.iter().map(|s| s.raw.clone()).collect();
             let skipped: Vec<_> = d
@@ -1705,18 +1817,18 @@ mod tests {
         assert!(e.to_string().ends_with("1 angle rows for 2 frames"), "{e}");
     }
 
-    /// Folders made unlistable (write and search only), listable again when
-    /// this is dropped, before their [`TempDir`] is removed.
+    /// Folders given a mode that shuts them, 0o755 again when this is
+    /// dropped, before their [`TempDir`] is removed.
     #[cfg(unix)]
-    pub(super) struct Shut(Vec<PathBuf>);
+    pub(super) struct Shut(Vec<(PathBuf, u32)>);
 
     #[cfg(unix)]
     impl Shut {
-        pub(super) fn new(dirs: Vec<PathBuf>) -> Shut {
+        pub(super) fn new(dirs: Vec<(PathBuf, u32)>) -> Shut {
             use std::os::unix::fs::PermissionsExt;
             let shut = Shut(dirs);
-            for d in &shut.0 {
-                fs::set_permissions(d, fs::Permissions::from_mode(0o300)).unwrap();
+            for (d, mode) in &shut.0 {
+                fs::set_permissions(d, fs::Permissions::from_mode(*mode)).unwrap();
             }
             shut
         }
@@ -1726,7 +1838,7 @@ mod tests {
     impl Drop for Shut {
         fn drop(&mut self) {
             use std::os::unix::fs::PermissionsExt;
-            for d in &self.0 {
+            for (d, _) in &self.0 {
                 let _ = fs::set_permissions(d, fs::Permissions::from_mode(0o755));
             }
         }
