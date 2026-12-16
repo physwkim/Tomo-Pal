@@ -1,7 +1,7 @@
 name: Release
 
 # A tag's Windows package: the CUDA core and the tomoxide CLI of one build in
-# one wheel, and env-windows.yaml, which installs it with the CUDA runtime from
+# one wheel, and env-windows.yaml, which installs it with CUDA's cuFFT from
 # conda-forge, so a user needs NVIDIA's driver and micromamba, no toolkit,
 # compiler or Rust. Run by hand or on a change to them, it builds and checks
 # them without publishing.
@@ -64,7 +64,7 @@ jobs:
   install:
     name: windows install
     needs: wheel
-    # No CUDA toolkit here: the runtime comes from the environment file.
+    # No CUDA toolkit here: cuFFT comes from the environment file.
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v5

@@ -25,7 +25,7 @@ bindings = "pyo3"
 module-name = "tomo_pal._core"
 # A `-F` on the maturin command line replaces this list, extension-module too.
 features = ["pyo3/extension-module", "cuda"]
-# The wheel links the CUDA runtime the machine has instead of bundling it.
+# The wheel links the cuFFT the machine has instead of bundling it.
 auditwheel = "skip"
 # The tomoxide CLI a release build puts beside the core (recon.BUNDLED).
 include = [{ path = "tomo_pal/bin/*", format = "wheel" }]

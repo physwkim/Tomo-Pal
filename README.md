@@ -58,7 +58,7 @@ refuses a core built from another tomoxide commit.
 
 A release carries a Windows wheel, its CUDA core and tomoxide CLI built for
 compute capability 7.5 to 12.0, and `env-windows.yaml`, which installs it
-with the CUDA 13 runtime from conda-forge: no toolkit, compiler or Rust. With
+with CUDA 13.0's cuFFT from conda-forge: no toolkit, compiler or Rust. With
 the NVIDIA driver R580 or newer and micromamba (step 5 below), download the
 release's `env-windows.yaml` and, in PowerShell:
 
