@@ -171,6 +171,9 @@ def test_the_ops_follow_the_particles_of_a_series_into_itself(stacked, run_job):
     assert tab.artifacts == [str(p.work_dir / "artifacts/s_particle_table.h5")]
     with pytest.raises(Refused, match="structure_particles.h5 is not a table of particles.table"):
         run_job(p, "particles.pair", {"table": seg.artifacts[0], "series_b": "s"})
+    # A table holds voxel_um, labels and solid as a segmentation does; refused at its submit.
+    with pytest.raises(Refused, match="s_particle_table.h5 is particles.table's file, not a segmentation of particles.segment"):
+        dispatch.validate(REGISTRY["particles.table"], {"series": "s", "segmentation": tab.artifacts[0], "voxel_um": VX, "overwrite": True}, p)
     with h5py.File(tab.artifacts[0], "r") as f:
         assert f["labels"].shape == f["ncm"].shape and set(np.unique(f["labels"][()])) == {0, 1, 2}
     pr = run_job(p, "particles.pair", {"table": tab.artifacts[0], "series_b": "s", "turn_max_deg": 0.5})
@@ -220,6 +223,21 @@ def test_a_pair_is_refused_on_other_energies_or_a_table_of_an_earlier_stack(stac
         dispatch.validate(REGISTRY["particles.table"], {"series": "s", "segmentation": seg.artifacts[0], "voxel_um": VX, "overwrite": True}, p)
 
 
+@pytest.mark.slow
+def test_a_table_and_a_pair_are_submitted_with_files_named_from_the_work_directory(stacked, run_job, tmp_path, monkeypatch):
+    p, _ = stacked
+    *_, density, _ = _model()
+    src = p.work_dir / "structure.h5"
+    with h5py.File(src, "w") as f:
+        f["exchange/data"] = (density - 1 / (1 + np.exp(2 * (_speck() - 3)))).astype("f4")
+    seg = run_job(p, "particles.segment", {"volume": str(src), "voxel_um": VX, "z": (0, density.shape[0]), "field_frac": 1.0, "pore_min_d_um": 3.0})
+    tab = run_job(p, "particles.table", {"series": "s", "segmentation": seg.artifacts[0], "voxel_um": VX, "bg_um": 3.0}).artifacts[0]
+    monkeypatch.chdir(tmp_path)
+    t = dispatch.validate(REGISTRY["particles.table"], {"series": "s", "segmentation": "artifacts/structure_particles.h5", "voxel_um": VX, "overwrite": True}, p)
+    assert t.segmentation == seg.artifacts[0]
+    assert dispatch.validate(REGISTRY["particles.pair"], {"table": "artifacts/s_particle_table.h5", "series_b": "s"}, p).table == tab
+
+
 def test_a_table_is_refused_a_file_that_is_no_segmentation(project):
     dispatch.run("project.workflow", {"kind": "lamino", "xanes": True}, project=project, caller="cli")
     bare = project.work_dir / "x_particles.h5"
@@ -227,6 +245,17 @@ def test_a_table_is_refused_a_file_that_is_no_segmentation(project):
         f["labels"] = np.zeros((2, 2, 2), np.int32)
     with pytest.raises(Refused, match="x_particles.h5 is not a segmentation of particles.segment"):
         dispatch.validate(REGISTRY["particles.table"], {"series": "s", "segmentation": str(bare), "voxel_um": VX}, project)
+
+
+def test_a_segment_is_refused_slices_past_the_volume(project):
+    vol = project.work_dir / "v.h5"
+    with h5py.File(vol, "w") as f:
+        f["exchange/data"] = np.zeros((6, 8, 8), np.float32)
+    op = REGISTRY["particles.segment"]
+    for z in ((10, 12), (4, 7)):
+        with pytest.raises(Refused, match=rf"slices \[{z[0]}, {z[1]}\) are outside the 6-slice volume"):
+            dispatch.validate(op, {"volume": str(vol), "voxel_um": VX, "z": z}, project)
+    assert dispatch.validate(op, {"volume": str(vol), "voxel_um": VX, "z": (0, 6)}, project).z == (0, 6)
 
 
 def test_a_particle_with_no_core_voxel_has_spectra_of_none():

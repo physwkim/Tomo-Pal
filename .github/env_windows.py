@@ -1,13 +1,14 @@
 """env-windows.yaml, from env.yaml: the release wheel in place of the build
-tools, and the CUDA runtime from conda-forge in place of the toolkit.
+tools, and CUDA's cuFFT from conda-forge in place of the toolkit.
 
 python .github/env_windows.py env.yaml WHEEL > env-windows.yaml, WHEEL a path
 or the release's URL."""
 
 import sys
 
-# The core and its CLI link cudart and cufft of CUDA 13.
-CUDA = ["cuda-cudart=13.*", "libcufft=12.*"]
+# The core and its CLI load cufft64_12.dll and carry the CUDA runtime
+# linked in; cuda-version holds cuFFT to the CUDA release.yml builds with.
+CUDA = ["cuda-version=13.0", "libcufft"]
 # What only building or testing the package needs.
 LEFT = ("maturin", "pytest")
 

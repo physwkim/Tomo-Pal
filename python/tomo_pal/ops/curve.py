@@ -896,14 +896,10 @@ def _start_recipe(project: Project, prov: dict[str, Any]) -> dict[str, Any]:
 def _bind_start(p: LoopParams | ClimbParams | HoldoutParams | GeometryParams, project: Project) -> Any:
     """Refused at submit for the recipe `volume` starts the op at, which
     recon.run would refuse once the frames are moved."""
-    path = project.work_dir / p.volume
-    if not path.exists():
-        # The dispatcher refuses a missing volume.
-        return p
     try:
-        prov = provenance(path)
+        prov = provenance(p.volume)
     except OSError as e:
-        raise Refused(f"volume: {path} does not read as an h5 volume ({e})") from e
+        raise Refused(f"volume: {p.volume} does not read as an h5 volume ({e})") from e
     _start_recipe(project, prov)
     return p
 

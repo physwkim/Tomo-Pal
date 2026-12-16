@@ -24,14 +24,16 @@ from pathlib import Path
 import h5py
 import numpy as np
 from numpy.fft import irfftn, rfftn
-from pydantic import Field
+from pydantic import Field, ValidationError
 from scipy import ndimage
 
 from tomo_pal import Refused
 from tomo_pal.artifacts import load_h5, save_h5
 from tomo_pal.dispatch import Context
 from tomo_pal.ops.energy import StackParams, StackResult, _stack_out, _stack_reads, _stamp, registered_volumes, stack_keys, stacked
+from tomo_pal.ops.export import _within
 from tomo_pal.ops.registry import InPath, OptOutPath, OutputParams, Result, ZRange, op
+from tomo_pal.ops.volume import data
 from tomo_pal.project import Project, Tag
 
 
@@ -436,7 +438,13 @@ def layer_rows(path: Path, margin: int) -> tuple[int, int]:
     return max(0, int(r.min()) - margin), min(len(t), int(r.max()) + 1 + margin)
 
 
-@op("particles.segment", cost="job", params=SegmentParams, result=SegmentResult, default_out=_segment_out, scans=())
+def _bind_segment(p: SegmentParams, project: Project) -> SegmentParams:
+    if p.z is not None:
+        _within(p.z, data(p.volume).shape[0])
+    return p
+
+
+@op("particles.segment", cost="job", params=SegmentParams, result=SegmentResult, default_out=_segment_out, bind=_bind_segment, scans=())
 def segment(ctx: Context, p: SegmentParams) -> SegmentResult:
     """Particles of reconstruction `volume`, taken below the absorption edge
     where they are the brightest phase: x = (v - local background) /
@@ -527,11 +535,19 @@ def labels_on(
 
 
 def _segmentation(path: str) -> None:
-    """Refused unless `path` is particles.segment's file."""
+    """Refused unless `path` is particles.segment's file, told by the result
+    its meta records: a table holds voxel_um, labels and solid as well."""
     with h5py.File(path, "r") as f:
         held = json.loads(f.attrs.get("meta", "{}"))
-        if "voxel_um" not in held or not {"labels", "solid"} <= set(f):
-            raise Refused(f"{Path(path).name} is not a segmentation of particles.segment")
+    for by, result in (("particles.segment", SegmentResult), ("particles.table", TableResult), ("particles.pair", PairResult)):
+        try:
+            result.model_validate(held)
+        except ValidationError:
+            continue
+        if by == "particles.segment":
+            return
+        raise Refused(f"{Path(path).name} is {by}'s file, not a segmentation of particles.segment")
+    raise Refused(f"{Path(path).name} is not a segmentation of particles.segment")
 
 
 def _bind_table(p: TableParams, project: Project) -> TableParams:

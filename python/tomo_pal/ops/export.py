@@ -36,14 +36,10 @@ class RangeParams(Params):
 def _bind_z(p: RangeParams, project: Project) -> RangeParams:
     """`z` from the z_band of the group of the scan `volume` was made from;
     one given is refused outside the volume."""
-    path = project.work_dir / p.volume
-    if not path.exists():
-        # The dispatcher refuses a missing volume.
-        return p
     if p.z is not None:
-        _within(p.z, data(path).shape[0])
+        _within(p.z, data(p.volume).shape[0])
         return p
-    prov = provenance(path)
+    prov = provenance(p.volume)
     if "tag" not in prov:
         raise Refused(f"{p.volume} has no provenance naming its scan: pass z")
     scan, _ = scans.find(project, prov["tag"])
@@ -54,7 +50,7 @@ def _bind_z(p: RangeParams, project: Project) -> RangeParams:
     missing = f"{p.volume} has no provenance naming its bin and tilt: pass z"
     if "bin" not in prov:
         raise Refused(missing)
-    z0, z1 = units.band_for(zb, prov["bin"], tilt_of(prov, missing), data(path).shape[0])
+    z0, z1 = units.band_for(zb, prov["bin"], tilt_of(prov, missing), data(p.volume).shape[0])
     # The band is inclusive.
     return p.model_copy(update={"z": (z0, z1 + 1)})
 

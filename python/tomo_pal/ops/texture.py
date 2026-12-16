@@ -641,7 +641,7 @@ def _bind_texture(p: TextureParams, project: Project) -> TextureParams:
     of theirs that exists is replaced only with `overwrite`. Fills in
     `volume`, `scans`, `base` and `fit`: what a job reads and writes is told
     by them, not by the volumes, series and fits there are as it runs."""
-    base = _base_fit(project, p.series, None if p.base is None else project.work_dir / p.base)
+    base = _base_fit(project, p.series, None if p.base is None else Path(p.base))
     vol = str(_reference(project, p.series, p.volume)[1])
     over = {"series": p.series, "overwrite": p.overwrite, "volume": vol}
     bound = {}

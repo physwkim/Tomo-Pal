@@ -33,13 +33,18 @@ def open_or_pin(path: str | os.PathLike[str] | None) -> Project | None:
 
 
 def pin(gpu: Callable[[], int]) -> None:
-    """This process re-executed on GPU `gpu()` unless TOMOXIDE_CUDA_DEVICES
-    already names the GPUs or CUDA shows it none, as on a machine without
-    NVIDIA's driver, where it runs on the CPU; refused for a card CUDA does not
-    show it."""
-    if ENV in os.environ or not gpus.devices():
+    """This process re-executed on GPU `gpu()`, as `device` names it, unless
+    TOMOXIDE_CUDA_DEVICES already names the GPUs or `device` is None."""
+    if ENV in os.environ or (d := device(gpu())) is None:
         return
-    replace([sys.executable, *sys.orig_argv[1:]], {**os.environ, ENV: str(gpus.device(gpu()))})
+    replace([sys.executable, *sys.orig_argv[1:]], {**os.environ, ENV: str(d)})
+
+
+def device(card: int) -> int | None:
+    """The CUDA device `pin` names GPU `card` by; None where CUDA shows this
+    process none, as on a machine without NVIDIA's driver, where it runs on
+    the CPU. Refused for a card CUDA does not show it."""
+    return gpus.device(card) if gpus.devices() else None
 
 
 def replace(argv: list[str], env: dict[str, str]) -> NoReturn:

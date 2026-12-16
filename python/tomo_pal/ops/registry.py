@@ -110,7 +110,8 @@ class Op:
     # submitted with and `default_out` names the file from them. It must
     # leave filled params as they are: the job validates them again. What
     # the op refuses by its params and the project alone it refuses here: a
-    # job at its submit.
+    # job at its submit. It gets the input paths given resolved and checked
+    # (`InPath`); those it fills in are resolved and checked after it.
     bind: Callable[[Any, Any], Any] | None = None
     # (ctx, params) -> None: the op's work that needs no GPU, which the
     # dispatcher runs before waiting for one, so the GPU stays free through it.

@@ -46,7 +46,7 @@ from test_scan import _frames
 from vispy.app.canvas import MouseEvent
 from vispy.gloo.gl import _gl2
 
-from tomo_pal import Exists, TomoPalError, _core, dispatch, jobs, launch, remote, scans
+from tomo_pal import Exists, TomoPalError, _core, dispatch, gpus, jobs, launch, remote, scans
 from tomo_pal.artifacts import load_h5, save_h5
 from tomo_pal.gui import prompts, status
 from tomo_pal.gui.actions import ACTIONS, RunOpDialog
@@ -69,7 +69,7 @@ from tomo_pal.ops.registry import OutPath, OutputParams, Params, Result, build
 from tomo_pal.ops.align import Rival, SweepResult, Verdict
 from tomo_pal.ops.raw import RangeResult, TiltFlowResult
 from tomo_pal.ops.volume import FocusResult
-from tomo_pal.project import Energy, ZBand
+from tomo_pal.project import Energy, Project, ZBand
 from tomo_pal.render import to_u8, window
 
 
@@ -414,6 +414,20 @@ def test_a_job_refused_for_what_exists_is_submitted_again_with_overwrite_on_a_ye
         assert (got, sent, failed) == ("the job", [{"volume": "v.h5"}, {"volume": "v.h5", "overwrite": True}], [])
     else:
         assert (got, sent, failed) == (None, [{"volume": "v.h5"}], ["out: v_bin2.h5 exists; pass overwrite to replace it"])
+
+
+def test_a_call_on_a_project_file_half_edited_is_told_as_its_failure(app, scene):
+    runner, failed, told = Runner(scene, lambda q: False), [], []
+    runner.failed.connect(lambda op, m: failed.append((op, m)))
+    scene.path.write_text("[project\n")
+    try:
+        assert runner.submit("export.bin", {"volume": "v.h5"}) is None
+        runner.run("log.tail", {}, lambda r: pytest.fail("ran"), failed=told.append)
+        assert pump(app, 10, lambda: told)
+    finally:
+        runner.shutdown()
+    why = "TOMLDecodeError: Expected ']' at the end of a table declaration (at line 1, column 9)"
+    assert failed == [("export.bin", why), ("log.tail", why)] and told == [why]
 
 
 def test_shutdown_cancels_the_call_running_and_nothing_is_told_after(app, project, monkeypatch):
@@ -1450,6 +1464,68 @@ def test_a_project_chosen_at_start_that_does_not_load_is_said_and_the_choice_ask
     assert len(asked) == 2 and len(said) == 1 and said[0].startswith(f"{bad}: ")
 
 
+HIDDEN = "GPU 0 is hidden from this process by CUDA_VISIBLE_DEVICES=1"
+
+
+def _cuda_shows_card_1(monkeypatch):
+    """A machine of three cards whose CUDA shows this process card 1 only:
+    a project on GPU 0 (`_on_gpu_0`) is refused as the GUI relaunches."""
+    cards = ["0000:01:00", "0000:21:00", "0000:41:00"]
+    monkeypatch.setattr(gpus, "cards", lambda: cards)
+    monkeypatch.setattr(gpus, "devices", lambda: cards[1:2])
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "1")
+
+
+def _on_gpu_0(p: Project) -> Project:
+    """`p` on GPU 0, as Project.create makes it outside the tests, which put
+    it on the test process's own card."""
+    p.commit(lambda f: setattr(f.gpu, "interactive", 0))
+    return p
+
+
+def test_a_project_picked_at_start_on_a_gpu_cuda_does_not_show_is_said_and_the_choice_asked_again(
+    app, project, monkeypatch, tmp_path
+):
+    from tomo_pal.gui import app as gui_app
+
+    _cuda_shows_card_1(monkeypatch)
+    _on_gpu_0(project)
+    with monkeypatch.context() as m:
+        m.delenv(launch.ENV)
+        with pytest.raises(TomoPalError, match=HIDDEN):
+            launch.open_or_pin(project.path)
+    on_1 = Project.create(tmp_path / "on1" / "project.toml", str(project.raw_root))
+    on_1.commit(lambda f: setattr(f.gpu, "interactive", 1))
+    new = tmp_path / "new" / "project.toml"
+    clicks, picked, said = ["Open…", "Create…", "Open…"], [str(project.path), str(on_1.path)], []
+
+    def choose(box):
+        text = clicks.pop(0)
+        next(b for b in box.buttons() if b.text() == text).click()
+
+    def create(dialog):
+        dialog.project = _on_gpu_0(Project.create(new, str(project.raw_root)))
+        return qt.QDialog.Accepted
+
+    monkeypatch.setattr(qt.QMessageBox, "exec", choose)
+    monkeypatch.setattr(qt.QFileDialog, "getOpenFileName", lambda *a: (picked.pop(0), "project.toml"))
+    monkeypatch.setattr(NewProjectDialog, "exec", create)
+    monkeypatch.setattr(qt.QMessageBox, "warning", lambda parent, title, text: said.append(text))
+    assert gui_app._choose() == str(on_1.path)
+    assert clicks == [] and said == [f"{project.path}: {HIDDEN}", f"{new.resolve()}: {HIDDEN}"]
+
+
+def test_a_project_opened_on_a_gpu_cuda_does_not_show_is_said_and_the_window_stays(app, win, monkeypatch, tmp_path):
+    _cuda_shows_card_1(monkeypatch)
+    other = _on_gpu_0(Project.create(tmp_path / "other" / "project.toml", str(win.project.raw_root)))
+    said, again = [], []
+    monkeypatch.setattr(prompts, "open_file", lambda *a: str(other.path))
+    monkeypatch.setattr(qt.QMessageBox, "warning", lambda parent, title, text: said.append(text))
+    win.reopen.connect(again.append)
+    win._open()
+    assert said == [f"{other.path}: {HIDDEN}"] and not again and win.isVisible()
+
+
 @pytest.mark.parametrize("console", [False, True])
 @pytest.mark.parametrize("argv", [["--project", "bad"], ["--bogus"]])
 def test_a_start_error_is_said_on_the_console_else_in_a_message_box(app, monkeypatch, tmp_path, capsys, argv, console):
@@ -1765,6 +1841,41 @@ def test_an_instant_op_shows_its_figure_and_a_job_its_end(app, win):
     t = win.jobs.table
     assert t.columnWidth(0) >= t.sizeHintForColumn(0) > t.horizontalHeader().defaultSectionSize()
     dialog.close()
+
+
+def test_an_op_dialogs_run_leaves_another_dialogs_call_running(app, win, monkeypatch):
+    started, gate, asked = threading.Event(), threading.Event(), []
+
+    def run(name, params, *, cancel, **kw):
+        """The first call waits for the gate or its cancel."""
+        if not started.is_set():
+            started.set()
+            while not (gate.is_set() or cancel.is_cancelled()):
+                time.sleep(0.01)
+            if cancel.is_cancelled():
+                raise TomoPalError("cancelled")
+        return Result()
+
+    monkeypatch.setattr(dispatch, "run", run)
+    monkeypatch.setattr(qt.QMessageBox, "question", lambda *a: asked.append(a[-1]) or qt.QMessageBox.Yes)
+    first, second = RunOpDialog(win, "log.tail"), RunOpDialog(win, "log.tail")
+    first.run.click()
+    assert started.wait(10)
+    second.run.click()
+    gate.set()
+    shown = json.dumps(Result().model_dump(mode="json"), indent=1)
+    assert pump(app, 10, lambda: first.text.toPlainText() == shown == second.text.toPlainText())
+    assert asked == []
+    # Its own next run asks, as a click's call does.
+    gate.clear()
+    started.clear()
+    first.run.click()
+    assert started.wait(10)
+    first.run.click()
+    gate.set()
+    assert asked == ["log.tail is still running. Cancel it?"]
+    first.close()
+    second.close()
 
 
 def test_the_op_dialog_opens_on_its_first_op_when_the_project_refuses_the_one_asked(app, win):

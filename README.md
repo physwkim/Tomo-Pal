@@ -39,12 +39,14 @@ other op runs, and the GPU ops are refused:
 micromamba run -n tomo-pal maturin develop --release -F pyo3/extension-module
 ```
 
-The CUDA kernels are built for compute capability 7.5 to 9.0
-(`TOMOXIDE_CUDA_ARCH`, default `75;80;86;89;90`). For another GPU, set it to
-the GPU's own before building, `120` for the RTX 50 series (on Windows
-`setx TOMOXIDE_CUDA_ARCH 120`, then a new prompt). This shows it:
-`nvidia-smi --query-gpu=name,compute_cap --format=csv`. CUDA 13's cuFFT
-supports no GPU below 7.5.
+The CUDA kernels are built for compute capability 7.5, 8.0, 8.6, 8.9, 9.0
+and 12.0 (`TOMOXIDE_CUDA_ARCH`, default `75;80;86;89;90;120`, less what the
+installed `nvcc` cannot target), as machine code only: a GPU of another
+compute capability gets no kernel. For one, set `TOMOXIDE_CUDA_ARCH` to that
+list with the GPU's own added before building; this shows it:
+`nvidia-smi --query-gpu=name,compute_cap --format=csv`. A value set with
+`setx` stays for every later build. CUDA 13's cuFFT supports no GPU below
+7.5.
 
 `maturin develop` installs the package editable into the `tomo-pal`
 environment with the commands `tomo-pal-gui`, `tomo-pal-mcp` and
@@ -57,10 +59,10 @@ refuses a core built from another tomoxide commit.
 ### Windows, from a release
 
 A release carries a Windows wheel, its CUDA core and tomoxide CLI built for
-compute capability 7.5 to 12.0, and `env-windows.yaml`, which installs it
-with the CUDA 13 runtime from conda-forge: no toolkit, compiler or Rust. With
-the NVIDIA driver R580 or newer and micromamba (step 5 below), download the
-release's `env-windows.yaml` and, in PowerShell:
+compute capability 7.5, 8.0, 8.6, 8.9, 9.0 and 12.0, and `env-windows.yaml`,
+which installs it with CUDA 13.0's cuFFT from conda-forge: no toolkit,
+compiler or Rust. With the NVIDIA driver R580 or newer and micromamba (step
+5 below), download the release's `env-windows.yaml` and, in PowerShell:
 
 ```powershell
 micromamba create -f env-windows.yaml
