@@ -684,6 +684,16 @@ def test_a_tomo_project_hides_what_only_a_tilted_axis_has_and_empties_its_tilts(
     assert energy <= set(RunOpDialog(win, None)._names)
 
 
+def test_chemistry_shows_in_a_xanes_project_only_as_the_workflow_switches(app, win):
+    for kind, xanes in (("lamino", False), ("tomo", False), ("tomo", True), ("lamino", True), ("lamino", False)):
+        dispatch.run("project.workflow", {"kind": kind, "xanes": xanes}, project=win.project, caller="gui")
+        win.on_project()
+        assert win.shown("Chemistry") is xanes, (kind, xanes)
+    # particles.segment, which a single-energy volume takes, is run from the dialog, under Volume.
+    d = RunOpDialog(win, "particles.segment")
+    assert d.combo.currentText().startswith("Volume · particles.segment")
+
+
 def test_aligns_sections_are_numbered_in_the_order_shown(app, win):
     align = win.tabs["Align"]
     boxes = align.method.parentWidget().parentWidget().findChildren(qt.QGroupBox)
