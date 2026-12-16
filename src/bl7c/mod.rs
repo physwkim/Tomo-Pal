@@ -830,6 +830,12 @@ mod tests {
     fn a_name_gone_between_listing_and_looking_is_passed_over() {
         use std::os::unix::fs::symlink;
         use std::sync::atomic::{AtomicBool, Ordering};
+        struct Stop<'a>(&'a AtomicBool);
+        impl Drop for Stop<'_> {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Relaxed);
+            }
+        }
         let tmp = tempdir();
         let (root, work) = (tmp.join("raw"), tmp.join("away/work"));
         fly4(&root.join("fly/F_00001"));
@@ -840,6 +846,7 @@ mod tests {
         }
         let stop = AtomicBool::new(false);
         std::thread::scope(|s| {
+            let _stop = Stop(&stop);
             for dir in [&root, &work] {
                 let stop = &stop;
                 s.spawn(move || {
@@ -891,7 +898,6 @@ mod tests {
                     )
                 })
                 .collect();
-            stop.store(true, Ordering::Relaxed);
             let clean = (Ok(String::new()), false, vec![]);
             let bad: Vec<_> = tries.iter().filter(|t| **t != clean).collect();
             assert!(bad.is_empty(), "{} of 200: {:?}", bad.len(), bad[0]);
