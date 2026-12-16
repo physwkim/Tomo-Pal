@@ -281,11 +281,11 @@ impl Walk<'_> {
     /// link `dir` is reached through.
     fn walk(&mut self, dir: &Path, real: &Path, disk: Option<&Path>) -> Result<(), Error> {
         let root = self.root;
-        // An entry's metadata fails in a folder listed but not entered (r--).
-        let listed = fs::read_dir(dir).and_then(|it| {
-            it.map(|e| e.and_then(|e| e.metadata().map(|_| e)))
-                .collect::<Result<Vec<_>, _>>()
-        });
+        // A folder listed but not entered (r--) is told by `dir/.`, not by an
+        // entry, which may be gone by the time it is looked at.
+        let listed = fs::read_dir(dir)
+            .and_then(|it| it.collect::<Result<Vec<_>, _>>())
+            .and_then(|v| fs::metadata(dir.join(".")).map(|_| v));
         let entries = match listed {
             Ok(v) => v,
             Err(e) if dir != root => {
@@ -789,6 +789,52 @@ mod tests {
         assert_eq!(skipped.contains(&"shut"), shut_out, "{skipped:?}");
     }
 
+    /// Imports writing a scratch file and renaming it, and files removed, in
+    /// the root and in a folder on a linked disk: a name listed may be gone
+    /// when looked at.
+    #[cfg(unix)]
+    #[test]
+    fn a_name_gone_between_listing_and_looking_is_passed_over() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let tmp = tempdir();
+        let (root, work) = (tmp.join("raw"), tmp.join("away/work"));
+        fly4(&root.join("fly/F_00001"));
+        fs::create_dir_all(&work).unwrap();
+        std::os::unix::fs::symlink(tmp.join("away"), root.join("disk2")).unwrap();
+        let stop = AtomicBool::new(false);
+        std::thread::scope(|s| {
+            for dir in [&root, &work] {
+                let stop = &stop;
+                s.spawn(move || {
+                    for i in 0.. {
+                        if stop.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        let part = dir.join(format!(".x{i}.part"));
+                        fs::write(&part, "").unwrap();
+                        fs::rename(&part, dir.join(format!("x{}.h5", i % 8))).unwrap();
+                        let _ = fs::remove_file(dir.join(format!("x{}.h5", (i + 4) % 8)));
+                    }
+                });
+            }
+            let out = work.join("out.h5");
+            let tries: Vec<_> = (0..200)
+                .map(|_| {
+                    let d = discover(&root).map(|d| named(&d).1.join(" "));
+                    let e = import(&root, "fly/F_00001", &out, 1, &mut |_, _| true);
+                    (
+                        d.map_err(|e| e.to_string()),
+                        matches!(e, Err(Error::Refused(_))),
+                    )
+                })
+                .collect();
+            stop.store(true, Ordering::Relaxed);
+            let clean = (Ok(String::new()), false);
+            let bad: Vec<_> = tries.iter().filter(|t| **t != clean).collect();
+            assert!(bad.is_empty(), "{} of 200: {:?}", bad.len(), bad[0]);
+        });
+    }
+
     #[cfg(unix)]
     #[test]
     fn discover_follows_a_link_to_a_folder_it_has_not_visited_only() {
@@ -1241,12 +1287,11 @@ mod tests {
             m
         }
 
-        /// Folder `d` may be made one that cannot be entered: it holds a
-        /// folder, is on no other shut folder's line, and no link, hop or
-        /// `.dat` leads into it.
+        /// Folder `d` may be made one that cannot be entered: it is on no
+        /// other shut folder's line, and no link, hop or `.dat` leads into
+        /// it.
         fn closable(&self, d: usize) -> bool {
             let into = |n: usize| n != d && self.within(n, d);
-            let held = self.dirs.iter().any(|(p, ..)| *p == Some(d));
             let lined = self.shut.iter().any(|&(s, _)| self.on_line(s, d));
             let led = self.links.iter().any(|(_, _, to, _)| match *to {
                 To::Dir(j) => into(j),
@@ -1257,7 +1302,7 @@ mod tests {
                 .stores
                 .iter()
                 .any(|&(s, mid, _)| self.within(s, d) || mid.is_some_and(|m| self.within(m, d)));
-            held && !lined && !led && !stored
+            !lined && !led && !stored
         }
 
         fn is_shut(&self, a: usize) -> bool {
@@ -1587,10 +1632,7 @@ mod tests {
                     .collect(),
             );
             // Root lists and enters them all the same.
-            let open = |p: PathBuf| {
-                let mut it = fs::read_dir(p)?;
-                it.try_for_each(|e| e?.metadata().map(drop))
-            };
+            let open = |p: PathBuf| fs::read_dir(&p).and(fs::metadata(p.join(".")));
             let shut = std::mem::take(&mut m.shut).into_iter();
             m.shut = shut
                 .filter(|&(n, _)| open(m.path(&tmp, n)).is_err())
