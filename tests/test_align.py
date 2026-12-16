@@ -861,6 +861,17 @@ def test_a_curve_op_declares_every_file_it_and_its_parts_write_or_remove(project
         (artifacts / theirs).touch()
         assert str((artifacts / theirs).resolve()) not in dispatch.writes(op, p, project), name
         (artifacts / theirs).unlink()
+    # A file of its names that is a link to one elsewhere is left all the same.
+    elsewhere = project.work_dir / "elsewhere.h5"
+    elsewhere.touch()
+    for name, more, link in [
+        ("align.curve_loop", {"max_rounds": 2}, "n_curve21.h5"),
+        ("align.geometry_loop", {"method": "rounds", "max_rounds": 2, "max_cycles": 2}, "n_curve21.h5"),
+        ("align.curve_holdout", {"method": "loop"}, "n_even_moved_curve21.h5"),
+    ]:
+        (artifacts / link).symlink_to(elsewhere)
+        dispatch.validate(REGISTRY[name], {"tag": "a", "volume": "c.h5", "new_tag": "n", "overwrite": True} | more, project)
+        (artifacts / link).unlink()
 
 
 @pytest.mark.gpu
@@ -870,6 +881,13 @@ def test_an_overwriting_curve_loop_removes_what_an_earlier_run_left_at_its_submi
     earlier, theirs = project.work_dir / "artifacts/m2_curve20.h5", project.work_dir / "artifacts/m2_curve30.h5"
     earlier.parent.mkdir(exist_ok=True)
     earlier.touch()
+    # Files of its names that are links: to a file elsewhere, and to another of its names.
+    elsewhere, linked = project.work_dir / "elsewhere.h5", earlier.with_name("m2_curve21.h5")
+    elsewhere.touch()
+    linked.symlink_to(elsewhere)
+    twin, target = earlier.with_name("m2_curve22.h5"), earlier.with_name("m2_curve23.h5")
+    target.touch()
+    twin.symlink_to(target)
     made = []
 
     def measured(at, _):
@@ -881,6 +899,8 @@ def test_an_overwriting_curve_loop_removes_what_an_earlier_run_left_at_its_submi
     params = {"tag": "m", "volume": v, "new_tag": "m2", "max_rounds": 2, "overwrite": True}
     run_job(project, "align.curve_loop", params, progress=measured)
     assert not earlier.exists() and theirs.exists()
+    assert not os.path.lexists(linked) and elsewhere.exists()
+    assert not os.path.lexists(twin) and not target.exists()
 
 
 @pytest.mark.gpu

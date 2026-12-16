@@ -993,19 +993,20 @@ def _left(
     project: Project, new_tag: str, names: str, mine: Iterable[str | Path | None], left: list[str] | None
 ) -> list[str]:
     """The files artifacts/<new_tag>_<names>.h5 an earlier run left, which an
-    overwriting run removes, but `mine`, which it writes or is seeded with:
+    overwriting run removes by those names, a link and not what it links to,
+    but `mine`, which it writes or is seeded with:
     `left`, those its bind found, else, of params no bind filled in, those
     there are now. An earlier run of more rounds or cycles left them where
     an overwriting one writes fewer, and they would pass for its own.
     Refused where one of `left` is no such file."""
     kept = _kept_of(project.work_dir / q for q in mine if q)
-    if left is None:
-        return [str(f.resolve()) for f in _named(project, new_tag, names) if f.resolve() not in kept]
     at, own = (project.work_dir / "artifacts").resolve(), _own(new_tag, names)
-    paths = [(project.work_dir / f).resolve() for f in left]
+    if left is None:
+        return [str(at / f.name) for f in _named(project, new_tag, names) if f.resolve() not in kept]
+    paths = [(project.work_dir / f).parent.resolve() / Path(f).name for f in left]
     if bad := [f for f in paths if f.parent != at or not own.fullmatch(f.name)]:
         raise Refused(f"left: {bad[0]} is no file of a run into {new_tag}")
-    return [str(f) for f in paths if f not in kept]
+    return [str(f) for f in paths if f.resolve() not in kept]
 
 
 def _clear_left(left: Iterable[str | Path], mine: Iterable[str | Path | None]) -> None:
