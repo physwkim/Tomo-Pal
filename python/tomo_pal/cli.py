@@ -63,7 +63,7 @@ def main(argv: list[str] | None = None) -> int:
             raise Refused(f"--gpu: {a.op} is no job op on a GPU")
         if job:
             gpu = (a.gpu if a.gpu is not None else _shell_gpu()) if op.gpu else None
-            st = jobs.submit(project, a.op, params, "cli", gpu=gpu)
+            st = jobs.submit(project, a.op, params, "cli", gpus=None if gpu is None else [gpu])
             return _follow(project, st)
         # Stdout is the result's: what an op writes there goes to stderr.
         cancel = _core.CancelToken()
@@ -140,7 +140,7 @@ def _follow(project: Project, st: jobs.JobState) -> int:
     old = signal.signal(signal.SIGINT, lambda *_: interrupted.set())
     shown, sent = None, False
     try:
-        print(f"job {st.id}" + ("" if st.gpu is None else f" on GPU {st.gpu}"), file=sys.stderr)
+        print(f"job {st.id}" + (f" for {gpus.named(st.pool)}" if st.pool else ""), file=sys.stderr)
         with open(jobs.jobs_dir(project) / st.id / "out.log", "rb") as log:
             while True:
                 st = jobs.get(project, st.id)

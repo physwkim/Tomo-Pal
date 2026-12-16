@@ -77,20 +77,27 @@ def masked(monkeypatch):
     monkeypatch.setattr(dispatch.gpus, "cards", lambda: ["0000:01:00", "0000:21:00", "0000:41:00"])
     monkeypatch.setattr(dispatch.gpus, "devices", lambda: ["0000:41:00", "0000:01:00"])
     monkeypatch.setattr(dispatch._core, "cuda_devices", lambda: [0])
-    dispatch.process_gpu.cache_clear()
+    dispatch.process_gpus.cache_clear()
     yield
-    dispatch.process_gpu.cache_clear()
+    dispatch.process_gpus.cache_clear()
 
 
 @pytest.fixture
 def run_job():
-    """Run a job op in-process as its job process will, with this process's
-    GPU, if CUDA shows it one, as the project's batch GPU."""
+    """Run a job op in-process as its job process will, a GPU op's holding
+    this process's GPU, if CUDA shows it one, as the project's batch GPU."""
 
     def run(project, name, params, progress=None, cancel=None):
-        if GPU is not None and project.data.gpu.batch != [GPU]:
+        at = {"project": project, "caller": "cli", "progress": progress, "cancel": cancel}
+        if GPU is None or not REGISTRY[name].gpu:
+            return dispatch.run_job(name, params, **at)
+        if project.data.gpu.batch != [GPU]:
             project.commit(lambda f: setattr(f.gpu, "batch", [GPU]))
-        return dispatch.run_job(name, params, project=project, caller="cli", progress=progress, cancel=cancel)
+        # Checked once, as at a submit: the job runs on the params it records.
+        params = dispatch.validate(REGISTRY[name], params, project).model_dump(mode="json")
+        dispatch.prepare_job(name, params, **at)
+        with dispatch.gpu_lock(GPU, None):
+            return dispatch.run_job(name, params, gpus=[GPU], **at)
 
     return run
 

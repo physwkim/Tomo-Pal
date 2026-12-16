@@ -9,6 +9,7 @@ from typing import Any
 
 from silx.gui import qt
 
+from tomo_pal import gpus
 from tomo_pal.artifacts import load_h5
 from tomo_pal.jobs import JobState
 from tomo_pal.mcp import figures
@@ -198,7 +199,7 @@ class RunOpDialog(qt.QDialog):
                 self.text.setPlainText("refused: see the status bar")
                 return
             self._job = st.id
-            self.text.setPlainText(f"job {st.id} submitted on GPU {st.gpu}" if st.gpu is not None else f"job {st.id}")
+            self.text.setPlainText(f"job {st.id} submitted for {gpus.named(st.pool)}" if st.pool else f"job {st.id}")
             return
 
         def fail(msg: str) -> None:

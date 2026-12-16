@@ -17,6 +17,7 @@ from silx import config
 from silx.gui import qt
 from silx.gui.plot import Plot1D, PlotWidget
 
+from tomo_pal import gpus
 from tomo_pal.artifacts import load_h5
 from tomo_pal.gui import prompts
 from tomo_pal.gui.actions import figure_name, job_figure, save_figure
@@ -370,7 +371,7 @@ class Tab(qt.QWidget):
         if st is not None and not st.active:
             self.say(f"{op}: job {st.id} ran these params; its result is shown", 10)
         elif st is not None:
-            self.say(f"{op}: job {st.id} queued" + ("" if st.gpu is None else f" for GPU {st.gpu}"), 10)
+            self.say(f"{op}: job {st.id} queued" + (f" for {gpus.named(st.pool)}" if st.pool else ""), 10)
         return st
 
     def figure(self, op: str, r: Result) -> str | None:

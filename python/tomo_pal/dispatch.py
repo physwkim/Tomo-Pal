@@ -9,9 +9,9 @@ import errno
 import json
 import os
 import time
-from contextlib import ExitStack, contextmanager
+from contextlib import AbstractContextManager, ExitStack, contextmanager
 from functools import cache
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import IO, Any, Callable, Iterator, Literal
@@ -128,7 +128,7 @@ class Context:
     caller: Caller
     progress: Progress  # raises `Cancelled` once `cancel` fired
     cancel: _core.CancelToken  # for a tomoxide call that takes one
-    gpu: int | None = None
+    gpus: list[int] = field(default_factory=list)  # the cards its GPU work runs on
 
     def waiting(self, what: str) -> Callable[[], None]:
         """What a lock calls once another holds it: reports waiting for
@@ -163,13 +163,34 @@ def run_job(
     *,
     project: Project,
     caller: Caller,
+    gpus: list[int] | None = None,
     progress: Progress | None = None,
     cancel: _core.CancelToken | None = None,
 ) -> Result:
-    """Run job op `name` in this job process, a GPU op on one of the project's
-    batch GPUs, waiting for it as long as other jobs hold it. `cancel` as
+    """Run job op `name` in this job process, a GPU op on batch GPUs `gpus`,
+    which this process holds and its CUDA runs on (`jobs.run`). `cancel` as
     `run`'s."""
-    return _run(name, params, project, caller, progress, None, job=True, cancel=cancel)
+    return _run(name, params, project, caller, progress, None, job=True, cancel=cancel, cards=gpus or [])
+
+
+def prepare_job(
+    name: str,
+    params: dict[str, Any] | Params,
+    *,
+    project: Project,
+    caller: Caller,
+    progress: Progress | None = None,
+    cancel: _core.CancelToken | None = None,
+) -> None:
+    """What job op `name` does in its job process before it takes its GPUs:
+    check `params` and run its `prepare`. Unlogged: the call is logged
+    where it runs on them, or by the caller where this raises."""
+    if cancel is None:
+        cancel = _core.CancelToken()
+    op = lookup(name, job=True)
+    p = validate(op, params, project)
+    if op.prepare is not None:
+        op.prepare(Context(project, caller, _heeding(cancel, progress), cancel), p)
 
 
 def _run(
@@ -181,6 +202,7 @@ def _run(
     gpu_wait_s: float | None,
     job: bool,
     cancel: _core.CancelToken | None,
+    cards: list[int] | None = None,
 ) -> Result:
     if cancel is None:
         cancel = _core.CancelToken()
@@ -201,21 +223,25 @@ def _run(
                 from tomo_pal import jobs  # it imports this module
 
                 held.enter_context(jobs.claimed(project, f"{name} ({caller})", reads(op, p, project), outs))
-            if op.prepare is not None:
+            if op.prepare is not None and not (op.gpu and job):
                 op.prepare(ctx, p)
-            if op.gpu:
-                gpu = process_gpu()
-                gpus = project.data.gpu.batch if job else [project.data.gpu.interactive]
-                if gpu not in gpus:
+            if op.gpu and job:
+                batch = project.data.gpu.batch
+                if not cards or not set(cards) <= set(batch):
+                    raise Refused(f"{name} runs on batch GPUs {batch}; its job holds {cards or 'none'}")
+                if sorted(process_gpus()) != sorted(cards):
+                    raise Refused(f"{name} runs on its job's {gpus.named(cards)}; this process's CUDA runs on {process_gpus()}")
+                ctx.gpus = list(cards)
+                ctx.progress(0.0, f"on {gpus.named(cards)}")
+            elif op.gpu:
+                gpu, mine = process_gpu(), project.data.gpu.interactive
+                if gpu != mine:
                     on = "no single GPU" if gpu is None else f"GPU {gpu}"
-                    which = "a batch GPU" if job else "the interactive GPU"
                     raise Refused(
-                        f"{name} runs on {which} {gpus if job else gpus[0]}; this process's "
+                        f"{name} runs on the interactive GPU {mine}; this process's "
                         f"CUDA runs on {on} (start it with TOMOXIDE_CUDA_DEVICES set to one)"
                     )
-                ctx.gpu = held.enter_context(gpu_lock(gpu, gpu_wait_s, ctx.waiting(f"GPU {gpu}"), cancel))
-                if gpu_wait_s is None:
-                    ctx.progress(0.0, f"on GPU {gpu}")
+                ctx.gpus = [held.enter_context(gpu_lock(gpu, gpu_wait_s, ctx.waiting(f"GPU {gpu}"), cancel))]
             r = op.fn(ctx, p)
         if not isinstance(r, op.result):
             raise TypeError(f"{name} returned {type(r).__name__}, not {op.result.__name__}")
@@ -431,27 +457,46 @@ def _resolve_outputs(op: Op, p: Params, project: Project) -> Params:
 
 
 @cache
+def process_gpus() -> list[int]:
+    """The GPUs tomoxide runs this process's CUDA work on, as the machine's
+    cards of those numbers (`gpus`) whatever CUDA_VISIBLE_DEVICES hides, in
+    its order; none without CUDA. The launcher fixes them with
+    TOMOXIDE_CUDA_DEVICES, which tomoxide reads on every call; nothing sets
+    it in a running process, where setenv racing another thread's getenv is
+    undefined."""
+    return [gpus.card(d) for d in _core.cuda_devices()]
+
+
 def process_gpu() -> int | None:
-    """The GPU tomoxide runs this process's CUDA work on, as the machine's
-    card of that number (`gpus`) whatever CUDA_VISIBLE_DEVICES hides, or None
-    for none or several. The launcher fixes it with TOMOXIDE_CUDA_DEVICES,
-    which tomoxide reads on every call; nothing sets it in a running process,
-    where setenv racing another thread's getenv is undefined."""
-    d = _core.cuda_devices()
-    return gpus.card(d[0]) if len(d) == 1 else None
+    """`process_gpus`' one GPU; None for none or several."""
+    g = process_gpus()
+    return g[0] if len(g) == 1 else None
 
 
 def gpu_lock_path(n: int, slot: int = 0) -> Path:
     return locks.gpu_dir() / (f"gpu{n}.lock" if slot == 0 else f"gpu{n}.{slot}.lock")
 
 
-@contextmanager
-def _gpu_slot(n: int, slot: int) -> Iterator[IO | None]:
+def _gpu_slot(n: int, slot: int) -> AbstractContextManager[IO | None]:
     """Slot `slot` of GPU `n` held, or None with another holding it."""
-    path = gpu_lock_path(n, slot)
+    return _machine_lock(gpu_lock_path(n, slot), 0)
+
+
+@contextmanager
+def taking_gpus() -> Iterator[None]:
+    """Held by a job while it takes GPUs: one at a time on the machine."""
+    with _machine_lock(locks.gpu_dir() / "take.lock", None):
+        yield
+
+
+@contextmanager
+def _machine_lock(path: Path, wait_s: float | None) -> Iterator[IO | None]:
+    """Lock `path`, of the directory where every user's processes lock GPUs
+    (`locks.gpu_dir`), held, or None once `wait_s` passed with another
+    holding it."""
     with ExitStack() as held:
         try:
-            f = held.enter_context(locks.locked(path, "a+", 0, opener=locks.shared))
+            f = held.enter_context(locks.locked(path, "a+", wait_s, opener=locks.shared))
         except PermissionError as e:
             raise Refused(locks.unwritable(path, e)) from e
         except OSError as e:
@@ -472,13 +517,29 @@ def gpu_slots(n: int) -> int:
         return 1
 
 
-def gpu_busy(n: int) -> bool:
-    """Whether every slot of GPU `n` is held now."""
+@contextmanager
+def gpu_slot(n: int) -> Iterator[IO | None]:
+    """A slot of GPU `n` held for the block, or None with every one held now."""
     for s in range(gpu_slots(n)):
         with _gpu_slot(n, s) as f:
             if f is not None:
-                return False
-    return True
+                yield f
+                return
+    yield None
+
+
+def gpu_busy(n: int) -> bool:
+    """Whether every slot of GPU `n` is held now."""
+    with gpu_slot(n) as f:
+        return f is None
+
+
+def mark_held(f: IO) -> None:
+    """GPU lock `f`, held, names this process as its holder."""
+    f.seek(0)
+    f.truncate()
+    f.write(f"pid {os.getpid()}")
+    f.flush()
 
 
 @contextmanager
@@ -497,10 +558,7 @@ def gpu_lock(
         for s in range(slots):
             with _gpu_slot(n, s) as f:
                 if f is not None:
-                    f.seek(0)
-                    f.truncate()
-                    f.write(f"pid {os.getpid()}")
-                    f.flush()
+                    mark_held(f)
                     yield n
                     return
         if cancel is not None and cancel.is_cancelled():

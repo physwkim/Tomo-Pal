@@ -25,6 +25,7 @@ class StepsParams(OutputParams):
     note: bool = False  # commit the project file once the steps are done
     pinned: bool = False  # its part cannot be removed, as Windows keeps one a writer holds open
     src: OptInPath = None  # a file it is to read
+    gpus_used: int = 8  # the GPUs a test.wide_steps job can use
     out: OptOutPath = None
 
 
@@ -34,7 +35,7 @@ SLEEP = [sys.executable, "-c", "import time; time.sleep(60)"]
 
 class StepsResult(Result):
     n: int
-    gpu: int | None
+    gpus: list[int]
     child: int | None
 
 
@@ -71,7 +72,7 @@ def _steps(ctx, p):
         part.write_text(str(p.n))
     if p.note:
         ctx.project.commit(lambda f: None)
-    return StepsResult(n=p.n, gpu=ctx.gpu, child=child, artifacts=[p.out])
+    return StepsResult(n=p.n, gpus=ctx.gpus, child=child, artifacts=[p.out])
 
 
 def _held(ctx, p):
@@ -80,7 +81,7 @@ def _held(ctx, p):
     with staged(p.out) as part:
         part.write_text("new")
         ctx.project.commit(lambda f: None, {Path(p.out): part})
-    return StepsResult(n=p.n, gpu=ctx.gpu, child=None, artifacts=[p.out])
+    return StepsResult(n=p.n, gpus=ctx.gpus, child=None, artifacts=[p.out])
 
 
 class BusyParams(Params):
@@ -103,6 +104,8 @@ OPS = [
     build("test.held", cost="job", params=StepsParams, result=StepsResult, fn=_held, default_out=_out, scans=()),
     build("test.gpu_steps", cost="job", params=StepsParams, result=StepsResult, fn=_steps, gpu=True,
           default_out=_out, scans=()),
+    build("test.wide_steps", cost="job", params=StepsParams, result=StepsResult, fn=_steps, gpu=True,
+          default_out=_out, scans=(), max_gpus=lambda p, project: p.gpus_used),
     build("test.open_steps", cost="job", params=StepsParams, result=StepsResult, fn=_steps, default_out=_out,
           scans=(), open_ended=True),
     build("test.busy", cost="interactive", params=BusyParams, result=Result, fn=_busy, scans=()),

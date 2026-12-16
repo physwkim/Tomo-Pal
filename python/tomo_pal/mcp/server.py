@@ -137,7 +137,7 @@ def _submit(project: Project, op: Op, args: dict[str, Any]) -> dict[str, Any]:
     # Read first: once the job is submitted, nothing may fail the reply.
     last = _last_run_s(project, op.name)
     st = jobs.submit(project, op.name, args, "mcp")
-    return {"job_id": st.id, "status": st.status, "gpu": st.gpu, "last_run_s": last}
+    return {"job_id": st.id, "status": st.status, "pool": st.pool, "last_run_s": last}
 
 
 def _run(project: Project, op: Op, args: dict[str, Any], progress: _Progress) -> list[Any]:
@@ -169,7 +169,8 @@ def op_tool(session: Session, op: Op) -> Tool:
     doc = inspect.cleandoc(op.doc or op.name)
     if op.cost == "job":
         doc += (
-            "\n\nRuns as a job: returns {job_id, status, gpu, last_run_s} at once (last_run_s: how long its "
+            "\n\nRuns as a job: returns {job_id, status, pool, last_run_s} at once (pool: the batch GPUs a GPU "
+            "job may take, of which job_status's gpus are those it took once it starts; last_run_s: how long its "
             "last successful run took). Follow it with job_wait, then job_result."
         )
     if figures.has(op.name):

@@ -110,7 +110,7 @@ class JobsWidget(qt.QWidget):
                 st.status,
                 f"{st.progress:.0%}",
                 _eta(st.eta_s) if st.active else "",
-                "" if st.gpu is None else str(st.gpu),
+                ", ".join(map(str, st.gpus)),
                 st.error or st.message,
             )
             rows.append([qt.QTableWidgetItem(text) for text in cells])
