@@ -684,7 +684,9 @@ Chemistry의 피팅이 온다.
 `tomo-pal-mcp [--project PATH]`, Python `mcp` SDK 2.3의 `MCPServer`, stdio.
 서버는 그 project의 interactive GPU에서 돈다. `TOMOXIDE_CUDA_DEVICES`가 비어
 있으면 그 GPU로 채워 자신을 다시 실행한다. 아직 없는 경로면 새 project의 기본
-GPU로 뜨고, `project_open`이 project를 만든다.
+GPU로 뜨고, `project_open`이 project를 만든다. New project 창처럼 raw root와
+workflow(`kind` tomo|lamino, `xanes`)를 모두 받아야 만들고, 있는 project에 그와
+다른 값을 주면 거절한다(바꾸는 것은 `project_workflow`).
 
 **tool 생성.** registry를 순회하며 op마다 tool 하나를 만든다. 이름은
 `align.center_sweep` → `align_center_sweep`, 설명은 op docstring(영문), 입력

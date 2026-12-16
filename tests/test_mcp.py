@@ -26,6 +26,7 @@ from tomo_pal.mcp.server import build
 from tomo_pal.ops import REGISTRY
 from tomo_pal.ops.registry import Params, Result
 from tomo_pal.ops.registry import build as build_op
+from tomo_pal.project import Project
 
 pytestmark = pytest.mark.anyio
 
@@ -441,8 +442,8 @@ async def test_project_open_opens_or_creates_and_resources_follow_it(project, tm
         r = await c.call_tool("project_info", {})
         assert r.is_error and "no project is open: call project_open" in r.content[0].text
         r = await c.call_tool("project_open", {"path": str(other)})
-        assert r.is_error and "pass raw_root to create it" in r.content[0].text
-        r = await c.call_tool("project_open", {"path": str(other), "raw_root": str(raw)})
+        assert r.is_error and "pass raw_root, kind and xanes to create it" in r.content[0].text
+        r = await c.call_tool("project_open", {"path": str(other), "raw_root": str(raw), "kind": "lamino", "xanes": False})
         assert r.structured_content["path"] == str(other) and other.exists()
         r = await c.call_tool("project_open", {"path": str(project.path), "raw_root": str(raw)})
         assert r.is_error and f"exists with raw root {project.raw_root}" in r.content[0].text
@@ -458,6 +459,26 @@ async def test_project_open_opens_or_creates_and_resources_follow_it(project, tm
     assert log == dispatch.log_path(project).read_text()
     assert guide.startswith("# Aligning a mount group with Tomo-Pal")
     assert "Align mount group g1 of the open project" in prompt.messages[0].content.text
+
+
+async def test_project_open_creates_a_project_in_the_workflow_asked_and_opens_only_its_own(tmp_path):
+    path = tmp_path / "w" / "project.toml"
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    async with Client(build(None)) as c:
+        for given in ({}, {"kind": "tomo"}, {"xanes": False}):
+            r = await c.call_tool("project_open", {"path": str(path), "raw_root": str(raw), **given})
+            assert r.is_error and "pass raw_root, kind and xanes to create it" in r.content[0].text, given
+        assert not path.exists()
+        r = await c.call_tool("project_open", {"path": str(path), "raw_root": str(raw), "kind": "tomo", "xanes": True})
+        assert (r.structured_content["geometry"]["kind"], r.structured_content["energy"] is not None) == ("tomo", True)
+        p = Project(path)
+        assert (p.data.geometry.kind, p.data.energy is not None) == ("tomo", True)
+        for given, said in (({"kind": "lamino"}, "kind tomo, not lamino"), ({"xanes": False}, "xanes true, not false")):
+            r = await c.call_tool("project_open", {"path": str(path), **given})
+            assert r.is_error and f"exists with {said}: project_workflow changes it" in r.content[0].text
+        r = await c.call_tool("project_open", {"path": str(path), "kind": "tomo", "xanes": True})
+        assert not r.is_error and r.structured_content["path"] == str(path)
 
 
 def _env():
