@@ -1108,8 +1108,8 @@ mod tests {
         Dir(usize),
         /// An earlier link.
         Link(usize),
-        /// Nothing: `gone` in the link's folder.
-        Gone,
+        /// Nothing: [`Model::gone`] `k`.
+        Gone(usize),
     }
 
     /// What a `.dat` is.
@@ -1151,6 +1151,9 @@ mod tests {
         /// (the folder holding it, its name, its target, how written,
         /// written ending in `/`)
         links: Vec<(usize, String, To, Form, bool)>,
+        /// Missing link targets: (folder, name), `gone` or a step scan
+        /// folder's name, often with its `.dat` there.
+        gone: Vec<(usize, String)>,
         /// `<stem>.dat`: (its folder, stem, what it is)
         dats: Vec<(usize, String, Dat)>,
         /// Store file `t<i>.txt`, a `.dat`'s text: (its folder, the folder
@@ -1220,6 +1223,7 @@ mod tests {
                     (Some(TOP), "raw".into(), false),
                 ],
                 links: Vec::new(),
+                gone: Vec::new(),
                 dats: Vec::new(),
                 stores: Vec::new(),
                 odd: Vec::new(),
@@ -1264,6 +1268,21 @@ mod tests {
                     3 if !in_disk.is_empty() => rng.pick(&in_disk),
                     _ => rng.pick(&plain),
                 };
+                let gone = |m: &mut Model, rng: &mut Rng| {
+                    let d = [at, rng.pick(&plain)][rng.below(2)];
+                    let name = match rng.below(3) {
+                        0 => "gone".to_owned(),
+                        _ => {
+                            let stem = format!("G{i}{}", ["", "", "\u{fffd}"][rng.below(3)]);
+                            if rng.below(3) > 0 {
+                                m.dats.push((d, stem.clone(), Dat::File));
+                            }
+                            format!("{stem}_proj")
+                        }
+                    };
+                    m.gone.push((d, name));
+                    To::Gone(m.gone.len() - 1)
+                };
                 let to = match rng.below(10) {
                     // A disk in most seeds.
                     _ if i == 0 => To::Dir(rng.pick(&off_raw)),
@@ -1281,7 +1300,7 @@ mod tests {
                             let under: Vec<_> = (0..n).filter(|&d| m.within(d, t)).collect();
                             To::Dir(rng.pick(&under))
                         }
-                        None => To::Gone,
+                        None => gone(&mut m, rng),
                     },
                     2 => {
                         let mut up = at;
@@ -1297,7 +1316,7 @@ mod tests {
                         To::Dir(rng.pick(&near))
                     }
                     5 => To::Dir(TOP),
-                    6 => To::Gone,
+                    6 => gone(&mut m, rng),
                     _ => To::Dir(rng.below(n)),
                 };
                 let t = m.real(to);
@@ -1362,7 +1381,7 @@ mod tests {
             let led = self.links.iter().any(|(_, _, to, ..)| match *to {
                 To::Dir(j) => into(j),
                 To::Link(j) => self.within(self.links[j].0, d),
-                To::Gone => false,
+                To::Gone(k) => self.within(self.gone[k].0, d),
             });
             let stored = self
                 .stores
@@ -1483,7 +1502,7 @@ mod tests {
                 let mut target = match *target {
                     To::Dir(j) => to(*at, j, *form),
                     To::Link(j) => to(*at, self.links[j].0, *form).join(os(&self.links[j].1)),
-                    To::Gone => to(*at, *at, *form).join("gone"),
+                    To::Gone(k) => to(*at, self.gone[k].0, *form).join(os(&self.gone[k].1)),
                 }
                 .into_os_string();
                 if *slash {
@@ -1507,7 +1526,7 @@ mod tests {
             match to {
                 To::Dir(j) => Some(j),
                 To::Link(j) => self.real(self.links[j].2),
-                To::Gone => None,
+                To::Gone(_) => None,
             }
         }
 
@@ -1524,12 +1543,15 @@ mod tests {
             *fly || parent.is_some_and(|p| self.dat_beside(p, name))
         }
 
-        /// The places link `i` leads through, (folder, name), its own first.
+        /// The places link `i` leads through, (folder, name), its own first,
+        /// and the missing one it ends at.
         fn hops(&self, i: usize) -> Vec<(usize, &str)> {
             let (at, name, to, ..) = &self.links[i];
             let mut v = vec![(*at, name.as_str())];
-            if let To::Link(j) = to {
-                v.extend(self.hops(*j));
+            match *to {
+                To::Dir(_) => {}
+                To::Link(j) => v.extend(self.hops(j)),
+                To::Gone(k) => v.push((self.gone[k].0, self.gone[k].1.as_str())),
             }
             v
         }
