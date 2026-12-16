@@ -185,17 +185,17 @@ struct RawData {
     /// The root, every scan folder met, and the target of every link met
     /// and not followed that is a scan.
     trees: Vec<PathBuf>,
-    /// The folder holding each of their step scans' `.dat`, at either place,
-    /// and the folder of the file each such `.dat` is.
+    /// The folder holding each of their step scans' `.dat`, at any place
+    /// met, and the folder of the file each such `.dat` is.
     dat_dirs: Vec<PathBuf>,
 }
 
 impl RawData {
-    /// Scan folder `real`, met at `place`.
-    fn met(&mut self, place: &Path, real: &Path) {
+    /// Scan folder `real`, met at `places` ([`chain`]).
+    fn met(&mut self, places: &[PathBuf], real: &Path) {
         self.trees.push(real.to_owned());
-        let dats = [place, real].into_iter().filter_map(step_dat);
-        for dat in dats.filter(|d| d.is_file()) {
+        let places = places.iter().map(PathBuf::as_path).chain([real]);
+        for dat in places.filter_map(step_dat).filter(|d| d.is_file()) {
             let beside = dat.parent().and_then(|d| fs::canonicalize(d).ok());
             let file = fs::canonicalize(&dat).ok();
             let file_dir = file.as_deref().and_then(Path::parent).map(Path::to_owned);
@@ -315,14 +315,15 @@ impl Walk<'_> {
             let link = fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink());
             let on_line = |top: &Path| real.starts_with(top) || top.starts_with(&real);
             let lined = on_line(&self.real) || disk.is_some_and(on_line);
-            match (link, is_scan(&path, &real)) {
+            let places = chain(&path);
+            match (link, is_scan(&places, &real)) {
                 (false, true) => {
-                    self.raw_data.met(&path, &real);
+                    self.raw_data.met(&places, &real);
                     self.scans.push((raw, real));
                 }
                 (false, false) => self.walk(&path, disk)?,
                 (true, true) => {
-                    self.raw_data.met(&path, &real);
+                    self.raw_data.met(&places, &real);
                     if !lined {
                         self.skipped.push((raw, TO_SCAN.into()));
                     }
@@ -336,16 +337,28 @@ impl Walk<'_> {
     }
 }
 
-/// A fly scan's metadata is in the folder at `place` (real path `real`), or
-/// it is `<scan>_proj` with `<scan>.dat` beside it at either path: frames
-/// moved to another disk and linked back leave the `.dat` beside the link.
-fn is_scan(place: &Path, real: &Path) -> bool {
+/// A fly scan's metadata is in the folder `real`, or it is `<scan>_proj`
+/// with `<scan>.dat` beside it at one of `places` ([`chain`]) or at `real`:
+/// frames moved to another disk and linked back leave the `.dat` beside
+/// the link.
+fn is_scan(places: &[PathBuf], real: &Path) -> bool {
     real.join("metadata.txt").is_file()
         || real.join(DB_META).is_file()
-        || [place, real]
-            .into_iter()
+        || places
+            .iter()
+            .map(PathBuf::as_path)
+            .chain([real])
             .filter_map(step_dat)
             .any(|d| d.is_file())
+}
+
+/// `path`, and each place the link there leads to in turn while it is a
+/// link: as many as the 40 links a path resolves through on Linux.
+fn chain(path: &Path) -> Vec<PathBuf> {
+    let hop = |p: &PathBuf| Some(p.parent()?.join(fs::read_link(p).ok()?));
+    std::iter::successors(Some(path.to_owned()), hop)
+        .take(41)
+        .collect()
 }
 
 /// A fly scan folder holding the camera h5 instead of TIFFs: its metadata.
@@ -994,9 +1007,9 @@ mod tests {
         }
     }
 
-    /// A scan met: (the folder it is in, its name there, its target).
+    /// A scan met: (each place it is met at, (folder, name), its target).
     #[cfg(unix)]
-    type Met<'a> = (usize, &'a str, usize);
+    type Met<'a> = (Vec<(usize, &'a str)>, usize);
 
     #[cfg(unix)]
     impl Model {
@@ -1187,10 +1200,22 @@ mod tests {
             *fly || parent.is_some_and(|p| self.dat_beside(p, name))
         }
 
-        /// Link `i` is a scan at its target's place or at its own.
-        fn link_scan(&self, i: usize) -> bool {
+        /// The places link `i` leads through, (folder, name), its own first.
+        fn hops(&self, i: usize) -> Vec<(usize, &str)> {
             let (at, name, to) = &self.links[i];
-            self.scan(self.real(*to)) || self.dat_beside(*at, name)
+            let mut v = vec![(*at, name.as_str())];
+            if let To::Link(j) = to {
+                v.extend(self.hops(*j));
+            }
+            v
+        }
+
+        /// Link `i` is a scan at its target's place or at one it leads
+        /// through.
+        fn link_scan(&self, i: usize) -> bool {
+            let to = self.links[i].2;
+            let mut hops = self.hops(i).into_iter();
+            self.scan(self.real(to)) || hops.any(|(at, name)| self.dat_beside(at, name))
         }
 
         /// (scans, skipped) by the rule, in name order. Walked are the root
@@ -1206,7 +1231,7 @@ mod tests {
             for (i, (at, name, to)) in self.links.iter().enumerate() {
                 let t = self.real(*to);
                 if *at == RAW && self.link_scan(i) {
-                    met.push((RAW, name.as_str(), t));
+                    met.push((self.hops(i), t));
                 }
                 if *at == RAW && !self.on_line(t, RAW) {
                     match self.link_scan(i) {
@@ -1226,13 +1251,13 @@ mod tests {
                     if n != *base && self.within(n, *base) && self.scan(n) {
                         found.push((name(n, &[]), n));
                         let (parent, name, _) = &self.dirs[n];
-                        met.push((parent.unwrap(), name.as_str(), n));
+                        met.push((vec![(parent.unwrap(), name.as_str())], n));
                     }
                 }
                 for (i, (at, lname, to)) in self.links.iter().enumerate() {
                     let t = self.real(*to);
                     if *at != RAW && self.within(*at, *base) && self.link_scan(i) {
-                        met.push((*at, lname.as_str(), t));
+                        met.push((self.hops(i), t));
                     }
                     if *at != RAW
                         && self.within(*at, *base)
@@ -1263,9 +1288,11 @@ mod tests {
         /// or a scan folder `met`, or beside a step scan's `.dat` at either
         /// place it is met at or the file such a `.dat` links to.
         fn raw(&self, met: &[Met], dir: usize) -> bool {
-            let places = met.iter().flat_map(|&(at, name, t)| {
-                let (parent, tname, _) = &self.dirs[t];
-                [(at, name), (parent.unwrap(), tname.as_str())]
+            let places = met.iter().flat_map(|(hops, t)| {
+                let (parent, tname, _) = &self.dirs[*t];
+                hops.iter()
+                    .copied()
+                    .chain(parent.map(|p| (p, tname.as_str())))
             });
             let mut dats = places.flat_map(|(d, name)| {
                 let stem = name.strip_suffix("_proj");
@@ -1275,7 +1302,7 @@ mod tests {
                 self.dats.iter().filter(at)
             });
             self.within(dir, RAW)
-                || met.iter().any(|&(_, _, t)| self.within(dir, t))
+                || met.iter().any(|&(_, t)| self.within(dir, t))
                 || dats.any(|(d, _, link)| *d == dir || link.is_some_and(|k| self.stores[k] == dir))
         }
     }

@@ -829,6 +829,30 @@ mod tests {
         assert!(out.exists());
     }
 
+    /// A link in the root to a link beside a `.dat`, to frames moved away.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_through_a_link_beside_a_dat_is_a_scan_and_its_folders_raw_data() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempdir();
+        let (root, data, big) = (tmp.join("raw"), tmp.join("data"), tmp.join("big"));
+        fly(&root);
+        step(&data.join("s"));
+        fs::create_dir_all(&big).unwrap();
+        fs::rename(data.join("s/S_N3_proj"), big.join("S_N3_proj")).unwrap();
+        symlink(big.join("S_N3_proj"), data.join("s/S_N3_proj")).unwrap();
+        symlink(data.join("s/S_N3_proj"), root.join("latest")).unwrap();
+        let d = super::super::discover(&root).unwrap();
+        let scans: Vec<_> = d.scans.iter().map(|s| s.raw.as_str()).collect();
+        assert_eq!(scans, ["fly/F_00001"]);
+        assert_eq!(d.skipped, [("latest".into(), super::super::TO_SCAN.into())]);
+        for out in [big.join("S_N3_proj/x.h5"), data.join("s/x.h5")] {
+            let e = import(&root, "fly/F_00001", &out, 1, &mut |_, _| true);
+            assert!(matches!(e, Err(Error::Refused(_))), "{out:?}");
+            assert!(!out.exists());
+        }
+    }
+
     #[test]
     fn import_refuses_an_output_under_the_raw_root_and_bin_zero() {
         let tmp = tempdir();
