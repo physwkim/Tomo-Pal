@@ -390,7 +390,9 @@ Replace it?`라고 물어 Yes면 그 결과 파일을 덮어쓰며 다시 돌린
    그래프가 나오고 **first slice**, **last slice**가 제안 band로 채워진다(이
    예에서는 376, 1072). 그래프의 음영은 제안 band(회색), 시료 밖 공기(파랑),
    z wrap(주황)이고, 회색 선은 focus 봉우리(peak), 두 파란 선은 first/last
-   slice이며 끌어서 옮길 수 있다. 값을 확인하거나 고친 뒤 **Decide z band**를
+   slice이며 끌어서 옮길 수 있다. tomography 프로젝트에서는 z wrap이 없고, 제안
+   band가 공기보다 선명한 가장 긴 구간, 곧 시료를 받친 needle 같은 mount까지
+   포함한 물체 전체이므로 시료만 남기려면 first/last slice를 옮긴다. 값을 확인하거나 고친 뒤 **Decide z band**를
    누르면 그 범위(양 끝 포함)가 group의 z band가 되어 상태 줄이 `z band:
    376–1072 (bin 2) (focus)`, `Next: Export — export the finals`가 된다.
 

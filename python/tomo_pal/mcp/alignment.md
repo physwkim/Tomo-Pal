@@ -105,6 +105,11 @@ citing the figure.
   suggests the band: the run of slices whose focus is at least half its peak.
   Its `wrap` is a sample the volume cuts at one end showing at the other
   (Fourier z is periodic): texture there is not sample to widen the band to.
+  In a tomo volume every slice is made alike, so the focus tells the object
+  from air but not the sample from its mount: the band suggested is the
+  longest run sharper than air, the whole object (a dense needle under a
+  particle scores higher than the particle), and there is no wrap. Narrow it
+  to the sample by eye.
   Decide `z_band` with the bin, tilt and depth (slices) of the volume it was
   read from, its tilt_deg null in parallel beam, never left out; an op at
   another tilt carries it there.

@@ -173,15 +173,19 @@ def _runs(on: np.ndarray) -> np.ndarray:
 
 
 def z_regions(
-    focus: np.ndarray, step: int = 1
+    focus: np.ndarray, step: int = 1, tomo: bool = False
 ) -> tuple[tuple[int, int] | None, list[tuple[int, int]], tuple[int, int] | None]:
     """The sample band, the air and the z wrap: slices (inclusive) of the
     focus median-filtered over `BAND_WINDOW` slices; `focus` holds every
-    `step`-th slice's. The band is the longest run at least half the peak;
-    air, what lies outside it within twice the least focus, none when that
-    reaches half the peak. Fourier reconstruction's z is periodic, so a sample
-    the volume cuts at one end shows at the other: the wrap is the run sharper
-    than air at the far end when the band's run reaches the near one."""
+    `step`-th slice's. Air is what lies outside the band within twice the
+    least focus, none when that reaches half the peak. In laminography the
+    band is the longest run at least half the peak, and as Fourier
+    reconstruction's z is periodic, a sample the volume cuts at one end shows
+    at the other: the wrap is the run sharper than air at the far end when the
+    band's run reaches the near one. In a `tomo` volume every slice is made
+    alike and the focus tells the object from air, not a sample from its
+    mount: the band is the longest run sharper than air, the whole volume
+    when there is no air, and there is no wrap."""
     w = max(1, BAND_WINDOW // step) | 1
     s = np.median(sliding_window_view(np.pad(focus, w // 2, mode="edge"), w), axis=1)
     if not s.size or s.max() <= 0:
@@ -190,15 +194,18 @@ def z_regions(
     def at(run) -> tuple[int, int]:
         return int(run[0]) * step, int(run[1]) * step
 
-    on = _runs(s >= s.max() / 2)
-    b0, b1 = on[np.argmax(on[:, 1] - on[:, 0])]
     floor = s.min()
-    if 4 * floor >= s.max():
+    has_air = 4 * floor < s.max()
+    sharp = _runs(s > 2 * floor) if has_air else np.array([[0, s.size - 1]])
+    on = sharp if tomo else _runs(s >= s.max() / 2)
+    b0, b1 = on[np.argmax(on[:, 1] - on[:, 0])]
+    if not has_air:
         return at((b0, b1)), [], None
     out = np.ones(s.size, bool)
     out[b0 : b1 + 1] = False
     air = [at(r) for r in _runs((s <= 2 * floor) & out)]
-    sharp = _runs(s > 2 * floor)
+    if tomo:
+        return at((b0, b1)), air, None
     lo, hi = sharp[(sharp[:, 0] <= b0) & (sharp[:, 1] >= b1)][0]
     wrap = None
     if hi == s.size - 1 and lo > 0 and sharp[0, 0] == 0:
@@ -219,7 +226,7 @@ class FocusResult(Result):
     peak_focus: float  # the focus at peak_z
     band: tuple[int, int] | None  # suggested sample slices, inclusive
     air: list[tuple[int, int]]  # slices outside the band within twice the least focus, inclusive
-    wrap: tuple[int, int] | None  # slices the sample cut by the other end wraps into, inclusive
+    wrap: tuple[int, int] | None  # slices the sample cut by the other end wraps into, inclusive; None in tomo
 
 
 @op("volume.focus_by_z", cost="interactive", params=FocusParams, result=FocusResult)
@@ -227,9 +234,13 @@ def focus_by_z(ctx: Context, p: FocusParams) -> FocusResult:
     """The focus of every `step`-th slice of volume `volume` (its gradient
     energy inside a 0.92-FOV disk, weighed by how much more concentrated the
     gradient is than white noise's: the align ops' score) drawn as a curve,
-    a suggested sample band, the longest run of slices at least half as
-    sharp as the sharpest stretch, and the air and the z wrap marked outside
-    it (`z_regions`). Confirm the band by eye before `group.decide`."""
+    a suggested sample band and the air and the z wrap marked outside it
+    (`z_regions`), in the geometry the volume's provenance names, else the
+    project's. In laminography the band is the longest run of slices at
+    least half as sharp as the sharpest stretch; in tomography, the longest
+    run sharper than air, the whole object. Confirm the band by eye before
+    `group.decide`."""
+    tomo = provenance(p.volume).get("kind", ctx.project.data.geometry.kind) == "tomo"
     d = data(p.volume)
     nz = d.shape[0]
     focus: list[float] = []
@@ -238,7 +249,7 @@ def focus_by_z(ctx: Context, p: FocusParams) -> FocusResult:
         focus += _core.focus_by_z(np.ascontiguousarray(d[z0 : z1 : p.step], dtype=np.float32))
         ctx.progress(z1 / nz, f"slice {z1}/{nz}")
     f = np.array(focus)
-    band, air, wrap = z_regions(f, p.step)
+    band, air, wrap = z_regions(f, p.step, tomo)
     k = int(np.argmax(f))
     return FocusResult(
         shape=d.shape,
