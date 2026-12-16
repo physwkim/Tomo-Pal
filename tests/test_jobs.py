@@ -16,7 +16,7 @@ from conftest import GPU, JOB_S
 import psutil
 import pytest
 
-from tomo_pal import Refused, TomoPalError, artifacts, dispatch, gpus, jobs, launch, scans
+from tomo_pal import Refused, TomoPalError, artifacts, calls, dispatch, gpus, jobs, launch, scans
 from tomo_pal.cli import main as cli_main
 from tomo_pal.ops import REGISTRY
 from tomo_pal.ops.registry import OutPath, OutputParams, Result, build
@@ -283,6 +283,45 @@ def test_the_eta_leaves_out_a_share_reported_at_once(project):
     st = jobs.submit(project, "test.steps", {"n": 4, "dt": dt, "reserved": 0.5}, "cli")
     st = until(lambda: (s := jobs.get(project, st.id)).message == "step 1" and s)
     assert st.eta_s >= 3 * dt
+
+
+def test_an_open_ended_ops_job_gives_no_eta(project):
+    for op, eta in (("test.steps", float), ("test.open_steps", type(None))):
+        st = jobs.submit(project, op, {"n": 4, "dt": 0.3, "overwrite": True}, "cli")
+        st = until(lambda: (s := jobs.get(project, st.id)).message == "step 3" and s)
+        assert isinstance(st.eta_s, eta), op
+        jobs.wait(project, st.id, JOB_S)
+
+
+# align.curve_climb's job on the Quartz step3600 scan (bin 2, 3601 frames) as
+# it reported (s, progress): on its GPU, the volume's first slices scored,
+# then as polled, the levels' evaluations counted against caps they stopped
+# short of, the frames moved, the volume made. It ended at 505 s.
+CLIMB = [(0, 0.0), (1, 0.0012), (45, 0.0879), (90, 0.0968), (135, 0.1057), (181, 0.1135), (226, 0.1224),
+         (271, 0.1302), (316, 0.1380), (361, 0.1469), (406, 0.1547), (452, 0.6196), (497, 0.7135)]
+# Its recon.run's rows (s, rows done of 1090), as tomoxide timed them.
+ROWS = [(18.581, 64), (18.649, 128), (18.718, 192), (18.789, 256), (18.865, 320), (18.932, 384), (19.004, 448),
+        (19.077, 512), (19.146, 576), (19.247, 640), (19.416, 704), (19.578, 768), (19.671, 832), (19.868, 896),
+        (20.075, 960), (20.287, 1024), (20.495, 1088), (20.522, 1090)]
+
+
+def _replayed(monkeypatch, op, reports):
+    now = [0.0]
+    monkeypatch.setattr(calls.time, "monotonic", lambda: now[0])
+    eta = calls.Eta(REGISTRY[op].open_ended)
+    out = []
+    for now[0], frac in reports:
+        out.append(eta(frac))
+    return out
+
+
+def test_the_eta_of_a_climb_is_withheld_and_a_recons_given(monkeypatch):
+    # The job reported 2219 s left at 406 s, 99 s from its end.
+    assert _replayed(monkeypatch, "align.curve_climb", CLIMB) == [None] * len(CLIMB)
+    for op in ("align.curve_loop", "align.geometry_loop", "align.curve_holdout", "align.center_halves"):
+        assert _replayed(monkeypatch, op, CLIMB[:3]) == [None] * 3, op
+    rows = _replayed(monkeypatch, "recon.run", [(t, 0.05 + 0.95 * r / 1090) for t, r in ROWS])
+    assert rows[0] is None and None not in rows[1:]
 
 
 def test_cancel_stops_the_job_and_its_children_only(project, sleeper):

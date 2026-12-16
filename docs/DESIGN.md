@@ -241,7 +241,11 @@ fbp다). scan, geometry,
 
 **job.** job은 detached 프로세스다. GUI를 닫아도 batch는 계속 돌고, GUI와
 MCP가 같은 job을 본다. 상태는 `work_dir/jobs/<id>/state.json`(pid, op, params,
-progress, eta, result)에 있다. pid 재사용은 그 프로세스의 마지막 인자가 job
+progress, eta, result)에 있다. eta는 진행률로 외삽한 남은 시간이라, 할 일의
+양을 시작할 때 모르는 op(`open_ended`: 상한까지 도는 최적화나 round·cycle
+loop, 그런 op를 안에서 돌리는 op)의 job에는 없다. Quartz step3600의
+`align.curve_climb` job은 level들이 상한보다 일찍 멈춰 406 s에 eta 2219 s를
+냈지만 505 s에 끝났다. pid 재사용은 그 프로세스의 마지막 인자가 job
 디렉터리인지로 가린다(시작 시각은 시스템 시계를 따라 움직인다). pid와 GPU는 그 job을
 띄운 호스트의 것이라(`host`), 프로세스가 사라진 job은 그 호스트에서만 끝난 것으로
 적고 취소도 그 호스트에서만 프로세스를 끝낸다.

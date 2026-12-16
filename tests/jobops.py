@@ -103,5 +103,7 @@ OPS = [
     build("test.held", cost="job", params=StepsParams, result=StepsResult, fn=_held, default_out=_out, scans=()),
     build("test.gpu_steps", cost="job", params=StepsParams, result=StepsResult, fn=_steps, gpu=True,
           default_out=_out, scans=()),
+    build("test.open_steps", cost="job", params=StepsParams, result=StepsResult, fn=_steps, default_out=_out,
+          scans=(), open_ended=True),
     build("test.busy", cost="interactive", params=BusyParams, result=Result, fn=_busy, scans=()),
 ]

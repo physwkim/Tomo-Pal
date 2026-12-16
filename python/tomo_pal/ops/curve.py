@@ -1389,6 +1389,7 @@ def _loop_writes(p: LoopParams, project: Project) -> tuple[list[str], list[Path]
     writes_scan="new_tag",
     also_writes=_loop_writes,
     scans=("tag", "new_tag"),
+    open_ended=True,
 )
 @_whole(lambda ctx, p: [p.out, p.volume_out, *_loop_writes(p, ctx.project)[1]])
 def curve_loop(ctx: Context, p: LoopParams, given: tuple[str | None, ...] = ()) -> LoopResult:
@@ -2103,6 +2104,7 @@ def _settled(r: Any) -> bool:
     prepare=_build_cli,
     writes_scan="new_tag",
     scans=("tag", "new_tag"),
+    open_ended=True,
 )
 @_whole(lambda ctx, p: [p.out, p.volume_out, p.curve_out])
 def curve_climb(ctx: Context, p: ClimbParams) -> ClimbResult:
@@ -2424,6 +2426,7 @@ def _write_half(path: Path, dst: Path, frames: np.ndarray) -> None:
     prepare=_build_cli,
     also_writes=_holdout_writes,
     scans=lambda p, _: [p.tag, *(h + moved for h in _halves(p) for moved in ("", "_moved"))],
+    open_ended=True,
 )
 @_whole(lambda ctx, p: _half_files(ctx.project, p), _halves)
 def curve_holdout(ctx: Context, p: HoldoutParams) -> HoldoutResult:
@@ -2956,6 +2959,7 @@ def _geometry_writes(p: GeometryParams, project: Project) -> tuple[list[str], li
     also_writes=_geometry_writes,
     kinds=LAMINO,
     scans=("tag", "new_tag"),
+    open_ended=True,
 )
 def geometry_loop(ctx: Context, p: GeometryParams) -> GeometryResult:
     """The shift curve, then the roll, until the roll stops moving, in one

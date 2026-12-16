@@ -69,7 +69,9 @@ metadata에 없어서 geometry는 직접 고른다. 띄운 뒤에는 File ▸ Op
   사각형을 그리는 레이어(ROI)가 선택돼 있으면 왼쪽 끌기는 그 레이어가 쓴다.
   3D는 6절 5번에 있다.
 - **아래 Jobs / Log**: 탭 아래에 있다. GPU 작업의 상태·진행률·남은 시간·GPU와
-  진행 메시지. 끝난(`done`) 작업의 메시지 칸은 비고, 결과는 그 작업의 탭에
+  진행 메시지. 몇 번 돌지 미리 모르는 정렬 작업(curve climb·loop, geometry
+  loop, holdout, center halves)은 진행률이 시간에 비례하지 않아 남은 시간이
+  비어 있다. 끝난(`done`) 작업의 메시지 칸은 비고, 결과는 그 작업의 탭에
   나온다. MCP나 `tomo-pal run`이 낸 작업도 그렇다. 실패하거나 취소된 작업은 멈춘 곳의 메시지를 남긴다. 작업을 고르고
   **Cancel selected**로 취소한다. MCP나 `tomo-pal run`이 돌리는 짧은 op도
   도는 동안 맨 위에 `running`으로 나오고, 같은 버튼으로 취소한다. 그 op가 끝나면
