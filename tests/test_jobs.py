@@ -824,7 +824,7 @@ def test_a_gpu_jobs_pool_is_the_batch_gpus_cuda_shows(project, masked, monkeypat
     assert len(jobs.list_(project)) == 2
 
 
-def test_run_submits_a_gpu_job_on_the_card_gpu_names(project, monkeypatch, capsys):
+def test_run_submits_a_gpu_job_for_the_cards_gpu_or_the_shell_names(project, masked, monkeypatch, capsys):
     seen = []
 
     def submit(project, name, params, caller, gpus=None):
@@ -834,8 +834,21 @@ def test_run_submits_a_gpu_job_on_the_card_gpu_names(project, monkeypatch, capsy
     monkeypatch.setattr(jobs, "submit", submit)
     monkeypatch.setenv(launch.ENV, "0")
     run = ["run", "--project", str(project.path)]
-    assert cli_main([*run, "--gpu", "2", "test.gpu_steps"]) == 2 and seen == [[2]]
-    assert cli_main([*run, "--gpu", "2", "test.steps"]) == 2 and seen == [[2]]
+    assert cli_main([*run, "--gpu", "2", "test.gpu_steps"]) == 2
+    assert cli_main([*run, "--gpu", "1,2", "test.gpu_steps"]) == 2
+    # Else the cards that are the shell's devices; with none named, every batch GPU.
+    monkeypatch.setenv(launch.ENV, "1,0")
+    assert cli_main([*run, "test.gpu_steps"]) == 2
+    monkeypatch.setenv(launch.ENV, "")
+    assert cli_main([*run, "test.gpu_steps"]) == 2
+    assert seen == [[2], [1, 2], [0, 2], None]
+    monkeypatch.setenv(launch.ENV, "1,5")
+    assert cli_main([*run, "test.gpu_steps"]) == 2 and len(seen) == 4
+    assert "TOMOXIDE_CUDA_DEVICES=1,5: CUDA shows this process no device 5" in capsys.readouterr().err
+    with pytest.raises(SystemExit):
+        cli_main([*run, "--gpu", "1;2", "test.gpu_steps"])
+    assert "'1;2' is not GPU numbers separated by commas" in capsys.readouterr().err
+    assert cli_main([*run, "--gpu", "2", "test.steps"]) == 2 and len(seen) == 4
     assert "--gpu: test.steps is no job op on a GPU" in capsys.readouterr().err
 
 

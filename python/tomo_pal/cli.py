@@ -1,9 +1,9 @@
 """`tomo-pal run`: one op from the shell, its result as JSON on stdout.
 
-A job op is submitted as a job, which the GUI lists and can cancel, on the
-GPU the shell gave TOMOXIDE_CUDA_DEVICES, else on the batch GPU picked for it,
-and followed here to its end: its progress and out.log on stderr, Ctrl-C its
-cancel. Ctrl-C cancels a call that is no job too. `tomo-pal job <dir>` is the body of a job that `jobs.submit` started.
+A job op is submitted as a job, which the GUI lists and can cancel, to take
+GPUs of those `--gpu` or the shell's TOMOXIDE_CUDA_DEVICES names, else of the
+batch GPUs, and followed here to its end: its progress and out.log on
+stderr, Ctrl-C its cancel. Ctrl-C cancels a call that is no job too. `tomo-pal job <dir>` is the body of a job that `jobs.submit` started.
 """
 
 from __future__ import annotations
@@ -34,7 +34,12 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--project", required=True, help="project.toml")
     r.add_argument("op")
     r.add_argument("params", nargs="?", help="params JSON file, - for stdin; default {}")
-    r.add_argument("--gpu", type=int, help="a GPU job op's batch GPU, the machine's card of that number as the project's [gpu] counts them; default the one TOMOXIDE_CUDA_DEVICES names, else one picked")
+    r.add_argument(
+        "--gpu",
+        type=_cards,
+        help="the batch GPUs a GPU job op may take, as N or N,M,…: the machine's cards of those numbers as the "
+        "project's [gpu] counts them; default those TOMOXIDE_CUDA_DEVICES names, else every batch GPU",
+    )
     j = sub.add_parser("job")
     j.add_argument("dir")
     a = ap.parse_args(argv)
@@ -62,8 +67,7 @@ def main(argv: list[str] | None = None) -> int:
         if a.gpu is not None and not (job and op.gpu):
             raise Refused(f"--gpu: {a.op} is no job op on a GPU")
         if job:
-            gpu = (a.gpu if a.gpu is not None else _shell_gpu()) if op.gpu else None
-            st = jobs.submit(project, a.op, params, "cli", gpus=None if gpu is None else [gpu])
+            st = jobs.submit(project, a.op, params, "cli", gpus=(a.gpu or _shell_gpus()) if op.gpu else None)
             return _follow(project, st)
         # Stdout is the result's: what an op writes there goes to stderr.
         cancel = _core.CancelToken()
@@ -117,20 +121,31 @@ def _heeding_ctrl_c(call: Callable[[], Result], cancel: _core.CancelToken) -> Re
     return res
 
 
-def _shell_gpu() -> int | None:
-    """The card that is the CUDA device the shell gave TOMOXIDE_CUDA_DEVICES,
-    if it gave one."""
-    v = os.environ.get(launch.ENV)
-    if v is None:
-        return None
+def _cards(v: str) -> list[int]:
     try:
-        gpu = gpus.card(int(v))
+        return [int(t) for t in v.split(",")]
     except ValueError:
-        raise Refused(f"{launch.ENV}={v}: a job runs on one GPU, named by its number") from None
-    if gpu is None:
-        # tomoxide would run it on device 0.
-        raise Refused(f"{launch.ENV}={v}: CUDA shows this process no device {v}")
-    return gpu
+        raise argparse.ArgumentTypeError(f"{v!r} is not GPU numbers separated by commas") from None
+
+
+def _shell_gpus() -> list[int] | None:
+    """The cards that are the CUDA devices the shell gave
+    TOMOXIDE_CUDA_DEVICES, if it named any: empty, it names none, as
+    tomoxide reads it."""
+    v = os.environ.get(launch.ENV, "")
+    if not v.strip():
+        return None
+    found = []
+    for t in v.split(","):
+        try:
+            gpu = gpus.card(int(t))
+        except ValueError:
+            raise Refused(f"{launch.ENV}={v}: name the GPUs by their numbers, separated by commas") from None
+        if gpu is None:
+            # tomoxide would leave it out.
+            raise Refused(f"{launch.ENV}={v}: CUDA shows this process no device {t.strip()}")
+        found.append(gpu)
+    return found
 
 
 def _follow(project: Project, st: jobs.JobState) -> int:
