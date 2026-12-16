@@ -72,7 +72,8 @@ agent가 `project_open`으로 같은 `project.toml`을 만들면 창이 닫히�
   사각형을 그리는 레이어(ROI)가 선택돼 있으면 왼쪽 끌기는 그 레이어가 쓴다.
   3D는 6절 5번에 있다.
 - **아래 Jobs / Log**: 탭 아래에 있다. GPU 작업의 상태·진행률·남은 시간·GPU와
-  진행 메시지. 몇 번 돌지 미리 모르는 정렬 작업(curve climb·loop, geometry
+  진행 메시지. GPU 칸은 작업이 시작하며 잡은 batch GPU이고, 여럿이면 쉼표로
+  나뉜다. 몇 번 돌지 미리 모르는 정렬 작업(curve climb·loop, geometry
   loop, holdout, center halves)은 진행률이 시간에 비례하지 않아 남은 시간이
   비어 있다. 끝난(`done`) 작업의 메시지 칸은 비고, 결과는 그 작업의 탭에
   나온다. MCP나 `tomo-pal run`이 낸 작업도 그렇다. 실패하거나 취소된 작업은 멈춘 곳의 메시지를 남긴다. 작업을 고르고
@@ -346,10 +347,14 @@ Replace it?`라고 물어 Yes면 그 결과 파일을 덮어쓰며 다시 돌린
 
    ![batch](20-batch.png)
 
-2. 만들 scan을 고르고 **Run selected**를 누르면 scan마다 빈 batch GPU에서
-   작업이 하나씩 돈다. 이미 있는 volume을 다시 만들려면 **overwrite an
-   existing volume**을 켠다. 실행 중인 행의 상태는 `running`이고 아래 줄에 쓰는
-   GPU가 `busy`로 나온다.
+2. 만들 scan을 고르고 **Run selected**를 누르면 scan마다 작업이 하나씩 돈다.
+   작업은 시작할 때 빈 batch GPU를 잡는다. tomoxide가 여러 GPU에 나눠 빨라지는
+   경우에만 GPU를 여럿 잡는다: laminography의 fbp·linerec으로 폭이 약 1212
+   이상(bin 1)인 volume, phase retrieval을 켠 평행빔 fbp·linerec. 그때는 기다리는
+   다른 작업과 빈 GPU를 고르게 나눠 잡고, 혼자면 쓸 수 있는 만큼 잡는다. 기본
+   레시피(fourierrec)와 bin 2 크기를 비롯한 다른 경우는 GPU 하나를 잡는다. 이미 있는 volume을 다시 만들려면
+   **overwrite an existing volume**을 켠다. 실행 중인 행의 상태는 `running`이고
+   아래 줄에 쓰는 GPU가 `busy`로 나온다.
 
    ![실행 중](21-batch-running.png)
 
@@ -368,7 +373,8 @@ Replace it?`라고 물어 Yes면 그 결과 파일을 덮어쓰며 다시 돌린
 
 4. 다른 컴퓨터에서 돌리려면 **copy for GPU**를 고르고 **Copy commands**로 셸
    명령을 복사한다. 명령은 스캔마다 작업 폴더의 `batch/<tag>.json`에 적어 둔
-   인자를 읽고, GPU는 `--gpu`에 프로젝트의 번호로 준다.
+   인자를 읽고, GPU는 `--gpu`에 프로젝트의 번호로 준다. 손으로 고칠 때
+   `--gpu 1,2`처럼 쉼표로 여럿을 주면 작업은 그중에서 GPU를 잡는다.
 
 ## 6. Volume: 결과 보기와 z band 결정
 
