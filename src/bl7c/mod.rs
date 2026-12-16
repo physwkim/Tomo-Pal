@@ -384,10 +384,12 @@ fn is_scan(places: &[PathBuf], real: &Path) -> bool {
 /// link: as many as the 40 links a path resolves through on Linux.
 fn chain(path: &Path) -> Vec<PathBuf> {
     // From the real folder of the link: Windows drops a `..` by text before
-    // following a junction.
+    // following a junction. Without its trailing `/` (`ln -s cur/ latest`)
+    // a target is read as the link it may be, not as the folder it leads to.
     let hop = |p: &PathBuf| {
+        let target = fs::read_link(p).ok()?;
         let folder = fs::canonicalize(p.parent()?).ok()?;
-        Some(folder.join(fs::read_link(p).ok()?))
+        Some(folder.join(target.components().collect::<PathBuf>()))
     };
     std::iter::successors(Some(path.to_owned()), hop)
         .take(41)
@@ -1086,8 +1088,9 @@ mod tests {
     struct Model {
         /// (parent, name, a fly scan's metadata in it)
         dirs: Vec<(Option<usize>, String, bool)>,
-        /// (the folder holding it, its name, its target, how written)
-        links: Vec<(usize, String, To, Form)>,
+        /// (the folder holding it, its name, its target, how written,
+        /// written ending in `/`)
+        links: Vec<(usize, String, To, Form, bool)>,
         /// `<stem>.dat`: (its folder, stem, what it is)
         dats: Vec<(usize, String, Dat)>,
         /// Store file `t<i>.txt`, a `.dat`'s text: (its folder, the folder
@@ -1251,7 +1254,7 @@ mod tests {
                         m.dats.push((at, stem.into(), Dat::File));
                     }
                 }
-                m.links.push((at, name, to, form(rng)));
+                m.links.push((at, name, to, form(rng), rng.below(2) == 0));
             }
             for k in 0..m.dats.len() {
                 m.dats[k].2 = match rng.below(6) {
@@ -1293,7 +1296,7 @@ mod tests {
         fn closable(&self, d: usize) -> bool {
             let into = |n: usize| n != d && self.within(n, d);
             let lined = self.shut.iter().any(|&(s, _)| self.on_line(s, d));
-            let led = self.links.iter().any(|(_, _, to, _)| match *to {
+            let led = self.links.iter().any(|(_, _, to, ..)| match *to {
                 To::Dir(j) => into(j),
                 To::Link(j) => self.within(self.links[j].0, d),
                 To::Gone => false,
@@ -1413,12 +1416,16 @@ mod tests {
             for &d in &self.odd {
                 touch(&path(d).join(os("n\u{fffd}")), "");
             }
-            for (at, name, target, form) in &self.links {
-                let target = match *target {
+            for (at, name, target, form, slash) in &self.links {
+                let mut target = match *target {
                     To::Dir(j) => to(*at, j, *form),
                     To::Link(j) => to(*at, self.links[j].0, *form).join(os(&self.links[j].1)),
                     To::Gone => to(*at, *at, *form).join("gone"),
-                };
+                }
+                .into_os_string();
+                if *slash {
+                    target.push("/");
+                }
                 symlink(target, path(*at).join(os(name))).unwrap();
             }
         }
@@ -1456,7 +1463,7 @@ mod tests {
 
         /// The places link `i` leads through, (folder, name), its own first.
         fn hops(&self, i: usize) -> Vec<(usize, &str)> {
-            let (at, name, to, _) = &self.links[i];
+            let (at, name, to, ..) = &self.links[i];
             let mut v = vec![(*at, name.as_str())];
             if let To::Link(j) = to {
                 v.extend(self.hops(*j));
@@ -1502,7 +1509,7 @@ mod tests {
         fn expected(&self) -> (Vec<String>, Vec<(String, Why)>, Vec<Held<'_>>) {
             let mut walked = vec![(RAW, String::new())];
             let (mut skipped, mut held) = (Vec::new(), Vec::new());
-            for (i, (at, name, to, _)) in self.links.iter().enumerate() {
+            for (i, (at, name, to, ..)) in self.links.iter().enumerate() {
                 if *at != RAW {
                     continue;
                 }
@@ -1562,7 +1569,7 @@ mod tests {
                         skipped.push((name(*d, &format!("{stem}.dat")), Why::NotUtf8));
                     }
                 }
-                for (i, (at, lname, to, _)) in self.links.iter().enumerate() {
+                for (i, (at, lname, to, ..)) in self.links.iter().enumerate() {
                     if *at == RAW || !self.read(*base, *at) {
                         continue;
                     }
