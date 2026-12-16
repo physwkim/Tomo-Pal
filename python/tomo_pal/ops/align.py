@@ -57,6 +57,38 @@ def _recipe_at(recipe: dict[str, Any], tilt: float | None) -> dict[str, Any]:
     return recipe
 
 
+# tomoxide 0.16 back-projects laminography fbp and linerec in output-row
+# tiles, a round of them at once over its devices; a tile holds at most
+# this many voxels (cuda::lamino_ncz's 32-bit index bound), so a volume
+# within one is made on the first device alone.
+LAMINO_TILE_VOXELS = (2**31 - 1) // 100 * 88
+
+
+def recon_gpus(
+    recipe: dict[str, Any], shape: tuple[int, int, int], tilt: float | None, cli: bool = False, depth: int | None = None
+) -> int:
+    """How many GPUs tomoxide spreads a reconstruction by `recipe` of a stack
+    of `shape` (projections, rows, columns) at `tilt` over, to its gain,
+    here or with `cli` as recon.run's `tomoxide recon` writing h5 (`depth`
+    its --lamino_rh): laminography fbp or linerec one per tile, and the
+    CLI's parallel-beam fbp or linerec with phase retrieval one per row.
+    Fourierrec, the default, and lprec run on the first device; parallel-
+    beam fbp here, gridrec and sirt split but ran no faster on two."""
+    c = json.loads(_core.recipe_config(json.dumps(recipe)))
+    if c["algorithm"].strip() not in ("fbp", "linerec"):
+        return 1
+    if tilt is None:
+        return shape[1] if cli and c["retrieve_phase_method"].lower() != "none" else 1
+    n = shape[2]
+    return -(-(depth or _core.lamino_depth(shape[1], tilt)) // max(1, LAMINO_TILE_VOXELS // (n * n)))
+
+
+def stack_shape(project: Project, tag: str) -> tuple[int, int, int]:
+    """Scan `tag`'s frames' (projections, rows, columns)."""
+    with h5py.File(scans.find(project, tag)[1], "r") as f:
+        return f["exchange/data"].shape
+
+
 def _project_recipe(project: Project, tilt: float | None) -> dict[str, Any]:
     """The project's [recon] as its file has it now, checked at `tilt`."""
     return _recipe_at(dict(project.reload().recon), tilt)
@@ -743,6 +775,11 @@ def _angle_out(p: AngleSweepParams, _: Project) -> dict[str, str]:
     return {"out": f"artifacts/{p.tag}_angles_c{c}_w{_stem(p.half_width_deg)}_{_digest(p)}.h5"}
 
 
+def _angle_gpus(p: AngleSweepParams, project: Project) -> int:
+    tilt = _tilt(project, p.tilt_deg)
+    return recon_gpus(_project_recipe(project, tilt), stack_shape(project, p.tag), tilt)
+
+
 def _bind_angle_sweep(p: AngleSweepParams, project: Project) -> AngleSweepParams:
     # p keeps center_px and tilt_deg None: the run reads those decided by then.
     _decided_center(scans.find(project, p.tag)[0], p.center_px)
@@ -758,6 +795,7 @@ def _bind_angle_sweep(p: AngleSweepParams, project: Project) -> AngleSweepParams
     gpu=True,
     default_out=_angle_out,
     bind=_bind_angle_sweep,
+    max_gpus=_angle_gpus,
     scans=("tag",),
 )
 def angle_sweep(ctx: Context, p: AngleSweepParams) -> AngleSweepResult:

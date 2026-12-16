@@ -6,6 +6,7 @@ import subprocess
 import sys
 import threading
 import time
+from contextlib import suppress
 from datetime import datetime
 from pathlib import Path
 
@@ -59,7 +60,7 @@ def gone(pid):
 
 def test_a_job_runs_detached_and_records_its_result(project):
     st = jobs.submit(project, "test.steps", {"n": 4}, "mcp")
-    assert (st.status in jobs.ACTIVE, st.gpu) == (True, None)
+    assert (st.status in jobs.ACTIVE, st.pool, st.gpus) == (True, [], [])
     if os.name == "posix":
         assert os.getpgid(st.pid) == st.pid
     st = jobs.wait(project, st.id, JOB_S)
@@ -466,12 +467,12 @@ def test_a_cancel_while_the_job_process_starts_waits_for_its_pid(project, monkey
     assert jobs.wait(project, st.id, JOB_S).status == "cancelled"
 
 
-def idle(project, monkeypatch, params):
-    """The directory of a queued job of test.steps whose process ran nothing,
-    for `jobs.run` to run here."""
+def idle(project, monkeypatch, params, op="test.steps"):
+    """The directory of a queued job of `op` whose process ran nothing, for
+    `jobs.run` to run here."""
     with monkeypatch.context() as m:
         m.setattr(jobs, "COMMAND", [sys.executable, "-c", "pass"])
-        st = jobs.submit(project, "test.steps", params, "cli")
+        st = jobs.submit(project, op, params, "cli")
     until(lambda: gone(st.pid))
     monkeypatch.setattr(jobs.signal, "signal", lambda *a: None)
     return jobs.jobs_dir(project) / st.id
@@ -636,17 +637,16 @@ def test_a_cancel_the_job_process_may_not_receive_waits_for_it_to_run(project, m
     assert (st.status, st.message) == ("cancelled", "stopped before it ran")
 
 
-def test_a_job_of_another_host_is_left_to_that_host(project, sleeper, monkeypatch):
-    monkeypatch.setattr(gpus, "shown", lambda n: True)  # a machine with these cards
-    project.commit(lambda f: setattr(f.gpu, "batch", [2, 3]))
+def test_a_job_of_another_host_is_left_to_that_host(project, sleeper):
     st = jobs.wait(project, jobs.submit(project, "test.steps", {"n": 1}, "cli").id, JOB_S)
-    # Queued there on its GPU 2, under a pid that here is the sleeper's.
-    there = st.model_copy(update={"status": "queued", "host": "elsewhere", "pid": sleeper.pid, "gpu": 2})
+    # Queued there for its GPUs 2 and 3, under a pid that here is the sleeper's.
+    there = st.model_copy(update={"status": "queued", "host": "elsewhere", "pid": sleeper.pid, "pool": [2, 3]})
     jobs._write(jobs.jobs_dir(project) / st.id, there)
     assert jobs.get(project, st.id).status == "queued"
     assert jobs.cancel(project, st.id).cancel_sent is not None
     assert sleeper.poll() is None
-    assert jobs._pick_gpu(project) == 2
+    # Nor does it wait for this host's GPUs of those numbers.
+    assert jobs._waiting(project, st.model_copy(update={"id": "another"}), {2, 3}) == []
 
 
 def test_a_job_ended_by_another_host_while_it_ran_stops_and_stays_ended(project, monkeypatch):
@@ -803,45 +803,186 @@ def test_a_gpu_job_takes_a_free_batch_gpu(project):
     project.commit(lambda f: setattr(f.gpu, "batch", [0, 1]))
     with dispatch.gpu_lock(0, 0):
         st = jobs.submit(project, "test.gpu_steps", {"n": 1}, "cli")
-        assert st.gpu == 1
-        assert jobs.wait(project, st.id, JOB_S).result["gpu"] == 1
+        assert (st.pool, st.gpus) == ([0, 1], [])
+        st = jobs.wait(project, st.id, JOB_S)
+        assert (st.gpus, st.result["gpus"]) == ([1], [1])
 
 
-def test_a_job_is_given_its_card_as_the_device_cuda_shows_it(project, masked, monkeypatch):
-    env = []
-
-    def popen(*a, **kw):
-        env.append(kw["env"]["TOMOXIDE_CUDA_DEVICES"])
-        raise OSError("not started")
-
-    monkeypatch.setattr(jobs.subprocess, "Popen", popen)
+def test_a_gpu_jobs_pool_is_the_batch_gpus_cuda_shows(project, masked, monkeypatch):
+    monkeypatch.setattr(jobs, "COMMAND", [sys.executable, "-c", "pass"])
     # Of the batch, the cards CUDA shows; one it hides is refused before the job is made.
     project.commit(lambda f: setattr(f.gpu, "batch", [1, 2]))
-    for gpu in (None, 2):
-        with pytest.raises(OSError, match="not started"):
-            jobs.submit(project, "test.gpu_steps", {"n": 1, "overwrite": True}, "cli", gpu=gpu)
-    assert (env, [s.gpu for s in jobs.list_(project)]) == (["0", "0"], [2, 2])
+    assert jobs.submit(project, "test.gpu_steps", {"n": 1}, "cli").pool == [2]
+    assert jobs.submit(project, "test.gpu_steps", {"n": 2}, "cli", gpus=[2]).pool == [2]
     with pytest.raises(Refused, match="GPU 1 is hidden from this process"):
-        jobs.submit(project, "test.gpu_steps", {"n": 1, "overwrite": True}, "cli", gpu=1)
+        jobs.submit(project, "test.gpu_steps", {"n": 3}, "cli", gpus=[2, 1])
+    with pytest.raises(Refused, match=r"runs on a batch GPU \[1, 2\]; GPU 0 is not one"):
+        jobs.submit(project, "test.gpu_steps", {"n": 3}, "cli", gpus=[0])
     project.commit(lambda f: setattr(f.gpu, "batch", [1]))
     with pytest.raises(Refused, match=r"CUDA shows this process none of the batch GPUs \[1\]"):
-        jobs.submit(project, "test.gpu_steps", {"n": 1, "overwrite": True}, "cli")
+        jobs.submit(project, "test.gpu_steps", {"n": 3}, "cli")
     assert len(jobs.list_(project)) == 2
 
 
-def test_run_submits_a_gpu_job_on_the_card_gpu_names(project, monkeypatch, capsys):
+def test_run_submits_a_gpu_job_for_the_cards_gpu_or_the_shell_names(project, masked, monkeypatch, capsys):
     seen = []
 
-    def submit(project, name, params, caller, gpu=None):
-        seen.append(gpu)
+    def submit(project, name, params, caller, gpus=None):
+        seen.append(gpus)
         raise Refused("not started")
 
     monkeypatch.setattr(jobs, "submit", submit)
     monkeypatch.setenv(launch.ENV, "0")
     run = ["run", "--project", str(project.path)]
-    assert cli_main([*run, "--gpu", "2", "test.gpu_steps"]) == 2 and seen == [2]
-    assert cli_main([*run, "--gpu", "2", "test.steps"]) == 2 and seen == [2]
+    assert cli_main([*run, "--gpu", "2", "test.gpu_steps"]) == 2
+    assert cli_main([*run, "--gpu", "1,2", "test.gpu_steps"]) == 2
+    # Else the cards that are the shell's devices; with none named, every batch GPU.
+    monkeypatch.setenv(launch.ENV, "1,0")
+    assert cli_main([*run, "test.gpu_steps"]) == 2
+    monkeypatch.setenv(launch.ENV, "")
+    assert cli_main([*run, "test.gpu_steps"]) == 2
+    assert seen == [[2], [1, 2], [0, 2], None]
+    monkeypatch.setenv(launch.ENV, "1,5")
+    assert cli_main([*run, "test.gpu_steps"]) == 2 and len(seen) == 4
+    assert "TOMOXIDE_CUDA_DEVICES=1,5: CUDA shows this process no device 5" in capsys.readouterr().err
+    with pytest.raises(SystemExit):
+        cli_main([*run, "--gpu", "1;2", "test.gpu_steps"])
+    assert "'1;2' is not GPU numbers separated by commas" in capsys.readouterr().err
+    assert cli_main([*run, "--gpu", "2", "test.steps"]) == 2 and len(seen) == 4
     assert "--gpu: test.steps is no job op on a GPU" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "free, most, waiting, takes",
+    [
+        (1, 8, [], 1),
+        (3, 8, [], 3),
+        (3, 1, [], 1),
+        (3, 2, [], 2),  # no more than it can use
+        (1, 8, [8, 8], 1),
+        (2, 8, [8], 1),
+        (4, 8, [8], 2),
+        (3, 8, [8], 2),  # the starter's the one left over
+        (5, 8, [8, 8], 2),
+        (3, 8, [1], 2),  # one left for the job that uses one
+        (2, 8, [1, 1, 1], 1),
+        (4, 8, [8, 1], 2),
+        (4, 8, [2, 1], 2),
+        (5, 8, [2], 3),  # what a waiting job cannot use is the starter's
+        (3, 2, [8], 2),
+    ],
+)
+def test_a_starting_job_shares_the_free_gpus_with_the_jobs_waiting(free, most, waiting, takes):
+    assert jobs.share(free, most, waiting) == takes
+
+
+@pytest.fixture
+def four(monkeypatch, project):
+    """A machine of four cards whose CUDA shows this process cards 3, 1, 2
+    as its devices 0, 1, 2, and hides card 0: the project's batch GPUs are
+    1-3. A job's hand-over to its GPUs, stood in for, records the
+    TOMOXIDE_CUDA_DEVICES it is given and which batch GPUs were held then,
+    and ends the job process as the exec would."""
+    monkeypatch.setattr(dispatch._core, "cuda_enabled", lambda: True)
+    monkeypatch.setattr(gpus, "cards", lambda: ["0000:01:00", "0000:21:00", "0000:41:00", "0000:61:00"])
+    monkeypatch.setattr(gpus, "devices", lambda: ["0000:61:00", "0000:21:00", "0000:41:00"])
+    project.commit(lambda f: setattr(f.gpu, "batch", [1, 2, 3]))
+    seen = []
+
+    def replace(argv, env):
+        seen.append((env[launch.ENV], [dispatch.gpu_busy(n) for n in (1, 2, 3)]))
+        raise SystemExit(0)
+
+    monkeypatch.setattr(jobs.launch, "replace", replace)
+    return seen
+
+
+def waiter(project, monkeypatch, op):
+    """A job of `op` waiting for its GPUs: its process lives, and never starts."""
+    with monkeypatch.context() as m:
+        m.setattr(jobs, "COMMAND", jobops.SLEEP)
+        st = jobs.submit(project, op, {"n": 1, "out": f"artifacts/{op}.{len(jobs.list_(project))}.txt"}, "cli")
+    return st
+
+
+@pytest.fixture
+def waiters():
+    """`waiter`'s jobs, their processes killed at teardown."""
+    started = []
+    yield started
+    for st in started:
+        with suppress(psutil.NoSuchProcess):
+            psutil.Process(st.pid).kill()
+
+
+@pytest.mark.parametrize(
+    "op, used, waiting, takes, devices",
+    [
+        ("test.wide_steps", 8, [], [1, 2, 3], "1,2,0"),
+        ("test.wide_steps", 2, [], [1, 2], "1,2"),
+        ("test.gpu_steps", 8, [], [1], "1"),
+        ("test.wide_steps", 8, ["test.wide_steps"], [1, 2], "1,2"),
+        ("test.wide_steps", 8, ["test.gpu_steps"], [1, 2], "1,2"),
+        ("test.wide_steps", 8, ["test.wide_steps", "test.wide_steps"], [1], "1"),
+    ],
+)
+def test_a_gpu_job_takes_its_share_and_hands_them_over_held(project, four, monkeypatch, waiters, op, used, waiting, takes, devices):
+    for w in waiting:
+        waiters.append(waiter(project, monkeypatch, w))
+    d = idle(project, monkeypatch, {"n": 1, "gpus_used": used}, op)
+    with pytest.raises(SystemExit):
+        jobs.run(d)
+    assert four == [(devices, [n in takes for n in (1, 2, 3)])]
+    assert jobs._read(d).gpus == takes
+    assert not any(dispatch.gpu_busy(n) for n in (1, 2, 3))
+
+
+def test_a_gpu_job_takes_only_the_gpus_free_now(project, four, monkeypatch):
+    d = idle(project, monkeypatch, {"n": 1}, "test.wide_steps")
+    with dispatch.gpu_lock(1, 0), pytest.raises(SystemExit):
+        jobs.run(d)
+    assert four == [("2,0", [True, True, True])]
+    assert jobs._read(d).gpus == [2, 3]
+
+
+def test_a_gpu_job_waits_for_a_free_gpu_and_holds_none_when_cancelled_there(project, four, monkeypatch):
+    d = idle(project, monkeypatch, {"n": 1}, "test.wide_steps")
+    ended = []
+    with dispatch.gpu_lock(1, 0), dispatch.gpu_lock(2, 0), dispatch.gpu_lock(3, 0):
+        t = threading.Thread(target=lambda: ended.append(jobs.run(d)))
+        t.start()
+        until(lambda: jobs._read(d).message == "waiting for one of GPUs 1, 2, 3")
+        # As `cancel` asks a running job; its pid here is no job process's.
+        jobs._update(d, cancel_sent=jobs._now())
+        t.join(20)
+    st = jobs._read(d)
+    assert (ended, st.status, st.gpus, four) == ([128 + signal.SIGTERM], "cancelled", [], [])
+    assert last_log(project)["status"] == "cancelled"
+
+
+def test_a_gpu_job_that_fails_taking_its_gpus_lets_every_one_go(project, four, monkeypatch):
+    d = idle(project, monkeypatch, {"n": 1}, "test.wide_steps")
+    device = gpus.device
+
+    def hidden(n):
+        if n == 2:
+            raise Refused("GPU 2 is hidden from this process")
+        return device(n)
+
+    monkeypatch.setattr(gpus, "device", hidden)
+    assert jobs.run(d) == 1
+    st = jobs._read(d)
+    assert (st.status, st.error, st.gpus, four) == ("failed", "GPU 2 is hidden from this process", [], [])
+    assert not any(dispatch.gpu_busy(n) for n in (1, 2, 3))
+    assert last_log(project)["status"] == "refused"
+
+
+def test_a_state_0_2_wrote_holds_its_one_gpu(project):
+    at = {"id": "j", "project": str(project.path), "op": "recon.run", "params": {}, "caller": "cli", "created": ""}
+    for gpu, held in ((2, [2]), (None, [])):
+        st = jobs.JobState.model_validate_json(json.dumps({**at, "gpu": gpu}))
+        assert (st.gpus, st.pool) == (held, [])
+        assert "gpu" not in st.model_dump()
 
 
 def test_a_process_is_replaced_by_its_argv_whole(monkeypatch, tmp_path):
@@ -869,29 +1010,44 @@ def test_a_machine_without_nvidias_driver_starts_on_the_cpu(project, monkeypatch
     with pytest.raises(Refused, match=r"CUDA shows this process none of the batch GPUs"):
         jobs.submit(project, "test.gpu_steps", {"n": 1, "overwrite": True}, "cli")
     with pytest.raises(Refused, match="CUDA shows this process no GPU"):
-        jobs.submit(project, "test.gpu_steps", {"n": 1, "overwrite": True}, "cli", gpu=project.data.gpu.batch[0])
+        jobs.submit(project, "test.gpu_steps", {"n": 1, "overwrite": True}, "cli", gpus=project.data.gpu.batch[:1])
 
 
 @pytest.mark.gpu
-def test_a_gpu_job_waits_for_its_busy_batch_gpu(project):
+def test_a_gpu_job_waits_for_its_busy_batch_gpu_and_holds_it_to_its_end(project):
     project.commit(lambda f: setattr(f.gpu, "batch", [GPU]))
     with dispatch.gpu_lock(GPU, 0):
-        st = jobs.submit(project, "test.gpu_steps", {"n": 2}, "cli")
+        st = jobs.submit(project, "test.gpu_steps", {"n": 40, "dt": 0.1}, "cli")
         until(lambda: jobs.get(project, st.id).message == f"waiting for GPU {GPU}")
         time.sleep(0.5)
-        assert jobs.get(project, st.id).status == "running"
+        assert (jobs.get(project, st.id).status, jobs.get(project, st.id).gpus) == ("running", [])
+    # Taken, then held by the process it handed over to.
+    until(lambda: jobs.get(project, st.id).message == "step 1", JOB_S)
+    assert jobs.get(project, st.id).gpus == [GPU] and dispatch.gpu_busy(GPU)
     st = jobs.wait(project, st.id, JOB_S)
-    assert (st.status, st.result["gpu"]) == ("done", GPU)
+    assert (st.status, st.result["gpus"]) == ("done", [GPU])
+    # Let go as its process ends, after its end is recorded: the kernel
+    # drops a dead process's locks a moment after it is gone.
+    until(lambda: not dispatch.gpu_busy(GPU), 5)
+    ran = [e for e in dispatch.log_entries(project) if e["op"] == "test.gpu_steps"]
+    assert [e["status"] for e in ran] == ["queued", "ok"]
 
 
 @pytest.mark.gpu
-def test_a_gpu_job_refuses_a_gpu_outside_the_batch(project, monkeypatch):
+def test_a_failing_gpu_job_lets_its_gpu_go(project):
     project.commit(lambda f: setattr(f.gpu, "batch", [GPU]))
-    monkeypatch.setattr(jobs, "_pick_gpu", lambda project: GPU)
+    st = jobs.wait(project, jobs.submit(project, "test.gpu_steps", {"n": 3, "fail_at": 1}, "cli").id, JOB_S)
+    assert (st.status, st.gpus, st.error) == ("failed", [GPU], "RuntimeError: failed at step 1")
+    until(lambda: not dispatch.gpu_busy(GPU), 5)
+
+
+@pytest.mark.gpu
+def test_a_gpu_job_refuses_a_gpu_outside_the_batch(project):
+    project.commit(lambda f: setattr(f.gpu, "batch", [GPU]))
     st = jobs.submit(project, "test.gpu_steps", {"n": 1}, "cli")
     project.commit(lambda f: setattr(f.gpu, "batch", [GPU + 1]))
     st = jobs.wait(project, st.id, JOB_S)
-    assert st.status == "failed" and f"runs on a batch GPU [{GPU + 1}]; this process's CUDA runs on GPU {GPU}" in st.error
+    assert st.status == "failed" and f"runs on batch GPUs [{GPU + 1}]; its job holds [{GPU}]" in st.error
 
 
 def test_a_job_whose_state_is_unreadable_is_listed_failed_and_hides_no_other(project, monkeypatch):
@@ -1028,7 +1184,7 @@ def test_cli_runs_a_gpu_job_on_the_shells_gpu_else_the_picked_one(project):
         p = subprocess.run([*cli(project), "test.gpu_steps", "-"], input='{"n": 1, "overwrite": true}',
                            env={**env, **shell}, capture_output=True, text=True)
         assert p.returncode == 0, p.stderr
-        assert json.loads(p.stdout)["gpu"] == gpu
+        assert json.loads(p.stdout)["gpus"] == [gpu]
     p = subprocess.run([*cli(project), "test.gpu_steps", "-"], input='{"n": 1, "overwrite": true}',
                        env={**env, "TOMOXIDE_CUDA_DEVICES": "2"}, capture_output=True, text=True)
     # tomoxide would run a device there is none of on device 0.

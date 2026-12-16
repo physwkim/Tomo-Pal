@@ -116,3 +116,8 @@ def device(card: int) -> int:
     if c[card] not in d:
         raise Refused(f"GPU {card} is hidden from this process" + _masked())
     return d.index(c[card])
+
+
+def named(cards: list[int]) -> str:
+    """GPUs `cards` as a message names them: GPU 1, GPUs 1, 2."""
+    return f"GPU{'s' if len(cards) > 1 else ''} {', '.join(map(str, cards))}"

@@ -2,10 +2,12 @@
 started them. Each job owns `work_dir/jobs/<id>/`: `state.json`, written
 atomically under `state.lock`, and the process's output in `out.log`.
 
-The job process runs its op through `dispatch.run_job`, pinned to the batch
-GPU picked here: CUDA's device is fixed by TOMOXIDE_CUDA_DEVICES in the
-environment it starts with. A job's pid and GPU are its host's: a work
-directory shared between hosts holds jobs another host checks and runs.
+The job process runs its op through `dispatch.run_job`. A GPU op's first
+takes batch GPUs (`share` says how many) and hands over to a process of
+itself whose TOMOXIDE_CUDA_DEVICES names them, since CUDA's devices are fixed
+by the environment a process starts with. A job's pid and GPUs are its
+host's: a work directory shared between hosts holds jobs another host checks
+and runs.
 Its own host ends a job whose process it sees gone; one whose process
 cannot be seen (another host's, another user's) is ended once its state
 went `SILENT_S` without the beat a live job renews every `BEAT_S`.
@@ -23,17 +25,16 @@ import sys
 import threading
 import time
 import traceback
-from collections import Counter
 from contextlib import ExitStack, contextmanager, suppress
 from datetime import datetime
 from enum import Enum
 from pathlib import Path
-from typing import Any, Iterator, Literal, NamedTuple
+from typing import IO, Any, Iterator, Literal, NamedTuple
 
 import psutil
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, ValidationError, model_validator
 
-from tomo_pal import Refused, TomoPalError, _core, artifacts, calls, dispatch, gpus, locks
+from tomo_pal import Refused, TomoPalError, _core, artifacts, calls, dispatch, gpus, launch, locks
 from tomo_pal.dispatch import Caller
 from tomo_pal.ops.registry import REGISTRY, _Housekeeping, _In, _Out
 from tomo_pal.project import Project, ProjectFile
@@ -53,6 +54,8 @@ HOST = socket.gethostname()
 # file server to stall.
 BEAT_S = 30.0
 SILENT_S = 600.0
+# How often a GPU job waiting for its GPUs looks for free ones.
+TAKE_S = 0.25
 
 
 class JobState(BaseModel):
@@ -61,7 +64,8 @@ class JobState(BaseModel):
     op: str
     params: dict[str, Any]
     caller: Caller
-    gpu: int | None
+    pool: list[int] = []  # the batch GPUs a GPU op's job may take, fixed at its submit
+    gpus: list[int] = []  # those it took when it started, held to its end
     host: str = HOST  # where its process runs; a state written before hosts were is this host's
     status: Status = "queued"
     progress: float = 0.0
@@ -78,6 +82,16 @@ class JobState(BaseModel):
     # wrote it while it ran; None otherwise, or from a version that kept none.
     project_left: str | None = None
 
+    @model_validator(mode="before")
+    @classmethod
+    def _one_gpu(cls, v: Any) -> Any:
+        """A state 0.2.x wrote, of a job on one GPU or none (`gpu`)."""
+        if isinstance(v, dict) and "gpu" in v:
+            v = dict(v)
+            g = v.pop("gpu")
+            v.setdefault("gpus", [] if g is None else [g])
+        return v
+
     @property
     def active(self) -> bool:
         return self.status in ACTIVE
@@ -88,12 +102,12 @@ def jobs_dir(project: Project) -> Path:
 
 
 def submit(
-    project: Project, name: str, params: dict[str, Any], caller: Caller, gpu: int | None = None
+    project: Project, name: str, params: dict[str, Any], caller: Caller, gpus: list[int] | None = None
 ) -> JobState:
     """Validate job op `name`'s params here, so a bad call is refused now and
-    not minutes later, and start its process: a GPU op on batch GPU `gpu`,
-    else on the one picked here. The submit is logged as a call of `name`
-    that ended queued."""
+    not minutes later, and start its process: a GPU op's takes batch GPUs of
+    `gpus`, else of the project's batch GPUs, as it starts (`_take`). The
+    submit is logged as a call of `name` that ended queued."""
     with ExitStack() as held:
         entry = held.enter_context(dispatch.logged(name, params, project, caller))
         op = dispatch.lookup(name, job=True)
@@ -106,14 +120,7 @@ def submit(
             # Each job checks its outputs when it starts; two queued at once
             # would both pass and the second overwrite the first.
             refuse_busy(project, dispatch.reads(op, p, project), dispatch.writes(op, p, project))
-            if not op.gpu:
-                gpu = None
-            elif gpu is None:
-                gpu = _pick_gpu(project)
-            elif gpu not in project.data.gpu.batch:
-                raise Refused(f"{name} runs on a batch GPU {project.data.gpu.batch}; GPU {gpu} is not one")
-            # The job's CUDA counts what this process's does: refused here for a card it is not shown.
-            device = None if gpu is None else gpus.device(gpu)
+            pool = _pool(project, name, gpus) if op.gpu else []
             now = datetime.now().astimezone()
             jid = f"{now:%Y%m%d-%H%M%S}-{name}-{secrets.token_hex(2)}"
             d = jobs_dir(project) / jid
@@ -124,7 +131,7 @@ def submit(
                 op=name,
                 params=p.model_dump(mode="json"),
                 caller=caller,
-                gpu=gpu,
+                pool=pool,
                 # To the microsecond, taken under the lock: jobs sort by it.
                 created=now.isoformat(timespec="microseconds"),
                 beat=_now(),
@@ -133,9 +140,6 @@ def submit(
             # job under it finds its pid.
             held.enter_context(_lock(d))
             _write(d, st)
-        env = dict(os.environ)
-        if gpu is not None:
-            env["TOMOXIDE_CUDA_DEVICES"] = str(device)
         try:
             with open(d / "out.log", "wb") as log:
                 proc = subprocess.Popen(
@@ -143,7 +147,6 @@ def submit(
                     stdin=subprocess.DEVNULL,
                     stdout=log,
                     stderr=subprocess.STDOUT,
-                    env=env,
                     cwd=project.work_dir,
                     # Out of the reach of the terminal or console the GUI runs in.
                     start_new_session=True,
@@ -162,6 +165,27 @@ def submit(
             raise
         entry.update(status="queued", job=st.id)
     return st
+
+
+def _pool(project: Project, name: str, asked: list[int] | None) -> list[int]:
+    """The batch GPUs a job of GPU op `name` may take: `asked`, each refused
+    unless it is a batch GPU CUDA shows this process, which the job's CUDA
+    counts as this process's does; else every batch GPU CUDA shows it."""
+    batch = project.data.gpu.batch
+    if not batch:
+        raise Refused("the project has no batch GPU (gpu.batch)")
+    if asked is None:
+        pool = [n for n in batch if gpus.shown(n)]
+        if not pool:
+            raise Refused(f"CUDA shows this process none of the batch GPUs {batch} (gpu.batch)")
+        return pool
+    if not asked:
+        raise Refused(f"{name} runs on batch GPUs {batch}; none was named")
+    for n in asked:
+        if n not in batch:
+            raise Refused(f"{name} runs on a batch GPU {batch}; GPU {n} is not one")
+        gpus.device(n)
+    return sorted(set(asked))
 
 
 def _reap(proc: subprocess.Popen, path: Path) -> None:
@@ -395,7 +419,8 @@ def cancel(project: Project, jid: str) -> JobState:
 
 
 def run(d: Path) -> int:
-    """The job process: run the op `d`'s state names and record how it ended."""
+    """The job process: run the op `d`'s state names and record how it
+    ended; a GPU op once it took its GPUs, in the process it hands over to."""
     cancel_ = _core.CancelToken()
     signal.signal(signal.SIGTERM, lambda *_: cancel_.cancel())
     st = _start(d)
@@ -419,11 +444,17 @@ def run(d: Path) -> int:
                 told = True
 
     end: dict[str, Any] = {}
+    taken: list[Taken] = []
+    # Its op runs in the process it hands over to once it holds them.
+    taking = op is not None and op.gpu and not st.gpus
 
     def work() -> None:
         try:
+            if taking:
+                taken.append(_ready(d, project, st, progress, cancel_))
+                return
             r = dispatch.run_job(
-                st.op, st.params, project=project, caller=st.caller, progress=progress, cancel=cancel_
+                st.op, st.params, project=project, caller=st.caller, gpus=st.gpus, progress=progress, cancel=cancel_
             )
             end.update(status="done", progress=1.0, message="", eta_s=0.0, result=r.model_dump(mode="json"))
             try:
@@ -466,7 +497,10 @@ def run(d: Path) -> int:
         # Into out.log before the end is told: a follower reads it to there.
         sys.stdout.flush()
         sys.stderr.flush()
-        st = _update(d, **end, finished=_now())
+        if not taken:
+            st = _update(d, **end, finished=_now())
+    if taken:
+        return _hand_over(d, taken[0], cancel_)
     if st.status != end["status"]:
         print(f"job {d.name} was ended as {st.status} ({st.error}) while it ran: its end, {end['status']}, is not recorded")
         return 1
@@ -550,16 +584,134 @@ def _settle(d: Path, st: JobState) -> JobState:
     return st
 
 
-def _pick_gpu(project: Project) -> int:
-    """A batch GPU free now and with no job of this project on this host
-    waiting for it, else the one with the fewest such jobs."""
-    if not project.data.gpu.batch:
-        raise Refused("the project has no batch GPU (gpu.batch)")
-    batch = [n for n in project.data.gpu.batch if gpus.shown(n)]
-    if not batch:
-        raise Refused(f"CUDA shows this process none of the batch GPUs {project.data.gpu.batch} (gpu.batch)")
-    queued = Counter(s.gpu for s in list_(project) if s.active and s.host == HOST)
-    return min(batch, key=lambda n: (queued[n] > 0 or dispatch.gpu_busy(n), queued[n], n))
+def share(free: int, most: int, waiting: list[int]) -> int:
+    """How many of `free` batch GPUs (one at least) a job starting now that
+    can use `most` takes: an even share with the jobs waiting that could
+    start, `waiting` the most each can use, every one taking no more than
+    that and leaving the rest to the others. A lone job takes all it can
+    use; what an uneven share leaves over is the starter's."""
+    left, others = free, len(waiting) + 1
+    for m in sorted(waiting):
+        if m * others > left:
+            break
+        left, others = left - m, others - 1
+    return max(1, min(most, -(-left // others)))
+
+
+class Taken(NamedTuple):
+    held: ExitStack  # a slot of each GPU's lock
+    devices: list[int]  # the GPUs as this process's CUDA, and its children's, counts them
+    files: list[IO]  # the slots' open files
+
+
+def _ready(d: Path, project: Project, st: JobState, progress: dispatch.Progress, cancel: _core.CancelToken) -> Taken:
+    """What GPU job `st` does before its op runs: its checks and `prepare`
+    (`dispatch.prepare_job`), then the GPUs `_take` gives it. Logged as the
+    call's end where either raises; else the call goes on, and is logged,
+    in the process the job hands over to."""
+    try:
+        dispatch.prepare_job(st.op, st.params, project=project, caller=st.caller, progress=progress, cancel=cancel)
+        return _take(d, project, st, progress, cancel)
+    except BaseException:
+        with dispatch.logged(st.op, st.params, project, st.caller, cancel.is_cancelled):
+            raise
+
+
+def _take(d: Path, project: Project, st: JobState, progress: dispatch.Progress, cancel: _core.CancelToken) -> Taken:
+    """GPUs of job `st`'s pool, as many as `share` gives it of those free
+    once one is, recorded as its own in its state `d`. Each is taken only if
+    it is free then, so no two starting jobs wait for each other, and under
+    the machine's lock for taking (`dispatch.taking_gpus`), so each sees the
+    other's."""
+    most = _most(st, project)
+    told = False
+    while True:
+        if cancel.is_cancelled():
+            raise dispatch.Cancelled("cancelled")
+        if not all(dispatch.gpu_busy(n) for n in st.pool):
+            with dispatch.taking_gpus():
+                t = _take_free(d, project, st, most)
+            if t is not None:
+                return t
+        if not told:
+            told = True
+            progress(0.0, f"waiting for {gpus.named(st.pool) if len(st.pool) == 1 else 'one of ' + gpus.named(st.pool)}")
+        time.sleep(TAKE_S)
+
+
+def _take_free(d: Path, project: Project, st: JobState, most: int) -> Taken | None:
+    """`_take`'s one try, under the lock for taking: None with none free."""
+    with ExitStack() as tried:
+        free: dict[int, tuple[ExitStack, IO]] = {}
+        for n in st.pool:
+            slot = tried.enter_context(ExitStack())
+            f = slot.enter_context(dispatch.gpu_slot(n))
+            if f is None:
+                slot.close()
+            else:
+                free[n] = (slot, f)
+        if not free:
+            return None
+        waiting = _waiting(project, st, set(free))
+        # The ones fewest of them could take first.
+        keep = sorted(free, key=lambda n: (sum(n in pool for _, pool in waiting), n))
+        keep = sorted(keep[: share(len(free), most, [m for m, _ in waiting])])
+        for n in set(free) - set(keep):
+            free[n][0].close()
+        devices = [gpus.device(n) for n in keep]
+        with _lock(d):
+            now = _read(d)
+            if not now.active or now.cancel_sent is not None:
+                raise dispatch.Cancelled("cancelled")
+            _write(d, now.model_copy(update={"gpus": keep}))
+        for n in keep:
+            dispatch.mark_held(free[n][1])
+        return Taken(tried.pop_all(), devices, [free[n][1] for n in keep])
+
+
+def _waiting(project: Project, me: JobState, free: set[int]) -> list[tuple[int, set[int]]]:
+    """The project's jobs on this host but `me` that wait for GPUs and could
+    start on one of `free`: how many GPUs each can use (`_most`), and the
+    GPUs it may take."""
+    others = (get(project, j.name) for j in jobs_dir(project).iterdir() if j.name != me.id and (j / "state.json").is_file())
+    return [
+        (_most(s, project), set(s.pool))
+        for s in others
+        if s.active and s.host == HOST and not s.gpus and free & set(s.pool)
+    ]
+
+
+def _most(st: JobState, project: Project) -> int:
+    """How many GPUs job `st` can use (`Op.max_gpus`), by its params and the
+    project as they are now; one where that cannot be told (an op or params
+    of another version)."""
+    o = REGISTRY.get(st.op)
+    if o is None or o.max_gpus is None:
+        return 1
+    try:
+        return max(1, int(o.max_gpus(o.params.model_validate(st.params), project)))
+    except (TomoPalError, ValueError, OSError, KeyError):
+        return 1
+
+
+def _hand_over(d: Path, t: Taken, cancel: _core.CancelToken) -> int:
+    """`d`'s job handed over with the GPUs `t` holds to this process's
+    command run again, its TOMOXIDE_CUDA_DEVICES naming them, which ends
+    the job however it ends. Their locks pass to it as files it is given
+    open; on Windows, where it is a child this process waits for, they stay
+    held here."""
+    with t.held:
+        if cancel.is_cancelled():
+            # A SIGTERM since: the process handed over to hears it as `cancel`'s.
+            _update(d, cancel_sent=_now())
+        for f in t.files:
+            os.set_inheritable(f.fileno(), True)
+        env = {**os.environ, launch.ENV: ",".join(map(str, t.devices))}
+        try:
+            launch.replace([sys.executable, *sys.orig_argv[1:]], env)
+        except OSError as e:
+            _update(d, status="failed", error=f"the job could not start on its GPUs: {e}", finished=_now())
+            return 1
 
 
 def _stop_children() -> None:
@@ -659,7 +811,6 @@ def _load(d: Path, project: Project) -> JobState:
             op="-".join(parts[2:-1]) if len(parts) > 3 else d.name,
             params={},
             caller="cli",  # unknown
-            gpu=None,
             status="failed",
             created=at,
             finished=at,

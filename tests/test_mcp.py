@@ -218,7 +218,7 @@ async def test_a_job_op_returns_its_job_to_wait_on_cancel_and_read(project, test
     async with Client(build(project)) as c:
         r = await c.call_tool("test_steps", {"n": 4})
         sub = r.structured_content
-        assert (sub["status"], sub["gpu"], sub["last_run_s"]) == ("queued", None, None)
+        assert (sub["status"], sub["pool"], sub["last_run_s"]) == ("queued", [], None)
         seen = []
 
         async def progress(frac, total, msg):

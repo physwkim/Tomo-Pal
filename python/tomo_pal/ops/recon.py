@@ -26,7 +26,7 @@ import tomo_pal
 from tomo_pal import Refused, TomoPalError, _core, dxchange, locks, scans, units
 from tomo_pal.artifacts import in_place, put, save_h5, scratch, staged, written
 from tomo_pal.dispatch import Context
-from tomo_pal.ops.align import Recipe, _decided_center, _digest, _project_recipe, _recipe_at, _slice, _stem, _tilt
+from tomo_pal.ops.align import Recipe, _decided_center, _digest, _project_recipe, _recipe_at, _slice, _stem, _tilt, recon_gpus, stack_shape
 from tomo_pal.ops.registry import InPath, OptOutPath, OutputParams, Params, Result, op
 from tomo_pal.project import Group, Project, ProjectFile, Scan, Tag, under
 from tomo_pal.render import window
@@ -230,6 +230,7 @@ def _roi(a: np.ndarray, r: Rect) -> np.ndarray:
     default_out=_recipes_out,
     bind=_bind_recipes,
     scans=("tag",),
+    max_gpus=lambda p, project: max(recon_gpus({**p.recipe, **v}, stack_shape(project, p.tag), p.tilt_deg) for v in p.variants),
 )
 def compare(ctx: Context, p: RecipesParams) -> RecipesResult:
     """Reconstruct scan `tag` once per variant (fields laid over the recipe:
@@ -326,7 +327,17 @@ def closing_projection(path: Path) -> int | None:
     return t.turn_index if t.turn_index == t.nproj - 1 and t.turn_index % 2 == 0 else None
 
 
-@op("recon.split", cost="job", params=SplitParams, result=SplitResult, gpu=True, default_out=_split_out, bind=_bind, scans=("tag",))
+@op(
+    "recon.split",
+    cost="job",
+    params=SplitParams,
+    result=SplitResult,
+    gpu=True,
+    default_out=_split_out,
+    bind=_bind,
+    scans=("tag",),
+    max_gpus=lambda p, project: recon_gpus(p.recipe, stack_shape(project, p.tag), p.tilt_deg),
+)
 def split(ctx: Context, p: SplitParams) -> SplitResult:
     """Reconstruct scan `tag` from its even and from its odd projections and
     compare the two slices at z inside the disk every projection saw: what
@@ -578,6 +589,7 @@ def _build_cli(ctx: Context, _: RunParams) -> None:
     prepare=_build_cli,
     scans=("tag",),
     records_final=_makes_final,
+    max_gpus=lambda p, project: recon_gpus(p.recipe, stack_shape(project, p.tag), p.tilt_deg, cli=True, depth=p.depth),
 )
 def run(ctx: Context, p: RunParams) -> RunResult:
     """Reconstruct scan `tag` whole with `tomoxide recon` (the CLI built from

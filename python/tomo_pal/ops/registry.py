@@ -114,7 +114,8 @@ class Op:
     # (`InPath`); those it fills in are resolved and checked after it.
     bind: Callable[[Any, Any], Any] | None = None
     # (ctx, params) -> None: the op's work that needs no GPU, which the
-    # dispatcher runs before waiting for one, so the GPU stays free through it.
+    # dispatcher runs before waiting for one, so the GPU stays free through
+    # it: a GPU job's before it takes its GPUs (`dispatch.prepare_job`).
     prepare: Callable[[Any, Any], None] | None = None
     # The params field naming the scan this op writes: with the scans
     # `also_writes` names, the scans whose file and final volume its outputs
@@ -144,6 +145,10 @@ class Op:
     # progress counts against caps it may stop short of and foretells no
     # time, so its run gives no ETA (`calls.Eta`).
     open_ended: bool = False
+    # (params, project) -> how many GPUs tomoxide spreads the call's GPU work
+    # over, to its gain: a job of it takes up to that many of the free batch
+    # GPUs (`jobs.share`). None: one.
+    max_gpus: Callable[[Any, Any], int] | None = None
 
     def refusal(self, f: ProjectFile) -> str | None:
         """Why the dispatcher refuses this op in project file `f`; None if not."""
@@ -194,6 +199,7 @@ def build(
     scans: tuple[str, ...] | Callable[[Any, Any], Iterable[str]] | None = None,
     records_final: Callable[[Any], str | None] | None = None,
     open_ended: bool = False,
+    max_gpus: Callable[[Any, Any], int] | None = None,
 ) -> Op:
     if not _NAME.match(name):
         raise ValueError(f"op name {name!r} is not `area.verb`")
@@ -209,7 +215,9 @@ def build(
         if cost == "job":
             raise TypeError(f"op {name}: a job op states the scans it reads (scans)")
         scans = ()
-    o = Op(name, cost, params, result, fn, gpu, default_out, bind, prepare, writes_scan, also_writes, kinds, xanes, reads, scans, records_final, open_ended)
+    if max_gpus is not None and not (gpu and cost == "job"):
+        raise TypeError(f"op {name}: only a GPU job op takes several GPUs (max_gpus)")
+    o = Op(name, cost, params, result, fn, gpu, default_out, bind, prepare, writes_scan, also_writes, kinds, xanes, reads, scans, records_final, open_ended, max_gpus)
     if unknown := set(() if callable(scans) else scans) - set(params.model_fields):
         raise TypeError(f"op {name}: scans names no params field {sorted(unknown)}")
     if (o.path_fields(_Out) or also_writes) and not issubclass(params, OutputParams):
@@ -238,6 +246,7 @@ def op(
     scans: tuple[str, ...] | Callable[[Any, Any], Iterable[str]] | None = None,
     records_final: Callable[[Any], str | None] | None = None,
     open_ended: bool = False,
+    max_gpus: Callable[[Any, Any], int] | None = None,
 ) -> Callable[[Callable[..., Result]], Callable[..., Result]]:
     def register(fn: Callable[..., Result]) -> Callable[..., Result]:
         if name in REGISTRY:
@@ -260,6 +269,7 @@ def op(
             scans=scans,
             records_final=records_final,
             open_ended=open_ended,
+            max_gpus=max_gpus,
         )
         return fn
 

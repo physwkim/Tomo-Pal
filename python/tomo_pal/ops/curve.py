@@ -33,7 +33,7 @@ from scipy.optimize import minimize, minimize_scalar
 from tomo_pal import Exists, Refused, _core, dxchange, scans, units
 from tomo_pal.artifacts import load_h5, save_h5, staged, written
 from tomo_pal.dispatch import AGENTS, Context, refuse_record, validate, write_target
-from tomo_pal.ops.align import Recipe, TiltFocus, TiltScanResult, _band_as_read, _bar, _digest, _padded, _project_recipe, _recipe_at, _stem, _tilt
+from tomo_pal.ops.align import Recipe, TiltFocus, TiltScanResult, _band_as_read, _bar, _digest, _padded, _project_recipe, _recipe_at, _stem, _tilt, recon_gpus, stack_shape
 from tomo_pal.ops.recon import _build_cli
 from tomo_pal.ops.registry import LAMINO, REGISTRY, InPath, OptInPath, OptOutPath, OutputParams, Params, Result, ZRange, _Housekeeping, op
 from tomo_pal.ops.scan import _import_lock, _put, _relative
@@ -905,7 +905,7 @@ def _bind_start(p: LoopParams | ClimbParams | HoldoutParams | GeometryParams, pr
 
 
 def _within(ctx: Context, name: str, params: dict[str, Any], span: tuple[float, float], what: str, **part: Any) -> Result:
-    """Op `name` run in this job on the GPU it holds, its params checked as a
+    """Op `name` run in this job on the GPUs it holds, its params checked as a
     call of its own would be, reporting progress over `span` of this op's.
     `part` is what it takes only as a part of another op."""
     o = REGISTRY[name]
@@ -2578,6 +2578,13 @@ class RollApplyResult(Result):
     roll_deg: float
 
 
+def _roll_gpus(p: RollApplyParams, project: Project) -> int:
+    """`recon_gpus` of its reconstruction, at the curve's tilt."""
+    with h5py.File(p.curve, "r") as f:
+        tilt = json.loads(f.attrs["meta"])["tilt_deg"]
+    return recon_gpus(p.recipe, stack_shape(project, p.tag), tilt, cli=True)
+
+
 def _bind_roll(p: RollApplyParams, project: Project) -> RollApplyParams:
     upd: dict[str, Any] = {}
     geometry = project.reload().geometry
@@ -2603,6 +2610,7 @@ def _bind_roll(p: RollApplyParams, project: Project) -> RollApplyParams:
     writes_scan="new_tag",
     kinds=LAMINO,
     scans=("tag", "new_tag"),
+    max_gpus=_roll_gpus,
 )
 @_whole(lambda ctx, p: [p.out, p.volume_out])
 def roll_apply(ctx: Context, p: RollApplyParams) -> RollApplyResult:
