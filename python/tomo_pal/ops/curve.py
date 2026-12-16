@@ -1887,6 +1887,12 @@ DRIFT_BOUND_PX = 100.0
 # `_agreed` averages a frequency's signal and noise over those within this
 # share of it.
 AGREE_WINDOW = 0.35
+# A climb level L-BFGS-B stopped at its cap has converged all the same once
+# its best focus rose under the curve rule's min_gain over its last
+# PLATEAU_EVALS evaluations: two of its longest line searches (maxls 10), so
+# one search that finds nothing higher is not read as flat.
+PLATEAU_GAIN = 0.001
+PLATEAU_EVALS = 20
 
 
 class ClimbParams(_Moved):
@@ -1909,8 +1915,9 @@ class ClimbLevel(BaseModel):
     z: tuple[int, int]  # [z0, z1) of their reconstruction scored
     focus: list[float]  # each evaluation's band focus, the first the level's start
     center_px: float  # of the level's best evaluation
-    converged: bool  # L-BFGS-B's climb ended where it can climb no further (`_settled`), not at its evaluations' end
+    converged: bool  # L-BFGS-B's climb ended where it can climb no further, or at its evaluations' cap with the focus flat (`_settled`)
     message: str  # L-BFGS-B's
+    tail_gain: float | None = None  # its best focus over its best before its last PLATEAU_EVALS evaluations, less 1; None for a level of no more
     railed: list[str]  # the parameters it climbed that the best evaluation left at a bound
 
 
@@ -2083,14 +2090,24 @@ def _climb(
     return tried, r
 
 
-def _settled(r: Any) -> bool:
-    """Whether L-BFGS-B's climb `r` ended where it can climb no further: at
-    its own tolerance, or with a line search that found nothing higher than
-    where it stood. At a focus's top the gradient is the size of the
-    focus's rounding, and the search along it ends that way as often as
-    not: a level that began at its top is not one that ran out of
-    evaluations."""
-    return bool(r.success) or r.status == 2
+def _tail_gain(focus: list[float]) -> float | None:
+    """How much a level's best focus rose over its last `PLATEAU_EVALS`
+    evaluations, as a share; None for a level of no more."""
+    if len(focus) <= PLATEAU_EVALS:
+        return None
+    return max(focus) / max(focus[:-PLATEAU_EVALS]) - 1
+
+
+def _settled(r: Any, focus: list[float]) -> bool:
+    """Whether L-BFGS-B's climb `r`, of evaluations' focus `focus`, ended
+    where it can climb no further: at its own tolerance, with a line search
+    that found nothing higher than where it stood, or at its evaluations'
+    cap with its `_tail_gain` under `PLATEAU_GAIN`. At a focus's top the
+    gradient is the size of the focus's rounding, and the search along it
+    ends that way as often as not: a level that began at its top is not one
+    that ran out of evaluations."""
+    gain = _tail_gain(focus)
+    return bool(r.success) or r.status == 2 or (gain is not None and gain < PLATEAU_GAIN)
 
 
 @op(
@@ -2128,7 +2145,12 @@ def curve_climb(ctx: Context, p: ClimbParams) -> ClimbResult:
     climb's best and the curve sharpens frames it was not climbed on more. `converged` is the last
     level's climb converging with no parameter at a bound (`railed`: the
     center at an edge of the frames, a harmonic 20 px from where it
-    started, the drift 100 px, a frame 20 px from the harmonics' curve). Refused for a recipe with stripe or phase
+    started, the drift 100 px, a frame 20 px from the harmonics' curve). A
+    level's climb converges where L-BFGS-B does, or where it stopped at the
+    level's cap of evaluations (`message`) with the best focus up under 0.1%
+    over its last 20 (`tail_gain`): the Quartz step3600 scan's frames level
+    ran its 60 out with its last 20 adding 0.022%, where at evaluation 40
+    the 20 before had added 0.41%. Refused for a recipe with stripe or phase
     prep, which the band's back-projection does not apply.
     In a tomo project the band is back-projected in parallel beam and
     `volume_out` reconstructed so; of a scan whose frames
@@ -2274,15 +2296,17 @@ def curve_climb(ctx: Context, p: ClimbParams) -> ClimbResult:
         del bf
         best = max(tried, key=lambda t: t[0])[1]
         q[free] = best
+        focus = [t[0] for t in tried]
         levels.append(
             ClimbLevel(
                 bin=at.bin,
                 climbed=climbed,
                 z=(band[0], band[1] + 1),
-                focus=[t[0] for t in tried],
+                focus=focus,
                 center_px=center + q[0],
-                converged=_settled(r),
+                converged=_settled(r, focus),
                 message=str(r.message),
+                tail_gain=_tail_gain(focus),
                 railed=[names[i] for i, v in zip(free, best) if abs(v) >= bound[i] - 1e-6],
             )
         )

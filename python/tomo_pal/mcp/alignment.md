@@ -289,7 +289,10 @@ frames reconstructed at the climbed center. It takes the loop's
 `frames_on_gpu` and `roll_deg`. It has `converged` only if the
 last level's climb converged with nothing in `levels[-1].railed` (the center
 at an edge of the frames, a harmonic 20 px from its start, the drift 100 px, a frame 20 px
-from the harmonics' curve). On the 261031 Quartz scan the harmonics raised the focus +570% at
+from the harmonics' curve). A level's climb converged where L-BFGS-B did,
+or where it stopped at the level's cap of evaluations (its `message` says
+so) with the best focus up under 0.1% over its last 20 (`tail_gain`): the
+Quartz step3600 frames level ran its 60 out with 0.022% there. On the 261031 Quartz scan the harmonics raised the focus +570% at
 center 1046.75 in 2.4 minutes and the frames' own shifts to +668% in 7.4,
 against the loop's +628% in 5.8. A recipe with stripe or phase prep is refused.
 With `drift`, on a whole turn of 128 frames or more, it also climbs the

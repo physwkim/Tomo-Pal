@@ -5,6 +5,7 @@ import shutil
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import h5py
 import numpy as np
@@ -1049,6 +1050,31 @@ def test_curve_loop_rounds_until_the_curve_stops_moving(project, run_job):
     assert left("m3") == sorted(f"m3_curve{k}.h5" for k in range(len(host.rounds)))
 
 
+# The frames level of align.curve_climb's job on the Quartz step3600 scan:
+# each evaluation's band focus (1e-7), the first the level's start, until
+# L-BFGS-B stopped at the level's cap of 60 evaluations.
+FRAMES_FOCUS = [
+    2.18562, 2.19276, 0.18229, 2.30415, 2.26734, 2.44941, 2.4595, 2.46043, 2.46049, 2.46069, 2.46396, 2.46966,
+    2.48123, 2.49329, 2.50053, 2.50203, 2.50211, 2.50217, 2.50246, 2.50309, 2.50462, 2.50728, 2.50851, 2.5108,
+    2.5125, 2.5127, 2.51272, 2.51273, 2.51276, 2.51283, 2.51302, 2.51338, 2.51391, 2.51434, 2.51451, 2.51473,
+    2.51475, 2.51474, 2.51478, 2.51482, 2.51488, 2.51491, 2.51494, 2.51501, 2.51489, 2.51504, 2.51507, 2.5151,
+    2.5151, 2.51506, 2.51511, 2.51513, 2.51522, 2.51021, 2.51524, 2.51527, 2.51532, 2.51536, 2.51543, 2.51541,
+    2.51544,
+]
+
+
+def test_a_climb_level_stopped_at_its_cap_converged_only_once_its_focus_is_flat():
+    capped = SimpleNamespace(success=False, status=1)
+    # Its last 20 evaluations added 0.022%.
+    assert curve._tail_gain(FRAMES_FOCUS) == pytest.approx(2.23e-4, abs=1e-6)
+    assert curve._settled(capped, FRAMES_FOCUS)
+    # Stopped at evaluation 40 it was still rising, 0.41% over its last 20.
+    assert curve._tail_gain(FRAMES_FOCUS[:41]) == pytest.approx(4.10e-3, abs=1e-5)
+    assert not curve._settled(capped, FRAMES_FOCUS[:41])
+    # L-BFGS-B's own verdict stands whatever the focus did.
+    assert curve._settled(SimpleNamespace(success=True, status=0), FRAMES_FOCUS[:41])
+
+
 @pytest.mark.gpu
 def test_curve_climb_climbs_the_curve_the_frames_were_moved_by(project, run_job):
     _, c, _, tilt, dy, dx = _curve_scan(project)
@@ -1341,15 +1367,15 @@ def test_a_climb_that_starts_at_the_top_is_settled_and_one_out_of_evaluations_is
 
     # A top to the focus's rounding: the gradient there points nowhere higher.
     flat = lambda q: (1.0, np.array([1e-3, -1e-3]))
-    _, r = _climb(flat, np.zeros(2), np.ones(2), 40, lambda _: None)
-    assert not r.success and _settled(r)
+    tried, r = _climb(flat, np.zeros(2), np.ones(2), 40, lambda _: None)
+    assert not r.success and _settled(r, [f for f, _ in tried])
     hill = lambda q: (2.0 - float(np.sum((q - 0.3) ** 2)), -2 * (q - 0.3))
-    _, r = _climb(hill, np.zeros(2), np.ones(2), 40, lambda _: None)
-    assert r.success and _settled(r)
+    tried, r = _climb(hill, np.zeros(2), np.ones(2), 40, lambda _: None)
+    assert r.success and _settled(r, [f for f, _ in tried])
     # A long valley: two evaluations do not reach its end.
     far = lambda q: (2.0 - float((q[0] - 0.9) ** 2 + 1e-3 * (q[1] - 0.9) ** 2), np.array([-2 * (q[0] - 0.9), -2e-3 * (q[1] - 0.9)]))
-    _, r = _climb(far, np.zeros(2), np.ones(2), 2, lambda _: None)
-    assert not _settled(r)
+    tried, r = _climb(far, np.zeros(2), np.ones(2), 2, lambda _: None)
+    assert not _settled(r, [f for f, _ in tried])
 
 
 @pytest.mark.parametrize("steep", [1e-3, 1e-5])
@@ -1363,7 +1389,7 @@ def test_a_climb_reaches_the_top_however_little_the_focus_changes_per_parameter(
     hill = lambda q: (1.0 - steep * float((q - top) @ (q - top)), -2 * steep * (q - top))
     tried, r = _climb(hill, np.zeros(50), np.full(50, 20.0), 60, lambda _: None)
     best = max(tried, key=lambda t: t[0])[1]
-    assert _settled(r) and np.abs(best - top).max() < 1e-3
+    assert _settled(r, [f for f, _ in tried]) and np.abs(best - top).max() < 1e-3
     np.testing.assert_allclose(r.x, best)
 
 
