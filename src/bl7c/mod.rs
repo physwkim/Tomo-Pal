@@ -191,14 +191,14 @@ struct RawData {
     /// or name.
     trees: Vec<PathBuf>,
     /// The folder holding each of their step scans' `.dat`, and of a link
-    /// to one whose target is missing, at any place met, and the folder of
-    /// the file each such `.dat` is.
+    /// to one whose target is missing or cannot be read as a folder, at any
+    /// place met, and the folder of the file each such `.dat` is.
     dat_dirs: Vec<PathBuf>,
 }
 
 impl RawData {
-    /// Scan folder `real`, or a link to one whose target is missing (None),
-    /// met at `places` ([`chain`]).
+    /// Scan folder `real`, or a link to one whose target is missing or
+    /// cannot be read as a folder (None), met at `places` ([`chain`]).
     fn met(&mut self, places: &[PathBuf], real: Option<&Path>) {
         self.trees.extend(real.map(Path::to_owned));
         let places = places.iter().map(PathBuf::as_path).chain(real);
@@ -225,11 +225,11 @@ impl RawData {
 /// in, where the walk names each folder by its own path; else it is
 /// skipped, as is a link straight to a scan folder, whose name a re-pointed
 /// link would give another folder, or one its own place or a hop's tells is
-/// a scan when its target is missing. A folder two disks reach is named by
-/// neither: which name is the scan's cannot be told. A folder the walk
-/// cannot read, or would walk or name but for a name not UTF-8, is skipped
-/// and held whole as raw data. A name gone by the time the walk looks at it
-/// is passed over.
+/// a scan when its target is missing or cannot be read as a folder. A
+/// folder two disks reach is named by neither: which name is the scan's
+/// cannot be told. A folder the walk cannot read, or would walk or name but
+/// for a name not UTF-8, is skipped and held whole as raw data. A name gone
+/// by the time the walk looks at it is passed over.
 fn folders(root: &Path) -> Result<Folders, Error> {
     let real = fs::canonicalize(root).map_err(|e| Error::Io(root.to_owned(), e))?;
     let mut w = Walk {
@@ -270,7 +270,8 @@ fn folders(root: &Path) -> Result<Folders, Error> {
 
 const TO_SCAN: &str =
     "a link to a scan folder, which is named by its own path: link the folder holding it";
-const TO_GONE: &str = "a link to a scan folder whose target is missing";
+const TO_GONE: &str =
+    "a link to a scan folder whose target is missing or cannot be read as a folder";
 const NOT_TOP: &str = "only links in the raw root itself are followed: link the disk there";
 const NOT_UTF8: &str = "name is not UTF-8";
 
