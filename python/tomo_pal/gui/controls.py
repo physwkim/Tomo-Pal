@@ -53,6 +53,17 @@ def _kind(w: qt.QObject) -> str | None:
     return None
 
 
+def _qts(p: qt.QWidget) -> bool:
+    """Whether `p` is a part Qt makes of the widget holding it, named qt_: a
+    dock's float and close buttons, a scroll bar's box, a tab bar. Not a
+    scroll area's viewport or a tab widget's stack: they hold the user's."""
+    on = p.parentWidget()
+    holds = (isinstance(on, qt.QAbstractScrollArea) and on.viewport() is p) or (
+        isinstance(on, qt.QTabWidget) and isinstance(p, qt.QStackedWidget)
+    )
+    return p.objectName().startswith("qt_") and not holds
+
+
 def _ours(w: qt.QWidget, root: qt.QWidget, others: set[qt.QWidget]) -> bool | None:
     """Whether `w` under `root` is a control of the scope shown to its user,
     False for one hidden, itself or by what holds it; None for none of the
@@ -62,8 +73,8 @@ def _ours(w: qt.QWidget, root: qt.QWidget, others: set[qt.QWidget]) -> bool | No
     p, shown = w, True
     while p is not root:
         held = p is not w
-        if p is None or p in others or p.objectName().startswith("qt_"):
-            return None  # qt_: Qt's own, a dock's float and close buttons
+        if p is None or p in others or _qts(p):
+            return None
         if isinstance(p, (Viewer, PlotWidget)) or type(p).__module__.startswith("napari"):
             return None
         if held and isinstance(p, (qt.QAbstractSpinBox, qt.QComboBox, qt.QAbstractItemView)):

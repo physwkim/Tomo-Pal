@@ -4368,6 +4368,43 @@ def test_an_agent_reads_sets_and_presses_a_tabs_controls_as_its_user_does(app, w
     assert win.isVisible()
 
 
+def test_an_agent_sets_the_op_dialogs_params_in_its_scroll_area_and_runs_it(app, win):
+    win.set_context(tag="s")
+    _remote(app, win, "press", scope="Window", control="Run op…")
+    st = _remote(app, win, "controls", scope="Window")
+    (op,) = [c for c in st["controls"] if c["kind"] == "choice" and any("raw.mean_projection" in x for x in c["choices"])]
+    mean = next(x for x in op["choices"] if "raw.mean_projection" in x)
+    st = _remote(app, win, "set", scope="Window", control=op["name"], value=mean)
+    assert (_control(st, "tag")["value"], _control(st, "tag")["section"]) == ("s", "Run op")
+    _remote(app, win, "set", scope="Window", control="step", value="4")
+    _remote(app, win, "press", scope="Window", control="Run")
+    log = dispatch.log_path(win.project)
+
+    def ran():
+        lines = log.read_text().splitlines() if log.exists() else []
+        return [(e["caller"], e["params"]["step"]) for e in map(json.loads, lines) if e["op"] == "raw.mean_projection"]
+
+    assert pump(app, 20, lambda: ran() == [("agent", 4)])
+    win.findChild(RunOpDialog).close()
+
+
+def test_a_tab_widgets_page_holds_controls_and_its_tab_bar_none(app, win):
+    d = qt.QDialog(win, windowTitle="Pages")
+    pages = qt.QTabWidget(tabsClosable=True)
+    page = qt.QWidget()
+    qt.QFormLayout(page).addRow("depth", qt.QLineEdit())
+    pages.addTab(page, "one")
+    qt.QVBoxLayout(d).addWidget(pages)
+    d.show()
+    pump(app, 0.1)
+    st = _remote(app, win, "controls", scope="Window")
+    assert {(c["name"], c["kind"]) for c in st["controls"] if c.get("section") == "Pages"} == {
+        ("pages", "pages"),
+        ("depth", "text"),
+    }
+    d.close()
+
+
 def test_a_control_is_named_by_the_label_its_user_reads_whatever_it_shows_or_the_workflow(app, win, monkeypatch):
     names = lambda scope: [c["name"] for c in _remote(app, win, "controls", scope=scope)["controls"]]
     # Fields that share a row go by the label before each, as their user reads them.
