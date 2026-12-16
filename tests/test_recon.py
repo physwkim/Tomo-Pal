@@ -9,12 +9,12 @@ from pathlib import Path
 import h5py
 import numpy as np
 import pytest
-from conftest import GPU, band_at
+from conftest import GPU, JOB_S, band_at
 from pydantic import ValidationError
 
-from tomo_pal import Refused, TomoPalError, _core, dispatch, scans
+from tomo_pal import Refused, TomoPalError, _core, dispatch, jobs, scans
 from tomo_pal.artifacts import load_h5
-from tomo_pal.ops import REGISTRY, recon
+from tomo_pal.ops import REGISTRY, align, recon
 from tomo_pal.project import RECIPE, ZBand
 
 
@@ -649,3 +649,101 @@ def test_the_cli_is_built_only_from_the_cores_own_commit_and_arches_and_kept(tmp
     assert recon.tomoxide_cli() == exe_120
     monkeypatch.setattr(recon._core, "cuda_arch", lambda: "")
     assert recon.tomoxide_cli() == exe
+
+
+# Measured on two RTX 5090s, tomoxide 0.16: laminography fbp of 721
+# projections at 20 deg took 7.7 s on one and two GPUs at 1024 x 1024 (one
+# tile, the second idle), 12.8 s on one and 10.0 s on two at 640 x 2048
+# (two tiles, the same volume); parallel-beam fbp with paganin through the
+# CLI 17.5 s and 14.1 s at 1024 x 1024; without it the CLI used one GPU.
+@pytest.mark.parametrize(
+    "recipe, shape, tilt, cli, depth, used",
+    [
+        (RECIPE, (721, 640, 2048), 20.0, True, None, 1),  # fourierrec: the first device only
+        ({"algorithm": "fbp"}, (721, 1024, 1024), 20.0, True, None, 1),  # a bin-2 volume is one tile
+        ({"algorithm": "fbp"}, (721, 640, 2048), 20.0, True, None, 2),
+        ({"algorithm": "linerec"}, (721, 2048, 2048), 20.0, False, None, 5),
+        ({"algorithm": "fbp"}, (721, 640, 2048), 20.0, True, 450, 1),
+        ({"algorithm": "sirt"}, (721, 640, 2048), 20.0, False, None, 1),
+        ({"algorithm": "fbp"}, (721, 1024, 1024), None, False, None, 1),
+        ({"algorithm": "fbp"}, (721, 1024, 1024), None, True, None, 1),
+        ({"algorithm": "fbp", "retrieve_phase_method": "paganin"}, (721, 1024, 1024), None, True, None, 1024),
+        ({"algorithm": "fbp", "retrieve_phase_method": "paganin"}, (721, 1024, 1024), None, False, None, 1),
+        ({"algorithm": "gridrec"}, (721, 1024, 1024), None, True, None, 1),
+    ],
+)
+def test_a_reconstruction_uses_the_gpus_tomoxide_spreads_it_over_to_its_gain(recipe, shape, tilt, cli, depth, used):
+    assert align.recon_gpus(recipe, shape, tilt, cli, depth) == used
+
+
+def test_only_the_reconstructions_tomoxide_spreads_take_several_gpus():
+    assert {n for n, o in REGISTRY.items() if o.max_gpus and not n.startswith("test.")} == {
+        "recon.run",
+        "recon.compare",
+        "recon.split",
+        "align.angle_sweep",
+        "align.roll_apply",
+    }
+
+
+@pytest.mark.parametrize(
+    "op, params, used",
+    [
+        ("recon.run", {"tag": "w", "tilt_deg": 20.0, "recipe": {"algorithm": "fbp"}}, 2),
+        ("recon.run", {"tag": "w", "tilt_deg": 20.0, "recipe": RECIPE}, 1),
+        ("recon.run", {"tag": "s", "tilt_deg": 20.0, "recipe": {"algorithm": "fbp"}}, 1),
+        ("recon.split", {"tag": "w", "tilt_deg": 20.0, "recipe": {"algorithm": "fbp"}}, 2),
+        ("recon.compare", {"tag": "w", "tilt_deg": 20.0, "recipe": RECIPE, "variants": [{}, {"algorithm": "fbp"}]}, 2),
+        ("align.angle_sweep", {"tag": "w"}, 1),
+        ("align.tilt_scan", {"tag": "w"}, 1),
+    ],
+)
+def test_a_job_takes_no_more_gpus_than_its_call_is_spread_over(project, op, params, used):
+    _scan(project, "s")
+    _scan(project, "w", nproj=2, shape=(448, 2048))  # 478 rows at 20 deg: two tiles
+    st = jobs.JobState(id="j", project=str(project.path), op=op, params=params, caller="cli", created="")
+    assert jobs._most(st, project) == used
+    assert jobs.share(3, jobs._most(st, project), []) == used
+    if op == "align.angle_sweep":
+        project.commit(lambda f: f.recon.update(algorithm="fbp"))
+        assert jobs._most(st, project) == 2
+
+
+@pytest.mark.gpu
+@pytest.mark.gpus(2)
+def test_a_split_reconstruction_runs_on_two_gpus_and_makes_the_volume_one_does(project, capsys):
+    # 448 rows of 2048 columns make 478 at 20 deg: two tiles.
+    path, nproj, (rows, n) = project.work_dir / "w.h5", 61, (448, 2048)
+    th = np.linspace(0, 360, nproj, endpoint=False).astype("f4")
+    s = np.arange(n)[None, :]
+    with h5py.File(path, "w") as f:
+        d = f.create_dataset("exchange/data", (nproj, rows, n), "u2")
+        for i, t in enumerate(np.deg2rad(th)):
+            s0 = n / 2 + n * (0.2 * np.cos(t) - 0.1 * np.sin(t))
+            p = 0.05 * np.exp(-((s - s0) ** 2) / (2 * (0.03 * n) ** 2)) * (1 + 0.3 * np.sin(np.arange(rows)[:, None] / 37))
+            d[i] = np.rint(10000 * np.exp(-p)).astype("u2")
+        f["exchange/data_white"] = np.full((1, rows, n), 10000, "u2")
+        f["exchange/data_dark"] = np.zeros((1, rows, n), "u2")
+        f["exchange/theta"] = th
+    run(project, "scan.adopt", tag="w", h5=str(path), bin=1, kind="step")
+    project.commit(lambda f: setattr(f.gpu, "batch", [0, 1]))
+    params = {"tag": "w", "center_px": n / 2, "tilt_deg": 20.0, "recipe": {"algorithm": "fbp"}}
+    ended = []
+    for out, asked in (("one.h5", [1]), ("two.h5", None)):
+        st = jobs.submit(project, "recon.run", {**params, "out": out}, "cli", gpus=asked)
+        ended.append(jobs.wait(project, st.id, JOB_S))
+    one, two = ended
+    assert [(st.status, st.gpus) for st in ended] == [("done", [1]), ("done", [0, 1])], [st.error for st in ended]
+    try:
+        with h5py.File(one.result["artifacts"][0]) as a, h5py.File(two.result["artifacts"][0]) as b:
+            va, vb = a["exchange/data"], b["exchange/data"]
+            assert va.shape == vb.shape == (_core.lamino_depth(rows, 20.0), n, n)
+            for z in range(0, va.shape[0], 32):
+                assert np.array_equal(va[z : z + 32], vb[z : z + 32]), z
+    finally:
+        for st in ended:
+            Path(st.result["artifacts"][0]).unlink()
+    walls = [e["elapsed_s"] for e in dispatch.log_entries(project) if e["op"] == "recon.run" and e["status"] == "ok"]
+    with capsys.disabled():
+        print(f"\nrecon.run 61 x 448 x 2048 lamino fbp: one GPU {one.result['secs']:.2f} s reconstructing, "
+              f"{walls[0]:.2f} s in all; two GPUs {two.result['secs']:.2f} s, {walls[1]:.2f} s")
