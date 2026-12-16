@@ -383,7 +383,12 @@ fn is_scan(places: &[PathBuf], real: &Path) -> bool {
 /// `path`, and each place the link there leads to in turn while it is a
 /// link: as many as the 40 links a path resolves through on Linux.
 fn chain(path: &Path) -> Vec<PathBuf> {
-    let hop = |p: &PathBuf| Some(p.parent()?.join(fs::read_link(p).ok()?));
+    // From the real folder of the link: Windows drops a `..` by text before
+    // following a junction.
+    let hop = |p: &PathBuf| {
+        let folder = fs::canonicalize(p.parent()?).ok()?;
+        Some(folder.join(fs::read_link(p).ok()?))
+    };
     std::iter::successors(Some(path.to_owned()), hop)
         .take(41)
         .collect()
