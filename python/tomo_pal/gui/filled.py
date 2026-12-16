@@ -35,3 +35,10 @@ class Filled:
         if get() == self._last[w]:
             set_(value)
             self._last[w] = get()  # as the field holds it: a spin box rounds
+
+    def reset(self, w: qt.QWidget, value: Any) -> None:
+        """Fill `w` with `value`, edited or not: what it held was of what is
+        no longer shown."""
+        get, set_ = _access(w)
+        set_(value)
+        self._last[w] = get()

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import re
 import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -11,8 +13,9 @@ from typing import Literal
 import h5py
 import numpy as np
 
-from tomo_pal import Refused, _core
-from tomo_pal.project import Group, Project, Scan
+from tomo_pal import Refused, _core, dxchange
+from tomo_pal.artifacts import in_place
+from tomo_pal.project import Group, Project, ProjectFile, Scan
 
 
 def find(project: Project, tag: str) -> tuple[Scan, Path]:
@@ -30,6 +33,25 @@ def file(project: Project, s: Scan) -> Path:
     if not path.exists():
         raise Refused(f"scan {s.tag}: {path} does not exist")
     return path
+
+
+@contextmanager
+def rewritten(project: Project, tag: str) -> Iterator[Path]:
+    """Scan `tag`'s file, to write in place what a reconstruction of it is
+    made of, as every such write takes it: the scan's final volume is
+    dropped first, as a scan whose file is written again has none, and the
+    file states its angles again once written (`dxchange.conform`)."""
+    s, path = find(project, tag)
+    if s.final is not None:
+
+        def unmade(f: ProjectFile) -> None:
+            if (now := f.find_scan(tag)) is None:
+                raise Refused(f"no scan {tag}")
+            now.final = None
+
+        project.commit(unmade)
+    yield in_place(path)
+    dxchange.conform(path)
 
 
 def final(project: Project, tag: str) -> Path:
@@ -51,6 +73,21 @@ def final_of(project: Project, s: Scan) -> Path:
     if why := why_not_final(path, s):
         raise Refused(f"scan {s.tag}'s final volume {path} {why}: make it again with recon.run, or name one with recon.adopt")
     return path.resolve()
+
+
+def submitted_final(project: Project, s: Scan, path: str | None) -> Path:
+    """Scan `s`'s final volume as a job reads it: `path`, the one recorded
+    at its submit, else the one the project records now (`final_of`), which
+    a submit records; refused where `path` no longer exists or is no final
+    volume of `s`."""
+    if path is None:
+        return final_of(project, s)
+    at = project.work_dir / path
+    if not at.is_file():
+        raise Refused(f"scan {s.tag}'s final volume {at}, recorded at the submit, does not exist")
+    if why := why_not_final(at, s):
+        raise Refused(f"scan {s.tag}'s final volume {at}, recorded at the submit, {why}")
+    return at.resolve()
 
 
 def why_not_final(path: Path, s: Scan) -> str | None:

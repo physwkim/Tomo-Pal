@@ -99,6 +99,27 @@ def _own(project: Project, path: Path) -> str | None:
     return next((f"in {what}" for d, what in dirs.items() if is_under(path, d)), None)
 
 
+def write_target(project: Project, path: str | os.PathLike[str], field: str | None = None) -> Path:
+    """The file a call writes or removes by `path`, named from the work
+    directory: its real path, which a link in the work directory may lead
+    anywhere. Refused under the raw root, as one of the program's records,
+    and outside the work directory but for a file the project records as a
+    scan's."""
+    wd, raw = project.work_dir, project.raw_root
+    named = Path(os.path.abspath(wd / path))
+    real = named.resolve()
+    if is_under(real, raw):
+        why = f"is under the raw root {raw}, which no call writes"
+    elif what := _own(project, real):
+        why = f"is {what}"
+    elif not is_under(real, wd) and real not in {(wd / s.h5).resolve() for s in project.reload().scan}:
+        why = f"is outside the work directory {wd}"
+    else:
+        return real
+    at = f"{field}: " if field else ""
+    raise Refused(f"{at}{named} leads to {real}, which {why}" if named != real else f"{at}{real} {why}")
+
+
 @dataclass
 class Context:
     """What an op sees besides its params."""
@@ -387,7 +408,7 @@ def reads(op: Op, p: Params, project: Project, f: ProjectFile | None = None) -> 
 
 
 def _resolve_paths(op: Op, p: Params, project: Project) -> Params:
-    wd, raw = project.work_dir, project.raw_root
+    wd = project.work_dir
     upd: dict[str, str] = {}
     for k in op.path_fields(_In):
         if getattr(p, k) is None:
@@ -402,14 +423,7 @@ def _resolve_paths(op: Op, p: Params, project: Project) -> Params:
         names = op.default_out(p, project)
         p = p.model_copy(update={k: names[k] for k in unset})
     for k in op.path_fields(_Out):
-        path = (wd / getattr(p, k)).resolve()
-        if not is_under(path, wd):
-            raise Refused(f"{k}: {path} is outside the work directory {wd}")
-        if is_under(path, raw):
-            raise Refused(f"{k}: {path} is under the raw root {raw}")
-        if what := _own(project, path):
-            raise Refused(f"{k}: {path} is {what}")
-        upd[k] = str(path)
+        upd[k] = str(write_target(project, getattr(p, k), k))
     return p.model_copy(update=upd)
 
 
@@ -432,13 +446,16 @@ def gpu_lock_path(n: int, slot: int = 0) -> Path:
 def _gpu_slot(n: int, slot: int) -> Iterator[IO | None]:
     """Slot `slot` of GPU `n` held, or None with another holding it."""
     path = gpu_lock_path(n, slot)
-    try:
-        with locks.locked(path, "a+", 0, opener=locks.shared) as f:
-            yield f
-    except OSError as e:
-        if e.errno != errno.ELOOP:
-            raise
-        raise TomoPalError(f"{path} is a link, not a lock: remove it") from e
+    with ExitStack() as held:
+        try:
+            f = held.enter_context(locks.locked(path, "a+", 0, opener=locks.shared))
+        except PermissionError as e:
+            raise Refused(locks.unwritable(path, e)) from e
+        except OSError as e:
+            if e.errno != errno.ELOOP:
+                raise
+            raise TomoPalError(f"{path} is a link, not a lock: remove it") from e
+        yield f
 
 
 def gpu_slots(n: int) -> int:

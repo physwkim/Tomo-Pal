@@ -23,6 +23,7 @@ class StepsParams(OutputParams):
     reserved: float = 0.0  # a share reported at once before the steps, as recon ops reserve one
     say: str = ""  # printed to out.log first
     note: bool = False  # commit the project file once the steps are done
+    pinned: bool = False  # its part cannot be removed, as Windows keeps one a writer holds open
     src: OptInPath = None  # a file it is to read
     out: OptOutPath = None
 
@@ -43,6 +44,15 @@ def _steps(ctx, p):
         print(p.say, flush=True)
     with written(p.out) as part:
         part.write_text("")
+        if p.pinned:
+            unlink = Path.unlink
+
+            def held_open(path, missing_ok=False):
+                if path == part:
+                    raise PermissionError(13, "The process cannot access the file", str(path))
+                unlink(path, missing_ok=missing_ok)
+
+            Path.unlink = held_open
         child = subprocess.Popen(SLEEP).pid if p.child else None
         if child:
             Path(p.out + ".child").write_text(str(child))

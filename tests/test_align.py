@@ -9,11 +9,11 @@ from pathlib import Path
 import h5py
 import numpy as np
 import pytest
-from conftest import band_at, phantom
+from conftest import JOB_S, band_at, phantom
 from pydantic import ValidationError
 from scipy import ndimage
 
-from tomo_pal import Exists, Refused, _core, dispatch, jobs, scans
+from tomo_pal import Exists, Refused, _core, dispatch, dxchange, jobs, scans
 from tomo_pal import project as project_file
 from tomo_pal.artifacts import load_h5, save_h5
 from tomo_pal.ops import REGISTRY, align, curve
@@ -97,6 +97,22 @@ def test_an_overwriting_geometry_loop_its_first_curve_refuses_removes_none_of_an
     assert earlier.exists() and project.reload().find_scan("s2") is None
 
 
+def test_the_curve_ops_refuse_a_scan_whose_angles_do_not_increase(project):
+    # A full turn in decreasing angles: its half-turn partners and its curve's angles read backwards.
+    _scan(project, "s", 360.0 - np.arange(16) * 22.5)
+    run(project, "project.workflow", kind="tomo", xanes=False)
+    with h5py.File(project.work_dir / "v.h5", "w") as f:
+        f["exchange/data"] = np.zeros((8, 16, 16), "f4")
+        f.create_group("tomo_pal/provenance").attrs.update(tag="s", bin=2, kind="tomo", center_px=16.5)
+    ctx = dispatch.Context(project, "cli", lambda f, m: None, _core.CancelToken())
+    for name in ("align.curve_climb", "align.curve_holdout", "align.curve_loop"):
+        op = REGISTRY[name]
+        p = dispatch.validate(op, {"tag": "s", "volume": "v.h5", "new_tag": "n"}, project)
+        with pytest.raises(Refused, match="^scan s: the angles do not increase$"):
+            op.fn(ctx, p)
+    assert [s.tag for s in project.reload().scan] == ["s"]
+
+
 def test_a_geometry_loops_files_and_its_curve_loops_are_no_other_scans(project):
     _scan(project, "a", [0.0, 90, 180, 270])
     save_h5(project.work_dir / "c.h5", {"tag": "a"}, theta_deg=np.zeros(4))
@@ -108,10 +124,10 @@ def test_a_geometry_loops_files_and_its_curve_loops_are_no_other_scans(project):
     for name in theirs:
         (artifacts / name).touch()
     dispatch.validate(REGISTRY["align.geometry_loop"], {"tag": "a", "volume": "c.h5", "new_tag": "g", "method": "rounds"}, project)
-    ctx = dispatch.Context(project, "cli", lambda f, m: None, _core.CancelToken())
     (artifacts / "g_curve7.h5").touch()
-    assert [q.name for q in curve._fit_files(ctx, "g", 3) if q.exists()] == ["g_curve7.h5"]
-    curve._clear_left(ctx, "g", curve._GEOMETRY_NAMES, ())
+    left = curve._left(project, "g", r"curve\d+", (), None)
+    assert [q.name for q in curve._loop_written(project, "g", 3, False, True, None, left) if q.exists()] == ["g_curve7.h5"]
+    curve._clear_left(project, curve._left(project, "g", curve._GEOMETRY_NAMES, (), None), ())
     assert sorted(q.name for q in artifacts.iterdir()) == sorted(theirs)
 
 
@@ -282,6 +298,48 @@ def test_center_halves_and_the_angle_sweep_refuse_a_recipe_at_submit(project):
             dispatch.validate(op, {"tag": "s"}, project)
     # A recipe given is the halves' own: the project's is not read.
     assert dispatch.validate(halves, {"tag": "s", "recipe": {"algorithm": "fourierrec"}}, project).recipe == {"algorithm": "fourierrec"}
+    # Nor the [recon] as this object last read it: as the file has it now.
+    Project(project.path).commit(lambda f: f.recon.update(rotation_axis=1))
+    for op in (halves, sweep):
+        with pytest.raises(Refused, match="Tomo-Pal sets rotation_axis itself"):
+            dispatch.validate(op, {"tag": "s"}, project)
+
+
+def test_every_op_that_reconstructs_at_a_tilt_refuses_ring_removal_at_submit(project, monkeypatch):
+    # Submit refuses a GPU op first on a core without CUDA; nothing here runs.
+    monkeypatch.setattr(dispatch._core, "cuda_enabled", lambda: True)
+    theta = np.arange(16) * 22.5
+    _scan(project, "s", theta)
+    _group(project, ["s"], center_px=15.5)
+    # No provenance: the curve ops start at the project's [recon].
+    save_h5(project.work_dir / "c.h5", {"tag": "s", "next_center_px": 16.5, "tilt_deg": 20.0}, theta_deg=theta, dy_px=np.zeros(16), dx_px=np.zeros(16))
+    curve_ops = [
+        ("align.curve_loop", {"volume": "c.h5", "new_tag": "n"}),
+        ("align.curve_climb", {"volume": "c.h5", "new_tag": "n"}),
+        ("align.curve_holdout", {"volume": "c.h5", "new_tag": "n"}),
+    ]
+    tilted = [
+        ("align.angle_sweep", {}),
+        ("align.roll_apply", {"curve": "c.h5", "new_tag": "n", "roll_deg": 0.0}),
+        ("align.geometry_loop", {"volume": "c.h5", "new_tag": "n"}),
+        *curve_ops,
+    ]
+    with pytest.raises(Refused, match="remove_ring is not supported with a laminography tilt"):
+        jobs.submit(project, "align.roll_apply", {"tag": "s", "curve": "c.h5", "new_tag": "n", "roll_deg": 0.0, "recipe": {"remove_ring": True}}, "cli")
+    # Another process sets it: each submit reads the file as it is now.
+    Project(project.path).commit(lambda f: f.recon.update(remove_ring=True))
+    for name, more in tilted:
+        with pytest.raises(Refused, match="remove_ring is not supported with a laminography tilt"):
+            jobs.submit(project, name, {"tag": "s", **more}, "cli")
+    # A volume whose recipe cannot be read is refused as well.
+    (project.work_dir / "x.h5").touch()
+    with pytest.raises(Refused, match="x.h5 does not read as an h5 volume"):
+        jobs.submit(project, "align.curve_climb", {"tag": "s", "volume": "x.h5", "new_tag": "n"}, "cli")
+    assert jobs.list_(project) == []
+    # In parallel beam the rings are removed.
+    run(project, "project.workflow", kind="tomo", xanes=False)
+    for name, more in [("align.angle_sweep", {}), *curve_ops]:
+        dispatch.validate(REGISTRY[name], {"tag": "s", **more}, project)
 
 
 @pytest.mark.gpu
@@ -749,6 +807,172 @@ def test_a_curve_op_refuses_the_files_and_scans_it_writes_besides_its_outputs_wh
     # A loop that pins no curve writes none.
     dispatch.validate(REGISTRY["align.curve_loop"], {"tag": "a", "volume": "c.h5", "new_tag": "p"}, project)
     assert jobs.list_(project) == []
+
+
+def test_a_curve_op_declares_every_file_it_and_its_parts_write_or_remove(project):
+    _scan(project, "a", [0.0, 90, 180, 270])
+    save_h5(project.work_dir / "c.h5", {"tag": "a"}, theta_deg=np.zeros(4))
+    artifacts = project.work_dir / "artifacts"
+    artifacts.mkdir()
+    # An earlier loop's round, which an overwriting loop removes, and its pinned curve.
+    (artifacts / "n_curve20.h5").touch()
+    (artifacts / "n_applied.h5").touch()
+
+    def declared(name, **more):
+        op = REGISTRY[name]
+        p = dispatch.validate(op, {"tag": "a", "volume": "c.h5", "new_tag": "n"} | more, project)
+        return {Path(x).relative_to(project.work_dir).as_posix() for x in dispatch.writes(op, p, project)}
+
+    rounds = {f"artifacts/n_curve{k}.h5" for k in range(3)} | {"artifacts/n_rounds.h5"}
+    removed = {"artifacts/n_curve20.h5", "artifacts/n_applied.h5"}
+    loop = declared("align.curve_loop", max_rounds=2)
+    assert rounds <= loop and not removed & loop
+    assert rounds | removed <= declared("align.curve_loop", max_rounds=2, overwrite=True)
+    # A geometry loop's later cycles overwrite: they remove what an earlier run left, refused without overwrite.
+    one = declared("align.geometry_loop", method="rounds", max_rounds=2, max_cycles=1)
+    assert rounds <= one and not removed & one
+    with pytest.raises(Exists, match="n_applied.h5 exists; pass overwrite"):
+        declared("align.geometry_loop", method="rounds", max_rounds=2, max_cycles=2)
+    (artifacts / "n_cycle5-rolls.h5").touch()
+    more = declared("align.geometry_loop", method="rounds", max_rounds=2, max_cycles=2, overwrite=True)
+    assert rounds | removed | {"artifacts/n_cycle5-rolls.h5", "artifacts/n_cycle2-curve.h5"} <= more
+    # What a loop is seeded with it keeps, an earlier round's curve or the pinned one.
+    for seed in removed:
+        assert seed not in declared("align.curve_loop", max_rounds=2, overwrite=True, seed=seed)
+        assert seed not in declared("align.geometry_loop", method="rounds", max_rounds=2, max_cycles=2, overwrite=True, seed=seed)
+    (artifacts / "n_applied.h5").unlink()
+    assert "artifacts/n_curve20.h5" not in declared(
+        "align.geometry_loop", method="rounds", max_rounds=2, max_cycles=2, seed="artifacts/n_curve20.h5"
+    )
+    # Each half's alignment writes its moved scan, its volume and its curves.
+    moved = {f"{f}n_{h}_moved{s}" for h in ("even", "odd") for f, s in (("h5/", "_bin2.h5"), ("final_", "_bin2.h5"))}
+    climbed = {f"artifacts/n_{h}_moved_curve.h5" for h in ("even", "odd")}
+    assert moved | climbed <= declared("align.curve_holdout")
+    looped = {f"artifacts/n_{h}_moved_{r}.h5" for h in ("even", "odd") for r in ("rounds", "curve0", "curve12")}
+    assert moved | looped <= declared("align.curve_holdout", method="loop")
+    # What an earlier run left is found at the submit: a file of its names written since is another call's.
+    for name, more, theirs in [
+        ("align.curve_loop", {"max_rounds": 2}, "n_curve30.h5"),
+        ("align.geometry_loop", {"method": "rounds", "max_rounds": 2, "max_cycles": 2}, "n_curve30.h5"),
+        ("align.curve_holdout", {"method": "loop"}, "n_even_moved_curve30.h5"),
+    ]:
+        op = REGISTRY[name]
+        p = dispatch.validate(op, {"tag": "a", "volume": "c.h5", "new_tag": "n", "overwrite": True} | more, project)
+        (artifacts / theirs).touch()
+        assert str((artifacts / theirs).resolve()) not in dispatch.writes(op, p, project), name
+        (artifacts / theirs).unlink()
+
+
+def test_an_overwriting_loop_takes_what_an_earlier_run_left_by_its_real_path(project, monkeypatch):
+    # Submit refuses a GPU op first on a core without CUDA; nothing here runs.
+    monkeypatch.setattr(dispatch._core, "cuda_enabled", lambda: True)
+    _scan(project, "a", [0.0, 90, 180, 270])
+    save_h5(project.work_dir / "c.h5", {"tag": "a"}, theta_deg=np.zeros(4))
+    artifacts = project.work_dir / "artifacts"
+    artifacts.mkdir()
+    op = REGISTRY["align.curve_loop"]
+    params = {"tag": "a", "volume": "c.h5", "new_tag": "n", "max_rounds": 2, "overwrite": True}
+    # One of its names that leads to a file elsewhere, or to a directory, is no file of a run.
+    link, elsewhere = artifacts / "n_curve21.h5", project.work_dir / "elsewhere.h5"
+    elsewhere.touch()
+    link.symlink_to(elsewhere)
+    with pytest.raises(Refused, match=rf"^left: {re.escape(str(link))} leads to {re.escape(str(elsewhere))}, which is no file"):
+        jobs.submit(project, "align.curve_loop", params, "cli")
+    link.unlink()
+    (artifacts / "n_curve24.h5").mkdir()
+    link.symlink_to(artifacts / "n_curve24.h5")
+    with pytest.raises(Refused, match=r"^left: .*n_curve2[14]\.h5.* is no file of a run into n$"):
+        jobs.submit(project, "align.curve_loop", params, "cli")
+    link.unlink()
+    (artifacts / "n_curve24.h5").rmdir()
+    assert jobs.list_(project) == []
+    # One linked to another of its names is that file: declared, removed and put back as it.
+    twin, target = artifacts / "n_curve22.h5", artifacts / "n_curve23.h5"
+    target.write_text("earlier")
+    twin.symlink_to(target)
+    p = dispatch.validate(op, params, project)
+    assert p.left == [str(target)] and str(target) in dispatch.writes(op, p, project)
+    ctx = dispatch.Context(project, "cli", lambda f, m: None, _core.CancelToken())
+    with pytest.raises(RuntimeError, match="after the removal"):
+        with curve.curve_loop.step(ctx, p):
+            curve._clear_left(project, p.left, ())
+            assert not target.exists() and twin.is_symlink()
+            raise RuntimeError("after the removal")
+    assert target.read_text() == "earlier" and twin.resolve() == target
+
+
+def test_a_curve_op_refuses_a_file_it_writes_or_removes_through_a_link_out_of_the_work_directory(project, monkeypatch):
+    # Submit refuses a GPU op first on a core without CUDA; nothing here runs.
+    monkeypatch.setattr(dispatch._core, "cuda_enabled", lambda: True)
+    _scan(project, "a", [0.0, 90, 180, 270])
+    save_h5(project.work_dir / "c.h5", {"tag": "a"}, theta_deg=np.zeros(4))
+    (project.work_dir / "artifacts").mkdir()
+    (project.work_dir / "h5").mkdir()
+    params = {"tag": "a", "volume": "c.h5", "new_tag": "n", "overwrite": True}
+    geometry = {"method": "rounds", "max_rounds": 2, "max_cycles": 2}
+    # The pinned curve an overwriting loop removes, the cycle 2 curve a geometry loop removes at cycle 1 and
+    # writes after, a round's curve; and a half's file, by its real path alone.
+    for name, more, link, named in [
+        ("align.curve_loop", {"max_rounds": 2}, "artifacts/n_applied.h5", True),
+        ("align.geometry_loop", geometry, "artifacts/n_cycle2-curve.h5", True),
+        ("align.curve_loop", {"max_rounds": 2}, "artifacts/n_curve1.h5", True),
+        ("align.curve_holdout", {}, "h5/n_even_bin2.h5", False),
+    ]:
+        outside = project.work_dir.parent / Path(link).name
+        outside.write_text("theirs")
+        (project.work_dir / link).symlink_to(outside)
+        through = f"{re.escape(str(project.work_dir / link))} leads to " if named else ""
+        refused = f"^{through}{re.escape(str(outside))}{', which' if named else ''} is outside the work directory"
+        with pytest.raises(Refused, match=refused):
+            jobs.submit(project, name, params | more, "cli")
+        if named:
+            # Its run checks again: the link may be made after its submit.
+            with pytest.raises(Refused, match=refused):
+                dispatch.run_job(name, params | more, project=project, caller="cli")
+        assert outside.read_text() == "theirs"
+        (project.work_dir / link).unlink()
+    assert jobs.list_(project) == []
+
+
+@pytest.mark.gpu
+def test_an_overwriting_curve_loop_removes_what_an_earlier_run_left_at_its_submit_only(project, run_job):
+    _, c, _, tilt, _, _ = _curve_scan(project)
+    v = run_job(project, "recon.run", {"tag": "m", "center_px": c, "tilt_deg": tilt}).artifacts[0]
+    earlier, theirs = project.work_dir / "artifacts/m2_curve20.h5", project.work_dir / "artifacts/m2_curve30.h5"
+    earlier.parent.mkdir(exist_ok=True)
+    earlier.touch()
+    # A file of its names that is a link to another: it removes the file it leads to.
+    twin, target = earlier.with_name("m2_curve22.h5"), earlier.with_name("m2_curve23.h5")
+    target.touch()
+    twin.symlink_to(target)
+    made = []
+
+    def measured(at, _):
+        # Another call's curve, written once while the loop runs.
+        if not made:
+            theirs.touch()
+            made.append(theirs)
+
+    params = {"tag": "m", "volume": v, "new_tag": "m2", "max_rounds": 2, "overwrite": True}
+    run_job(project, "align.curve_loop", params, progress=measured)
+    assert not earlier.exists() and theirs.exists()
+    assert twin.is_symlink() and not target.exists()
+
+
+@pytest.mark.gpu
+def test_a_done_curve_loop_answers_its_call_again_after_removing_what_an_earlier_run_left(project, run_job):
+    _, c, _, tilt, _, _ = _curve_scan(project)
+    v = run_job(project, "recon.run", {"tag": "m", "center_px": c, "tilt_deg": tilt}).artifacts[0]
+    earlier = project.work_dir / "artifacts/m2_curve20.h5"
+    earlier.parent.mkdir(exist_ok=True)
+    earlier.touch()
+    old = datetime.now().timestamp() - 60
+    for f in [v, *(project.work_dir / s.h5 for s in project.data.scan)]:
+        os.utime(f, (old, old))
+    params = {"tag": "m", "volume": v, "new_tag": "m2", "max_rounds": 2}
+    done = jobs.wait(project, jobs.submit(project, "align.curve_loop", params | {"overwrite": True}, "cli").id, JOB_S)
+    assert done.status == "done" and not earlier.exists()
+    assert jobs.answering(project, "align.curve_loop", params).id == done.id
 
 
 @pytest.mark.gpu
@@ -1665,8 +1889,16 @@ def test_a_geometry_loops_later_cycle_leaves_the_seed_named_as_a_round_of_its_cu
     seed = project.work_dir / "artifacts/m2_curve9.h5"
     save_h5(seed, *load_h5(stage)[:1], **load_h5(stage)[1])
     params = {"tag": "m", "volume": v, "new_tag": "m2", "method": "rounds", "roll_step_deg": 0.5, "max_rounds": 3}
-    r = run_job(project, "align.geometry_loop", params | {"seed": str(seed), "overwrite": overwrite})
-    assert len(r.cycles) > 1 and seed.exists()
+    theirs, made = project.work_dir / "artifacts/m2_curve30.h5", []
+
+    def measured(at, _):
+        # Another call's curve, written once while the loop runs: its later cycles' curve loops overwrite.
+        if not made:
+            theirs.touch()
+            made.append(theirs)
+
+    r = run_job(project, "align.geometry_loop", params | {"seed": str(seed), "overwrite": overwrite}, progress=measured)
+    assert len(r.cycles) > 1 and seed.exists() and theirs.exists()
 
 
 @pytest.mark.gpu
@@ -2040,7 +2272,7 @@ def test_each_stop_rule_binds_its_own_limits_in_full_px(project):
             f["exchange/data_dark"] = np.zeros((1, 8, 16), "u2")
             f["exchange/theta"] = np.arange(4, dtype="f4") * 90
         run(project, "scan.adopt", tag=tag, h5=f"{tag}.h5", bin=bin, kind="step")
-    (project.work_dir / "v.h5").touch()
+    h5py.File(project.work_dir / "v.h5", "w").close()
     op = REGISTRY["align.curve_loop"]
     limits = ("max_update_px", "stall_px", "min_gain", "max_center_px")
 
@@ -2879,6 +3111,23 @@ def test_angle_apply_stretches_the_angles_as_imported_and_zero_restores_them(pro
     assert scans.theta_deg(path) == pytest.approx(theta)
     with h5py.File(path) as f:
         assert f["exchange/theta_imported"][()].tolist() == theta.tolist()
+
+
+def test_angle_apply_leaves_the_scan_without_a_final_and_its_file_conforming(project):
+    theta = np.array([0.0, 90.0, 180.0, 270.0])
+    _scan(project, "s", theta)
+    path = scans.find(project, "s")[1]
+    known = {"binning": 2}
+    dxchange.conform(path, known)
+    project.commit(lambda f: [setattr(f.find_scan("s"), k, v) for k, v in (("center_px", 15.5), ("final", "final_s.h5"))])
+    run(project, "align.angle_apply", tag="s", slip_deg=3.0)
+    assert dxchange.conforms(path, known)
+    with h5py.File(path) as f:
+        setup = f["process/acquisition/setup"]
+        assert (setup["rotation_end_angle"][()], setup["angular_step"][()]) == pytest.approx((273.0, 91.0))
+    # Its final was made at the angles before; its center was decided on the frames, which stay.
+    s = project.reload().find_scan("s")
+    assert (s.final, s.center_px) == (None, 15.5)
 
 
 def test_angle_apply_keeps_the_record_a_scan_file_has_under_the_programs_first_name(project):

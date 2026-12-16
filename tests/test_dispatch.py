@@ -6,13 +6,14 @@ import sys
 import tempfile
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from conftest import GPU
 from pydantic import ValidationError
 from test_jobs import until
 
-from tomo_pal import Refused, TomoPalError, _core, calls, dispatch, gpus, locks, remote
+from tomo_pal import Refused, TomoPalError, _core, artifacts, calls, dispatch, gpus, locks, remote
 from tomo_pal.ops.registry import (
     LAMINO,
     REGISTRY,
@@ -314,6 +315,70 @@ def test_a_gpu_lock_directory_this_user_may_not_make_is_refused_saying_who_makes
     assert os.listdir(tmp_path) == ["lock"]
 
 
+@pytest.mark.parametrize("platform", [
+    pytest.param("posix", marks=pytest.mark.skipif(os.name == "nt", reason="POSIX owners")),
+    "nt",
+])
+def test_the_gpu_lock_directory_named_is_the_one_used_on_every_platform(tmp_path, monkeypatch, platform):
+    named = tmp_path / "shared" / "tomo-pal"
+    monkeypatch.setenv("TOMO_PAL_GPU_LOCK_DIR", str(named))
+    monkeypatch.setattr(locks, "os", SimpleNamespace(**{**vars(os), "name": platform}))
+    # Where the default would be this user's own: no /var/lock.
+    monkeypatch.setattr(locks, "GPU_DIR", str(tmp_path / "none" / "tomo-pal"))
+    monkeypatch.setattr(locks.subprocess, "run", lambda argv, **kw: subprocess.CompletedProcess(argv, 0, "", ""))
+    with pytest.raises(TomoPalError, match=f"{re.escape(str(named))} cannot be made"):
+        locks.gpu_dir()
+    named.parent.mkdir()
+    assert locks.gpu_dir() == named and named.is_dir()
+
+
+def test_a_gpu_lock_folder_made_on_windows_is_every_users_to_write_in(tmp_path, monkeypatch):
+    named = tmp_path / "ProgramData" / "tomo-pal"
+    named.parent.mkdir()
+    monkeypatch.setenv("TOMO_PAL_GPU_LOCK_DIR", str(named))
+    monkeypatch.setattr(locks, "os", SimpleNamespace(**{**vars(os), "name": "nt"}))
+    ran, answer = [], [subprocess.CompletedProcess([], 5, "", "Access is denied.")]
+
+    def icacls(argv, **kw):
+        ran.append(argv)
+        return answer[0]
+
+    monkeypatch.setattr(locks.subprocess, "run", icacls)
+    grant = ["icacls", str(named), "/grant", "*S-1-5-32-545:(OI)(CI)M"]
+    said = rf"{re.escape(str(named))} cannot be opened to every user \(Access is denied.\).*`icacls {re.escape(str(named))} /grant"
+    with pytest.raises(TomoPalError, match=said):
+        locks.gpu_dir()
+    # Removed, for the next call to make and grant.
+    assert (ran, named.exists()) == ([grant], False)
+    answer[0] = subprocess.CompletedProcess([], 0, "", "")
+    assert locks.gpu_dir() == named and named.is_dir()
+    # One there already is left as it is: its locks say what they need.
+    assert locks.gpu_dir() == named and ran == [grant, grant]
+
+
+@pytest.mark.skipif(os.name != "nt" and os.geteuid() == 0, reason="root writes any file")
+@pytest.mark.parametrize("platform", ["posix", "nt"])
+def test_a_gpu_lock_this_user_may_not_write_is_refused_saying_what_it_needs(monkeypatch, platform):
+    lock = dispatch.gpu_lock_path(3)
+    lock.write_text("")
+    lock.chmod(0o444)
+    monkeypatch.setattr(locks, "os", SimpleNamespace(**{**vars(os), "name": platform}))
+    fix = (
+        f"an administrator runs `icacls {lock.parent} /grant *S-1-5-32-545:(OI)(CI)M /T`"
+        if platform == "nt"
+        else f"its owner runs `chmod 666 {lock}` or removes it"
+    )
+    said = rf"{re.escape(str(lock))} is not this user's to write .*every user takes the locks in {re.escape(str(lock.parent))}; {re.escape(fix)}"
+    for ask in (lambda: dispatch.gpu_busy(3), lambda: dispatch.gpu_lock(3, 0.1).__enter__()):
+        with pytest.raises(Refused, match=said):
+            ask()
+    # What an op raises while it holds a GPU is its own.
+    lock.chmod(0o644)
+    with pytest.raises(PermissionError, match="the op's own"):
+        with dispatch.gpu_lock(3, 0.1):
+            raise PermissionError("the op's own")
+
+
 @pytest.mark.skipif(os.name == "nt", reason="POSIX modes and links")
 def test_the_gpu_locks_are_the_machines_and_follow_no_link(tmp_path, monkeypatch):
     d = locks.gpu_dir()
@@ -503,6 +568,82 @@ def test_a_cancel_asked_through_its_record_stops_the_call(project, held):
     assert _log(project)[-1]["status"] == "cancelled" and calls.list_(project) == []
     with pytest.raises(Refused, match="no call x in progress"):
         calls.cancel_call(project, "x")
+
+
+@pytest.mark.parametrize("ends", ["cancelled", "unrecorded"])
+def test_a_call_that_raises_leaves_none_of_its_files(project, held, monkeypatch, ends):
+    if ends == "unrecorded":
+        def full(d, rec):
+            (d / f"{rec.id}.tmp").write_text("")
+            raise OSError(28, "No space left on device")
+
+        monkeypatch.setattr(calls, "_write", full)
+    h = held(project, "mcp")
+    if ends == "cancelled":
+        assert until(lambda: calls.list_(project))
+        calls.cancel_call(project, calls.list_(project)[0].id)
+    h.join(10)
+    assert isinstance(h.raised, dispatch.Cancelled if ends == "cancelled" else OSError)
+    # Before any listing removes what a gone call left.
+    assert list(calls.calls_dir(project).iterdir()) == []
+
+
+def test_a_scratch_files_journal_is_removed_as_its_block_ends_where_an_open_file_is_not(project, monkeypatch):
+    held, wait, try_, unlock, unlink = set(), locks._wait, locks._try, locks._unlock, os.unlink
+
+    def waiting(f):
+        wait(f)
+        held.add(f.name)
+
+    def trying(f):
+        ok = try_(f)
+        if ok:
+            held.add(f.name)
+        return ok
+
+    def unlocking(f):
+        unlock(f)
+        held.discard(f.name)
+
+    def windows(path, *a, **kw):
+        # Windows removes no file a handle has open.
+        if os.fspath(path) in held:
+            raise PermissionError(13, "The process cannot access the file", os.fspath(path))
+        unlink(path, *a, **kw)
+
+    for name, f in [("_wait", waiting), ("_try", trying), ("_unlock", unlocking)]:
+        monkeypatch.setattr(locks, name, f)
+    monkeypatch.setattr(os, "unlink", windows)
+    with artifacts.staged(project.work_dir / "a.h5") as part:
+        part.write_bytes(b"half")
+        assert sorted(p.suffix for p in project.work_dir.iterdir() if p.name.startswith(".")) == [".h5", ".scratch"]
+    assert [p.name for p in project.work_dir.iterdir() if p.name.startswith(".")] == []
+
+
+def test_a_scratch_file_that_cannot_be_removed_yet_is_left_to_its_journal(project, monkeypatch):
+    from tomo_pal.project import Project
+
+    unlink, pinned = Path.unlink, []
+
+    def held_open(path, missing_ok=False):
+        # Windows, while the op's writer still has it open.
+        if path in pinned:
+            raise PermissionError(13, "The process cannot access the file", str(path))
+        unlink(path, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", held_open)
+    journals = lambda: list(project.work_dir.glob(".project.toml.*.scratch"))  # noqa: E731
+    with pytest.raises(RuntimeError, match="the op's own"):
+        with artifacts.staged(project.work_dir / "a.h5") as part:
+            part.write_bytes(b"half")
+            pinned.append(part)
+            raise RuntimeError("the op's own")
+    assert part.exists() and journals()
+    Project(project.path)
+    assert part.exists() and journals()
+    pinned.clear()
+    Project(project.path)
+    assert not part.exists() and journals() == []
 
 
 def test_the_record_of_a_call_whose_process_is_gone_is_removed(project):

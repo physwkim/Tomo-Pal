@@ -3,6 +3,7 @@ import os
 import time
 import tomllib
 import tracemalloc
+from pathlib import Path
 
 import h5py
 import numpy as np
@@ -516,6 +517,36 @@ def test_a_done_registration_answers_its_params_again_until_a_final_volume_chang
     assert jobs.answering(p, "energy.register", {"series": "s"}).id == done.id
     _final(p, "hi", _sample((0.5, 0.0, 0.0), seed=3))
     assert jobs.answering(p, "energy.register", {"series": "s"}) is None
+
+
+def test_a_job_holds_the_final_volumes_recorded_at_its_submit(energies, run_job):
+    p = energies
+    run(p, "energy.reference", ref_ev=6000.0)
+    _decided(p)
+    old = {t: _final(p, t, _sample((0.5 * i, 0.0, 0.0), seed=i + 1)) for i, t in enumerate(("lo", "hi"))}
+    run_job(p, "energy.register", {"series": "s"})
+    held = []
+    for name in ("energy.register", "energy.stack", "chem.particles"):
+        params = dispatch.validate(REGISTRY[name], {"series": "s", "overwrite": True}, p).model_dump(mode="json")
+        d = jobs.jobs_dir(p) / f"20260101-000000-{name}-abcd"
+        d.mkdir(parents=True)
+        st = jobs.JobState(
+            id=d.name, project=str(p.path), op=name, params=params, caller="cli", gpu=None,
+            status="running", created="2026-01-01T00:00:00", host="elsewhere",
+        )
+        (d / "state.json").write_text(st.model_dump_json())
+        held.append((st, ["lo", "hi"] if name != "chem.particles" else ["lo"]))
+    # Each final recorded under another name while they run: theirs stay held.
+    for t in ("lo", "hi"):
+        _final(p, t, _sample(seed=9), name=f"final_{t}_again.h5")
+    for st, tags in held:
+        for t in tags:
+            path = str(Path(old[t]).resolve())
+            assert jobs.busy(p, [st], set(), {path}) == (st, "reading", path), (st.op, t)
+    # One that starts with a recorded final gone is refused by its name.
+    Path(old["hi"]).unlink()
+    with pytest.raises(Refused, match=f"scan hi's final volume .*{Path(old['hi']).name}, recorded at the submit, does not exist"):
+        dispatch.validate(REGISTRY["energy.register"], held[0][0].params, p)
 
 
 def _stack(path):

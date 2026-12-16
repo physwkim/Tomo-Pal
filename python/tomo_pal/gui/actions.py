@@ -14,7 +14,7 @@ from tomo_pal.mcp import figures
 from tomo_pal.ops.registry import REGISTRY, Result
 from tomo_pal.project import Project
 from tomo_pal.gui.form import ParamsForm
-from tomo_pal.gui.runner import by_hand
+from tomo_pal.gui.prompts import by_hand
 
 # The tab each op belongs to; ops are reached nowhere else but the dialog.
 ACTIONS = {

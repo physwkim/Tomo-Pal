@@ -6,6 +6,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+from functools import partial
 from pathlib import Path
 
 import h5py
@@ -250,10 +251,13 @@ class ChemistryTab(Tab):
 
     def _see(self, series: str) -> None:
         """Series `series` the one seen, as `_newest_of` finds it now: the
-        grains Find grains listed of another go."""
+        grains Find grains listed of another go, and the box and neck, of
+        one of its grains or typed for its stack."""
         if self._seen is None or self._seen[0] != series:
             self.grains.clear()
             self._region_form.setRowVisible(self.grains, False)
+            self._filled.reset(self.box, "")
+            self._filled.reset(self.neck, 0)
         self._seen = self._newest_of(series)
 
     def _newest(self) -> None:
@@ -679,11 +683,17 @@ class ChemistryTab(Tab):
         # The one window: a fit's box of a wide stack holds the GPU's memory twice over otherwise.
         self._close_3d()
         self.volume = Charge3D(self.path, self.marks[0], self.marks[2], self)
+        self.volume.destroyed.connect(partial(self._deleted_3d, self.volume))
         self.volume.show()
 
     def _close_3d(self) -> None:
         if self.volume is not None:
-            self.volume.close_canvas()
+            self.volume.close()
+            self.volume = None
+
+    def _deleted_3d(self, v: Charge3D) -> None:
+        """3D view `v` closed by its user: no range is set on it after."""
+        if self.volume is v:
             self.volume = None
 
     def close_viewers(self) -> None:

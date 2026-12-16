@@ -6,14 +6,57 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+from pathlib import Path
+from typing import TYPE_CHECKING, NoReturn
 
-from tomo_pal import TomoPalError, dispatch, launch
+from tomo_pal import TomoPalError, artifacts, dispatch, jobs, launch
+
+if TYPE_CHECKING:
+    from tomo_pal.gui.runner import Runner
+
+
+def _relaunch(path: str | os.PathLike[str]) -> NoReturn:
+    """This GUI again on project `path`, pinned to that project's GPU."""
+    env = {k: v for k, v in os.environ.items() if k != launch.ENV}
+    launch.handover([sys.executable, "-m", "tomo_pal.gui", "--project", str(path)], env)
+
+
+def _reopen(path: Path, runner: Runner) -> NoReturn:
+    """This GUI again on project `path`, once the calls `runner` was shut
+    down under have ended; past `jobs.CANCEL_GRACE_S`, those left are
+    logged abandoned, as the process ends under them."""
+    if not runner.wait(jobs.CANCEL_GRACE_S):
+        dispatch.abandon("cancelled", "the GUI went on to another project")
+        artifacts.discard()
+    _relaunch(path)
+
+
+def _qt():
+    """silx's qt, on the binding napari's qtpy also takes: the one the
+    environment pins."""
+    os.environ.setdefault("QT_API", "pyside6")
+    import PySide6.QtCore  # noqa: F401
+    from silx.gui import qt
+
+    return qt
+
+
+class _Parser(argparse.ArgumentParser):
+    def error(self, message: str) -> NoReturn:
+        # pythonw, as a shortcut starts it, has no stderr to say it on.
+        if sys.stderr is None:
+            qt = _qt()
+            qt.QApplication.instance() or qt.QApplication(sys.argv[:1])
+            qt.QMessageBox.critical(None, "Tomo-Pal", f"{self.format_usage()}{self.prog}: error: {message}")
+            sys.exit(2)
+        super().error(message)
 
 
 def _choose():
     """A project opened or created by hand; None when cancelled."""
     from silx.gui import qt
 
+    from tomo_pal.gui import prompts
     from tomo_pal.gui.workflow import NewProjectDialog
 
     while True:
@@ -24,7 +67,7 @@ def _choose():
         box.exec()
         if box.clickedButton() is opened:
             path, _ = qt.QFileDialog.getOpenFileName(None, "Open project", "", "project.toml")
-            if path:
+            if path and prompts.project_reads(None, path):
                 return path
         elif box.clickedButton() is created:
             dialog = NewProjectDialog()
@@ -35,19 +78,16 @@ def _choose():
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(prog="tomo-pal-gui")
+    ap = _Parser(prog="tomo-pal-gui")
     ap.add_argument("--project", help="project.toml, asked for when missing; created when it does not exist")
     a = ap.parse_args(argv)
     try:
         project = launch.open_or_pin(a.project)
     except (TomoPalError, OSError, ValueError) as e:
         ap.error(f"cannot read project {a.project}: {dispatch.message(e)}")
-    # napari's qtpy and silx take the binding the environment pins.
-    os.environ.setdefault("QT_API", "pyside6")
-    import PySide6.QtCore  # noqa: F401
-    from silx.gui import qt
+    qt = _qt()
 
-    from tomo_pal.gui.window import MainWindow, _relaunch
+    from tomo_pal.gui.window import MainWindow
     from tomo_pal.gui.workflow import NewProjectDialog
     from tomo_pal.ops import load_all
 
@@ -66,8 +106,14 @@ def main(argv: list[str] | None = None) -> int:
         project = dialog.project
     load_all()
     win = MainWindow(project)
+    reopened: list[Path] = []
+    win.reopen.connect(reopened.append)
+    runner = win.runner
     win.show()
-    return app.exec()
+    rc = app.exec()
+    if reopened:
+        _reopen(reopened[0], runner)
+    return rc
 
 
 if __name__ == "__main__":

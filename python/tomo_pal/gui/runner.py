@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from contextvars import ContextVar
 from typing import Any, Callable
 
 from pydantic import ValidationError
@@ -27,19 +26,6 @@ from tomo_pal.ops.registry import REGISTRY, Result
 from tomo_pal.project import Project
 
 
-_by_hand: ContextVar[bool] = ContextVar("by_hand", default=False)
-
-
-def by_hand(slot: Callable[[], None]) -> None:
-    """Call `slot` as a click's: a call it starts asks whether to cancel the
-    one running on its channel."""
-    t = _by_hand.set(True)
-    try:
-        slot()
-    finally:
-        _by_hand.reset(t)
-
-
 class Runner(qt.QObject):
     failed = qt.Signal(str, str)  # op, message
     progressed = qt.Signal(str, float, str)  # channel, fraction, message
@@ -47,15 +33,15 @@ class Runner(qt.QObject):
     submitted = qt.Signal(object)  # JobState: started, or done on the params
 
     def __init__(self, project: Project, ask: Callable[[str], bool], parent: qt.QObject | None = None):
-        """`ask(question)` is the user's yes to it: to cancel the op running
-        on the channel of a call a click started, and to call again with
-        overwrite an op refused for what exists."""
+        """`ask(question)` is the user's yes to it, asked by `prompts`: to
+        cancel the op running on the channel of a call a click started, and
+        to call again with overwrite an op refused for what exists."""
         super().__init__(parent)
         self.project = project
         self._ask = ask
         self._gpu = ThreadPoolExecutor(1, "gui-gpu-op")
         self._cpu = ThreadPoolExecutor(2, "gui-op")
-        self._lock = threading.Lock()
+        self._lock = threading.Condition(threading.Lock())  # notified as a call ends
         self._gen: dict[str, int] = {}
         self._running: dict[_core.CancelToken, tuple[str, str]] = {}  # a call's cancel: its channel, op
         self._closed = False  # under the lock: no call starts or tells anything once set
@@ -84,21 +70,16 @@ class Runner(qt.QObject):
         cancel = _core.CancelToken()
         with self._lock:
             running = [(op, c) for c, (on, op) in self._running.items() if on == ch]
-        if running and _by_hand.get():
+        if running and prompts.clicked():
             ops = sorted({op for op, _ in running})
             if len(ops) == 1:
                 question = f"{ops[0]} is still running. Cancel it?"
             else:
                 question = f"{' and '.join(ops)} are still running. Cancel them?"
-            # The question's event loop runs other slots, which no click started.
-            t = _by_hand.set(False)
-            try:
-                if not self._ask(question):
-                    return
-                for _, c in running:
-                    c.cancel()
-            finally:
-                _by_hand.reset(t)
+            if not self._ask(question):
+                return
+            for _, c in running:
+                c.cancel()
         with self._lock:
             gen = self._gen[ch] = self._gen.get(ch, 0) + 1
         agent = prompts.by_agent()
@@ -164,6 +145,7 @@ class Runner(qt.QObject):
             finally:
                 with self._lock:
                     del self._running[cancel]
+                    self._lock.notify_all()
                 self._tell(self.ended, ch)
             on_qt(done, r)
 
@@ -214,3 +196,9 @@ class Runner(qt.QObject):
                 cancel.cancel()
         for pool in (self._gpu, self._cpu):
             pool.shutdown(wait=False, cancel_futures=True)
+
+    def wait(self, timeout: float) -> bool:
+        """Whether every call running has ended, waiting up to `timeout` s:
+        logged, each, as `dispatch.run` ends."""
+        with self._lock:
+            return self._lock.wait_for(lambda: not self._running, timeout)

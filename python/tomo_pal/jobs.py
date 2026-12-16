@@ -6,8 +6,9 @@ The job process runs its op through `dispatch.run_job`, pinned to the batch
 GPU picked here: CUDA's device is fixed by TOMOXIDE_CUDA_DEVICES in the
 environment it starts with. A job's pid and GPU are its host's: a work
 directory shared between hosts holds jobs another host checks and runs.
-Its own host ends a job whose process is gone; any other host, one whose
-state went `SILENT_S` without the beat a live job renews every `BEAT_S`.
+Its own host ends a job whose process it sees gone; one whose process
+cannot be seen (another host's, another user's) is ended once its state
+went `SILENT_S` without the beat a live job renews every `BEAT_S`.
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ import traceback
 from collections import Counter
 from contextlib import ExitStack, contextmanager, suppress
 from datetime import datetime
+from enum import Enum
 from pathlib import Path
 from typing import Any, Iterator, Literal, NamedTuple
 
@@ -33,7 +35,7 @@ from pydantic import BaseModel, ValidationError
 
 from tomo_pal import Refused, TomoPalError, _core, artifacts, calls, dispatch, gpus, locks
 from tomo_pal.dispatch import Caller
-from tomo_pal.ops.registry import REGISTRY, _In, _Out
+from tomo_pal.ops.registry import REGISTRY, _Housekeeping, _In, _Out
 from tomo_pal.project import Project, ProjectFile
 
 Status = Literal["queued", "running", "done", "failed", "cancelled"]
@@ -177,10 +179,10 @@ def _reap(proc: subprocess.Popen, path: Path) -> None:
 def answering(project: Project, name: str, params: dict[str, Any]) -> JobState | None:
     """The done job a submit of job op `name` on `params` would only redo: the
     newest job writing its outputs, which still exist, ran these params but
-    overwrite, and nothing an op reads as it runs changed after it: the
-    project file since the job left it, the stacks, its input files and what
-    its `reads` names since it was submitted. None when a submit is to start a
-    job or be refused."""
+    overwrite and its housekeeping (`_Housekeeping`), and nothing an op
+    reads as it runs changed after it: the project file since the job left
+    it, the stacks, its input files and what its `reads` names since it was
+    submitted. None when a submit is to start a job or be refused."""
     try:
         op = dispatch.lookup(name, job=True)
         p = dispatch.resolve(op, params, project)
@@ -192,7 +194,8 @@ def answering(project: Project, name: str, params: dict[str, Any]) -> JobState |
     last = next((st for st in reversed(list_(project)) if outs & _outs(st)), None)
     if last is None or last.status != "done" or last.op != name:
         return None
-    if {**last.params, "overwrite": False} != p.model_dump(mode="json"):
+    aside = {"overwrite", *op.path_fields(_Housekeeping)}
+    if {k: v for k, v in last.params.items() if k not in aside} != p.model_dump(mode="json", exclude=aside):
         return None
     if last.project_left is None or last.project_left != project.digest():
         return None
@@ -275,8 +278,13 @@ def busy(project: Project, states: list[JobState], reads: set[str], writes: set[
 
 
 def refuse_busy(project: Project, reads: set[str], writes: set[str]) -> None:
-    """Refused when a job is `busy` on `reads` or `writes` now, or a call
-    that is no job has `claimed` them."""
+    """Refused when one of `writes` is a file no call writes
+    (`dispatch.write_target`), when a job is `busy` on `reads` or `writes`
+    now, or a call that is no job has `claimed` them. Every call's writes
+    come here before it writes: a job's at its submit, another's in
+    `claimed`."""
+    for w in sorted(writes - {None}):
+        dispatch.write_target(project, w)
     if b := busy(project, list_(project), reads, writes):
         raise Refused(f"job {b.job.id} is {b.doing} {b.path}")
     for what, theirs in _claims(project):
@@ -374,13 +382,13 @@ def cancel(project: Project, jid: str) -> JobState:
         st = _settle(d, _load(d, project))
         if not st.active:
             raise Refused(f"job {jid} is {st.status}")
-        if st.status == "queued" and st.host == HOST:
+        if st.status == "queued" and _life(st) is Life.ALIVE:
             # `run` marks it running under this lock: it has run nothing yet.
-            # On another host it hears the cancel once `run` starts.
-            try:
+            # One not seen here, or not this user's to stop, hears the
+            # cancel once `run` starts; one gone is settled as stopped
+            # before it ran.
+            with suppress(psutil.NoSuchProcess, psutil.AccessDenied):
                 psutil.Process(st.pid).terminate()
-            except psutil.NoSuchProcess:
-                pass  # settled as stopped before it ran
         st = st.model_copy(update={"cancel_sent": _now()})
         _write(d, st)
     return st
@@ -510,20 +518,22 @@ def _cancel_asked(d: Path) -> bool:
 
 
 def _settle(d: Path, st: JobState) -> JobState:
-    """`st`, read under `d`'s lock, ended if its process is gone. Only its
-    own host can tell that; another ends it once it gave no sign of life
+    """`st`, read under `d`'s lock, ended once its process is shown gone.
+    Where that cannot be told (another host's job, a process this user may
+    not read, one still starting), it is ended once it gave no sign of life
     for `SILENT_S`: a host that died or changed its name ends none."""
     if not st.active:
         return st
-    if st.host != HOST:
+    life = _life(st)
+    if life is Life.ALIVE:
+        return st
+    if life is Life.UNKNOWN:
         if st.beat is None:
             return st
         silent = time.time() - datetime.fromisoformat(st.beat).timestamp()
         if silent < SILENT_S:
             return st
         end = {"status": "failed", "error": f"no sign of the job from host {st.host} for {silent:.0f} s"}
-    elif _alive(st):
-        return st
     elif st.pid is None:
         # `submit` holds the lock until the pid is written; a process it
         # left behind finds this end in `_start` and runs nothing.
@@ -560,16 +570,49 @@ def _stop_children() -> None:
             pass
 
 
-def _alive(st: JobState) -> bool:
-    # Its argv, not its start time: that moves with the system clock.
+class Life(Enum):
+    ALIVE = "alive"  # its process, seen
+    GONE = "gone"  # no process, a zombie, or another program under its pid
+    UNKNOWN = "unknown"  # not to be told from here
+
+
+def _life(st: JobState) -> Life:
+    """What this host can tell of job `st`'s process, by its argv, not its
+    start time: that moves with the system clock. A pid of None, read under
+    the state's lock `submit` holds until it writes one, is a submit that
+    died."""
+    if st.host != HOST:
+        return Life.UNKNOWN
     if st.pid is None:
-        return False
+        return Life.GONE
     try:
         p = psutil.Process(st.pid)
+        if p.status() == psutil.STATUS_ZOMBIE:
+            return Life.GONE
         argv = p.cmdline()
-        return p.status() != psutil.STATUS_ZOMBIE and bool(argv) and Path(argv[-1]).name == st.id
+    except psutil.ZombieProcess:
+        return Life.GONE
+    except psutil.NoSuchProcess:
+        return Life.UNKNOWN if _hidden(st.pid) else Life.GONE
     except psutil.Error:
+        return Life.UNKNOWN  # another user's
+    if not argv:
+        return Life.UNKNOWN  # still exec'ing
+    return Life.ALIVE if Path(argv[-1]).name == st.id else Life.GONE
+
+
+def _hidden(pid: int) -> bool:
+    """Whether process `pid` is there though psutil finds none: Linux's
+    hidepid=2 hides another user's. Windows' os.kill would end it."""
+    if os.name != "posix":
         return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass
+    return True
 
 
 def _now() -> str:

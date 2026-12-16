@@ -1,4 +1,5 @@
 import json
+import re
 import threading
 import time
 import unicodedata
@@ -448,6 +449,26 @@ def test_adopt_checks_the_file_against_what_it_is_told(project, raw, run_job, tm
         f["exchange/theta"] = np.zeros(2, "f4")
     with pytest.raises(Refused, match=r"data \(3, 2, 2\) with theta \(2,\)"):
         adopt(tag="b", h5=str(bad), bin=1)
+
+
+def test_no_call_writes_a_file_under_the_raw_root(project, raw):
+    path = raw / "scan1" / "frames.h5"
+    path.parent.mkdir()
+    with h5py.File(path, "w") as f:
+        f["exchange/data"] = np.zeros((2, 2, 3), "u2")
+        f["exchange/theta"] = np.array([0, 180], "f4")
+    was = path.read_bytes()
+    with pytest.raises(Refused, match=r"h5: .*frames\.h5 is under the raw root"):
+        dispatch.run("scan.adopt", {"tag": "r", "h5": str(path), "bin": 1, "kind": "step"}, project=project, caller="mcp")
+    # As an adopt of before this refusal left it: each call that writes a scan's file is refused it.
+    project.commit(lambda f: f.scan.append(Scan(tag="r", kind="step", h5=str(path), bin=1)))
+    under = rf"{re.escape(str(path.resolve()))} is under the raw root"
+    for name, params in [("scan.conform", {}), ("align.angle_apply", {"tag": "r", "slip_deg": 1.0})]:
+        with pytest.raises(Refused, match=under):
+            dispatch.run(name, params, project=project, caller="mcp")
+    with pytest.raises(Refused, match=under):
+        jobs.submit(project, "scan.import", {"raw": FLY_RAW, "tag": "r", "overwrite": True}, "mcp")
+    assert path.read_bytes() == was
 
 
 def test_assign_group_creates_moves_and_unassigns(project, raw, run_job):

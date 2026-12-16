@@ -49,6 +49,19 @@ def _checked(recipe: dict[str, Any]) -> dict[str, Any]:
 Recipe = Annotated[dict[str, Any], AfterValidator(_checked)]
 
 
+def _recipe_at(recipe: dict[str, Any], tilt: float | None) -> dict[str, Any]:
+    """`recipe` checked for a reconstruction at `tilt` (None: in parallel beam)."""
+    _checked(recipe)
+    if tilt is not None and recipe.get("remove_ring"):
+        raise Refused("recipe: remove_ring is not supported with a laminography tilt")
+    return recipe
+
+
+def _project_recipe(project: Project, tilt: float | None) -> dict[str, Any]:
+    """The project's [recon] as its file has it now, checked at `tilt`."""
+    return _recipe_at(dict(project.reload().recon), tilt)
+
+
 def _tilt(project: Project, tilt_deg: float | None) -> float | None:
     """The tilt to reconstruct at: `tilt_deg`, else the project's, else 20;
     in a tomo project None, parallel beam, and a stated tilt refused."""
@@ -252,7 +265,7 @@ def _halves_out(p: HalvesParams, _: Project) -> dict[str, str]:
 def _bind_halves(p: HalvesParams, project: Project) -> HalvesParams:
     # p keeps recipe None: the run reads the project's by then.
     if p.recipe is None:
-        _checked(dict(project.data.recon))
+        _project_recipe(project, None)
     return p
 
 
@@ -292,7 +305,7 @@ def center_halves(ctx: Context, p: HalvesParams) -> HalvesResult:
         c0, src = center_estimate(ctx, EstimateParams(tag=p.tag, method="pc")).center_px, "pc"
     else:
         c0, src = p.center_px, "params"
-    recipe = json.dumps(p.recipe if p.recipe is not None else _checked(dict(ctx.project.data.recon)))
+    recipe = json.dumps(p.recipe if p.recipe is not None else _project_recipe(ctx.project, None))
     stack = scans.stack(path)
     z = p.slices or _band(stack, scan, scans.group_of(ctx.project, scan), None)
     if z is None:
@@ -719,8 +732,7 @@ def _angle_out(p: AngleSweepParams, _: Project) -> dict[str, str]:
 def _bind_angle_sweep(p: AngleSweepParams, project: Project) -> AngleSweepParams:
     # p keeps center_px and tilt_deg None: the run reads those decided by then.
     _decided_center(scans.find(project, p.tag)[0], p.center_px)
-    _tilt(project, p.tilt_deg)
-    _checked(dict(project.data.recon))
+    _project_recipe(project, _tilt(project, p.tilt_deg))
     return p
 
 
@@ -754,7 +766,7 @@ def angle_sweep(ctx: Context, p: AngleSweepParams) -> AngleSweepResult:
     tilt = _tilt(ctx.project, p.tilt_deg)
     c = _decided_center(scan, p.center_px)
     theta, applied = _as_imported(path)
-    recipe = json.dumps(_checked(dict(ctx.project.data.recon)))
+    recipe = json.dumps(_project_recipe(ctx.project, tilt))
     cands = [float(x) for x in _core.grid(0.0, p.half_width_deg, p.step_deg)]
     n = len(cands)
     z = p.slices
@@ -817,12 +829,13 @@ def angle_apply(ctx: Context, p: AngleApplyParams) -> AngleApplyResult:
     for every op after to read. The angles as imported stay in
     exchange/theta_imported: `slip_deg` is always against them, and 0 restores
     them. Scans made from this one before (`align.curve_apply`'s) keep the
-    angles they were made with."""
+    angles they were made with. The scan's final volume, made at its angles
+    before, is no longer its final; its decided center stays."""
     from tomo_pal import jobs
 
     _, path = scans.find(ctx.project, p.tag)
     with jobs.claimed(ctx.project, f"align.angle_apply ({ctx.caller})", set(), {str(path.resolve())}):
-        with h5py.File(path, "r+") as f:
+        with scans.rewritten(ctx.project, p.tag) as at, h5py.File(at, "r+") as f:
             ex = f["exchange"]
             if "theta_imported" not in ex:
                 ex["theta_imported"] = ex["theta"][()]

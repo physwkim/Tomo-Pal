@@ -38,6 +38,9 @@ class Charge3D(qt.QWidget):
 
     def __init__(self, path: Path, lo: float, hi: float, parent: qt.QWidget | None = None):
         super().__init__(parent, qt.Qt.Window)
+        # Else each one closed stays its parent's child, with its maps.
+        self.setAttribute(qt.Qt.WA_DeleteOnClose)
+        self._closed = False
         self.setWindowTitle(f"{path.name} in 3D")
         with h5py.File(path, "r") as h:
             meta = FitResult.model_validate_json(h.attrs["meta"])
@@ -154,16 +157,16 @@ class Charge3D(qt.QWidget):
         self.canvas.update()
 
     def _save(self) -> None:
-        dest = prompts.save_file(self, "Save screenshot", "charge3d.png", "PNG (*.png)")
-        if not dest:
+        dest = prompts.save_file(self, "Save screenshot", "charge3d.png", "PNG (*.png)", ".png")
+        # Closed as it was asked, by another fit shown, it is no more to save.
+        if not dest or self._closed:
             return
-        if not dest.lower().endswith(".png"):
-            dest += ".png"  # Qt takes the format from the name, and knows none without
         if self.grab().save(dest, "PNG"):
             self.said.setText(f"Saved {dest}.")
         else:
             self.said.setText(f"Not saved: {dest} could not be written.")
 
-    def close_canvas(self) -> None:
+    def closeEvent(self, event: qt.QCloseEvent) -> None:
+        self._closed = True
         self.canvas.close()
-        self.close()
+        super().closeEvent(event)

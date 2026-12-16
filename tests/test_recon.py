@@ -122,6 +122,11 @@ def test_compare_checks_each_variant_over_the_recipe(project):
         validate(project, "recon.compare", tag="s", variants=[{"output": "x"}])
     with pytest.raises(ValidationError, match="signal and background go together"):
         validate(project, "recon.compare", tag="s", signal=(0, 4, 0, 4))
+    rings = [{}, {"remove_ring": True}]
+    with pytest.raises(Refused, match="remove_ring is not supported with a laminography tilt"):
+        validate(project, "recon.compare", tag="s", variants=rings)
+    _tomo(project)
+    assert validate(project, "recon.compare", tag="s", variants=rings).variants == rings
 
 
 def test_reconstruction_needs_a_decided_center_and_a_final_one_a_decided_tilt(project):

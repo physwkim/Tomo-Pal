@@ -13,7 +13,7 @@ use tiff::decoder::{Decoder, DecodingResult};
 use tiff::ColorType;
 
 use super::bin::bin_mean;
-use super::{h5, h5_dims, open, Error, Frame, Layout, Scan};
+use super::{h5, h5_dims, listed, open, Error, Frame, Layout, Scan};
 
 /// Frames decoded in parallel per h5 write, cut to whole angles (at least one).
 const BATCH: usize = 32;
@@ -51,6 +51,7 @@ pub fn import(
     if bin == 0 {
         return Err(Error::Refused("bin must be at least 1".into()));
     }
+    let folders = listed(root, raw)?;
     let lay = open(root, raw)?;
     let (Some(parent), Some(_)) = (out.parent(), out.file_name()) else {
         return Err(Error::Refused(format!(
@@ -58,10 +59,13 @@ pub fn import(
             out.display()
         )));
     };
-    let canon = |p: &Path| p.canonicalize().map_err(|e| Error::Io(p.to_owned(), e));
-    if canon(parent)?.starts_with(canon(root)?) {
+    let at = parent
+        .canonicalize()
+        .map_err(|e| Error::Io(parent.to_owned(), e))?;
+    if folders.raw_data.holds(&at) {
         return Err(Error::Refused(format!(
-            "{} is under the raw root",
+            "{} is in raw data: under the raw root or a scan folder, or beside a step scan's \
+             .dat or the file a .dat links to",
             out.display()
         )));
     }
@@ -723,6 +727,171 @@ mod tests {
             assert!(e.to_string().ends_with(why), "{e}");
             assert_eq!((read, out.exists()), (0, false));
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn import_refuses_an_output_in_raw_data_a_link_leads_out_of_the_root_to() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempdir();
+        let (root, away, lone) = (tmp.join("raw"), tmp.join("away"), tmp.join("lone"));
+        fly(&away);
+        step(&away.join("step"));
+        fly(&lone);
+        step(&lone);
+        fs::create_dir_all(&root).unwrap();
+        symlink(&away, root.join("disk2")).unwrap();
+        // Skipped: links straight to a scan folder, whatever their names.
+        symlink(lone.join("fly/F_00001"), root.join("Latest")).unwrap();
+        symlink(lone.join("S_N3_proj"), root.join("Last")).unwrap();
+        symlink(lone.join("S_N3_proj"), root.join("Late_proj")).unwrap();
+        let d = super::super::discover(&root).unwrap();
+        let skipped: Vec<_> = d.skipped.iter().map(|(raw, _)| raw.as_str()).collect();
+        assert_eq!(skipped, ["Last", "Late_proj", "Latest"]);
+        let (fly, step) = ("disk2/fly/F_00001", "disk2/step/S_N3_proj");
+        let dats = [away.join("step/S_N3.dat"), lone.join("S_N3.dat")];
+        let read_dats = || -> Vec<_> { dats.iter().map(|d| fs::read(d).unwrap()).collect() };
+        let was = read_dats();
+        for (raw, out) in [
+            (fly, away.join("fly/F_00001/x.h5")),
+            (fly, away.join("step/S_N3_proj/x.h5")),
+            (fly, lone.join("fly/F_00001/x.h5")),
+            (step, dats[0].clone()),
+            (step, away.join("step/x.h5")),
+            (step, dats[1].clone()),
+            (fly, lone.join("x.h5")),
+            (fly, lone.join("S_N3_proj/x.h5")),
+        ] {
+            let e = import(&root, raw, &out, 2, &mut |_, _| true).err().unwrap();
+            assert!(matches!(e, Error::Refused(_)), "{out:?}: {e}");
+            assert!(dats.contains(&out) || !out.exists(), "{out:?}");
+        }
+        assert_eq!(read_dats(), was);
+        // A work directory on the disk the link leads to, a folder holding a
+        // scan folder, a folder in the one holding a .dat.
+        fs::create_dir_all(away.join("work")).unwrap();
+        fs::create_dir_all(away.join("step/work")).unwrap();
+        for (raw, out) in [
+            (fly, away.join("work/x.h5")),
+            (fly, away.join("fly/x.h5")),
+            (step, away.join("step/work/x.h5")),
+        ] {
+            import(&root, raw, &out, 1, &mut |_, _| true).unwrap();
+            assert!(out.exists());
+        }
+    }
+
+    /// On a linked disk: a step scan whose frames were moved away and linked
+    /// back, and one whose `.dat` links to a file elsewhere.
+    #[cfg(unix)]
+    #[test]
+    fn import_refuses_a_dat_beside_a_link_or_the_file_a_dat_links_to() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempdir();
+        let (root, away) = (tmp.join("raw"), tmp.join("away"));
+        let (big, store) = (tmp.join("big"), tmp.join("store"));
+        fly(&away);
+        step(&away.join("s"));
+        step(&away.join("t"));
+        fs::create_dir_all(&big).unwrap();
+        fs::create_dir_all(&store).unwrap();
+        fs::create_dir_all(&root).unwrap();
+        fs::rename(away.join("s/S_N3_proj"), big.join("S_N3_proj")).unwrap();
+        symlink(big.join("S_N3_proj"), away.join("s/S_N3_proj")).unwrap();
+        fs::rename(away.join("t/S_N3.dat"), store.join("S_N3.dat")).unwrap();
+        symlink(store.join("S_N3.dat"), away.join("t/S_N3.dat")).unwrap();
+        symlink(&away, root.join("disk2")).unwrap();
+        let d = super::super::discover(&root).unwrap();
+        let scans: Vec<_> = d.scans.iter().map(|s| s.raw.as_str()).collect();
+        assert_eq!(scans, ["disk2/fly/F_00001", "disk2/t/S_N3_proj"]);
+        let skipped: Vec<_> = d.skipped.iter().map(|(raw, _)| raw.as_str()).collect();
+        assert_eq!(skipped, ["disk2/s/S_N3_proj"]);
+        let fly = "disk2/fly/F_00001";
+        let dats = [away.join("s/S_N3.dat"), store.join("S_N3.dat")];
+        let read_dats = || -> Vec<_> { dats.iter().map(|d| fs::read(d).unwrap()).collect() };
+        let was = read_dats();
+        // scan.import writes a scratch name beside `out` and renames it.
+        for out in [
+            away.join("s/x.h5"),
+            dats[0].clone(),
+            big.join("S_N3_proj/x.h5"),
+            away.join("t/x.h5"),
+            dats[1].clone(),
+            store.join(".S_N3.1.part.dat"),
+        ] {
+            let e = import(&root, fly, &out, 1, &mut |_, _| true).err().unwrap();
+            assert!(matches!(e, Error::Refused(_)), "{out:?}: {e}");
+            assert!(dats.contains(&out) || !out.exists(), "{out:?}");
+        }
+        assert_eq!(read_dats(), was);
+        let out = tmp.join("x.h5");
+        import(&root, fly, &out, 1, &mut |_, _| true).unwrap();
+        assert!(out.exists());
+    }
+
+    /// A link in the root to a link beside a `.dat`, to frames moved away.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_through_a_link_beside_a_dat_is_a_scan_and_its_folders_raw_data() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempdir();
+        let (root, data, big) = (tmp.join("raw"), tmp.join("data"), tmp.join("big"));
+        fly(&root);
+        step(&data.join("s"));
+        fs::create_dir_all(&big).unwrap();
+        fs::rename(data.join("s/S_N3_proj"), big.join("S_N3_proj")).unwrap();
+        symlink(big.join("S_N3_proj"), data.join("s/S_N3_proj")).unwrap();
+        symlink(data.join("s/S_N3_proj"), root.join("latest")).unwrap();
+        let d = super::super::discover(&root).unwrap();
+        let scans: Vec<_> = d.scans.iter().map(|s| s.raw.as_str()).collect();
+        assert_eq!(scans, ["fly/F_00001"]);
+        assert_eq!(d.skipped, [("latest".into(), super::super::TO_SCAN.into())]);
+        for out in [big.join("S_N3_proj/x.h5"), data.join("s/x.h5")] {
+            let e = import(&root, "fly/F_00001", &out, 1, &mut |_, _| true);
+            assert!(matches!(e, Err(Error::Refused(_))), "{out:?}");
+            assert!(!out.exists());
+        }
+    }
+
+    /// On a linked disk: a scan in a folder that cannot be listed, and one
+    /// in a folder named in EUC-KR, as Windows may write Korean.
+    #[cfg(unix)]
+    #[test]
+    fn import_refuses_an_output_in_a_folder_the_walk_cannot_read_or_name() {
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::fs::symlink;
+        let tmp = tempdir();
+        let (root, away) = (tmp.join("raw"), tmp.join("away"));
+        let korean = away.join(std::ffi::OsStr::from_bytes(b"\xc7\xd1"));
+        fly(&away);
+        fly(&away.join("shut"));
+        fly(&korean);
+        fs::create_dir_all(&root).unwrap();
+        symlink(&away, root.join("disk2")).unwrap();
+        let _shut = super::super::tests::Shut::new(vec![(away.join("shut"), 0o300)]);
+        // Root reads it all the same.
+        let shut_out = fs::read_dir(away.join("shut")).is_err();
+        let d = super::super::discover(&root).unwrap();
+        let skipped: Vec<_> = d.skipped.iter().map(|(raw, _)| raw.as_str()).collect();
+        let mut want = vec!["disk2/shut", "disk2/\u{fffd}\u{fffd}"];
+        want.retain(|raw| shut_out || !raw.ends_with("shut"));
+        assert_eq!(skipped, want);
+        let mut outs = vec![
+            korean.join("x.h5"),
+            korean.join("fly/F_00001/x.h5"),
+            away.join("shut/fly/F_00001/x.h5"),
+        ];
+        if shut_out {
+            outs.push(away.join("shut/x.h5"));
+        }
+        for out in outs {
+            let e = import(&root, "disk2/fly/F_00001", &out, 1, &mut |_, _| true);
+            assert!(matches!(e, Err(Error::Refused(_))), "{out:?}");
+            assert!(!out.exists());
+        }
+        let out = away.join("x.h5");
+        import(&root, "disk2/fly/F_00001", &out, 1, &mut |_, _| true).unwrap();
+        assert!(out.exists());
     }
 
     #[test]

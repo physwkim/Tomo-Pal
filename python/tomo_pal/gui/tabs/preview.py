@@ -123,6 +123,8 @@ class PreviewTab(Tab):
         self.panel.addStretch(1)
         # The inputs, as `_inputs` keys them, when the view was last filled.
         self._filled: str | None = None
+        self._job: JobState | None = None  # the compare or split last shown
+        self._answered: str | None = None  # the finished job the last press here was answered with
 
     # Params ----------------------------------------------------------------
 
@@ -226,8 +228,9 @@ class PreviewTab(Tab):
         )
 
     def _clear(self) -> None:
-        """Nothing shown, on no inputs: what was is the last scan's."""
-        for name in ("slice", "xz", "yz"):
+        """Nothing shown, on no inputs: what was is the last scan's, and the
+        ROI rectangles were drawn on its slice."""
+        for name in ("slice", "xz", "yz", "ROI"):
             if name in self.view.model.layers:
                 self.view.model.layers.remove(name)
         self._drop_job_layers()
@@ -255,6 +258,28 @@ class PreviewTab(Tab):
         p = self._params() if self.win.tag is not None else None
         self._filled = None if p is None else self._inputs(p)
 
+    def on_pick(self, st: JobState) -> None:
+        """A pick asks for the job, as another's result shown does: once it
+        shows, the preview running is dropped. A job's end asks for nothing,
+        and that preview replaces it."""
+        super().on_pick(st)
+        if self._job is st:
+            self.runner.supersede("preview")
+
+    def submit(self, op: str, params: dict) -> JobState | None:
+        st = super().submit(op, params)
+        self._answered = None if st is None or st.active else st.id
+        return st
+
+    def on_job(self, st: JobState) -> None:
+        """A job's end; the one a press was answered with is that press's
+        answer, which the jobs' poll tells as an end: a pick."""
+        if st.id == self._answered:
+            self._answered = None
+            self.on_pick(st)
+        else:
+            super().on_job(st)
+
     def on_context(self) -> None:
         super().on_context()
         self._z_set = False
@@ -263,16 +288,22 @@ class PreviewTab(Tab):
             self._clear()
             # The center and the row and column typed are the last scan's.
             self.center.clear()
-            self.y.setValue(-1)
-            self.x.setValue(-1)
-        self.on_project()
+            for s in (self.y, self.x):
+                s.blockSignals(True)
+                s.setValue(-1)
+                s.blockSignals(False)
+        self._placeholders()
+        self.preview()
 
     def on_project(self) -> None:
+        self._placeholders()
+        self.preview()
+
+    def _placeholders(self) -> None:
         s = self.project.data.find_scan(self.win.tag) if self.win.tag else None
         self.center.setPlaceholderText("" if s is None or s.center_px is None else f"{s.center_px:.2f}")
         t = self.project.data.geometry.tilt_deg
         self.tilt.setPlaceholderText("20" if t is None else f"{t:g}")
-        self.preview()
 
     def showEvent(self, event: qt.QShowEvent) -> None:
         super().showEvent(event)

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import os
 import stat
+import subprocess
 import tempfile
 import time
 from contextlib import ExitStack, contextmanager, suppress
@@ -87,38 +88,94 @@ def runtime_dir() -> Path:
 # Outlives a logout, which removes XDG_RUNTIME_DIR under a detached job, and
 # is one place for every user and session of the machine.
 GPU_DIR = "/var/lock/tomo-pal"
+# Windows' Users, by its SID (its name is the system language's): modify,
+# inherited by every file and folder made in the folder granted it.
+EVERY_USER = "*S-1-5-32-545:(OI)(CI)M"
 
 
 def gpu_dir() -> Path:
-    """Where the machine's processes keep the GPU locks: `GPU_DIR`, open to
-    every user as /tmp is, or `runtime_dir` where there is no /var/lock.
-    TOMO_PAL_GPU_LOCK_DIR names another every user shares. One this user
-    may not make is refused, not replaced by a directory of their own:
-    locks no other user sees hold no GPU."""
+    """Where the machine's processes keep the GPU locks: the directory
+    TOMO_PAL_GPU_LOCK_DIR names, on every platform, else `GPU_DIR`, open to
+    every user as /tmp is; one made here on Windows grants every user
+    modify, which the locks made in it inherit. Without it, Windows and a
+    machine without /var/lock use this user's `runtime_dir`: a file made
+    in a directory every Windows user may write is its maker's alone to
+    write, a lock no other user could take. One this user may not make is
+    refused, not replaced by a directory of their own: locks no other user
+    sees hold no GPU."""
     from tomo_pal import TomoPalError
 
-    GPU_DIR = Path(os.environ.get("TOMO_PAL_GPU_LOCK_DIR") or globals()["GPU_DIR"])
-    if os.name == "nt" or not GPU_DIR.parent.is_dir():
+    named = os.environ.get("TOMO_PAL_GPU_LOCK_DIR")
+    if not named and (os.name == "nt" or not Path(GPU_DIR).parent.is_dir()):
         return runtime_dir()
+    d = Path(named or GPU_DIR)
     try:
-        os.mkdir(GPU_DIR)
-        os.chmod(GPU_DIR, 0o1777)
+        os.mkdir(d)
+        if os.name != "nt":
+            os.chmod(d, 0o1777)
     except FileExistsError:
         pass
     except OSError as e:
-        raise TomoPalError(
-            f"{GPU_DIR} cannot be made ({e.strerror}): the GPU locks of every user live there. An administrator "
-            f"makes it with `install -d -m 1777 {GPU_DIR}` (kept across reboots by a tmpfiles.d line "
-            f"`d {GPU_DIR} 1777 root root -`), or TOMO_PAL_GPU_LOCK_DIR names another directory every user shares"
-        ) from e
-    st = GPU_DIR.lstat()
+        raise TomoPalError(f"{d} cannot be made ({e.strerror}): {_shared_by_all(d)}") from e
+    else:
+        if os.name == "nt":
+            _grant(d)
+    st = d.lstat()
     if not stat.S_ISDIR(st.st_mode):
-        raise TomoPalError(f"{GPU_DIR} is not a directory: remove it")
+        raise TomoPalError(f"{d} is not a directory: remove it")
+    if os.name == "nt":
+        return d
     if st.st_mode & 0o1777 != 0o1777:
         if st.st_uid != os.getuid():
-            raise TomoPalError(f"{GPU_DIR} is not open to every user: its owner must chmod 1777 it")
-        os.chmod(GPU_DIR, 0o1777)
-    return GPU_DIR
+            raise TomoPalError(f"{d} is not open to every user: its owner must chmod 1777 it")
+        os.chmod(d, 0o1777)
+    return d
+
+
+def _shared_by_all(d: Path) -> str:
+    if os.name == "nt":
+        how = f"makes it and runs `icacls {d} /grant {EVERY_USER}`"
+    else:
+        how = (
+            f"makes it with `install -d -m 1777 {d}` (kept across reboots by a tmpfiles.d line "
+            f"`d {d} 1777 root root -`)"
+        )
+    return (
+        f"the GPU locks of every user live there. An administrator {how}, or "
+        "TOMO_PAL_GPU_LOCK_DIR names another directory every user shares"
+    )
+
+
+def _grant(d: Path) -> None:
+    """Every user granted modify on `d`, just made, or `d` removed again,
+    for the next call to make and grant, and refused."""
+    from tomo_pal import TomoPalError
+
+    try:
+        r = subprocess.run(
+            ["icacls", str(d), "/grant", EVERY_USER],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        why = None if r.returncode == 0 else (r.stderr or r.stdout).strip() or f"icacls exited {r.returncode}"
+    except OSError as e:
+        why = e.strerror
+    if why is not None:
+        with suppress(OSError):
+            os.rmdir(d)
+        raise TomoPalError(f"{d} cannot be opened to every user ({why}): {_shared_by_all(d)}")
+
+
+def unwritable(path: Path, e: OSError) -> str:
+    """Why lock `path` of a directory every user shares cannot be opened
+    for writing, and what lets every user write it."""
+    if os.name == "nt":
+        how = f"an administrator runs `icacls {path.parent} /grant {EVERY_USER} /T`"
+    else:
+        how = f"its owner runs `chmod 666 {path}` or removes it"
+    return f"{path} is not this user's to write ({e.strerror}): every user takes the locks in {path.parent}; {how}"
 
 
 def shared(path: str, flags: int) -> int:
@@ -199,10 +256,11 @@ def made(path: str | os.PathLike[str]) -> Iterator[IO]:
 
 
 def drop(path: str | os.PathLike[str], held: ExitStack) -> None:
-    """`path`, a dead maker's file of `made` locked in `held`, removed and
-    let go: removed first, so a maker that locks it next finds the name
-    gone and makes it again. Windows removes no open file: there it is
-    removed once let go, unless its maker has it open."""
+    """`path`, a file of `made` locked in `held`, by its maker as it ends or
+    by another once its maker is dead, removed and let go: removed first,
+    so a maker that locks it next finds the name gone and makes it again.
+    Windows removes no open file: there it is removed once let go, unless
+    another has it open."""
     try:
         os.unlink(path)
     except FileNotFoundError:

@@ -26,7 +26,7 @@ import tomo_pal
 from tomo_pal import Refused, TomoPalError, _core, dxchange, locks, scans, units
 from tomo_pal.artifacts import in_place, put, save_h5, scratch, staged, written
 from tomo_pal.dispatch import Context
-from tomo_pal.ops.align import Recipe, _checked, _decided_center, _digest, _slice, _stem, _tilt
+from tomo_pal.ops.align import Recipe, _decided_center, _digest, _project_recipe, _recipe_at, _slice, _stem, _tilt
 from tomo_pal.ops.registry import InPath, OptOutPath, OutputParams, Params, Result, op
 from tomo_pal.project import Group, Project, ProjectFile, Scan, Tag, under
 from tomo_pal.render import window
@@ -67,9 +67,9 @@ def _bind(p: Setup, project: Project, tilt_decided: bool = False) -> Setup:
         raise Refused("the project has no decided tilt: pass tilt_deg")
     upd["tilt_deg"] = _tilt(project, p.tilt_deg)
     if p.recipe is None:
-        upd["recipe"] = _checked(dict(project.data.recon))
-    if upd["tilt_deg"] is not None and upd.get("recipe", p.recipe).get("remove_ring"):
-        raise Refused("recipe: remove_ring is not supported with a laminography tilt")
+        upd["recipe"] = _project_recipe(project, upd["tilt_deg"])
+    else:
+        _recipe_at(p.recipe, upd["tilt_deg"])
     return p.model_copy(update=upd)
 
 
@@ -175,7 +175,7 @@ def _inside(r: Rect, shape: tuple[int, ...]) -> None:
 def _bind_recipes(p: RecipesParams, project: Project) -> RecipesParams:
     p = _bind(p, project)
     for v in p.variants:
-        _checked({**p.recipe, **v})
+        _recipe_at({**p.recipe, **v}, p.tilt_deg)
     if p.signal is not None:
         with h5py.File(scans.find(project, p.tag)[1], "r") as h:
             n = h["exchange/data"].shape[2]

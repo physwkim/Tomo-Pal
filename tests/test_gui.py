@@ -46,12 +46,13 @@ from test_scan import _frames
 from vispy.app.canvas import MouseEvent
 from vispy.gloo.gl import _gl2
 
-from tomo_pal import Exists, TomoPalError, _core, dispatch, jobs, remote, scans
+from tomo_pal import Exists, TomoPalError, _core, dispatch, jobs, launch, remote, scans
 from tomo_pal.artifacts import load_h5, save_h5
 from tomo_pal.gui import prompts, status
 from tomo_pal.gui.actions import ACTIONS, RunOpDialog
 from tomo_pal.gui.form import ParamsForm
-from tomo_pal.gui.runner import Runner, by_hand
+from tomo_pal.gui.prompts import by_hand
+from tomo_pal.gui.runner import Runner
 from tomo_pal.gui.table import fill
 from tomo_pal.gui.tabs.base import BAD, WARN
 from tomo_pal.ops.chem import spectrum_path
@@ -64,7 +65,7 @@ from tomo_pal.gui.viewer import Viewer
 from tomo_pal.gui.workflow import WORKFLOWS, NewProjectDialog, detect
 from tomo_pal.jobs import JobState
 from tomo_pal.ops import REGISTRY, curve, volume
-from tomo_pal.ops.registry import OutPath, OutputParams, Result, build
+from tomo_pal.ops.registry import OutPath, OutputParams, Params, Result, build
 from tomo_pal.ops.align import Rival, SweepResult, Verdict
 from tomo_pal.ops.raw import RangeResult, TiltFlowResult
 from tomo_pal.ops.volume import FocusResult
@@ -301,14 +302,15 @@ def test_a_call_the_question_starts_does_not_ask(app, project, monkeypatch):
     monkeypatch.setattr(dispatch, "run", _blocking_run(started, gate, ran, tokens))
     name = next(n for n, o in REGISTRY.items() if o.gpu and o.cost != "job")
 
-    def ask(op):
+    def question(parent, title, q):
         # A slider moved while the question is up: its slot runs in the
         # question's event loop.
-        asked.append(op)
+        asked.append(q)
         runner.run(name, {"i": 3}, done.append, channel="c")
-        return False
+        return qt.QMessageBox.No
 
-    runner = Runner(project, ask)
+    monkeypatch.setattr(qt.QMessageBox, "question", question)
+    runner = Runner(project, lambda q: prompts.confirm(None, q))
     runner.run(name, {"i": 1}, done.append, channel="c")
     assert started.wait(10)
     by_hand(lambda: runner.run(name, {"i": 2}, done.append, channel="c"))
@@ -317,6 +319,31 @@ def test_a_call_the_question_starts_does_not_ask(app, project, monkeypatch):
     pump(app, 0.2)
     runner.shutdown()
     assert asked == [f"{name} is still running. Cancel it?"] and ran == [1, 3] and done == [3]
+
+
+def test_a_call_started_in_the_event_loop_of_a_dialog_a_click_opened_is_no_clicks(app, project, monkeypatch):
+    started, gate, ran, tokens, done, asked = threading.Event(), threading.Event(), [], [], [], []
+    monkeypatch.setattr(dispatch, "run", _blocking_run(started, gate, ran, tokens))
+    runner = Runner(project, lambda q: asked.append(q) or False)
+    name = next(n for n, o in REGISTRY.items() if not o.gpu and o.cost != "job")
+
+    def dialog(*a):
+        # A timer, a job's end or an agent's command, run in the dialog's event loop.
+        loop = qt.QEventLoop()
+        qt.QTimer.singleShot(0, lambda: runner.run(name, {"i": 2}, done.append, channel="c"))
+        qt.QTimer.singleShot(200, loop.quit)
+        loop.exec()
+        return "", ""
+
+    monkeypatch.setattr(qt.QFileDialog, "getOpenFileName", dialog)
+    try:
+        runner.run(name, {"i": 1}, done.append, channel="c")
+        assert started.wait(10)
+        by_hand(lambda: prompts.open_file(None, "Open", "", "*"))
+        assert pump(app, 5, lambda: done) and asked == [] and done == [2]
+    finally:
+        runner.shutdown()
+        gate.set()
 
 
 def _existing_unless_overwrite(ran):
@@ -1049,8 +1076,13 @@ def test_the_grains_found_of_one_series_go_when_another_is_picked(app, win, monk
     ch.series.addItems(["a", "b"])
     by_hand(ch.find)
     assert ch.grains.count() == 1 and ch._region_form.isRowVisible(ch.grains)
+    ch.grains.setCurrentIndex(0)
+    ch.grains.activated.emit(0)
+    assert (ch.box.text(), ch.neck.value()) == ("z 0-4, y 2-6, x 4-8", 3)
     ch.series.setCurrentText("b")
     assert ch.grains.count() == 0 and not ch._region_form.isRowVisible(ch.grains)
+    # The box and neck were a's grain's, in a's stack.
+    assert (ch.box.text(), ch.neck.value()) == ("", 0)
 
 
 def test_a_scan_file_a_tab_refuses_is_said_and_the_tabs_after_it_are_told(app, win, monkeypatch):
@@ -1189,12 +1221,13 @@ def test_chemistry_shows_a_fits_box_in_3d_coloured_as_its_map(app, chem_win):
     # A second view takes the first one's place.
     by_hand(ch.view3d)
     pump(app, 0.2)
-    assert ch.volume is not v and ch.volume.isVisible() and not v.isVisible()
+    assert ch.volume is not v and ch.volume.isVisible() and not shiboken6.isValid(v)
     # Another fit shown: the view of this one closes, and the new marks color no view.
     v, other = ch.volume, ch.path.with_name("s_chem_fit_wl_other.h5")
     other.write_bytes(ch.path.read_bytes())
     win.on_project()
-    assert ch.path == other and ch.volume is None and not v.isVisible()
+    pump(app, 0.2)
+    assert ch.path == other and ch.volume is None and not shiboken6.isValid(v)
     was = (v.lo, v.hi)
     ch.hist.sigPlotSignal.emit(prepareMarkerSignal("markerMoved", "left", "start", "marker", True, False, (lo, 0)))
     ch.range.setText(f"{lo - 1}, {lo + 1}")
@@ -1230,27 +1263,96 @@ def test_a_fits_box_thinner_than_its_3d_views_cubes_is_drawn_whole(app, tmp_path
     assert v.at.value() == 2 and v.volume.clipping_planes.tolist() == [[[0.0, 0.0, 0.0], [0.0, 0.0, 1.0]]]
     # Drawn as thick as it is: a third of a cube.
     assert v.volume.transform.scale[:3].tolist() == [1.0, 1.0, pytest.approx(1 / 3)]
-    v.close_canvas()
+    v.close()
 
 
 def test_the_3d_views_screenshot_is_a_png_whatever_its_name_and_a_failed_save_is_said(app, tmp_path, monkeypatch):
-    from tomo_pal.gui import prompts
     from tomo_pal.gui.charge3d import Charge3D
 
     v = Charge3D(_fit_of(tmp_path / "fit.h5", ((0, 2), (0, 2), (0, 2)), (2, 2, 2)), 8340.0, 8360.0)
     v.show()
     pump(app, 0.2)
     for name in ("shot", "shot.v2"):
-        monkeypatch.setattr(prompts, "save_file", lambda *a, name=name: str(tmp_path / name))
+        monkeypatch.setattr(qt.QFileDialog, "getSaveFileName", lambda *a, name=name: (str(tmp_path / name), ""))
         v._save()
         assert (tmp_path / f"{name}.png").read_bytes()[:4] == b"\x89PNG" and v.said.text() == f"Saved {tmp_path / name}.png."
-    monkeypatch.setattr(prompts, "save_file", lambda *a: str(tmp_path / "none" / "shot.png"))
+    monkeypatch.setattr(qt.QFileDialog, "getSaveFileName", lambda *a: (str(tmp_path / "none" / "shot.png"), ""))
     v._save()
     assert v.said.text() == f"Not saved: {tmp_path / 'none' / 'shot.png'} could not be written."
     # The next draw says the view again.
     v.map.setCurrentText("e50")
     assert v.said.text().startswith("e50, ")
-    v.close_canvas()
+    v.close()
+
+
+def test_a_screenshot_replaces_the_png_it_names_only_on_its_users_yes_and_an_agents_none(app, win, tmp_path, monkeypatch):
+    from tomo_pal.gui.charge3d import Charge3D
+
+    wd, asked = win.project.work_dir, []
+    kept = wd / "kept.png"
+    kept.write_bytes(b"the user's")
+    v = Charge3D(_fit_of(tmp_path / "fit.h5", ((0, 2), (0, 2), (0, 2)), (2, 2, 2)), 8340.0, 8360.0)
+    # The dialog asked of "kept", which does not exist; the png is what would be written.
+    monkeypatch.setattr(qt.QFileDialog, "getSaveFileName", lambda *a: (str(wd / "kept"), ""))
+    monkeypatch.setattr(qt.QMessageBox, "question", lambda parent, title, q: asked.append(q) or qt.QMessageBox.No)
+    v._save()
+    assert asked == [f"{kept} exists. Replace it?"] and kept.read_bytes() == b"the user's"
+    for answer, why in (
+        ("kept", f"{kept} exists, and an agent saves only to a new file"),
+        (str(tmp_path / "shot"), f"{tmp_path / 'shot.png'} is outside the work directory {wd}"),
+    ):
+        with prompts.answering([answer], win.project) as said:
+            v._save()
+        assert said[0]["declined"] == why
+    assert kept.read_bytes() == b"the user's" and not (tmp_path / "shot.png").exists()
+    # Named from the work directory, as an op's output is.
+    with prompts.answering(["shot"], win.project):
+        v._save()
+    assert (wd / "shot.png").read_bytes()[:4] == b"\x89PNG"
+    v.close()
+
+
+def test_a_dialog_of_the_3d_view_is_owned_by_the_window_the_view_closes_under(app, win, tmp_path, monkeypatch):
+    ch, wd, owners = win.tabs["Chemistry"], win.project.work_dir, []
+    ch.path, ch.marks = _fit_of(tmp_path / "fit.h5", ((0, 4), (0, 4), (0, 4)), (4, 4, 4)), [8340.0, 8350.0, 8360.0]
+    kept = wd / "kept.png"
+    kept.write_bytes(b"the user's")
+    by_hand(ch.view3d)
+    pump(app, 0.2)
+
+    def dialog(answer):
+        def up(parent, *a):
+            # As it is up, a fit's end or the file watcher shows another fit: the view closes.
+            loop = qt.QEventLoop()
+            qt.QTimer.singleShot(0, lambda: ch._show(None))
+            qt.QTimer.singleShot(200, loop.quit)
+            loop.exec()
+            owners.append(parent is win and shiboken6.isValid(parent))
+            return answer
+
+        return up
+
+    monkeypatch.setattr(qt.QFileDialog, "getSaveFileName", dialog((str(wd / "kept"), "")))
+    monkeypatch.setattr(qt.QMessageBox, "question", dialog(qt.QMessageBox.Yes))
+    ch.volume._save()
+    # Gone, the view has no screenshot to save.
+    assert owners == [True, True] and ch.volume is None and kept.read_bytes() == b"the user's"
+
+
+def test_a_3d_view_closed_by_the_tab_or_its_user_is_deleted_with_its_maps(app, win, tmp_path):
+    from tomo_pal.gui.charge3d import Charge3D
+
+    ch = win.tabs["Chemistry"]
+    ch.path, ch.marks = _fit_of(tmp_path / "fit.h5", ((0, 4), (0, 4), (0, 4)), (4, 4, 4)), [8340.0, 8350.0, 8360.0]
+    # The second takes the first one's place; its user closes it.
+    by_hand(ch.view3d)
+    by_hand(ch.view3d)
+    pump(app, 0.2)
+    ch.volume.close()
+    app.sendPostedEvents(None, qt.QEvent.Type.DeferredDelete)
+    assert ch.findChildren(Charge3D) == [] and ch.volume is None
+    by_hand(ch.view3d)
+    assert ch.volume.isVisible()
 
 
 def test_the_center_estimate_offers_the_kinds_methods_and_its_center_starts_the_sweep(app, win):
@@ -1318,17 +1420,130 @@ def test_a_closed_window_is_deleted_as_app_exec_returns(app, scene):
 
 
 def test_a_project_that_does_not_load_is_said_in_a_dialog_and_the_window_stays(app, win, monkeypatch, tmp_path):
-    from tomo_pal.gui import prompts, window
-
     bad = tmp_path / "bad" / "project.toml"
     bad.parent.mkdir()
     bad.write_text("[project\n")
     said, again = [], []
     monkeypatch.setattr(prompts, "open_file", lambda *a: str(bad))
     monkeypatch.setattr(qt.QMessageBox, "warning", lambda parent, title, text: said.append(text))
-    monkeypatch.setattr(window, "_relaunch", again.append)
+    win.reopen.connect(again.append)
     win._open()
     assert len(said) == 1 and said[0].startswith(f"{bad}: ") and not again and win.isVisible()
+
+
+def test_a_project_chosen_at_start_that_does_not_load_is_said_and_the_choice_asked_again(app, scene, monkeypatch, tmp_path):
+    from tomo_pal.gui import app as gui_app
+
+    bad = tmp_path / "bad" / "project.toml"
+    bad.parent.mkdir()
+    bad.write_text("[project\n")
+    picked, asked, said = [str(bad), str(scene.path)], [], []
+
+    def choose(box):
+        asked.append(box.text())
+        next(b for b in box.buttons() if b.text() == "Open…").click()
+
+    monkeypatch.setattr(qt.QMessageBox, "exec", choose)
+    monkeypatch.setattr(qt.QFileDialog, "getOpenFileName", lambda *a: (picked.pop(0), "project.toml"))
+    monkeypatch.setattr(qt.QMessageBox, "warning", lambda parent, title, text: said.append(text))
+    assert gui_app._choose() == str(scene.path)
+    assert len(asked) == 2 and len(said) == 1 and said[0].startswith(f"{bad}: ")
+
+
+@pytest.mark.parametrize("console", [False, True])
+@pytest.mark.parametrize("argv", [["--project", "bad"], ["--bogus"]])
+def test_a_start_error_is_said_on_the_console_else_in_a_message_box(app, monkeypatch, tmp_path, capsys, argv, console):
+    from tomo_pal.gui import app as gui_app
+
+    bad = tmp_path / "project.toml"
+    bad.write_text("[project\n")
+    argv = [str(bad) if a == "bad" else a for a in argv]
+    said = []
+    monkeypatch.setattr(qt.QMessageBox, "critical", lambda parent, title, text: said.append(text))
+    if not console:
+        # pythonw's.
+        monkeypatch.setattr(sys, "stdout", None)
+        monkeypatch.setattr(sys, "stderr", None)
+    with pytest.raises(SystemExit) as end:
+        gui_app.main(argv)
+    why = "cannot read project" if "--project" in argv else "unrecognized arguments: --bogus"
+    told = capsys.readouterr().err if console else "".join(said)
+    assert end.value.code == 2 and told.startswith("usage: tomo-pal-gui") and why in told
+    assert said == [] if console else len(said) == 1
+
+
+def test_open_project_closes_the_window_as_quit_does_and_starts_nothing_in_its_slot(app, scene, monkeypatch):
+    from tomo_pal.gui.window import MainWindow
+
+    w = MainWindow(scene)
+    w.show()
+    reopened = []
+    w.reopen.connect(reopened.append)
+    monkeypatch.setattr(prompts, "open_file", lambda *a: str(scene.path))
+    monkeypatch.setattr(launch.os, "execve", lambda *a: pytest.fail("replaced in the slot"))
+    monkeypatch.setattr(launch.subprocess, "call", lambda *a, **kw: pytest.fail("waited on in the slot"))
+    w._open()
+    app.sendPostedEvents(None, qt.QEvent.Type.DeferredDelete)
+    assert reopened == [scene.path] and not shiboken6.isValid(w)
+
+
+def test_the_gui_reopened_on_windows_is_started_apart_and_the_old_process_ends(monkeypatch):
+    from tomo_pal.gui import app as gui_app
+
+    started = []
+    monkeypatch.setenv(launch.ENV, "0")
+    monkeypatch.setattr(launch.subprocess, "Popen", lambda argv, env: started.append((argv, env)))
+    monkeypatch.setattr(launch.subprocess, "call", lambda *a, **kw: pytest.fail("waited on"))
+    monkeypatch.setattr(launch.os, "_exit", lambda code: (_ for _ in ()).throw(SystemExit(code)))
+    with monkeypatch.context() as m:
+        m.setattr(launch.os, "name", "nt")
+        with pytest.raises(SystemExit) as end:
+            gui_app._relaunch("p/project.toml")
+    (argv, env), = started
+    assert argv == [sys.executable, "-m", "tomo_pal.gui", "--project", "p/project.toml"] and launch.ENV not in env
+    assert end.value.code == 0
+
+
+def test_the_gui_started_without_a_console_is_reopened_all_the_same(monkeypatch):
+    from tomo_pal.gui import app as gui_app
+
+    replaced = []
+    monkeypatch.setattr(launch.os, "execve", lambda exe, argv, env: replaced.append(argv))
+    # pythonw's.
+    monkeypatch.setattr(sys, "stdout", None)
+    monkeypatch.setattr(sys, "stderr", None)
+    gui_app._relaunch("p/project.toml")
+    assert replaced == [[sys.executable, "-m", "tomo_pal.gui", "--project", "p/project.toml"]]
+
+
+@pytest.mark.parametrize("ends", [True, False])
+def test_a_call_left_running_as_the_gui_reopens_is_logged_by_its_end_or_as_abandoned(app, project, monkeypatch, ends):
+    from tomo_pal.gui import app as gui_app
+
+    gate, relaunched = threading.Event(), []
+
+    def stuck(ctx, p):
+        """Wait for the test's gate, deaf to the cancel."""
+        gate.wait(10)
+        return Result()
+
+    o = build("test.stuck", cost="instant", params=Params, result=Result, fn=stuck)
+    monkeypatch.setitem(REGISTRY, o.name, o)
+    monkeypatch.setattr(jobs, "CANCEL_GRACE_S", 0.5)
+    monkeypatch.setattr(gui_app, "_relaunch", relaunched.append)
+    runner = Runner(project, lambda q: False)
+    try:
+        runner.run(o.name, {}, lambda r: None)
+        assert pump(app, 5, runner.running)
+        runner.shutdown()
+        if ends:
+            threading.Timer(0.1, gate.set).start()
+        gui_app._reopen(project.path, runner)
+        logged = [(e["status"], e.get("error")) for e in dispatch.log_entries(project) if e["op"] == o.name]
+        assert relaunched == [project.path]
+        assert logged == ([("ok", None)] if ends else [("cancelled", "the GUI went on to another project")])
+    finally:
+        gate.set()
 
 
 def test_an_agent_shows_a_tab_and_zooms_a_viewer_and_a_graph(app, win):
@@ -1688,7 +1903,7 @@ def test_a_job_resubmitted_on_a_done_jobs_params_shows_that_job_until_its_input_
     failed = []
     win.runner.failed.connect(lambda op, m: failed.append(m))
     out = jobs.list_(win.project)[0].params["out"]
-    with prompts.answering([False]) as asked:
+    with prompts.answering([False], win.project) as asked:
         assert win.runner.submit("export.bin", {"volume": "v.h5"}) is None
     assert [q["question"] for q in asked] == [f"{out} exists. Replace it?"]
     assert failed == [f"out: {out} exists; pass overwrite to replace it"]
@@ -2213,11 +2428,15 @@ def test_the_fields_typed_for_one_scan_are_cleared_for_the_next(app, win):
     pt.y.setValue(5)
     at.new_tag.setText("s_mine")
     at.slice.setText("3")
+    pt._roi_layer()
+    pt.view.model.layers["ROI"].add([[0, 0], [0, 4], [4, 4], [4, 0]], shape_type="rectangle")
     _scan(win.project, "t", shape=(32, 64))
     win.on_project()
     win._select("scan", "t")
     assert (pt.center.text(), pt.y.value(), pt.x.value()) == ("", -1, -1)
     assert (at.new_tag.text(), at.slice.text(), at.center.text()) == ("", "", "")
+    # Its rectangles were drawn on s's slice: a compare of t would measure there.
+    assert "ROI" not in pt.view.model.layers
 
 
 def test_a_failed_preview_of_the_scan_picked_shows_nothing_of_the_last_one(app, win, monkeypatch):
@@ -2833,6 +3052,188 @@ def test_a_compare_and_a_split_shown_take_the_others_layers_away(app, win):
     assert names(pt.view) == ["half even", "half odd"]
     pt.on_job(_job("recon.compare", {"tag": "s"}, compared))
     assert names(pt.view) == ["variant slice", "variant xz"]
+
+
+def test_a_compare_picked_of_another_scan_stays_and_no_preview_of_that_scan_replaces_it(app, win, monkeypatch):
+    from tomo_pal.ops.recon import PreviewResult
+
+    pt, wd, rng = win.tabs["Preview"], win.project.work_dir, np.random.default_rng(0)
+    r = PreviewResult(center_px=64.5, tilt_deg=20.0, recipe=dict(win.project.data.recon), depth=12, at=(5, 8, 8), window=(0.0, 1.0))
+    r.with_arrays(slice=rng.random((16, 16), dtype="f4"), xz=rng.random((12, 16), dtype="f4"), yz=rng.random((12, 16), dtype="f4"))
+    real, gate, started = dispatch.run, threading.Event(), []
+
+    def run(name, params, **kw):
+        if name != "recon.preview":
+            return real(name, params, **kw)
+        started.append(params["tag"])
+        if params["tag"] == "t":
+            gate.wait(10)
+        return r
+
+    monkeypatch.setattr(dispatch, "run", run)
+    _scan(win.project, "t", shape=(32, 64))
+    win.on_project()
+    win.set_context(tag="s")
+    win.show_tab("Preview")
+    assert pump(app, 10, lambda: "slice" in names(pt.view))
+    save_h5(wd / "cmp.h5", {}, slice=rng.random((2, 8, 8), dtype="f4"), xz=rng.random((2, 4, 8), dtype="f4"))
+    variant = {"label": "a", "signal_mean": None, "background_mean": None, "background_std": None, "cnr": None,
+               "window": [0.0, 1.0]}
+    compared = {"artifacts": [str(wd / "cmp.h5")], "variants": [variant, variant | {"label": "b"}], "at": [1, 2, 3]}
+    monkeypatch.setattr(jobs, "list_", lambda *a, **kw: [_job("recon.compare", {"tag": "t"}, compared)])
+    # The pick brings t into view, which makes its preview.
+    win._artifact("cmp.h5")
+    pump(app, 0.3)
+    gate.set()
+    pump(app, 0.5)
+    assert win.tag == "t" and names(pt.view) == ["variant slice", "variant xz"] and not pt.cnr.isHidden()
+
+
+def test_a_preview_the_users_input_started_shows_over_a_compare_that_ended_before_it(app, win, monkeypatch):
+    from tomo_pal.ops.recon import PreviewResult
+
+    pt, wd, rng = win.tabs["Preview"], win.project.work_dir, np.random.default_rng(0)
+    real, gate = dispatch.run, threading.Event()
+    gate.set()
+
+    def run(name, params, **kw):
+        if name != "recon.preview":
+            return real(name, params, **kw)
+        gate.wait(10)
+        z = 5 if params["z"] is None else params["z"]
+        r = PreviewResult(center_px=64.5, tilt_deg=20.0, recipe=dict(win.project.data.recon), depth=12, at=(z, 8, 8), window=(0.0, 1.0))
+        return r.with_arrays(slice=rng.random((16, 16), dtype="f4"), xz=rng.random((12, 16), dtype="f4"), yz=rng.random((12, 16), dtype="f4"))
+
+    monkeypatch.setattr(dispatch, "run", run)
+    win.set_context(tag="s")
+    win.show_tab("Preview")
+    assert pump(app, 10, lambda: "slice" in names(pt.view))
+    gate.clear()
+    pt.z.setValue(9)
+    save_h5(wd / "cmp.h5", {}, slice=rng.random((2, 8, 8), dtype="f4"), xz=rng.random((2, 4, 8), dtype="f4"))
+    variant = {"label": "a", "signal_mean": None, "background_mean": None, "background_std": None, "cnr": None,
+               "window": [0.0, 1.0]}
+    compared = {"artifacts": [str(wd / "cmp.h5")], "variants": [variant, variant | {"label": "b"}], "at": [1, 2, 3]}
+    win._job_ended(_job("recon.compare", {"tag": "s"}, compared))
+    gate.set()
+    assert pump(app, 5, lambda: names(pt.view) == ["slice", "xz", "yz"])
+    assert pt.cnr.isHidden() and " z 9 " in pt.info.text()
+
+
+def _gated_previews(win, monkeypatch):
+    """recon.preview, each call's (tag, z) logged, waiting on the gate returned, which is set."""
+    from tomo_pal.ops.recon import PreviewResult
+
+    real, gate, started, rng = dispatch.run, threading.Event(), [], np.random.default_rng(1)
+    gate.set()
+
+    def run(name, params, **kw):
+        if name != "recon.preview":
+            return real(name, params, **kw)
+        started.append((params["tag"], params["z"]))
+        gate.wait(10)
+        z = 5 if params["z"] is None else params["z"]
+        r = PreviewResult(center_px=64.5, tilt_deg=20.0, recipe=dict(win.project.data.recon), depth=12, at=(z, 8, 8), window=(0.0, 1.0))
+        return r.with_arrays(slice=rng.random((16, 16), dtype="f4"), xz=rng.random((12, 16), dtype="f4"), yz=rng.random((12, 16), dtype="f4"))
+
+    monkeypatch.setattr(dispatch, "run", run)
+    return gate, started
+
+
+def _compare_artifact(win, monkeypatch, tag):
+    """artifacts/cmp.h5 in the tree, written by a done recon.compare of scan `tag`; the jobs' poll stopped,
+    so it is shown by a pick alone."""
+    wd, rng = win.project.work_dir, np.random.default_rng(0)
+    (wd / "artifacts").mkdir(exist_ok=True)
+    save_h5(wd / "artifacts" / "cmp.h5", {}, slice=rng.random((2, 8, 8), dtype="f4"), xz=rng.random((2, 4, 8), dtype="f4"))
+    variant = {"label": "a", "signal_mean": None, "background_mean": None, "background_std": None, "cnr": None,
+               "window": [0.0, 1.0]}
+    compared = {"artifacts": [str(wd / "artifacts" / "cmp.h5")], "variants": [variant, variant | {"label": "b"}],
+                "at": [9, 2, 3]}
+    win.jobs.timer.stop()
+    monkeypatch.setattr(jobs, "list_", lambda *a, **kw: [_job("recon.compare", {"tag": tag}, compared)])
+    win.on_project()
+
+
+@pytest.mark.parametrize("gone", [False, True])
+def test_a_compare_picked_as_the_preview_a_z_move_asked_for_runs_stays_unless_its_file_is_gone(app, win, monkeypatch, gone):
+    pt = win.tabs["Preview"]
+    gate, started = _gated_previews(win, monkeypatch)
+    _compare_artifact(win, monkeypatch, "s")
+    win.set_context(tag="s")
+    win.show_tab("Preview")
+    assert pump(app, 10, lambda: "slice" in names(pt.view))
+    gate.clear()
+    pt.z.setValue(9)
+    assert pump(app, 5, lambda: ("s", 9) in started)
+    if gone:
+        (win.project.work_dir / "artifacts" / "cmp.h5").unlink()
+    win.tree.pick(("artifact", "artifacts/cmp.h5"))
+    gate.set()
+    if gone:
+        # Nothing was shown for the pick: the preview it would have dropped shows.
+        assert pump(app, 5, lambda: " z 9 " in pt.info.text())
+        assert names(pt.view) == ["slice", "xz", "yz"] and pt.cnr.isHidden()
+        return
+    pump(app, 0.5)
+    assert names(pt.view) == ["slice", "xz", "yz", "variant slice", "variant xz"] and not pt.cnr.isHidden()
+    assert pt.info.text().startswith("job recon.compare: 2 variants at z 9")
+
+
+@pytest.mark.parametrize("answered", [True, False])
+def test_a_compare_pressed_as_a_z_moves_preview_runs_shows_now_over_it_if_answered_else_once_it_ends(
+    app, win, monkeypatch, answered
+):
+    pt, wd, rng = win.tabs["Preview"], win.project.work_dir, np.random.default_rng(0)
+    gate, started = _gated_previews(win, monkeypatch)
+    save_h5(wd / "cmp.h5", {}, slice=rng.random((2, 8, 8), dtype="f4"), xz=rng.random((2, 4, 8), dtype="f4"))
+    variant = {"label": "a", "signal_mean": None, "background_mean": None, "background_std": None, "cnr": None,
+               "window": [0.0, 1.0]}
+    compared = {"artifacts": [str(wd / "cmp.h5")], "variants": [variant, variant | {"label": "b"}], "at": [9, 2, 3]}
+    done = _job("recon.compare", {"tag": "s", "z": 9}, compared, id="c1")
+    listed = []
+    if answered:
+        monkeypatch.setattr(jobs, "answering", lambda *a: listed.append(done) or done)
+    else:
+        monkeypatch.setattr(jobs, "answering", lambda *a: None)
+        monkeypatch.setattr(jobs, "submit", lambda *a: listed.append(done.model_copy(update={"status": "queued"})) or listed[0])
+    monkeypatch.setattr(jobs, "list_", lambda *a, **kw: list(listed))
+    win.set_context(tag="s")
+    win.show_tab("Preview")
+    assert pump(app, 10, lambda: "slice" in names(pt.view))
+    gate.clear()
+    pt.z.setValue(9)
+    assert pump(app, 5, lambda: ("s", 9) in started)
+    by_hand(pt.compare)
+    if answered:
+        assert pump(app, 5, lambda: not pt.cnr.isHidden())
+        gate.set()
+        pump(app, 0.5)
+        assert names(pt.view)[-2:] == ["variant slice", "variant xz"] and not pt.cnr.isHidden()
+        return
+    gate.set()
+    # The press dropped nothing: the preview it found running shows, then the job's end.
+    assert pump(app, 5, lambda: " z 9 " in pt.info.text())
+    listed[0] = done
+    assert pump(app, 5, lambda: not pt.cnr.isHidden())
+    assert names(pt.view)[-2:] == ["variant slice", "variant xz"]
+
+
+def test_a_compare_an_agent_picks_after_selecting_its_scan_stays_as_that_scans_preview_ends(app, win, monkeypatch):
+    pt = win.tabs["Preview"]
+    gate, started = _gated_previews(win, monkeypatch)
+    _scan(win.project, "t", shape=(32, 64))
+    _compare_artifact(win, monkeypatch, "t")
+    win.set_context(tag="s")
+    win.show_tab("Preview")
+    assert pump(app, 10, lambda: "slice" in names(pt.view))
+    gate.clear()
+    _remote(app, win, "select", kind="scan", value="t")
+    assert pump(app, 5, lambda: ("t", None) in started)
+    _remote(app, win, "select", kind="artifact", value="artifacts/cmp.h5")
+    gate.set()
+    pump(app, 0.5)
+    assert win.tag == "t" and names(pt.view) == ["variant slice", "variant xz"] and not pt.cnr.isHidden()
 
 
 @pytest.mark.gpu
@@ -3708,7 +4109,7 @@ def test_an_agents_press_decides_as_the_agent_and_may_not_confirm_its_decisions(
     win.set_context(tag="s")
     (win.project.work_dir / "fig.png").write_bytes(b"")
     decide = {"field": "roll_deg", "value": -0.25, "evidence": ["fig.png"], "method": "focus"}
-    with prompts.answering([]):
+    with prompts.answering([], win.project):
         win.runner.run("geometry.decide", decide, lambda r: None)
     assert pump(app, 10, lambda: win.project.reload().geometry.decisions)
     assert status.source(win.project.reload().geometry, "roll_deg") == "agent"
@@ -3721,7 +4122,7 @@ def test_an_agents_press_decides_as_the_agent_and_may_not_confirm_its_decisions(
 def test_an_agent_saves_only_to_a_new_file_and_answers_what_exists_within_its_press(app, win, project, monkeypatch):
     kept = win.project.work_dir / "kept.h5"
     kept.write_bytes(b"old")
-    with prompts.answering([str(kept)]) as asked:
+    with prompts.answering([str(kept)], win.project) as asked:
         assert prompts.save_file(win, "Save results", str(win.project.work_dir), "*.h5") == ""
     assert asked[0]["declined"] == f"{kept} exists, and an agent saves only to a new file" and kept.read_bytes() == b"old"
     # An output that exists is asked about in the press, which answers it.
@@ -3732,7 +4133,7 @@ def test_an_agent_saves_only_to_a_new_file_and_answers_what_exists_within_its_pr
     out.write_bytes(b"")
     ran = []
     monkeypatch.setattr(dispatch, "run", lambda name, params, **kw: ran.append(params) or Result())
-    with prompts.answering([True]) as asked:
+    with prompts.answering([True], win.project) as asked:
         win.runner.run("test.put", {"out": str(out)}, lambda r: None)
     assert asked[0]["answer"] is True and pump(app, 10, lambda: ran)
     assert ran[-1]["overwrite"] is True

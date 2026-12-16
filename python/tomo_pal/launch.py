@@ -50,3 +50,17 @@ def replace(argv: list[str], env: dict[str, str]) -> NoReturn:
     if os.name == "nt":
         sys.exit(subprocess.call(argv, env=env))
     os.execve(argv[0], argv, env)
+
+
+def handover(argv: list[str], env: dict[str, str]) -> NoReturn:
+    """`argv` run in `env` in place of this process, its work done: replaced
+    by it on POSIX; on Windows started apart, as this process ends at once,
+    the threads it left with it as an exec ends them."""
+    # pythonw has neither.
+    for stream in (sys.stdout, sys.stderr):
+        if stream is not None:
+            stream.flush()
+    if os.name == "nt":
+        subprocess.Popen(argv, env=env)
+        os._exit(0)
+    os.execve(argv[0], argv, env)

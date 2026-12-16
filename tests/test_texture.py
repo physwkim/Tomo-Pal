@@ -6,7 +6,7 @@ import pytest
 from test_chem import EV, FIT, SHAPE, _mu
 from test_energy import _blob, _decided, _final, _frames, run
 
-from tomo_pal import Exists, Refused, dispatch, scans
+from tomo_pal import Exists, Refused, dispatch, jobs, scans
 from tomo_pal.artifacts import save_h5
 from tomo_pal.ops import REGISTRY
 from tomo_pal.ops import texture as T
@@ -224,3 +224,90 @@ def test_the_correction_starts_from_the_newest_fit_that_left_the_dichroism_in(fi
     plain.unlink()
     with pytest.raises(Refused, match="series s has no fit: fit it with chem.fit"):
         T._base_fit(p, "s")
+
+
+@pytest.mark.slow
+def test_a_texture_job_holds_every_file_its_parts_read_and_write(fitted, run_job):
+    p = fitted
+    params = dispatch.validate(REGISTRY["chem.texture"], {"series": "s"}, p).model_dump(mode="json")
+    assert params["base"] == str(p.work_dir / "artifacts/s_chem_fit_wl_quad5.h5")
+    d = jobs.jobs_dir(p) / "20260101-000000-chem.texture-abcd"
+    d.mkdir(parents=True)
+    st = jobs.JobState(
+        id=d.name, project=str(p.path), op="chem.texture", params=params, caller="cli", gpu=None,
+        status="running", created="2026-01-01T00:00:00", host="elsewhere",
+    )
+    (d / "state.json").write_text(st.model_dump_json())
+    with pytest.raises(Refused, match=f"job {d.name} is reading .*s_stack.h5"):
+        jobs.submit(p, "energy.stack", {"series": "s", "overwrite": True}, "cli")
+    at = p.work_dir / "artifacts"
+    final = scans.final(p, "e9")
+    held = [
+        ("s_stack.h5", "reading"),
+        ("s_register.h5", "reading"),
+        ("s_chem_fit_wl_quad5.h5", "reading"),
+        ("s_particles.h5", "writing"),
+        ("s_texture_spectrum.h5", "writing"),
+        ("s_chem_fit_wl_quad5_tex.h5", "writing"),
+    ]
+    for name, doing in held:
+        path = str((at / name).resolve())
+        assert jobs.busy(p, jobs.list_(p), set(), {path}) == (st, doing, path), name
+    assert jobs.busy(p, jobs.list_(p), set(), {str(final)}) == (st, "reading", str(final))
+    # A newer fit of other params made while it runs is not the one it started from.
+    run_job(p, "chem.fit", {**FIT, "wl": "kernel"})
+    for name, doing in held:
+        path = str((at / name).resolve())
+        assert jobs.busy(p, jobs.list_(p), set(), {path}) == (st, doing, path), name
+    # A scan taken out of the series while it runs is read all the same; these params submitted again are refused.
+    spectrum = dispatch.validate(REGISTRY["chem.texture_spectrum"], {"series": "s"}, p)
+    e3 = str(scans.find(p, "e3")[1].resolve())
+    run(p, "energy.series", tags=["e3"], series=None)
+    assert jobs.busy(p, jobs.list_(p), set(), {e3}) == (st, "reading", e3)
+    assert e3 in dispatch.reads(REGISTRY["chem.texture_spectrum"], spectrum, p)
+    with pytest.raises(Refused, match="^series s holds e0, e1, e2, e4, .* now, not the scans submitted: submit it again$"):
+        dispatch.validate(REGISTRY["chem.texture_spectrum"], spectrum.model_dump(mode="json"), p)
+
+
+@pytest.mark.slow
+def test_a_texture_job_an_earlier_version_recorded_holds_what_the_project_has_now(fitted):
+    p = fitted
+    # Its params name no volume, base or fit: they are read off the project.
+    d = jobs.jobs_dir(p) / "20260101-000000-chem.texture-abcd"
+    d.mkdir(parents=True)
+    st = jobs.JobState(
+        id=d.name, project=str(p.path), op="chem.texture", params={"series": "s", "overwrite": False}, caller="cli",
+        gpu=None, status="running", created="2026-01-01T00:00:00", host="elsewhere",
+    )
+    (d / "state.json").write_text(st.model_dump_json())
+    at = p.work_dir / "artifacts"
+    held = [
+        (at / "s_stack.h5", "reading"),
+        (at / "s_register.h5", "reading"),
+        (at / "s_chem_fit_wl_quad5.h5", "reading"),
+        (scans.final(p, "e9"), "reading"),
+        (scans.final(p, "e3"), "reading"),
+        (scans.find(p, "e3")[1], "reading"),
+        (at / "s_particles.h5", "writing"),
+        (at / "s_texture_spectrum.h5", "writing"),
+        (at / "s_chem_fit_wl_quad5_tex.h5", "writing"),
+    ]
+    for path, doing in held:
+        path = str(path.resolve())
+        assert jobs.busy(p, jobs.list_(p), set(), {path}) == (st, doing, path), path
+
+
+@pytest.mark.slow
+def test_a_texture_job_an_earlier_version_recorded_with_a_fit_of_its_own_holds_the_newest_fit(fitted):
+    p = fitted
+    # Its run started from the series' newest fit, whatever `fit` it was asked.
+    d = jobs.jobs_dir(p) / "20260101-000000-chem.texture-abcd"
+    d.mkdir(parents=True)
+    fit = {k: list(v) if isinstance(v, tuple) else v for k, v in FIT.items() if k != "series"}
+    st = jobs.JobState(
+        id=d.name, project=str(p.path), op="chem.texture", params={"series": "s", "overwrite": False, "fit": fit},
+        caller="cli", gpu=None, status="running", created="2026-01-01T00:00:00", host="elsewhere",
+    )
+    (d / "state.json").write_text(st.model_dump_json())
+    base = str((p.work_dir / "artifacts/s_chem_fit_wl_quad5.h5").resolve())
+    assert jobs.busy(p, jobs.list_(p), set(), {base}) == (st, "reading", base)

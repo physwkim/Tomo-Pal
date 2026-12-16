@@ -207,17 +207,34 @@ def test_a_job_is_busy_on_the_files_it_writes_besides_its_outputs_and_the_scan_f
         f["exchange/theta"] = np.zeros(2, "f4")
     dispatch.run("scan.adopt", {"tag": "s", "h5": str(h5), "bin": 1, "kind": "step"}, project=project, caller="cli")
     at = {"project": str(project.path), "caller": "cli", "gpu": None, "created": ""}
-    # A hold-out names no output path: its halves' files are all it writes.
+    # A hold-out names no output path: it writes its halves' files and what their alignments write.
     hold = {"tag": "s", "volume": str(project.work_dir / "v.h5"), "new_tag": "k"}
     queued = jobs.JobState(id="h", op="align.curve_holdout", params=hold, status="queued", **at)
     op = REGISTRY["align.curve_holdout"]
     even = str((project.work_dir / "h5" / "k_even_bin1.h5").resolve())
-    assert jobs.busy(project, [queued], set(), dispatch.writes(op, op.params.model_validate(hold), project)) == (queued, "writing", even)
+    assert even in dispatch.writes(op, op.params.model_validate(hold), project)
+    assert jobs.busy(project, [queued], set(), {even}) == (queued, "writing", even)
     # Imported again under another name, s's file goes while a job reads it.
     reading = jobs.JobState(id="r", op="recon.run", params={"tag": "s"}, status="running", **at)
     imp = REGISTRY["scan.import"]
     again = dispatch.validate(imp, {"raw": "x", "tag": "s", "bin": 2, "overwrite": True}, project)
     assert jobs.busy(project, [reading], set(), dispatch.writes(imp, again, project)) == (reading, "reading", str(h5.resolve()))
+
+
+def test_no_call_writes_outside_the_work_directory_but_a_file_the_project_records_as_a_scans(project):
+    outside = project.work_dir.parent / "s.h5"
+    with h5py.File(outside, "w") as f:
+        f["exchange/data"] = np.zeros((2, 4, 4), "u2")
+        f["exchange/data_white"] = np.ones((1, 4, 4), "u2")
+        f["exchange/data_dark"] = np.zeros((1, 4, 4), "u2")
+        f["exchange/theta"] = np.array([0, 180], "f4")
+    with pytest.raises(Refused, match=f"^{re.escape(str(outside))} is outside the work directory {re.escape(str(project.work_dir))}$"):
+        jobs.refuse_busy(project, set(), {str(outside)})
+    # A scan adopted from outside it: its file is the project's, which a call writes in place.
+    dispatch.run("scan.adopt", {"tag": "s", "h5": str(outside), "bin": 1, "kind": "step"}, project=project, caller="cli")
+    jobs.refuse_busy(project, set(), {str(outside)})
+    dispatch.run("align.angle_apply", {"tag": "s", "slip_deg": 1.0}, project=project, caller="cli")
+    assert scans.theta_deg(outside)[-1] == pytest.approx(181.0)
 
 
 def test_a_done_job_answers_a_submit_of_its_params_until_what_it_read_changes(project):
@@ -307,6 +324,21 @@ def test_a_job_deaf_inside_a_call_is_stopped_after_the_grace_and_leaves_no_part(
     assert (entry["op"], entry["status"], entry["error"]) == ("test.steps", "cancelled", "stopped inside a call")
     assert list((project.work_dir / "artifacts").iterdir()) == []
     until(lambda: gone(st.pid))
+
+
+def test_a_part_a_deaf_job_cannot_remove_is_left_to_its_journal_and_the_job_ends_at_the_grace(project):
+    st = jobs.submit(project, "test.steps", {"n": 1, "dt": 20, "pinned": True}, "cli")
+    parts = lambda: list((project.work_dir / "artifacts").glob(".steps1.*.part.txt"))  # noqa: E731
+    until(parts)
+    t0 = time.monotonic()
+    jobs.cancel(project, st.id)
+    st = jobs.wait(project, st.id, JOB_S)
+    assert (st.status, st.message) == ("cancelled", "stopped inside a call")
+    assert time.monotonic() - t0 < 5
+    until(lambda: gone(st.pid))
+    assert [e["status"] for e in dispatch.log_entries(project)] == ["queued", "cancelled"]
+    # Left to its journal: the reaper's open of the project removes it.
+    until(lambda: parts() == [] and list(project.work_dir.glob(".project.toml.*.scratch")) == [], 5)
 
 
 def test_a_job_stopped_inside_a_commit_leaves_the_files_as_the_commit_found_them(project):
@@ -507,6 +539,62 @@ def test_a_job_process_that_dies_is_marked_failed(project):
     psutil.Process(st.pid).kill()
     st = jobs.wait(project, st.id, JOB_S)
     assert st.status == "failed" and st.error.startswith("the job process ended without a result")
+
+
+@pytest.mark.parametrize("unread", [
+    "exec'ing",  # its /proc cmdline reads empty until exec sets up its argv
+    "another user's",  # hidepid=1, or Windows
+    pytest.param("hidden", marks=pytest.mark.skipif(os.name != "posix", reason="Linux's hidepid=2")),
+])
+def test_a_job_whose_process_cannot_be_read_is_ended_only_once_it_falls_silent(project, sleeper, monkeypatch, unread):
+    st = jobs.wait(project, jobs.submit(project, "test.steps", {"n": 1}, "cli").id, JOB_S)
+    d = jobs.jobs_dir(project) / st.id
+    at = lambda ago: datetime.fromtimestamp(time.time() - ago).astimezone().isoformat(timespec="seconds")  # noqa: E731
+    # The sleeper stands for the job's process, which is there.
+    queued = st.model_copy(update={"status": "queued", "pid": sleeper.pid, "beat": at(0), "finished": None})
+    real = psutil.Process
+
+    class Unread(real):
+        def cmdline(self):
+            if self.pid != sleeper.pid:
+                return super().cmdline()
+            if unread == "exec'ing":
+                return []
+            raise psutil.AccessDenied(self.pid)
+
+    def hidden(pid=None):
+        if pid == sleeper.pid:
+            raise psutil.NoSuchProcess(pid)
+        return real(pid)
+
+    monkeypatch.setattr(psutil, "Process", hidden if unread == "hidden" else Unread)
+    jobs._write(d, queued)
+    assert jobs.get(project, st.id).status == "queued"
+    # Not shown to be the job's: a cancel leaves the process to hear it once it runs.
+    assert jobs.cancel(project, st.id).cancel_sent is not None
+    assert sleeper.poll() is None
+    jobs._write(d, queued.model_copy(update={"status": "running", "beat": at(jobs.SILENT_S - 60)}))
+    assert jobs.get(project, st.id).status == "running"
+    jobs._write(d, queued.model_copy(update={"status": "running", "beat": at(jobs.SILENT_S + 60)}))
+    st = jobs.get(project, st.id)
+    assert st.status == "failed" and re.match(rf"no sign of the job from host {re.escape(jobs.HOST)} for \d+ s", st.error)
+    assert sleeper.poll() is None
+
+
+def test_a_cancel_the_job_process_may_not_receive_waits_for_it_to_run(project, monkeypatch):
+    monkeypatch.setattr(jobs, "COMMAND", [sys.executable, "-c", "import time; time.sleep(60)"])
+    st = jobs.submit(project, "test.steps", {"n": 1}, "cli")
+
+    def denied(self):
+        raise psutil.AccessDenied(self.pid)
+
+    with monkeypatch.context() as m:
+        m.setattr(psutil.Process, "terminate", denied)
+        assert jobs.cancel(project, st.id).cancel_sent is not None
+    assert jobs.get(project, st.id).status == "queued"
+    psutil.Process(st.pid).kill()
+    st = jobs.wait(project, st.id, JOB_S)
+    assert (st.status, st.message) == ("cancelled", "stopped before it ran")
 
 
 def test_a_job_of_another_host_is_left_to_that_host(project, sleeper, monkeypatch):
