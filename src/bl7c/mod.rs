@@ -29,7 +29,7 @@ use std::ffi::OsString;
 use std::fmt;
 use std::fs;
 use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix};
 
 use serde::Serialize;
 
@@ -413,12 +413,28 @@ fn chain(path: &Path) -> Vec<PathBuf> {
     // a target is read as the link it may be, not as the folder it leads to.
     let hop = |p: &PathBuf| {
         let target = fs::read_link(p).ok()?;
-        let folder = fs::canonicalize(p.parent()?).ok()?;
+        let folder = undrive(fs::canonicalize(p.parent()?).ok()?);
         Some(folder.join(target.components().collect::<PathBuf>()))
     };
     std::iter::successors(Some(path.to_owned()), hop)
         .take(41)
         .collect()
+}
+
+/// `path` without the `\\?\` of a Windows verbatim drive path (`\\?\C:\…`
+/// → `C:\…`), which `fs::canonicalize` gives there and in which `..` is a
+/// name, not the folder above. Other paths as they are.
+fn undrive(path: PathBuf) -> PathBuf {
+    let mut parts = path.components();
+    let Some(Component::Prefix(prefix)) = parts.next() else {
+        return path;
+    };
+    let Prefix::VerbatimDisk(drive) = prefix.kind() else {
+        return path;
+    };
+    let mut plain = PathBuf::from(format!("{}:\\", char::from(drive)));
+    plain.extend(parts);
+    plain
 }
 
 /// A fly scan folder holding the camera h5 instead of TIFFs: its metadata.
@@ -942,7 +958,7 @@ mod tests {
     }
 
     /// A four-frame fly scan folder.
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     fn fly4(dir: &Path) {
         touch(&dir.join("metadata.txt"), &meta(4, 180.0));
         for f in [
@@ -957,14 +973,14 @@ mod tests {
     }
 
     /// A four-frame step scan's frames, the [`DAT`] ones.
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     fn step_frames(dir: &Path) {
         for f in ["S_0001", "S_0002", "S_0003", "S_0004", "S_ff_0001"] {
             touch(&dir.join(format!("{f}.tif")), "");
         }
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     fn named(d: &Discovery) -> (Vec<&str>, Vec<&str>) {
         let scans = d.scans.iter().map(|s| s.raw.as_str()).collect();
         (
@@ -1067,6 +1083,46 @@ mod tests {
         let scans = ["2026-12/K_00001", "disk2/2026-12/K_00002"];
         assert_eq!(named(&d), (scans.to_vec(), vec!["2026-12/more", "disk2/a"]));
         assert!(d.skipped.iter().all(|(_, why)| why == NOT_TOP), "{d:?}");
+    }
+
+    /// A link in the root to a disk holding a fly scan, and one in that disk
+    /// to a `_proj` beside a `.dat`, both written up by `..` as Windows
+    /// writes them relative: [`undrive`] lets the walk follow them up too.
+    #[cfg(windows)]
+    #[test]
+    fn a_relative_windows_link_leads_up_as_windows_follows_it() {
+        use std::os::windows::fs::symlink_dir;
+        assert_eq!(undrive(PathBuf::from(r"\\?\C:\a\b")), Path::new(r"C:\a\b"));
+        for kept in [r"\\?\UNC\srv\share\a", r"\\srv\share\a", r"C:\a"] {
+            assert_eq!(undrive(PathBuf::from(kept)), Path::new(kept));
+        }
+        let tmp = tempdir();
+        let (root, away, big) = (tmp.join("raw"), tmp.join("away"), tmp.join("big"));
+        fly4(&root.join("fly").join("F_00001"));
+        fly4(&away.join("K_00001"));
+        fs::create_dir_all(away.join("x")).unwrap();
+        touch(&big.join("S.dat"), DAT);
+        step_frames(&big.join("S_proj"));
+        let up = Path::new("..");
+        match symlink_dir(up.join("away"), root.join("disk2")) {
+            // ERROR_PRIVILEGE_NOT_HELD: no developer mode or administrator.
+            Err(e) if e.raw_os_error() == Some(1314) => {
+                eprintln!("skipped: {e}");
+                return;
+            }
+            made => made.unwrap(),
+        }
+        let latest = up.join("..").join("big").join("S_proj");
+        symlink_dir(latest, away.join("x").join("latest")).unwrap();
+        let d = discover(&root).unwrap();
+        let scans = vec!["disk2/K_00001", "fly/F_00001"];
+        assert_eq!(named(&d), (scans, vec!["disk2/x/latest"]));
+        assert_eq!(d.skipped[0].1, TO_SCAN);
+        for out in [big.join("x.h5"), big.join("S_proj").join("x.h5")] {
+            let e = import(&root, "fly/F_00001", &out, 1, &mut |_, _| true);
+            assert!(matches!(e, Err(Error::Refused(_))), "{out:?}");
+            assert!(!out.exists());
+        }
     }
 
     /// A step scan's frames moved to another disk and linked back, its
