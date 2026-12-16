@@ -109,7 +109,8 @@ pub struct Scan {
 #[derive(Debug, Serialize)]
 pub struct Discovery {
     pub scans: Vec<Scan>,
-    /// Folders laid out as a scan that cannot be imported: (raw, why).
+    /// Folders laid out as a scan that cannot be imported, and the links
+    /// [`folders`] skips: (raw, why).
     pub skipped: Vec<(String, String)>,
 }
 
@@ -191,25 +192,25 @@ impl Folders {
     }
 }
 
-/// A scan folder is named by its path from the root, and by one only. A
-/// scan folder is not descended into; hidden folders are skipped. A link
-/// is not followed onto the line (the folder, one under it or one holding
-/// it) of the root or of the target of a link followed on the way to it: in
-/// the root and in a linked folder alike, that is another name of a folder
-/// the walk names by its own path, or a loop. Nor is a link straight to a
-/// scan folder, whose name a re-pointed link would give another folder.
-/// Every name is walked, as the links on its way allow, and a folder reached
-/// by two names has neither: which one is the scan's cannot be told by their
-/// order.
+/// A scan folder is named by its path from the root and not descended into;
+/// hidden folders are skipped. Only a link in the root itself is followed,
+/// to a folder off the root's line (not it, under it or above it) that is
+/// no scan: a disk, walked under the link's name. A link not followed is
+/// passed over when it leads onto the line of the root or of the disk it is
+/// in, where the walk names each folder by its own path; else it is
+/// skipped, as is a link straight to a scan folder, whose name a re-pointed
+/// link would give another folder. A folder two disks reach is named by
+/// neither: which name is the scan's cannot be told.
 fn folders(root: &Path) -> Result<Folders, Error> {
     let real = fs::canonicalize(root).map_err(|e| Error::Io(root.to_owned(), e))?;
     let mut w = Walk {
         root,
+        real: real.clone(),
         to_scans: Vec::new(),
         scans: Vec::new(),
         skipped: Vec::new(),
     };
-    w.walk(root, std::slice::from_ref(&real))?;
+    w.walk(root, None)?;
     let mut names: HashMap<&Path, Vec<&str>> = HashMap::new();
     for (raw, real) in &w.scans {
         names.entry(real).or_default().push(raw);
@@ -232,32 +233,29 @@ fn folders(root: &Path) -> Result<Folders, Error> {
             )),
         }
     }
-    for (raw, real) in w.to_scans {
-        if !names.contains_key(real.as_path()) {
-            f.skipped.push((
-                raw,
-                "a link to a scan folder, which is named by its own path: link the folder holding it"
-                    .into(),
-            ));
-        }
-        f.raw_data.push(real);
-    }
+    f.raw_data.extend(w.to_scans);
     f.raw_data.extend(names.into_keys().map(Path::to_owned));
     Ok(f)
 }
 
+const TO_SCAN: &str =
+    "a link to a scan folder, which is named by its own path: link the folder holding it";
+const NOT_TOP: &str = "only links in the raw root itself are followed: link the disk there";
+
 struct Walk<'a> {
     root: &'a Path,
-    /// Links straight to a scan folder, not followed.
-    to_scans: Vec<(String, PathBuf)>,
+    /// The real root.
+    real: PathBuf,
+    /// The real target of each link to a scan folder skipped.
+    to_scans: Vec<PathBuf>,
     /// Each name of a scan folder, with its real path.
     scans: Vec<(String, PathBuf)>,
     skipped: Vec<(String, String)>,
 }
 
 impl Walk<'_> {
-    /// `tops`: the real root and the real target of each link followed to `dir`.
-    fn walk(&mut self, dir: &Path, tops: &[PathBuf]) -> Result<(), Error> {
+    /// `disk`: the real target of the root's link `dir` is reached through.
+    fn walk(&mut self, dir: &Path, disk: Option<&Path>) -> Result<(), Error> {
         let root = self.root;
         // One folder or name it cannot read is skipped and said; the rest is listed.
         let listed = fs::read_dir(dir).and_then(|it| it.collect::<Result<Vec<_>, _>>());
@@ -297,30 +295,34 @@ impl Walk<'_> {
                 }
             };
             let link = fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink());
-            if link
-                && tops
-                    .iter()
-                    .any(|t| real.starts_with(t) || t.starts_with(&real))
-            {
-                continue;
-            }
-            match (link, is_scan_dir(&real)) {
+            let on_line = |top: &Path| real.starts_with(top) || top.starts_with(&real);
+            let lined = on_line(&self.real) || disk.is_some_and(on_line);
+            match (link, is_scan(&path, &real)) {
                 (false, true) => self.scans.push((raw, real)),
-                (false, false) => self.walk(&path, tops)?,
-                (true, true) => self.to_scans.push((raw, real)),
-                (true, false) => self.walk(&path, &[tops, &[real]].concat())?,
+                (false, false) => self.walk(&path, disk)?,
+                _ if lined => {}
+                (true, true) => {
+                    self.to_scans.push(real);
+                    self.skipped.push((raw, TO_SCAN.into()));
+                }
+                (true, false) if dir == root => self.walk(&path, Some(&real))?,
+                (true, false) => self.skipped.push((raw, NOT_TOP.into())),
             }
         }
         Ok(())
     }
 }
 
-/// `real` is a folder's real path: a step scan's `.dat` is beside the
-/// folder, not beside a link to it.
-fn is_scan_dir(real: &Path) -> bool {
+/// A fly scan's metadata is in the folder at `place` (real path `real`), or
+/// it is `<scan>_proj` with `<scan>.dat` beside it at either path: frames
+/// moved to another disk and linked back leave the `.dat` beside the link.
+fn is_scan(place: &Path, real: &Path) -> bool {
     real.join("metadata.txt").is_file()
         || real.join(DB_META).is_file()
-        || step_dat(real).is_some_and(|p| p.is_file())
+        || [place, real]
+            .into_iter()
+            .filter_map(step_dat)
+            .any(|d| d.is_file())
 }
 
 /// A fly scan folder holding the camera h5 instead of TIFFs: its metadata.
@@ -768,10 +770,9 @@ mod tests {
         }
     }
 
-    /// A four-frame step scan folder `<scan>_proj`, its `<scan>.dat` beside it.
+    /// A four-frame step scan's frames, the [`DAT`] ones.
     #[cfg(unix)]
-    fn step4(dir: &Path) {
-        touch(&step_dat(dir).unwrap(), DAT);
+    fn step_frames(dir: &Path) {
         for f in ["S_0001", "S_0002", "S_0003", "S_0004", "S_ff_0001"] {
             touch(&dir.join(format!("{f}.tif")), "");
         }
@@ -800,7 +801,7 @@ mod tests {
         symlink(root.join("fly"), root.join("Beamtime")).unwrap();
         symlink(&away, root.join("disk2")).unwrap();
         symlink(away.join("K_00002"), root.join("Last")).unwrap();
-        symlink(&tmp, root.join("up")).unwrap();
+        symlink(&*tmp, root.join("up")).unwrap();
         symlink(root.join("fly"), away.join("back")).unwrap();
         symlink(&away, away.join("loop")).unwrap();
         let d = discover(&root).unwrap();
@@ -811,7 +812,8 @@ mod tests {
             "fly/F_00001",
             "fly/H_00001",
         ];
-        assert_eq!(named(&d), (scans.to_vec(), vec!["fly/G_00001"]));
+        assert_eq!(named(&d), (scans.to_vec(), vec!["Last", "fly/G_00001"]));
+        assert_eq!(d.skipped[0].1, TO_SCAN);
         for raw in [
             "Latest",
             "Beamtime/F_00001",
@@ -841,7 +843,7 @@ mod tests {
             fly4(&tmp.join("lone/K_00009"));
             symlink(&away, root.join("disk2")).unwrap();
             symlink(away.join("x"), root.join(other)).unwrap();
-            // Followed from the link to x, not from disk2, which holds w.
+            // Passed over in disk2, which holds w; skipped in the disk x.
             symlink(away.join("w"), away.join("x/y")).unwrap();
             // Its scan named by no path of its own.
             symlink(tmp.join("lone/K_00009"), root.join("Latest")).unwrap();
@@ -850,12 +852,11 @@ mod tests {
                 "Latest".into(),
                 format!("{other}/K_00001"),
                 "disk2/x/K_00001".into(),
-                format!("{other}/y/K_00002"),
-                "disk2/w/K_00002".into(),
+                format!("{other}/y"),
             ];
             skipped.sort();
             let skipped = skipped.iter().map(String::as_str).collect();
-            assert_eq!(named(&d), (vec![], skipped));
+            assert_eq!(named(&d), (vec!["disk2/w/K_00002"], skipped));
             let e = listed(&root, "disk2/x/K_00001").err().unwrap();
             assert!(e.to_string().contains("are one folder"), "{e}");
         }
@@ -863,7 +864,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_link_onto_the_line_of_a_linked_disk_is_not_followed_as_in_the_root() {
+    fn a_link_below_the_root_is_passed_over_onto_a_line_and_skipped_off_it() {
         use std::os::unix::fs::symlink;
         let tmp = tempdir();
         let (root, away, other) = (tmp.join("raw"), tmp.join("away"), tmp.join("other"));
@@ -873,16 +874,34 @@ mod tests {
         symlink(root.join("2026-12"), root.join("current")).unwrap();
         symlink(away.join("2026-12"), away.join("current")).unwrap();
         symlink(&away, root.join("disk2")).unwrap();
-        // A loop through another disk.
+        symlink(&other, root.join("2026-12/more")).unwrap();
         symlink(&other, away.join("a")).unwrap();
         symlink(&away, other.join("b")).unwrap();
         let d = discover(&root).unwrap();
-        let scans = [
-            "2026-12/K_00001",
-            "disk2/2026-12/K_00002",
-            "disk2/a/K_00003",
-        ];
-        assert_eq!(named(&d), (scans.to_vec(), vec![]));
+        let scans = ["2026-12/K_00001", "disk2/2026-12/K_00002"];
+        assert_eq!(named(&d), (scans.to_vec(), vec!["2026-12/more", "disk2/a"]));
+        assert!(d.skipped.iter().all(|(_, why)| why == NOT_TOP), "{d:?}");
+    }
+
+    /// A step scan's frames moved to another disk and linked back, its
+    /// `.dat` left in place.
+    #[cfg(unix)]
+    #[test]
+    fn a_step_scan_whose_frames_are_linked_back_is_skipped_and_kept() {
+        let tmp = tempdir();
+        let (root, big) = (tmp.join("raw"), tmp.join("big"));
+        fly4(&root.join("fly/F_00001"));
+        touch(&root.join("s/S_N3.dat"), DAT);
+        step_frames(&big.join("S_N3_proj"));
+        std::os::unix::fs::symlink(big.join("S_N3_proj"), root.join("s/S_N3_proj")).unwrap();
+        let d = discover(&root).unwrap();
+        assert_eq!(named(&d), (vec!["fly/F_00001"], vec!["s/S_N3_proj"]));
+        assert_eq!(d.skipped[0].1, TO_SCAN);
+        for out in [big.join("S_N3_proj/x.h5"), root.join("s/x.h5")] {
+            let e = import(&root, "fly/F_00001", &out, 1, &mut |_, _| true);
+            assert!(matches!(e, Err(Error::Refused(_))), "{out:?}");
+            assert!(!out.exists());
+        }
     }
 
     #[cfg(unix)]
@@ -898,237 +917,311 @@ mod tests {
             z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
             ((z ^ (z >> 31)) % n as u64) as usize
         }
+
+        fn pick(&mut self, from: &[usize]) -> usize {
+            from[self.below(from.len())]
+        }
     }
 
     #[cfg(unix)]
     #[derive(Clone, Copy, Debug)]
     enum To {
-        Tmp,
         Dir(usize),
+        /// An earlier link.
         Link(usize),
     }
 
-    /// Disks `raw`, `away` and `other` of folders and scan folders three deep
-    /// at most, and links among them.
+    /// The node of disk `raw`, the raw root. Node 0 holds it and the disks
+    /// `away` and `other`.
+    #[cfg(unix)]
+    const RAW: usize = 1;
+
+    /// Folders, scan folders, `.dat`s and links over three disks, by node id.
     #[cfg(unix)]
     #[derive(Debug)]
     struct Model {
-        /// (parent, name, the scan folder it is)
-        dirs: Vec<(Option<usize>, String, Option<Kind>)>,
-        /// (the folder holding it, its target)
-        links: Vec<(usize, To)>,
+        /// (parent, name, a fly scan's metadata in it)
+        dirs: Vec<(Option<usize>, String, bool)>,
+        /// (the folder holding it, its name, its target)
+        links: Vec<(usize, String, To)>,
+        /// `<stem>.dat`: (its folder, stem, the store file it links to)
+        dats: Vec<(usize, String, Option<usize>)>,
+        /// The folder of store file `t<i>.txt`, a `.dat`'s text.
+        stores: Vec<usize>,
+    }
+
+    #[cfg(unix)]
+    #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+    enum Why {
+        ToScan,
+        NotTop,
+        Twice,
+        Other(String),
+    }
+
+    #[cfg(unix)]
+    impl Why {
+        fn of(text: &str) -> Why {
+            match text {
+                TO_SCAN => Why::ToScan,
+                NOT_TOP => Why::NotTop,
+                t if t.contains(" are one folder: ") => Why::Twice,
+                t => Why::Other(t.into()),
+            }
+        }
     }
 
     #[cfg(unix)]
     impl Model {
         fn new(rng: &mut Rng) -> Model {
             let mut m = Model {
-                dirs: Vec::new(),
+                dirs: vec![(None, String::new(), false)],
                 links: Vec::new(),
+                dats: Vec::new(),
+                stores: Vec::new(),
             };
             for disk in ["raw", "away", "other"] {
-                m.dirs.push((None, disk.into(), None));
+                m.dirs.push((Some(0), disk.into(), false));
                 m.grow(rng, m.dirs.len() - 1, 1);
             }
-            let folders: Vec<_> = (0..m.dirs.len())
-                .filter(|&i| m.dirs[i].2.is_none())
-                .collect();
-            let disk = |i: usize| m.path(i).iter().next().unwrap().to_owned();
-            let in_raw: Vec<_> = folders
+            let n = m.dirs.len();
+            let plain: Vec<_> = (1..n).filter(|&d| !m.scan(d)).collect();
+            let in_raw: Vec<_> = (1..n).filter(|&d| m.within(d, RAW)).collect();
+            let raw_holders: Vec<_> = plain
                 .iter()
                 .copied()
-                .filter(|&i| disk(i) == "raw")
+                .filter(|&d| m.within(d, RAW))
                 .collect();
-            let out: Vec<_> = (0..m.dirs.len()).filter(|&i| disk(i) != "raw").collect();
-            let mut links = vec![(
-                in_raw[rng.below(in_raw.len())],
-                To::Dir(out[rng.below(out.len())]),
-            )];
-            for i in 1..3 + rng.below(10) {
-                let past: Vec<_> = match links[rng.below(i)].1 {
-                    To::Dir(t) => folders
-                        .iter()
-                        .copied()
-                        .filter(|&f| m.path(f).starts_with(m.path(t)))
-                        .collect(),
-                    _ => Vec::new(),
-                };
-                // Past an earlier link and off raw: else links seldom chain three deep.
-                if rng.below(2) == 0 && !past.is_empty() {
-                    let to = To::Dir(out[rng.below(out.len())]);
-                    links.push((past[rng.below(past.len())], to));
-                    continue;
+            let off_raw: Vec<_> = plain
+                .iter()
+                .copied()
+                .filter(|&d| !m.within(d, RAW))
+                .collect();
+            let disk = |m: &Model, mut d: usize| {
+                while m.dirs[d].0.is_some_and(|p| p != 0) {
+                    d = m.dirs[d].0.unwrap();
                 }
-                let from = if rng.below(3) == 0 { &in_raw } else { &folders };
-                let at = from[rng.below(from.len())];
-                let to = match rng.below(7) {
-                    0 => To::Tmp,
-                    1 => To::Link(rng.below(i)),
-                    2 => links[rng.below(i)].1,
-                    3 => {
+                d
+            };
+            for i in 0..2 + rng.below(10) {
+                let at = match rng.below(5) {
+                    _ if i == 0 => RAW,
+                    0 | 1 => RAW,
+                    2 => rng.pick(&raw_holders),
+                    _ => rng.pick(&plain),
+                };
+                let to = match rng.below(8) {
+                    // A disk in most seeds.
+                    _ if i == 0 => To::Dir(rng.pick(&off_raw)),
+                    0 => To::Link(rng.below(i)),
+                    1 => {
+                        let t = m.real(To::Link(rng.below(i)));
+                        let under: Vec<_> = (0..n).filter(|&d| m.within(d, t)).collect();
+                        To::Dir(rng.pick(&under))
+                    }
+                    2 => {
                         let mut up = at;
                         for _ in 0..rng.below(4) {
                             up = m.dirs[up].0.unwrap_or(up);
                         }
                         To::Dir(up)
                     }
+                    3 => To::Dir(rng.pick(&in_raw)),
                     4 => {
                         let near: Vec<_> =
-                            (0..m.dirs.len()).filter(|&j| disk(j) == disk(at)).collect();
-                        To::Dir(near[rng.below(near.len())])
+                            (1..n).filter(|&d| disk(&m, d) == disk(&m, at)).collect();
+                        To::Dir(rng.pick(&near))
                     }
-                    _ => To::Dir(rng.below(m.dirs.len())),
+                    _ => To::Dir(rng.below(n)),
                 };
-                links.push((at, to));
+                let t = m.real(to);
+                let tname = m.dirs[t].1.clone();
+                let free = m.dirs[t].0 != Some(at)
+                    && !m.links.iter().any(|(a, l, _)| *a == at && *l == tname);
+                let name = match rng.below(4) {
+                    0 if tname.ends_with("_proj") && free => tname,
+                    r => format!(
+                        "{}l{i}{}",
+                        ["A", "e", "z"][r % 3],
+                        ["", "_proj"][rng.below(2)]
+                    ),
+                };
+                if let Some(stem) = name.strip_suffix("_proj") {
+                    if rng.below(2) == 0 {
+                        m.dats.push((at, stem.into(), None));
+                    }
+                }
+                m.links.push((at, name, to));
             }
-            m.links = links;
+            for k in 0..m.dats.len() {
+                if rng.below(3) == 0 {
+                    m.dats[k].2 = Some(m.stores.len());
+                    m.stores.push(1 + rng.below(n - 1));
+                }
+            }
             m
         }
 
+        /// Folders and scan folders under `at`, three deep at most.
         fn grow(&mut self, rng: &mut Rng, at: usize, depth: usize) {
             if depth > 3 {
                 return;
             }
             for _ in 0..rng.below(4) {
                 let n = self.dirs.len();
-                let (name, kind) = match rng.below(6) {
-                    0 => (format!("K_{n}"), Some(Kind::Fly)),
-                    1 => (format!("S{n}_proj"), Some(Kind::Step)),
-                    _ => (format!("d{n}"), None),
+                match rng.below(7) {
+                    0 => self.dirs.push((Some(at), format!("K_{n}"), true)),
+                    1 => {
+                        self.dirs.push((Some(at), format!("S{n}_proj"), false));
+                        self.dats.push((at, format!("S{n}"), None));
+                    }
+                    k => {
+                        let name = match k {
+                            2 => format!("P{n}_proj"),
+                            _ => format!("d{n}"),
+                        };
+                        self.dirs.push((Some(at), name, false));
+                        self.grow(rng, n, depth + 1);
+                    }
+                }
+            }
+        }
+
+        /// The names from `base` down to `n`.
+        fn down(&self, base: usize, n: usize) -> Vec<&str> {
+            let mut v = Vec::new();
+            let mut at = n;
+            while at != base {
+                v.push(self.dirs[at].1.as_str());
+                at = self.dirs[at].0.unwrap();
+            }
+            v.reverse();
+            v
+        }
+
+        fn build(&self, base: &Path) {
+            use std::os::unix::fs::symlink;
+            let path = |n: usize| base.join(self.down(0, n).join("/"));
+            for n in 1..self.dirs.len() {
+                let p = path(n);
+                fs::create_dir_all(&p).unwrap();
+                if self.dirs[n].2 {
+                    fly4(&p);
+                } else if self.scan(n) {
+                    step_frames(&p);
+                }
+            }
+            let store = |k: usize| path(self.stores[k]).join(format!("t{k}.txt"));
+            for k in 0..self.stores.len() {
+                touch(&store(k), DAT);
+            }
+            for (d, stem, to) in &self.dats {
+                let p = path(*d).join(format!("{stem}.dat"));
+                match to {
+                    Some(k) => symlink(store(*k), p).unwrap(),
+                    None => touch(&p, DAT),
+                }
+            }
+            for (at, name, to) in &self.links {
+                let target = match *to {
+                    To::Dir(j) => path(j),
+                    To::Link(j) => path(self.links[j].0).join(&self.links[j].1),
                 };
-                self.dirs.push((Some(at), name, kind));
-                if kind.is_none() {
-                    self.grow(rng, n, depth + 1);
-                }
+                symlink(target, path(*at).join(name)).unwrap();
             }
         }
 
-        fn path(&self, i: usize) -> PathBuf {
-            let (parent, name, _) = &self.dirs[i];
-            parent
-                .map_or_else(PathBuf::new, |p| self.path(p))
-                .join(name)
+        /// `a` is `b` or under it.
+        fn within(&self, a: usize, b: usize) -> bool {
+            a == b || self.dirs[a].0.is_some_and(|p| self.within(p, b))
         }
 
-        /// A name for each link, sorting before, between or after the folders',
-        /// some named as a step scan folder.
-        fn names(&self, rng: &mut Rng) -> Vec<String> {
-            (0..self.links.len())
-                .map(|i| {
-                    let first = ["A", "e", "z"][rng.below(3)];
-                    format!("{first}l{i}{}", ["", "_proj"][rng.below(2)])
-                })
-                .collect()
+        fn on_line(&self, a: usize, b: usize) -> bool {
+            self.within(a, b) || self.within(b, a)
         }
 
-        /// A link named as a step scan folder gets a `.dat` beside it.
-        fn build(&self, base: &Path, names: &[String]) {
-            for (i, &(_, _, kind)) in self.dirs.iter().enumerate() {
-                let p = base.join(self.path(i));
-                match kind {
-                    Some(Kind::Fly) => fly4(&p),
-                    Some(Kind::Step) => step4(&p),
-                    None => fs::create_dir_all(&p).unwrap(),
-                }
-            }
-            for (i, &(at, to)) in self.links.iter().enumerate() {
-                let target = match to {
-                    To::Tmp => base.to_owned(),
-                    To::Dir(j) => base.join(self.path(j)),
-                    To::Link(j) => base.join(self.path(self.links[j].0)).join(&names[j]),
-                };
-                let link = base.join(self.path(at)).join(&names[i]);
-                if let Some(dat) = step_dat(&link) {
-                    touch(&dat, DAT);
-                }
-                std::os::unix::fs::symlink(target, link).unwrap();
-            }
-        }
-
-        /// The folder `to` leads to; None for the one holding the disks, above
-        /// the root.
-        fn target(&self, to: To) -> Option<usize> {
+        fn real(&self, to: To) -> usize {
             match to {
-                To::Tmp => None,
-                To::Dir(j) => Some(j),
-                To::Link(j) => self.target(self.links[j].1),
+                To::Dir(j) => j,
+                To::Link(j) => self.real(self.links[j].2),
             }
         }
 
-        /// What `discover` lists under `raw`, sorted: (scans, skipped). Every
-        /// name from the root is walked. A link is followed only to a folder
-        /// off the line of the root and of each link's target followed on the
-        /// way, and a link to a scan folder ends its name there. A scan folder
-        /// reached by one name is listed by it, one reached by more is skipped
-        /// under each, and so is a link to a scan folder no name reaches.
-        fn expected(&self, names: &[String]) -> (Vec<String>, Vec<String>) {
-            let (mut found, mut to_scans) = (Vec::new(), Vec::new());
-            let mut todo = vec![(0, String::new(), vec![self.path(0)])];
-            while let Some((at, name, tops)) = todo.pop() {
-                let under = |n: &str| match name.as_str() {
-                    "" => n.to_owned(),
-                    _ => format!("{name}/{n}"),
-                };
-                for (j, (parent, n, kind)) in self.dirs.iter().enumerate() {
-                    if *parent != Some(at) {
-                        continue;
-                    }
-                    match kind {
-                        Some(_) => found.push((under(n), j)),
-                        None => todo.push((j, under(n), tops.clone())),
-                    }
-                }
-                for (i, &(holder, to)) in self.links.iter().enumerate() {
-                    if holder != at {
-                        continue;
-                    }
-                    let Some(j) = self.target(to) else {
-                        continue;
-                    };
-                    let real = self.path(j);
-                    if tops
-                        .iter()
-                        .any(|t| real.starts_with(t) || t.starts_with(&real))
-                    {
-                        continue;
-                    }
-                    match self.dirs[j].2 {
-                        Some(_) => to_scans.push((under(&names[i]), j)),
-                        None => {
-                            todo.push((j, under(&names[i]), [tops.clone(), vec![real]].concat()))
-                        }
+        /// `<stem>_proj` in folder `dir` has `<stem>.dat` beside it.
+        fn dat_beside(&self, dir: usize, name: &str) -> bool {
+            let stem = name.strip_suffix("_proj");
+            self.dats
+                .iter()
+                .any(|(d, s, _)| *d == dir && Some(s.as_str()) == stem)
+        }
+
+        fn scan(&self, n: usize) -> bool {
+            let (parent, name, fly) = &self.dirs[n];
+            *fly || parent.is_some_and(|p| self.dat_beside(p, name))
+        }
+
+        /// Link `i` is a scan at its target's place or at its own.
+        fn link_scan(&self, i: usize) -> bool {
+            let (at, name, to) = &self.links[i];
+            self.scan(self.real(*to)) || self.dat_beside(*at, name)
+        }
+
+        /// (scans, skipped) by the rule, in name order. Walked are the root
+        /// and, under the name of each link in the root to a folder off the
+        /// root's line that is no scan, that folder: a disk. Every scan
+        /// folder under one is found by its path there; every other link in
+        /// one is passed over onto the line of the root or of that disk, else
+        /// skipped. A scan folder found by two names is skipped by both.
+        fn expected(&self) -> (Vec<String>, Vec<(String, Why)>) {
+            let mut walked = vec![(RAW, vec![])];
+            let mut skipped = Vec::new();
+            for (i, (at, name, to)) in self.links.iter().enumerate() {
+                let t = self.real(*to);
+                if *at == RAW && !self.on_line(t, RAW) {
+                    match self.link_scan(i) {
+                        true => skipped.push((name.clone(), Why::ToScan)),
+                        false => walked.push((t, vec![name.as_str()])),
                     }
                 }
             }
-            let count = |j: usize| found.iter().filter(|&&(_, k)| k == j).count();
-            let raw = |(raw, _): &(String, usize)| raw.clone();
-            let mut scans: Vec<_> = found
-                .iter()
-                .filter(|&&(_, j)| count(j) == 1)
-                .map(raw)
-                .collect();
-            let mut skipped: Vec<_> = found
-                .iter()
-                .filter(|&&(_, j)| count(j) > 1)
-                .chain(to_scans.iter().filter(|&&(_, j)| count(j) == 0))
-                .map(raw)
-                .collect();
+            let mut found = Vec::new();
+            for (base, top) in &walked {
+                let name = |n: usize, last: &[&str]| {
+                    [top.as_slice(), self.down(*base, n).as_slice(), last]
+                        .concat()
+                        .join("/")
+                };
+                for n in 0..self.dirs.len() {
+                    if n != *base && self.within(n, *base) && self.scan(n) {
+                        found.push((name(n, &[]), n));
+                    }
+                }
+                for (i, (at, lname, to)) in self.links.iter().enumerate() {
+                    let t = self.real(*to);
+                    if *at != RAW
+                        && self.within(*at, *base)
+                        && !self.on_line(t, RAW)
+                        && !self.on_line(t, *base)
+                    {
+                        let why = match self.link_scan(i) {
+                            true => Why::ToScan,
+                            false => Why::NotTop,
+                        };
+                        skipped.push((name(*at, &[lname.as_str()]), why));
+                    }
+                }
+            }
+            let mut scans = Vec::new();
+            for (name, n) in &found {
+                match found.iter().filter(|(_, m)| m == n).count() {
+                    1 => scans.push(name.clone()),
+                    _ => skipped.push((name.clone(), Why::Twice)),
+                }
+            }
             scans.sort();
             skipped.sort();
             (scans, skipped)
         }
-    }
-
-    /// `discover`, which must finish.
-    #[cfg(unix)]
-    fn in_time(root: &Path) -> Discovery {
-        let (tx, rx) = std::sync::mpsc::channel();
-        let root = root.to_owned();
-        std::thread::spawn(move || {
-            let _ = tx.send(discover(&root).unwrap());
-        });
-        rx.recv_timeout(std::time::Duration::from_secs(30))
-            .expect("discover finishes")
     }
 
     #[cfg(unix)]
@@ -1137,100 +1230,16 @@ mod tests {
         for seed in 0..300 {
             let rng = &mut Rng(seed);
             let m = Model::new(rng);
-            let names = m.names(rng);
-            let tmp = fs::canonicalize(tempdir()).unwrap();
-            m.build(&tmp, &names);
-            let root = tmp.join("raw");
-            let why = format!("seed {seed}: {m:?} {names:?}");
-            let d = in_time(&root);
-            let (scans, skipped) = named(&d);
-            let sorted = |raws: Vec<&str>| {
-                let mut v: Vec<_> = raws.into_iter().map(String::from).collect();
-                v.sort();
-                v
-            };
-            assert_eq!(
-                (sorted(scans.clone()), sorted(skipped.clone())),
-                m.expected(&names),
-                "{why}"
-            );
-
-            // A link onto the line of a top on every way to its folder changes
-            // nothing: the folder's own line (the last top on any way to it is
-            // on it), or any top's on the way to a folder past a listed name's
-            // last link (no other way reaches that folder).
-            let mut spots = vec![(root.clone(), root.clone())];
-            let all = scans.iter().map(|r| (r, true));
-            for (raw, one) in all.chain(skipped.iter().map(|r| (r, false))) {
-                let (mut dir, mut tops) = (root.clone(), vec![root.clone()]);
-                let mut past = vec![(root.clone(), tops.clone())];
-                let parts: Vec<_> = raw.split('/').collect();
-                for part in &parts[..parts.len() - 1] {
-                    dir.push(part);
-                    let at = fs::canonicalize(&dir).unwrap();
-                    if fs::symlink_metadata(&dir).unwrap().file_type().is_symlink() {
-                        tops.push(at.clone());
-                        past.clear();
-                    }
-                    spots.push((at.clone(), at.clone()));
-                    past.push((at, tops.clone()));
-                }
-                if one {
-                    for (at, tops) in past {
-                        spots.extend(tops.into_iter().map(|t| (at.clone(), t)));
-                    }
-                }
-            }
-            for k in 0..3 {
-                let (at, top) = &spots[rng.below(spots.len())];
-                let line: Vec<_> = top
-                    .ancestors()
-                    .filter(|a| a.starts_with(&tmp))
-                    .map(Path::to_owned)
-                    .chain(
-                        (0..m.dirs.len())
-                            .map(|i| tmp.join(m.path(i)))
-                            .filter(|p| p.starts_with(top)),
-                    )
-                    .collect();
-                let to = &line[rng.below(line.len())];
-                let link = at.join(format!("{}p{k}", ["A", "e", "z"][rng.below(3)]));
-                std::os::unix::fs::symlink(to, &link).unwrap();
-                let again = in_time(&root);
-                fs::remove_file(&link).unwrap();
-                assert_eq!(named(&again), named(&d), "{link:?} -> {to:?} {why}");
-                assert_eq!(again.skipped, d.skipped, "{link:?} -> {to:?} {why}");
-            }
-
-            // Whatever the links' names sort as.
-            let renamed = m.names(rng);
-            let tmp2 = fs::canonicalize(tempdir()).unwrap();
-            m.build(&tmp2, &renamed);
-            let d2 = in_time(&tmp2.join("raw"));
-            let back: HashMap<&str, &str> = renamed
+            let tmp = tempdir();
+            m.build(&tmp);
+            let d = discover(&tmp.join("raw")).unwrap();
+            let scans: Vec<_> = d.scans.iter().map(|s| s.raw.clone()).collect();
+            let skipped: Vec<_> = d
+                .skipped
                 .iter()
-                .map(String::as_str)
-                .zip(names.iter().map(String::as_str))
+                .map(|(raw, why)| (raw.clone(), Why::of(why)))
                 .collect();
-            let unnamed = |raws: Vec<&str>| {
-                let mut v: Vec<_> = raws
-                    .into_iter()
-                    .map(|raw| {
-                        let parts = raw.split('/').map(|c| *back.get(c).unwrap_or(&c));
-                        parts.collect::<Vec<_>>().join("/")
-                    })
-                    .collect();
-                v.sort();
-                v
-            };
-            let (scans2, skipped2) = named(&d2);
-            assert_eq!(
-                (unnamed(scans2), unnamed(skipped2)),
-                (sorted(scans), sorted(skipped)),
-                "{renamed:?} {why}"
-            );
-            fs::remove_dir_all(&tmp).unwrap();
-            fs::remove_dir_all(&tmp2).unwrap();
+            assert_eq!((scans, skipped), m.expected(), "seed {seed}: {m:?}");
         }
     }
 
@@ -1432,7 +1441,23 @@ mod tests {
         assert!(e.to_string().ends_with("1 angle rows for 2 frames"), "{e}");
     }
 
-    pub(super) fn tempdir() -> PathBuf {
+    /// A folder of its own under the system's, removed with this.
+    pub(super) struct TempDir(PathBuf);
+
+    impl std::ops::Deref for TempDir {
+        type Target = Path;
+        fn deref(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    pub(super) fn tempdir() -> TempDir {
         use std::sync::atomic::{AtomicUsize, Ordering};
         static N: AtomicUsize = AtomicUsize::new(0);
         let d = std::env::temp_dir().join(format!(
@@ -1442,6 +1467,6 @@ mod tests {
         ));
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
-        d
+        TempDir(d)
     }
 }
