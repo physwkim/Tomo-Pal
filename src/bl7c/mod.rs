@@ -768,6 +768,15 @@ mod tests {
         }
     }
 
+    /// A four-frame step scan folder `<scan>_proj`, its `<scan>.dat` beside it.
+    #[cfg(unix)]
+    fn step4(dir: &Path) {
+        touch(&step_dat(dir).unwrap(), DAT);
+        for f in ["S_0001", "S_0002", "S_0003", "S_0004", "S_ff_0001"] {
+            touch(&dir.join(format!("{f}.tif")), "");
+        }
+    }
+
     #[cfg(unix)]
     fn named(d: &Discovery) -> (Vec<&str>, Vec<&str>) {
         let scans = d.scans.iter().map(|s| s.raw.as_str()).collect();
@@ -899,13 +908,13 @@ mod tests {
         Link(usize),
     }
 
-    /// Disks `raw`, `away` and `other` of folders and fly scans three deep at
-    /// most, and links among them.
+    /// Disks `raw`, `away` and `other` of folders and scan folders three deep
+    /// at most, and links among them.
     #[cfg(unix)]
     #[derive(Debug)]
     struct Model {
-        /// (parent, name, a scan folder)
-        dirs: Vec<(Option<usize>, String, bool)>,
+        /// (parent, name, the scan folder it is)
+        dirs: Vec<(Option<usize>, String, Option<Kind>)>,
         /// (the folder holding it, its target)
         links: Vec<(usize, To)>,
     }
@@ -918,10 +927,12 @@ mod tests {
                 links: Vec::new(),
             };
             for disk in ["raw", "away", "other"] {
-                m.dirs.push((None, disk.into(), false));
+                m.dirs.push((None, disk.into(), None));
                 m.grow(rng, m.dirs.len() - 1, 1);
             }
-            let folders: Vec<_> = (0..m.dirs.len()).filter(|&i| !m.dirs[i].2).collect();
+            let folders: Vec<_> = (0..m.dirs.len())
+                .filter(|&i| m.dirs[i].2.is_none())
+                .collect();
             let disk = |i: usize| m.path(i).iter().next().unwrap().to_owned();
             let in_raw: Vec<_> = folders
                 .iter()
@@ -933,7 +944,21 @@ mod tests {
                 in_raw[rng.below(in_raw.len())],
                 To::Dir(out[rng.below(out.len())]),
             )];
-            for i in 1..3 + rng.below(6) {
+            for i in 1..3 + rng.below(10) {
+                let past: Vec<_> = match links[rng.below(i)].1 {
+                    To::Dir(t) => folders
+                        .iter()
+                        .copied()
+                        .filter(|&f| m.path(f).starts_with(m.path(t)))
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                // Past an earlier link and off raw: else links seldom chain three deep.
+                if rng.below(2) == 0 && !past.is_empty() {
+                    let to = To::Dir(out[rng.below(out.len())]);
+                    links.push((past[rng.below(past.len())], to));
+                    continue;
+                }
                 let from = if rng.below(3) == 0 { &in_raw } else { &folders };
                 let at = from[rng.below(from.len())];
                 let to = match rng.below(7) {
@@ -966,10 +991,13 @@ mod tests {
             }
             for _ in 0..rng.below(4) {
                 let n = self.dirs.len();
-                let scan = rng.below(3) == 0;
-                let name = format!("{}{n}", if scan { "K_" } else { "d" });
-                self.dirs.push((Some(at), name, scan));
-                if !scan {
+                let (name, kind) = match rng.below(6) {
+                    0 => (format!("K_{n}"), Some(Kind::Fly)),
+                    1 => (format!("S{n}_proj"), Some(Kind::Step)),
+                    _ => (format!("d{n}"), None),
+                };
+                self.dirs.push((Some(at), name, kind));
+                if kind.is_none() {
                     self.grow(rng, n, depth + 1);
                 }
             }
@@ -982,20 +1010,25 @@ mod tests {
                 .join(name)
         }
 
-        /// A name for each link, sorting before, between or after the folders'.
+        /// A name for each link, sorting before, between or after the folders',
+        /// some named as a step scan folder.
         fn names(&self, rng: &mut Rng) -> Vec<String> {
             (0..self.links.len())
-                .map(|i| format!("{}l{i}", ["A", "e", "z"][rng.below(3)]))
+                .map(|i| {
+                    let first = ["A", "e", "z"][rng.below(3)];
+                    format!("{first}l{i}{}", ["", "_proj"][rng.below(2)])
+                })
                 .collect()
         }
 
+        /// A link named as a step scan folder gets a `.dat` beside it.
         fn build(&self, base: &Path, names: &[String]) {
-            for (i, &(_, _, scan)) in self.dirs.iter().enumerate() {
+            for (i, &(_, _, kind)) in self.dirs.iter().enumerate() {
                 let p = base.join(self.path(i));
-                if scan {
-                    fly4(&p);
-                } else {
-                    fs::create_dir_all(&p).unwrap();
+                match kind {
+                    Some(Kind::Fly) => fly4(&p),
+                    Some(Kind::Step) => step4(&p),
+                    None => fs::create_dir_all(&p).unwrap(),
                 }
             }
             for (i, &(at, to)) in self.links.iter().enumerate() {
@@ -1005,8 +1038,84 @@ mod tests {
                     To::Link(j) => base.join(self.path(self.links[j].0)).join(&names[j]),
                 };
                 let link = base.join(self.path(at)).join(&names[i]);
+                if let Some(dat) = step_dat(&link) {
+                    touch(&dat, DAT);
+                }
                 std::os::unix::fs::symlink(target, link).unwrap();
             }
+        }
+
+        /// The folder `to` leads to; None for the one holding the disks, above
+        /// the root.
+        fn target(&self, to: To) -> Option<usize> {
+            match to {
+                To::Tmp => None,
+                To::Dir(j) => Some(j),
+                To::Link(j) => self.target(self.links[j].1),
+            }
+        }
+
+        /// What `discover` lists under `raw`, sorted: (scans, skipped). Every
+        /// name from the root is walked. A link is followed only to a folder
+        /// off the line of the root and of each link's target followed on the
+        /// way, and a link to a scan folder ends its name there. A scan folder
+        /// reached by one name is listed by it, one reached by more is skipped
+        /// under each, and so is a link to a scan folder no name reaches.
+        fn expected(&self, names: &[String]) -> (Vec<String>, Vec<String>) {
+            let (mut found, mut to_scans) = (Vec::new(), Vec::new());
+            let mut todo = vec![(0, String::new(), vec![self.path(0)])];
+            while let Some((at, name, tops)) = todo.pop() {
+                let under = |n: &str| match name.as_str() {
+                    "" => n.to_owned(),
+                    _ => format!("{name}/{n}"),
+                };
+                for (j, (parent, n, kind)) in self.dirs.iter().enumerate() {
+                    if *parent != Some(at) {
+                        continue;
+                    }
+                    match kind {
+                        Some(_) => found.push((under(n), j)),
+                        None => todo.push((j, under(n), tops.clone())),
+                    }
+                }
+                for (i, &(holder, to)) in self.links.iter().enumerate() {
+                    if holder != at {
+                        continue;
+                    }
+                    let Some(j) = self.target(to) else {
+                        continue;
+                    };
+                    let real = self.path(j);
+                    if tops
+                        .iter()
+                        .any(|t| real.starts_with(t) || t.starts_with(&real))
+                    {
+                        continue;
+                    }
+                    match self.dirs[j].2 {
+                        Some(_) => to_scans.push((under(&names[i]), j)),
+                        None => {
+                            todo.push((j, under(&names[i]), [tops.clone(), vec![real]].concat()))
+                        }
+                    }
+                }
+            }
+            let count = |j: usize| found.iter().filter(|&&(_, k)| k == j).count();
+            let raw = |(raw, _): &(String, usize)| raw.clone();
+            let mut scans: Vec<_> = found
+                .iter()
+                .filter(|&&(_, j)| count(j) == 1)
+                .map(raw)
+                .collect();
+            let mut skipped: Vec<_> = found
+                .iter()
+                .filter(|&&(_, j)| count(j) > 1)
+                .chain(to_scans.iter().filter(|&&(_, j)| count(j) == 0))
+                .map(raw)
+                .collect();
+            scans.sort();
+            skipped.sort();
+            (scans, skipped)
         }
     }
 
@@ -1024,8 +1133,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn discover_names_each_scan_folder_once_on_random_linked_trees() {
-        use std::collections::HashSet;
+    fn discover_lists_what_the_rule_names_on_random_linked_trees() {
         for seed in 0..300 {
             let rng = &mut Rng(seed);
             let m = Model::new(rng);
@@ -1036,28 +1144,16 @@ mod tests {
             let why = format!("seed {seed}: {m:?} {names:?}");
             let d = in_time(&root);
             let (scans, skipped) = named(&d);
-
-            // One name a folder, and it resolves to the folder.
-            let real = |raw: &str| fs::canonicalize(root.join(raw)).ok();
-            let made: HashSet<_> = (0..m.dirs.len())
-                .filter(|&i| m.dirs[i].2)
-                .map(|i| tmp.join(m.path(i)))
-                .collect();
-            let listed: Vec<_> = scans.iter().map(|raw| real(raw).unwrap()).collect();
-            assert!(listed.iter().all(|p| made.contains(p)), "{why}");
-            let once: HashSet<_> = listed.iter().collect();
-            assert_eq!(once.len(), listed.len(), "{why}");
-            for raw in &skipped {
-                assert!(real(raw).is_none_or(|p| !once.contains(&p)), "{raw} {why}");
-            }
-
-            // The root's scans by their own paths.
-            for p in &made {
-                if let Ok(own) = p.strip_prefix(&root) {
-                    let own = own.to_str().unwrap();
-                    assert!(scans.contains(&own), "{own} {why}");
-                }
-            }
+            let sorted = |raws: Vec<&str>| {
+                let mut v: Vec<_> = raws.into_iter().map(String::from).collect();
+                v.sort();
+                v
+            };
+            assert_eq!(
+                (sorted(scans.clone()), sorted(skipped.clone())),
+                m.expected(&names),
+                "{why}"
+            );
 
             // A link onto the line of a top on every way to its folder changes
             // nothing: the folder's own line (the last top on any way to it is
@@ -1124,11 +1220,6 @@ mod tests {
                         parts.collect::<Vec<_>>().join("/")
                     })
                     .collect();
-                v.sort();
-                v
-            };
-            let sorted = |raws: Vec<&str>| {
-                let mut v: Vec<_> = raws.into_iter().map(String::from).collect();
                 v.sort();
                 v
             };
