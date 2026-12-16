@@ -16,6 +16,7 @@ from silx.gui import qt
 
 from tomo_pal import Refused, TomoPalError, scans, units
 from tomo_pal.gui.tabs.base import BAD, GOOD, WARN, Tab, badge, button, spin
+from tomo_pal.gui.text import esc
 from tomo_pal.jobs import JobState
 from tomo_pal.mcp import figures
 from tomo_pal.ops.registry import Result
@@ -81,7 +82,7 @@ class VolumeTab(Tab):
         }
         self.view3d = self.viewer("3D")
         self.view3d.model.dims.ndisplay = 3
-        self.info = qt.QLabel(wordWrap=True)
+        self.info = qt.QLabel(wordWrap=True, textFormat=qt.Qt.RichText)
         self.fov = qt.QLabel(wordWrap=True)
         self.plot = self.graph(
             "focus by z", "slice z", "focus", empty="Focus by z draws each slice's focus here"
@@ -169,7 +170,7 @@ class VolumeTab(Tab):
             d = data(path)
             prov = provenance(path)
         except (TomoPalError, OSError) as e:
-            self.info.setText(f"{vol}: {e}")
+            self.info.setText(f"{esc(vol)}: {esc(e)}")
             self.path = None
             return
         nz, ny, nx = d.shape
@@ -189,7 +190,7 @@ class VolumeTab(Tab):
         with contextlib.suppress(Refused):
             parts.append(units.beam(tilt_of(prov)))
         what = ", ".join(parts)
-        self.info.setText(f"<b>{vol}</b> {nz}×{ny}×{nx} {d.dtype}" + (f"; {what}" if what else "; no provenance"))
+        self.info.setText(f"<b>{esc(vol)}</b> {nz}×{ny}×{nx} {d.dtype}" + (f"; {esc(what)}" if what else "; no provenance"))
         for s in (self.z0, self.z1):
             s.setRange(0, nz - 1)
         # The group's band, else every slice: never the last volume's band.

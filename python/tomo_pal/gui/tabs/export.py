@@ -12,6 +12,7 @@ from silx.gui.plot import Plot2D
 from tomo_pal import TomoPalError, dispatch
 from tomo_pal.gui.runner import message
 from tomo_pal.gui.tabs.base import Tab, button, spin
+from tomo_pal.gui.text import esc
 from tomo_pal.jobs import JobState
 from tomo_pal.ops.registry import REGISTRY, Result
 from tomo_pal.ops.volume import data
@@ -29,9 +30,9 @@ class ExportTab(Tab):
         self.on_result("export.window", lambda p, r: self._show_window(r), channel="export-window")
         for op in ("export.mip", "export.tiff16"):
             self.on_done(op, self._show_job)
-        self.info = qt.QLabel(wordWrap=True)
+        self.info = qt.QLabel(wordWrap=True, textFormat=qt.Qt.RichText)
         # What the last export job wrote; the line above is the volume's alone.
-        self.exported = qt.QLabel(wordWrap=True)
+        self.exported = qt.QLabel(wordWrap=True, textFormat=qt.Qt.PlainText)
         self.hist = self.graph("histogram", "value", "voxels", empty="Window draws the slices' histogram here")
         self.mips = {}
         row = qt.QSplitter(qt.Qt.Horizontal)
@@ -88,7 +89,7 @@ class ExportTab(Tab):
         try:
             nz = data(self.project.work_dir / vol).shape[0]
         except (TomoPalError, OSError) as e:
-            self.info.setText(f"{vol}: {e}")
+            self.info.setText(f"{esc(vol)}: {esc(e)}")
             return
         try:
             z0, z1 = dispatch.validate(REGISTRY["export.window"], {"volume": vol}, self.project).z
@@ -103,7 +104,7 @@ class ExportTab(Tab):
             s.setRange(0, nz)
         self.z0.setValue(z0)
         self.z1.setValue(z1)
-        self.info.setText(f"<b>{vol}</b>: slices [{z0}, {z1}) of {nz}, {how}")
+        self.info.setText(f"<b>{esc(vol)}</b>: slices [{z0}, {z1}) of {nz}, {esc(how)}")
 
     def _params(self) -> dict | None:
         vol = self.need("volume")

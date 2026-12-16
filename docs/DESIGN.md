@@ -338,7 +338,10 @@ label)으로, 그 칸이 보이는 값은 빼고 나열한다. 두 번 나오는
 제목(단계 번호 없이)을 앞에 붙이니, 값이나 workflow가 바뀌어도 이름은 그대로다. `gui_set`,
 `gui_press`, `gui_table`이 그것을 사용자의 손처럼 움직여 클릭과 입력에 걸린 slot이
 돈다. 탭이 연 dialog는 그 탭의 것이고, 탭 밖의 것(메뉴, workflow 전환, job 표)은
-scope `Window`다. napari와 silx의 자체 도구는 control이 아니다: viewer의 것(drag mode, 2D/3D, grid, 축 순서)은
+scope `Window`다. op의 메시지, 오류, 경로처럼 코드 밖에서 온 글은 label에 plain text로
+보이고, 굵게나 색을 입히는 label(`badge`)에서는 `gui/text.py`의 `esc`로, tooltip과
+message box에서는 `as_is`로 넘겨 그대로 보인다. `gui_controls`의 `says`와 `tip`은 Qt가
+그리는 대로 읽어 사용자가 보는 글과 같다. napari와 silx의 자체 도구는 control이 아니다: viewer의 것(drag mode, 2D/3D, grid, 축 순서)은
 `gui_view`가, graph의 것(log 축, grid)은 `gui_graph`가 정한다. 창이 사용자에게 dialog로
 묻는 것(열거나 저장할 파일, 예/아니오)은 모두 `gui/prompts.py`에서 묻고, agent의 호출은
 `answers`로 답한다: dialog는 열리지 않으며, 답이 없는 물음은 Cancel처럼 거절되고 호출이

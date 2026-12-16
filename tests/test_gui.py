@@ -4405,6 +4405,62 @@ def test_a_tab_widgets_page_holds_controls_and_its_tab_bar_none(app, win):
     d.close()
 
 
+def _reads(label):
+    """What its user reads on `label`: Qt's own reading, a screen reader's."""
+    return qt.QAccessible.queryAccessibleInterface(label).text(qt.QAccessible.Name)
+
+
+@pytest.mark.parametrize("said", ["<b>x</b> and a <= b", "a <= b and <b>x</b>"], ids=["tag_first", "tag_after"])
+def test_a_message_reads_on_its_label_as_it_is_to_its_user_and_an_agent(app, win, monkeypatch, said):
+    def refuse(*_):
+        raise TomoPalError(said)
+
+    monkeypatch.setattr(dispatch, "gpu_busy", refuse)
+    monkeypatch.setattr("tomo_pal.gui.tabs.volume.data", refuse)
+    bt, vt, at = win.tabs["Batch"], win.tabs["Volume"], win.tabs["Align"]
+    win.set_context(tag="s", volume="v.h5")
+    bt._locks()
+    vt._no_fov(said)
+    rounds = [{"center_px": 64.0, "band_focus": 1.0, "gain": g, "cc_median": 0.9, "mean_dx_px": 0.0,
+               "next_center_px": 64.0, "change_px": c, "curve": "artifacts/a.h5"} for g, c in ((None, None), (0.0, 0.3))]
+    loop = {"rounds": rounds, "curve": "artifacts/a.h5", "artifacts": [], "converged": False, "stop_reason": said}
+    at.on_job(_job("align.curve_loop", {"tag": "s", "max_rounds": 12}, loop))
+    shown = {
+        "Batch": {"gpus": f"batch GPUs: {said}"},
+        "Volume": {"info": f"v.h5: {said}", "fov": f"field of view: {said}"},
+        "Align": {"verdict": f"; not converged: {said}"},
+    }
+    for scope, labels in shown.items():
+        says = _remote(app, win, "controls", scope=scope)["says"]
+        for name, end in labels.items():
+            user = _reads(getattr(win.tabs[scope], name))
+            assert user.endswith(end) and says[name] == user, (scope, name, user, says[name])
+
+
+def test_a_controls_tip_reads_to_an_agent_as_its_user_reads_it(app, win):
+    win.set_context(tag="s")
+    RunOpDialog(win, "raw.mean_projection").show()
+    tip = _control(_remote(app, win, "controls", scope="Window"), "tag")["tip"]
+    assert tip == win.findChild(RunOpDialog).form()._fields["tag"][0].toolTip() == "<class 'str'>"
+    win.findChild(RunOpDialog).close()
+
+
+@pytest.mark.parametrize("said", ["<b>x</b> and a <= b", "a <= b and <b>x</b>"], ids=["tag_first", "tag_after"])
+def test_a_question_or_a_warning_shows_its_text_as_it_is(app, win, monkeypatch, said):
+    shown = []
+
+    def box(parent, title, text, *_):
+        b = qt.QMessageBox(qt.QMessageBox.Question, title, text)
+        shown.append(_reads(b.findChild(qt.QLabel, "qt_msgbox_label")))
+        return qt.QMessageBox.No
+
+    monkeypatch.setattr(qt.QMessageBox, "question", box)
+    monkeypatch.setattr(qt.QMessageBox, "warning", box)
+    prompts.confirm(win, f"{said}?")
+    prompts.warn(win, "Open project", said)
+    assert shown == [f"{said}?", said]
+
+
 def test_a_control_is_named_by_the_label_its_user_reads_whatever_it_shows_or_the_workflow(app, win, monkeypatch):
     names = lambda scope: [c["name"] for c in _remote(app, win, "controls", scope=scope)["controls"]]
     # Fields that share a row go by the label before each, as their user reads them.

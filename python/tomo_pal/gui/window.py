@@ -20,6 +20,7 @@ from tomo_pal.gui.docks import JobsWidget, LogWidget
 from tomo_pal.gui.remote import serve
 from tomo_pal.gui.prompts import by_hand
 from tomo_pal.gui.runner import Runner, message
+from tomo_pal.gui.text import esc
 from tomo_pal.gui.tabs import TABS
 from tomo_pal.gui.tabs.base import offers, owner
 from tomo_pal.gui.tree import ProjectTree
@@ -470,7 +471,7 @@ class MainWindow(qt.QMainWindow):
         g = self.find_group()
         st = status.status(self.project, g)
         self._status_now = st
-        self.labelGroup.setText(f"group <b>{g.name}</b>" if g else "no group")
+        self.labelGroup.setText(f"group <b>{esc(g.name)}</b>" if g else "no group")
 
         def show(label: qt.QLabel, what: str, value: str | None, how: str | None) -> None:
             if value is None:
@@ -489,7 +490,7 @@ class MainWindow(qt.QMainWindow):
                 self.labelCenter.setText(f"centers {st.centers[0]}/{st.centers[1]}")
             else:
                 c = None if s.center_px is None else f"{s.center_px:.2f} px"
-                show(self.labelCenter, f"{s.tag} center", c, status.source(s, "center_px"))
+                show(self.labelCenter, f"{esc(s.tag)} center", c, status.source(s, "center_px"))
             show(self.labelTilt, "tilt", None if geo.tilt_deg is None else f"{geo.tilt_deg:g}°", st.tilt)
             if geo.roll_deg is None:
                 # Not needed: the frames are reconstructed unturned.

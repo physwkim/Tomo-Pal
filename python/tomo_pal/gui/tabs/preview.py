@@ -59,7 +59,7 @@ class PreviewTab(Tab):
         for op in ("recon.compare", "recon.split"):
             self.on_done(op, self._show_job)
         self.view = self.viewer("preview")
-        self.info = qt.QLabel(wordWrap=True)
+        self.info = qt.QLabel(wordWrap=True, textFormat=qt.Qt.PlainText)
         self.cnr = qt.QTableWidget(0, 6)
         self.cnr.setHorizontalHeaderLabels(("variant", "signal μ", "background μ", "background σ", "CNR", "window"))
         self.cnr.setSelectionBehavior(qt.QAbstractItemView.SelectRows)

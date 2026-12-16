@@ -46,8 +46,10 @@ class _Parser(argparse.ArgumentParser):
         # pythonw, as a shortcut starts it, has no stderr to say it on.
         if sys.stderr is None:
             qt = _qt()
+            from tomo_pal.gui.text import as_is
+
             qt.QApplication.instance() or qt.QApplication(sys.argv[:1])
-            qt.QMessageBox.critical(None, "Tomo-Pal", f"{self.format_usage()}{self.prog}: error: {message}")
+            qt.QMessageBox.critical(None, "Tomo-Pal", as_is(f"{self.format_usage()}{self.prog}: error: {message}"))
             sys.exit(2)
         super().error(message)
 
