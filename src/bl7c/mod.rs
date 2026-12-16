@@ -176,19 +176,44 @@ struct Folders {
     /// In name order.
     scans: Vec<String>,
     skipped: Vec<(String, String)>,
-    /// The real root, and the real folder of every scan folder named or
-    /// linked to.
-    raw_data: Vec<PathBuf>,
+    raw_data: RawData,
 }
 
-impl Folders {
-    /// A file written in real folder `dir` lands in raw data: under the
-    /// root or a scan folder, or beside a step scan's `.dat`.
-    fn holds_raw(&self, dir: &Path) -> bool {
-        self.raw_data.iter().any(|r| {
-            dir.starts_with(r)
-                || step_dat(r).is_some_and(|d| d.parent() == Some(dir) && d.is_file())
-        })
+/// Real paths a write must not reach.
+#[derive(Default)]
+struct RawData {
+    /// The root, every scan folder met, and the target of every link met
+    /// and not followed that is a scan.
+    trees: Vec<PathBuf>,
+    /// The folder holding each of their step scans' `.dat`, at either place.
+    dat_dirs: Vec<PathBuf>,
+    /// The file each such `.dat` is, or links to.
+    dats: Vec<PathBuf>,
+}
+
+impl RawData {
+    /// Scan folder `real`, met at `place`.
+    fn met(&mut self, place: &Path, real: &Path) {
+        self.trees.push(real.to_owned());
+        let dats = [place, real].into_iter().filter_map(step_dat);
+        for dat in dats.filter(|d| d.is_file()) {
+            let dir = dat.parent().map(fs::canonicalize);
+            if let (Some(Ok(dir)), Ok(file)) = (dir, fs::canonicalize(&dat)) {
+                self.dat_dirs.push(dir);
+                self.dats.push(file);
+            }
+        }
+    }
+
+    /// `file`, in a real folder, is raw data: under the root or a scan
+    /// folder, beside a step scan's `.dat`, or the file a `.dat` is.
+    fn holds(&self, file: &Path) -> bool {
+        let dir = file.parent();
+        self.trees
+            .iter()
+            .any(|t| dir.is_some_and(|d| d.starts_with(t)))
+            || self.dat_dirs.iter().any(|d| dir == Some(d.as_path()))
+            || self.dats.iter().any(|d| d == file)
     }
 }
 
@@ -206,7 +231,10 @@ fn folders(root: &Path) -> Result<Folders, Error> {
     let mut w = Walk {
         root,
         real: real.clone(),
-        to_scans: Vec::new(),
+        raw_data: RawData {
+            trees: vec![real],
+            ..RawData::default()
+        },
         scans: Vec::new(),
         skipped: Vec::new(),
     };
@@ -219,7 +247,7 @@ fn folders(root: &Path) -> Result<Folders, Error> {
     let mut f = Folders {
         scans: Vec::new(),
         skipped: w.skipped,
-        raw_data: vec![real],
+        raw_data: w.raw_data,
     };
     for (raw, real) in &w.scans {
         match &names[real.as_path()][..] {
@@ -233,8 +261,6 @@ fn folders(root: &Path) -> Result<Folders, Error> {
             )),
         }
     }
-    f.raw_data.extend(w.to_scans);
-    f.raw_data.extend(names.into_keys().map(Path::to_owned));
     Ok(f)
 }
 
@@ -246,8 +272,7 @@ struct Walk<'a> {
     root: &'a Path,
     /// The real root.
     real: PathBuf,
-    /// The real target of each link to a scan folder skipped.
-    to_scans: Vec<PathBuf>,
+    raw_data: RawData,
     /// Each name of a scan folder, with its real path.
     scans: Vec<(String, PathBuf)>,
     skipped: Vec<(String, String)>,
@@ -298,13 +323,18 @@ impl Walk<'_> {
             let on_line = |top: &Path| real.starts_with(top) || top.starts_with(&real);
             let lined = on_line(&self.real) || disk.is_some_and(on_line);
             match (link, is_scan(&path, &real)) {
-                (false, true) => self.scans.push((raw, real)),
-                (false, false) => self.walk(&path, disk)?,
-                _ if lined => {}
-                (true, true) => {
-                    self.to_scans.push(real);
-                    self.skipped.push((raw, TO_SCAN.into()));
+                (false, true) => {
+                    self.raw_data.met(&path, &real);
+                    self.scans.push((raw, real));
                 }
+                (false, false) => self.walk(&path, disk)?,
+                (true, true) => {
+                    self.raw_data.met(&path, &real);
+                    if !lined {
+                        self.skipped.push((raw, TO_SCAN.into()));
+                    }
+                }
+                _ if lined => {}
                 (true, false) if dir == root => self.walk(&path, Some(&real))?,
                 (true, false) => self.skipped.push((raw, NOT_TOP.into())),
             }
@@ -971,6 +1001,10 @@ mod tests {
         }
     }
 
+    /// A scan met: (the folder it is in, its name there, its target).
+    #[cfg(unix)]
+    type Met<'a> = (usize, &'a str, usize);
+
     #[cfg(unix)]
     impl Model {
         fn new(rng: &mut Rng) -> Model {
@@ -1172,11 +1206,15 @@ mod tests {
         /// folder under one is found by its path there; every other link in
         /// one is passed over onto the line of the root or of that disk, else
         /// skipped. A scan folder found by two names is skipped by both.
-        fn expected(&self) -> (Vec<String>, Vec<(String, Why)>) {
+        /// Last, each scan folder met, and each link met that is a scan.
+        fn expected(&self) -> (Vec<String>, Vec<(String, Why)>, Vec<Met<'_>>) {
             let mut walked = vec![(RAW, vec![])];
-            let mut skipped = Vec::new();
+            let (mut skipped, mut met) = (Vec::new(), Vec::new());
             for (i, (at, name, to)) in self.links.iter().enumerate() {
                 let t = self.real(*to);
+                if *at == RAW && self.link_scan(i) {
+                    met.push((RAW, name.as_str(), t));
+                }
                 if *at == RAW && !self.on_line(t, RAW) {
                     match self.link_scan(i) {
                         true => skipped.push((name.clone(), Why::ToScan)),
@@ -1194,10 +1232,15 @@ mod tests {
                 for n in 0..self.dirs.len() {
                     if n != *base && self.within(n, *base) && self.scan(n) {
                         found.push((name(n, &[]), n));
+                        let (parent, name, _) = &self.dirs[n];
+                        met.push((parent.unwrap(), name.as_str(), n));
                     }
                 }
                 for (i, (at, lname, to)) in self.links.iter().enumerate() {
                     let t = self.real(*to);
+                    if *at != RAW && self.within(*at, *base) && self.link_scan(i) {
+                        met.push((*at, lname.as_str(), t));
+                    }
                     if *at != RAW
                         && self.within(*at, *base)
                         && !self.on_line(t, RAW)
@@ -1220,26 +1263,63 @@ mod tests {
             }
             scans.sort();
             skipped.sort();
-            (scans, skipped)
+            (scans, skipped, met)
+        }
+
+        /// A new file in folder `dir`, or store file `store` there, is raw
+        /// data by the rule: under the root or a scan folder `met`, beside a
+        /// step scan's `.dat` at either place it is met at, or the file such
+        /// a `.dat` links to.
+        fn raw(&self, met: &[Met], dir: usize, store: Option<usize>) -> bool {
+            let places = met.iter().flat_map(|&(at, name, t)| {
+                let (parent, tname, _) = &self.dirs[t];
+                [(at, name), (parent.unwrap(), tname.as_str())]
+            });
+            let mut dats = places.flat_map(|(d, name)| {
+                let stem = name.strip_suffix("_proj");
+                let at = move |(dd, s, _): &&(usize, String, Option<usize>)| {
+                    *dd == d && Some(s.as_str()) == stem
+                };
+                self.dats.iter().filter(at)
+            });
+            self.within(dir, RAW)
+                || met.iter().any(|&(_, _, t)| self.within(dir, t))
+                || dats.any(|(d, _, link)| *d == dir || store.is_some() && *link == store)
         }
     }
 
     #[cfg(unix)]
     #[test]
-    fn discover_lists_what_the_rule_names_on_random_linked_trees() {
+    fn discover_and_raw_data_follow_the_rule_on_random_linked_trees() {
         for seed in 0..300 {
             let rng = &mut Rng(seed);
             let m = Model::new(rng);
             let tmp = tempdir();
             m.build(&tmp);
-            let d = discover(&tmp.join("raw")).unwrap();
+            let root = tmp.join("raw");
+            let d = discover(&root).unwrap();
             let scans: Vec<_> = d.scans.iter().map(|s| s.raw.clone()).collect();
             let skipped: Vec<_> = d
                 .skipped
                 .iter()
                 .map(|(raw, why)| (raw.clone(), Why::of(why)))
                 .collect();
-            assert_eq!((scans, skipped), m.expected(), "seed {seed}: {m:?}");
+            let (want_scans, want_skipped, met) = m.expected();
+            assert_eq!(
+                (scans, skipped),
+                (want_scans, want_skipped),
+                "seed {seed}: {m:?}"
+            );
+            let raw_data = folders(&root).unwrap().raw_data;
+            let real = fs::canonicalize(&*tmp).unwrap();
+            let at = |n: usize| real.join(m.down(0, n).join("/"));
+            let files = (1..m.dirs.len()).map(|n| (n, None, at(n).join("x.h5")));
+            let stores = m.stores.iter().enumerate();
+            let stores = stores.map(|(k, &n)| (n, Some(k), at(n).join(format!("t{k}.txt"))));
+            for (n, store, file) in files.chain(stores) {
+                let want = m.raw(&met, n, store);
+                assert_eq!(raw_data.holds(&file), want, "seed {seed}: {file:?} {m:?}");
+            }
         }
     }
 
