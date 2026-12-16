@@ -221,6 +221,22 @@ def test_a_job_is_busy_on_the_files_it_writes_besides_its_outputs_and_the_scan_f
     assert jobs.busy(project, [reading], set(), dispatch.writes(imp, again, project)) == (reading, "reading", str(h5.resolve()))
 
 
+def test_no_call_writes_outside_the_work_directory_but_a_file_the_project_records_as_a_scans(project):
+    outside = project.work_dir.parent / "s.h5"
+    with h5py.File(outside, "w") as f:
+        f["exchange/data"] = np.zeros((2, 4, 4), "u2")
+        f["exchange/data_white"] = np.ones((1, 4, 4), "u2")
+        f["exchange/data_dark"] = np.zeros((1, 4, 4), "u2")
+        f["exchange/theta"] = np.array([0, 180], "f4")
+    with pytest.raises(Refused, match=f"^{re.escape(str(outside))} is outside the work directory {re.escape(str(project.work_dir))}$"):
+        jobs.refuse_busy(project, set(), {str(outside)})
+    # A scan adopted from outside it: its file is the project's, which a call writes in place.
+    dispatch.run("scan.adopt", {"tag": "s", "h5": str(outside), "bin": 1, "kind": "step"}, project=project, caller="cli")
+    jobs.refuse_busy(project, set(), {str(outside)})
+    dispatch.run("align.angle_apply", {"tag": "s", "slip_deg": 1.0}, project=project, caller="cli")
+    assert scans.theta_deg(outside)[-1] == pytest.approx(181.0)
+
+
 def test_a_done_job_answers_a_submit_of_its_params_until_what_it_read_changes(project):
     first = jobs.wait(project, jobs.submit(project, "test.steps", {"n": 2}, "cli").id, JOB_S)
     assert jobs.answering(project, "test.steps", {"n": 2, "overwrite": False}).id == first.id

@@ -32,7 +32,7 @@ from scipy.optimize import minimize, minimize_scalar
 
 from tomo_pal import Exists, Refused, _core, dxchange, scans, units
 from tomo_pal.artifacts import load_h5, save_h5, staged, written
-from tomo_pal.dispatch import AGENTS, Context, refuse_record, validate
+from tomo_pal.dispatch import AGENTS, Context, refuse_record, validate, write_target
 from tomo_pal.ops.align import Recipe, TiltFocus, TiltScanResult, _band_as_read, _digest, _padded, _project_recipe, _recipe_at, _stem, _tilt
 from tomo_pal.ops.recon import _build_cli
 from tomo_pal.ops.registry import LAMINO, REGISTRY, InPath, OptInPath, OptOutPath, OutputParams, Params, Result, ZRange, _Housekeeping, op
@@ -942,7 +942,7 @@ def _loop_written(
         files.append(applied)
     if overwrite:
         files += map(Path, left)
-    return list(dict.fromkeys(f.resolve() for f in files))
+    return list(dict.fromkeys(write_target(project, f) for f in files))
 
 
 def _whole(
@@ -1368,8 +1368,7 @@ def _recorded(volume: str | Path) -> dict[str, Any] | None:
 
 def _loop_files(project: Project, new_tag: str) -> tuple[Path, Path]:
     """A loop into `new_tag`'s planes and its pinned curve."""
-    at = project.work_dir / "artifacts"
-    return (at / f"{new_tag}_rounds.h5").resolve(), (at / f"{new_tag}_applied.h5").resolve()
+    return write_target(project, f"artifacts/{new_tag}_rounds.h5"), write_target(project, f"artifacts/{new_tag}_applied.h5")
 
 
 def _loop_left(p: LoopParams, project: Project) -> list[str]:
@@ -2907,7 +2906,7 @@ _KEPT = ("curve", "rounds", "tilts", "rolls")
 def _kept(project: Project, new_tag: str, k: int, what: str) -> Path:
     """Geometry loop cycle `k`'s `what` file, one of `_KEPT`: named without
     an underscore past `new_tag`'s, as `_named` finds it."""
-    return (project.work_dir / f"artifacts/{new_tag}_cycle{k}-{what}.h5").resolve()
+    return write_target(project, f"artifacts/{new_tag}_cycle{k}-{what}.h5")
 
 
 # A geometry loop's files in `_named`'s pattern: each cycle's, and its curve loop's.
@@ -2945,7 +2944,7 @@ def _geometry_writes(p: GeometryParams, project: Project) -> tuple[list[str], li
         files += _loop_written(project, p.new_tag, p.max_rounds, False, p.overwrite or p.max_cycles > 1, p.seed, more)
     if p.overwrite:
         files += map(Path, left)
-    return [], list(dict.fromkeys(f.resolve() for f in files))
+    return [], list(dict.fromkeys(write_target(project, f) for f in files))
 
 
 @op(

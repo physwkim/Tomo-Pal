@@ -874,6 +874,37 @@ def test_a_curve_op_declares_every_file_it_and_its_parts_write_or_remove(project
         (artifacts / link).unlink()
 
 
+def test_a_curve_op_refuses_a_file_it_writes_or_removes_through_a_link_out_of_the_work_directory(project):
+    _scan(project, "a", [0.0, 90, 180, 270])
+    save_h5(project.work_dir / "c.h5", {"tag": "a"}, theta_deg=np.zeros(4))
+    (project.work_dir / "artifacts").mkdir()
+    (project.work_dir / "h5").mkdir()
+    params = {"tag": "a", "volume": "c.h5", "new_tag": "n", "overwrite": True}
+    geometry = {"method": "rounds", "max_rounds": 2, "max_cycles": 2}
+    # The pinned curve an overwriting loop removes, the cycle 2 curve a geometry loop removes at cycle 1 and
+    # writes after, a round's curve; and a half's file, by its real path alone.
+    for name, more, link, named in [
+        ("align.curve_loop", {"max_rounds": 2}, "artifacts/n_applied.h5", True),
+        ("align.geometry_loop", geometry, "artifacts/n_cycle2-curve.h5", True),
+        ("align.curve_loop", {"max_rounds": 2}, "artifacts/n_curve1.h5", True),
+        ("align.curve_holdout", {}, "h5/n_even_bin2.h5", False),
+    ]:
+        outside = project.work_dir.parent / Path(link).name
+        outside.write_text("theirs")
+        (project.work_dir / link).symlink_to(outside)
+        through = f"{re.escape(str(project.work_dir / link))} leads to " if named else ""
+        refused = f"^{through}{re.escape(str(outside))}{', which' if named else ''} is outside the work directory"
+        with pytest.raises(Refused, match=refused):
+            jobs.submit(project, name, params | more, "cli")
+        if named:
+            # Its run checks again: the link may be made after its submit.
+            with pytest.raises(Refused, match=refused):
+                dispatch.run_job(name, params | more, project=project, caller="cli")
+        assert outside.read_text() == "theirs"
+        (project.work_dir / link).unlink()
+    assert jobs.list_(project) == []
+
+
 @pytest.mark.gpu
 def test_an_overwriting_curve_loop_removes_what_an_earlier_run_left_at_its_submit_only(project, run_job):
     _, c, _, tilt, _, _ = _curve_scan(project)
