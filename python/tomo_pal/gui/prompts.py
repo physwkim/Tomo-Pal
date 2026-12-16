@@ -13,7 +13,7 @@ from typing import Any, Callable, Iterator, TypeVar
 
 from silx.gui import qt
 
-from tomo_pal import TomoPalError
+from tomo_pal import TomoPalError, launch
 from tomo_pal.dispatch import message
 from tomo_pal.project import Project, is_under
 
@@ -158,11 +158,12 @@ def warn(parent: qt.QWidget | None, title: str, text: str) -> None:
 
 
 def project_reads(parent: qt.QWidget | None, path: str) -> bool:
-    """Whether project `path`, picked to open, reads; told in a warning when
-    not. Read before the GUI starts on it again, where its error has no
-    window to be told in."""
+    """Whether project `path`, picked to open, reads and `launch.device`
+    takes its interactive GPU; told in a warning when not. Checked before
+    the GUI starts on it again, where its refusal has no window to be told
+    in."""
     try:
-        Project(path)
+        launch.device(Project(path).data.gpu.interactive)
     except (TomoPalError, OSError, ValueError) as e:
         warn(parent, "Open project", f"{path}: {message(e)}")
         return False

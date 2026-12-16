@@ -71,7 +71,7 @@ def _choose():
                 return path
         elif box.clickedButton() is created:
             dialog = NewProjectDialog()
-            if dialog.exec() == qt.QDialog.Accepted:
+            if dialog.exec() == qt.QDialog.Accepted and prompts.project_reads(None, str(dialog.project.path)):
                 return dialog.project.path
         else:
             return None

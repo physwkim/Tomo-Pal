@@ -46,7 +46,7 @@ from test_scan import _frames
 from vispy.app.canvas import MouseEvent
 from vispy.gloo.gl import _gl2
 
-from tomo_pal import Exists, TomoPalError, _core, dispatch, jobs, launch, remote, scans
+from tomo_pal import Exists, TomoPalError, _core, dispatch, gpus, jobs, launch, remote, scans
 from tomo_pal.artifacts import load_h5, save_h5
 from tomo_pal.gui import prompts, status
 from tomo_pal.gui.actions import ACTIONS, RunOpDialog
@@ -69,7 +69,7 @@ from tomo_pal.ops.registry import OutPath, OutputParams, Params, Result, build
 from tomo_pal.ops.align import Rival, SweepResult, Verdict
 from tomo_pal.ops.raw import RangeResult, TiltFlowResult
 from tomo_pal.ops.volume import FocusResult
-from tomo_pal.project import Energy, ZBand
+from tomo_pal.project import Energy, Project, ZBand
 from tomo_pal.render import to_u8, window
 
 
@@ -1462,6 +1462,60 @@ def test_a_project_chosen_at_start_that_does_not_load_is_said_and_the_choice_ask
     monkeypatch.setattr(qt.QMessageBox, "warning", lambda parent, title, text: said.append(text))
     assert gui_app._choose() == str(scene.path)
     assert len(asked) == 2 and len(said) == 1 and said[0].startswith(f"{bad}: ")
+
+
+HIDDEN = "GPU 0 is hidden from this process by CUDA_VISIBLE_DEVICES=1"
+
+
+def _cuda_shows_card_1(monkeypatch):
+    """A machine of three cards whose CUDA shows this process card 1 only:
+    a project on GPU 0, as a new one is, is refused as the GUI relaunches."""
+    cards = ["0000:01:00", "0000:21:00", "0000:41:00"]
+    monkeypatch.setattr(gpus, "cards", lambda: cards)
+    monkeypatch.setattr(gpus, "devices", lambda: cards[1:2])
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "1")
+
+
+def test_a_project_picked_at_start_on_a_gpu_cuda_does_not_show_is_said_and_the_choice_asked_again(
+    app, project, monkeypatch, tmp_path
+):
+    from tomo_pal.gui import app as gui_app
+
+    _cuda_shows_card_1(monkeypatch)
+    with monkeypatch.context() as m:
+        m.delenv(launch.ENV)
+        with pytest.raises(TomoPalError, match=HIDDEN):
+            launch.open_or_pin(project.path)
+    on_1 = Project.create(tmp_path / "on1" / "project.toml", str(project.raw_root))
+    on_1.commit(lambda f: setattr(f.gpu, "interactive", 1))
+    new = tmp_path / "new" / "project.toml"
+    clicks, picked, said = ["Open…", "Create…", "Open…"], [str(project.path), str(on_1.path)], []
+
+    def choose(box):
+        text = clicks.pop(0)
+        next(b for b in box.buttons() if b.text() == text).click()
+
+    def create(dialog):
+        dialog.project = Project.create(new, str(project.raw_root))
+        return qt.QDialog.Accepted
+
+    monkeypatch.setattr(qt.QMessageBox, "exec", choose)
+    monkeypatch.setattr(qt.QFileDialog, "getOpenFileName", lambda *a: (picked.pop(0), "project.toml"))
+    monkeypatch.setattr(NewProjectDialog, "exec", create)
+    monkeypatch.setattr(qt.QMessageBox, "warning", lambda parent, title, text: said.append(text))
+    assert gui_app._choose() == str(on_1.path)
+    assert clicks == [] and said == [f"{project.path}: {HIDDEN}", f"{new.resolve()}: {HIDDEN}"]
+
+
+def test_a_project_opened_on_a_gpu_cuda_does_not_show_is_said_and_the_window_stays(app, win, monkeypatch, tmp_path):
+    _cuda_shows_card_1(monkeypatch)
+    other = Project.create(tmp_path / "other" / "project.toml", str(win.project.raw_root))
+    said, again = [], []
+    monkeypatch.setattr(prompts, "open_file", lambda *a: str(other.path))
+    monkeypatch.setattr(qt.QMessageBox, "warning", lambda parent, title, text: said.append(text))
+    win.reopen.connect(again.append)
+    win._open()
+    assert said == [f"{other.path}: {HIDDEN}"] and not again and win.isVisible()
 
 
 @pytest.mark.parametrize("console", [False, True])
