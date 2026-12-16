@@ -733,29 +733,39 @@ mod tests {
     fn import_refuses_an_output_in_raw_data_a_link_leads_out_of_the_root_to() {
         use std::os::unix::fs::symlink;
         let tmp = tempdir();
-        let (root, away) = (tmp.join("raw"), tmp.join("away"));
+        let (root, away, lone) = (tmp.join("raw"), tmp.join("away"), tmp.join("lone"));
         fly(&away);
         step(&away.join("step"));
-        fly(&tmp.join("lone"));
+        fly(&lone);
+        step(&lone);
         fs::create_dir_all(&root).unwrap();
         symlink(&away, root.join("disk2")).unwrap();
-        // Skipped: a link straight to a scan folder.
-        symlink(tmp.join("lone/fly/F_00001"), root.join("Latest")).unwrap();
+        // Skipped: links straight to a scan folder, whatever their names.
+        symlink(lone.join("fly/F_00001"), root.join("Latest")).unwrap();
+        symlink(lone.join("S_N3_proj"), root.join("Last")).unwrap();
+        symlink(lone.join("S_N3_proj"), root.join("Late_proj")).unwrap();
+        let d = super::super::discover(&root).unwrap();
+        let skipped: Vec<_> = d.skipped.iter().map(|(raw, _)| raw.as_str()).collect();
+        assert_eq!(skipped, ["Last", "Late_proj", "Latest"]);
         let (fly, step) = ("disk2/fly/F_00001", "disk2/step/S_N3_proj");
-        let dat = away.join("step/S_N3.dat");
-        let was = fs::read(&dat).unwrap();
+        let dats = [away.join("step/S_N3.dat"), lone.join("S_N3.dat")];
+        let read_dats = || -> Vec<_> { dats.iter().map(|d| fs::read(d).unwrap()).collect() };
+        let was = read_dats();
         for (raw, out) in [
             (fly, away.join("fly/F_00001/x.h5")),
             (fly, away.join("step/S_N3_proj/x.h5")),
-            (fly, tmp.join("lone/fly/F_00001/x.h5")),
-            (step, dat.clone()),
+            (fly, lone.join("fly/F_00001/x.h5")),
+            (step, dats[0].clone()),
             (step, away.join("step/x.h5")),
+            (step, dats[1].clone()),
+            (fly, lone.join("x.h5")),
+            (fly, lone.join("S_N3_proj/x.h5")),
         ] {
             let e = import(&root, raw, &out, 2, &mut |_, _| true).err().unwrap();
             assert!(matches!(e, Error::Refused(_)), "{out:?}: {e}");
-            assert!(out == dat || !out.exists(), "{out:?}");
+            assert!(dats.contains(&out) || !out.exists(), "{out:?}");
         }
-        assert_eq!(fs::read(&dat).unwrap(), was);
+        assert_eq!(read_dats(), was);
         // A work directory on the disk the link leads to, a folder holding a
         // scan folder, a folder in the one holding a .dat.
         fs::create_dir_all(away.join("work")).unwrap();

@@ -304,7 +304,7 @@ impl Walk<'_> {
             {
                 continue;
             }
-            match (link, is_scan_dir(&path)) {
+            match (link, is_scan_dir(&real)) {
                 (false, true) => self.scans.push((raw, real)),
                 (false, false) => self.walk(&path, tops)?,
                 (true, true) => self.to_scans.push((raw, real)),
@@ -315,10 +315,12 @@ impl Walk<'_> {
     }
 }
 
-fn is_scan_dir(path: &Path) -> bool {
-    path.join("metadata.txt").is_file()
-        || path.join(DB_META).is_file()
-        || step_dat(path).is_some_and(|p| p.is_file())
+/// `real` is a folder's real path: a step scan's `.dat` is beside the
+/// folder, not beside a link to it.
+fn is_scan_dir(real: &Path) -> bool {
+    real.join("metadata.txt").is_file()
+        || real.join(DB_META).is_file()
+        || step_dat(real).is_some_and(|p| p.is_file())
 }
 
 /// A fly scan folder holding the camera h5 instead of TIFFs: its metadata.
