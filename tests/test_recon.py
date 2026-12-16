@@ -553,6 +553,22 @@ def test_only_the_run_making_a_scans_final_replaces_its_recorded_file(project):
     assert validate(project, "recon.run", tag="s", out="x.h5", overwrite=True).out == str(v.resolve())
 
 
+def test_a_packages_own_cli_is_taken_only_when_it_is_the_cores_build(tmp_path, monkeypatch):
+    monkeypatch.setattr(recon, "BUNDLED", tmp_path)
+    monkeypatch.setattr(recon, "SOURCE", tmp_path / "none")
+    monkeypatch.setattr(recon._core, "tomoxide_rev", lambda: "v1.0.0")
+    monkeypatch.setattr(recon._core, "cuda_arch", lambda: "86;120")
+    exe = tmp_path / ("tomoxide.exe" if os.name == "nt" else "tomoxide")
+    exe.write_text("")
+    for rev, arch, why in [("v1.0.0", "86;120", None), ("v0.9.0", "86;120", "tomoxide v0.9.0 for arches 86;120"), ("v1.0.0", "", "for arches default")]:
+        (tmp_path / "tomoxide.json").write_text(json.dumps({"rev": rev, "arch": arch}), encoding="utf-8")
+        if why is None:
+            assert recon.tomoxide_cli() == exe
+        else:
+            with pytest.raises(Refused, match=f"{why}, the core v1.0.0 for 86;120: install the package again"):
+                recon.tomoxide_cli()
+
+
 def test_the_cli_is_built_only_from_the_cores_own_commit_and_arches_and_kept(tmp_path, monkeypatch):
     monkeypatch.setattr(recon, "SOURCE", tmp_path)
     monkeypatch.setattr(recon, "CLI_CACHE", tmp_path / "cache")

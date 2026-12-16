@@ -46,7 +46,20 @@ it was installed from. After a pull that moves `lib/tomoxide`, run
 `git submodule update` and `maturin develop --release` again: `recon.run`
 refuses a core built from another tomoxide commit.
 
-### Windows
+### Windows, from a release
+
+A release carries a Windows wheel, its CUDA core and tomoxide CLI built for
+compute capability 7.5 to 12.0, and `env-windows.yaml`, which installs it
+with the CUDA 13 runtime from conda-forge: no toolkit, compiler or Rust. With
+the NVIDIA driver R580 or newer and micromamba (step 5 below), download the
+release's `env-windows.yaml` and, in PowerShell:
+
+```powershell
+micromamba create -f env-windows.yaml
+micromamba run -n tomo-pal tomo-pal-gui --project C:\path\to\project.toml
+```
+
+### Windows, from source
 
 Install in this order:
 

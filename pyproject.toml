@@ -12,7 +12,7 @@ dependencies = ["numpy", "h5py", "pydantic>=2", "tomli-w", "tifffile", "mcp>=2.3
 
 [project.optional-dependencies]
 # The CLI and the MCP server run without Qt.
-gui = ["pyside6", "silx @ git+https://github.com/silx-kit/silx@ae282c9f847c3e9eb8e017420a705da73e69bdd2", "qtawesome", "napari==0.6.6", "dask", "pyopengl"]
+gui = ["pyside6", "silx==3.2.0rc1", "qtawesome", "napari==0.6.6", "dask", "pyopengl"]
 
 [project.scripts]
 tomo-pal = "tomo_pal.cli:main"
@@ -27,6 +27,8 @@ module-name = "tomo_pal._core"
 features = ["pyo3/extension-module", "cuda"]
 # The wheel links the CUDA runtime the machine has instead of bundling it.
 auditwheel = "skip"
+# The tomoxide CLI a release build puts beside the core (recon.BUNDLED).
+include = [{ path = "tomo_pal/bin/*", format = "wheel" }]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -500,15 +500,27 @@ SOURCE = Path(tomo_pal.__file__).resolve().parents[2]
 # The CLI by tomoxide commit and CUDA arches: a job runs this copy, which no
 # cargo build in whatever CARGO_TARGET_DIR it inherits can replace or leave cold.
 CLI_CACHE = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "tomo-pal"
+# A built package's own CLI, made with its core, and tomoxide.json, the commit
+# and arches it was built from.
+BUNDLED = Path(tomo_pal.__file__).parent / "bin"
 
 
 def tomoxide_cli() -> Path:
-    """The tomoxide CLI of the core's own tomoxide commit and CUDA arches,
-    built by cargo from the submodule once and kept in `CLI_CACHE`."""
+    """The tomoxide CLI of the core's own tomoxide commit and CUDA arches: the
+    package's own in `BUNDLED`, else built by cargo from the submodule once
+    and kept in `CLI_CACHE`."""
     arch = _core.cuda_arch()
-    exe = CLI_CACHE / _core.tomoxide_rev() / f"sm_{arch.replace(';', '_') or 'default'}"
     # Windows runs only what its name says is a program.
-    exe /= "tomoxide.exe" if os.name == "nt" else "tomoxide"
+    name = "tomoxide.exe" if os.name == "nt" else "tomoxide"
+    if (BUNDLED / name).is_file():
+        made = json.loads((BUNDLED / "tomoxide.json").read_text(encoding="utf-8"))
+        if (made["rev"], made["arch"]) != (_core.tomoxide_rev(), arch):
+            raise Refused(
+                f"{BUNDLED / name} is tomoxide {made['rev']} for arches {made['arch'] or 'default'}, the core "
+                f"{_core.tomoxide_rev()} for {arch or 'default'}: install the package again"
+            )
+        return BUNDLED / name
+    exe = CLI_CACHE / _core.tomoxide_rev() / f"sm_{arch.replace(';', '_') or 'default'}" / name
     if exe.is_file():
         # Only a build that passed the checks below is kept.
         return exe
