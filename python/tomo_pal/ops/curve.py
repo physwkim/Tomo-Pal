@@ -992,29 +992,29 @@ def _kept_of(mine: Iterable[str | Path | None]) -> set[Path]:
 def _left(
     project: Project, new_tag: str, names: str, mine: Iterable[str | Path | None], left: list[str] | None
 ) -> list[str]:
-    """The files artifacts/<new_tag>_<names>.h5 an earlier run left, which an
-    overwriting run removes by those names, a link and not what it links to,
-    but `mine`, which it writes or is seeded with:
-    `left`, those its bind found, else, of params no bind filled in, those
-    there are now. An earlier run of more rounds or cycles left them where
-    an overwriting one writes fewer, and they would pass for its own.
-    Refused where one of `left` is no such file."""
+    """The files artifacts/<new_tag>_<names>.h5 an earlier run left, by their
+    real paths (`write_target`), which an overwriting run removes, but
+    `mine`, which it writes or is seeded with: `left`, those its bind found,
+    else, of params no bind filled in, those there are now. An earlier run
+    of more rounds or cycles left them where an overwriting one writes
+    fewer, and they would pass for its own. Refused where one of them is no
+    such file, as one a link leads to elsewhere, or a directory."""
     kept = _kept_of(project.work_dir / q for q in mine if q)
     at, own = (project.work_dir / "artifacts").resolve(), _own(new_tag, names)
-    if left is None:
-        return [str(at / f.name) for f in _named(project, new_tag, names) if f.resolve() not in kept]
-    paths = [(project.work_dir / f).parent.resolve() / Path(f).name for f in left]
-    if bad := [f for f in paths if f.parent != at or not own.fullmatch(f.name)]:
-        raise Refused(f"left: {bad[0]} is no file of a run into {new_tag}")
-    return [str(f) for f in paths if f.resolve() not in kept]
+    named = _named(project, new_tag, names) if left is None else list(map(Path, left))
+    found = [(f, q) for f in named if (q := write_target(project, f)) not in kept]
+    if bad := [(f, q) for f, q in found if q.parent != at or not own.fullmatch(q.name) or q.is_dir()]:
+        f, q = bad[0]
+        raise Refused(f"left: {f}{'' if f == q else f' leads to {q}, which'} is no file of a run into {new_tag}")
+    return list(dict.fromkeys(str(q) for _, q in found))
 
 
-def _clear_left(left: Iterable[str | Path], mine: Iterable[str | Path | None]) -> None:
-    """Removes the files of `left` there are, but `mine`."""
+def _clear_left(project: Project, left: Iterable[str | Path], mine: Iterable[str | Path | None]) -> None:
+    """Removes the files of `left` there are, by their real paths, but `mine`."""
     kept = _kept_of(mine)
-    for f in map(Path, left):
-        if f.resolve() not in kept:
-            f.unlink(missing_ok=True)
+    for f in left:
+        if (q := write_target(project, f)) not in kept:
+            q.unlink(missing_ok=True)
 
 
 def _profile(ctx: Context, volume: str, span: tuple[float, float], what: str) -> np.ndarray:
@@ -1710,7 +1710,7 @@ def curve_loop(ctx: Context, p: LoopParams, given: tuple[str | None, ...] = ()) 
     _record(p.volume_out, made | record)
     if p.overwrite:
         # Not the curve this loop was seeded with.
-        _clear_left([*p.left, *_round_curves(ctx.project, p.new_tag, p.max_rounds)], (*curves, p.seed, *given))
+        _clear_left(ctx.project, [*p.left, *_round_curves(ctx.project, p.new_tag, p.max_rounds)], (*curves, p.seed, *given))
     return LoopResult(
         rounds=rounds,
         converged=record["converged"],
@@ -3086,7 +3086,7 @@ def geometry_loop(ctx: Context, p: GeometryParams) -> GeometryResult:
         if c == 0 and p.overwrite:
             # A run of more cycles or rounds left files this one may not write over. They go once cycle 1's curve
             # is found: a call its op refuses removes none. Not the curve it was seeded with.
-            _clear_left([*p.left, *_geometry_own(p, ctx.project)], (curve, planes, *inner, p.seed))
+            _clear_left(ctx.project, [*p.left, *_geometry_own(p, ctx.project)], (curve, planes, *inner, p.seed))
         z, seed = r.z, curve
         meta, dy, dx = _shifts(scan, path, curve)
         center, tilt = float(meta["next_center_px"]), float(meta["tilt_deg"])

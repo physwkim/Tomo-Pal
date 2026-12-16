@@ -127,7 +127,7 @@ def test_a_geometry_loops_files_and_its_curve_loops_are_no_other_scans(project):
     (artifacts / "g_curve7.h5").touch()
     left = curve._left(project, "g", r"curve\d+", (), None)
     assert [q.name for q in curve._loop_written(project, "g", 3, False, True, None, left) if q.exists()] == ["g_curve7.h5"]
-    curve._clear_left(curve._left(project, "g", curve._GEOMETRY_NAMES, (), None), ())
+    curve._clear_left(project, curve._left(project, "g", curve._GEOMETRY_NAMES, (), None), ())
     assert sorted(q.name for q in artifacts.iterdir()) == sorted(theirs)
 
 
@@ -861,17 +861,42 @@ def test_a_curve_op_declares_every_file_it_and_its_parts_write_or_remove(project
         (artifacts / theirs).touch()
         assert str((artifacts / theirs).resolve()) not in dispatch.writes(op, p, project), name
         (artifacts / theirs).unlink()
-    # A file of its names that is a link to one elsewhere is left all the same.
-    elsewhere = project.work_dir / "elsewhere.h5"
+
+
+def test_an_overwriting_loop_takes_what_an_earlier_run_left_by_its_real_path(project):
+    _scan(project, "a", [0.0, 90, 180, 270])
+    save_h5(project.work_dir / "c.h5", {"tag": "a"}, theta_deg=np.zeros(4))
+    artifacts = project.work_dir / "artifacts"
+    artifacts.mkdir()
+    op = REGISTRY["align.curve_loop"]
+    params = {"tag": "a", "volume": "c.h5", "new_tag": "n", "max_rounds": 2, "overwrite": True}
+    # One of its names that leads to a file elsewhere, or to a directory, is no file of a run.
+    link, elsewhere = artifacts / "n_curve21.h5", project.work_dir / "elsewhere.h5"
     elsewhere.touch()
-    for name, more, link in [
-        ("align.curve_loop", {"max_rounds": 2}, "n_curve21.h5"),
-        ("align.geometry_loop", {"method": "rounds", "max_rounds": 2, "max_cycles": 2}, "n_curve21.h5"),
-        ("align.curve_holdout", {"method": "loop"}, "n_even_moved_curve21.h5"),
-    ]:
-        (artifacts / link).symlink_to(elsewhere)
-        dispatch.validate(REGISTRY[name], {"tag": "a", "volume": "c.h5", "new_tag": "n", "overwrite": True} | more, project)
-        (artifacts / link).unlink()
+    link.symlink_to(elsewhere)
+    with pytest.raises(Refused, match=rf"^left: {re.escape(str(link))} leads to {re.escape(str(elsewhere))}, which is no file"):
+        jobs.submit(project, "align.curve_loop", params, "cli")
+    link.unlink()
+    (artifacts / "n_curve24.h5").mkdir()
+    link.symlink_to(artifacts / "n_curve24.h5")
+    with pytest.raises(Refused, match=r"^left: .*n_curve2[14]\.h5.* is no file of a run into n$"):
+        jobs.submit(project, "align.curve_loop", params, "cli")
+    link.unlink()
+    (artifacts / "n_curve24.h5").rmdir()
+    assert jobs.list_(project) == []
+    # One linked to another of its names is that file: declared, removed and put back as it.
+    twin, target = artifacts / "n_curve22.h5", artifacts / "n_curve23.h5"
+    target.write_text("earlier")
+    twin.symlink_to(target)
+    p = dispatch.validate(op, params, project)
+    assert p.left == [str(target)] and str(target) in dispatch.writes(op, p, project)
+    ctx = dispatch.Context(project, "cli", lambda f, m: None, _core.CancelToken())
+    with pytest.raises(RuntimeError, match="after the removal"):
+        with curve.curve_loop.step(ctx, p):
+            curve._clear_left(project, p.left, ())
+            assert not target.exists() and twin.is_symlink()
+            raise RuntimeError("after the removal")
+    assert target.read_text() == "earlier" and twin.resolve() == target
 
 
 def test_a_curve_op_refuses_a_file_it_writes_or_removes_through_a_link_out_of_the_work_directory(project):
@@ -912,10 +937,7 @@ def test_an_overwriting_curve_loop_removes_what_an_earlier_run_left_at_its_submi
     earlier, theirs = project.work_dir / "artifacts/m2_curve20.h5", project.work_dir / "artifacts/m2_curve30.h5"
     earlier.parent.mkdir(exist_ok=True)
     earlier.touch()
-    # Files of its names that are links: to a file elsewhere, and to another of its names.
-    elsewhere, linked = project.work_dir / "elsewhere.h5", earlier.with_name("m2_curve21.h5")
-    elsewhere.touch()
-    linked.symlink_to(elsewhere)
+    # A file of its names that is a link to another: it removes the file it leads to.
     twin, target = earlier.with_name("m2_curve22.h5"), earlier.with_name("m2_curve23.h5")
     target.touch()
     twin.symlink_to(target)
@@ -930,8 +952,7 @@ def test_an_overwriting_curve_loop_removes_what_an_earlier_run_left_at_its_submi
     params = {"tag": "m", "volume": v, "new_tag": "m2", "max_rounds": 2, "overwrite": True}
     run_job(project, "align.curve_loop", params, progress=measured)
     assert not earlier.exists() and theirs.exists()
-    assert not os.path.lexists(linked) and elsewhere.exists()
-    assert not os.path.lexists(twin) and not target.exists()
+    assert twin.is_symlink() and not target.exists()
 
 
 @pytest.mark.gpu
