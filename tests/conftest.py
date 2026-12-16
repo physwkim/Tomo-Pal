@@ -17,7 +17,7 @@ import h5py
 import numpy as np
 import pytest
 
-from tomo_pal import dispatch
+from tomo_pal import dispatch, launch
 from tomo_pal.ops import load_all
 from tomo_pal.ops.registry import REGISTRY, Params, Result, build
 from tomo_pal.project import Project
@@ -134,6 +134,13 @@ def held(monkeypatch):
     for h in started:
         h.release.set()
         h.join(10)
+
+
+@pytest.fixture(autouse=True)
+def no_exec(monkeypatch):
+    """A test that reaches launch.replace or handover unpatched fails: on
+    POSIX they exec, which would start the test run over in its place."""
+    monkeypatch.setattr(launch.os, "execve", lambda *a: pytest.fail("a test replaced the test process"))
 
 
 @pytest.fixture(autouse=True)
