@@ -33,6 +33,12 @@ class _In:
     """Marks a params field as an input path (see `InPath`)."""
 
 
+class _Housekeeping:
+    """Marks a params field `bind` fills with what a call tidies up as it
+    runs, not what it is asked: two calls that differ only in it ask for
+    the same result (`jobs.answering`)."""
+
+
 # Resolved against the work directory; the dispatcher refuses one outside it,
 # under the raw root, existing without `overwrite`, or a scan's file or final
 # volume the op does not write (`writes_scan`, `records_final`).
@@ -189,9 +195,9 @@ def build(
     if not (issubclass(params, Params) and issubclass(result, Result)):
         raise TypeError(f"op {name}: params/result must derive Params/Result")
     for k, f in params.model_fields.items():
-        for m in (_Out, _In):
+        for m, what in ((_Out, "path"), (_In, "path"), (_Housekeeping, "housekeeping")):
             if m not in f.metadata and _buried(f.annotation, m):
-                raise TypeError(f"op {name}: {k} hides its path marker from the dispatcher")
+                raise TypeError(f"op {name}: {k} hides its {what} marker from the dispatcher")
     if scans is None:
         if cost == "job":
             raise TypeError(f"op {name}: a job op states the scans it reads (scans)")

@@ -35,7 +35,7 @@ from tomo_pal.artifacts import load_h5, save_h5, staged, written
 from tomo_pal.dispatch import AGENTS, Context, refuse_record, validate
 from tomo_pal.ops.align import Recipe, TiltFocus, TiltScanResult, _band_as_read, _digest, _padded, _project_recipe, _recipe_at, _stem, _tilt
 from tomo_pal.ops.recon import _build_cli
-from tomo_pal.ops.registry import LAMINO, REGISTRY, InPath, OptInPath, OptOutPath, OutputParams, Params, Result, ZRange, op
+from tomo_pal.ops.registry import LAMINO, REGISTRY, InPath, OptInPath, OptOutPath, OutputParams, Params, Result, ZRange, _Housekeeping, op
 from tomo_pal.ops.scan import _import_lock, _put, _relative
 from tomo_pal.ops.volume import provenance, tilt_of
 from tomo_pal.project import CenterDecision, Project, Scan, Tag
@@ -816,7 +816,7 @@ class LoopParams(_Moved):
     fail_cc: float | None = Field(None, gt=0, lt=1)  # align.curve_measure's, every round: runs of frames under it are bridged and left out of the rule's numbers
     per_frame: bool = False  # align.curve_measure's: the frames moved by their own shifts
     seed: OptInPath = None  # an `align.stage_curve`, or any scan's curve, that round 0's band is of
-    left: list[str] | None = None  # an earlier run's rounds' curves past max_rounds, removed with overwrite; default: those at the submit
+    left: Annotated[list[str] | None, _Housekeeping] = None  # an earlier run's rounds' curves past max_rounds, removed with overwrite; default: those at the submit
     frames_on_gpu: bool = True  # the whole stack on the GPU; off: in host memory, a chunk of angles uploaded at a time
     roll_deg: float = 0.0  # the frames turned by this before round 0, as align.curve_apply turns them
     out: OptOutPath = None  # default h5/<new_tag>_bin<bin>.h5
@@ -2336,7 +2336,7 @@ class HoldoutParams(OutputParams):
     per_frame: bool = False  # the loop's
     z: ZRange | None = None  # [z0, z1) both halves align and are scored on; default: the even half's pick
     frames_on_gpu: bool = True  # the halves' alignment's, and the scoring's
-    left: dict[str, list[str]] | None = None  # method loop: by half, its loop's `left`; default: those at the submit
+    left: Annotated[dict[str, list[str]] | None, _Housekeeping] = None  # method loop: by half, its loop's `left`; default: those at the submit
 
 
 class HoldoutHalf(BaseModel):
@@ -2735,7 +2735,7 @@ class GeometryParams(_Moved):
     max_change_px: float = Field(0.1, gt=0)
     per_frame: bool = False
     seed: OptInPath = None  # cycle 1's; a later cycle's is the curve of the cycle before
-    left: list[str] | None = None  # an earlier run's files of its names it writes none of, removed with overwrite; default: those at the submit
+    left: Annotated[list[str] | None, _Housekeeping] = None  # an earlier run's files of its names it writes none of, removed with overwrite; default: those at the submit
     frames_on_gpu: bool = True  # align.curve_climb's and align.curve_loop's
     drift: bool = False  # align.curve_climb's: only method climb reads it
     roll_step_deg: float = Field(0.2, gt=0)  # rolls scanned: the cycle's own and `points // 2` either side

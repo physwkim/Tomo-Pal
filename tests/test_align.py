@@ -9,7 +9,7 @@ from pathlib import Path
 import h5py
 import numpy as np
 import pytest
-from conftest import band_at, phantom
+from conftest import JOB_S, band_at, phantom
 from pydantic import ValidationError
 from scipy import ndimage
 
@@ -901,6 +901,22 @@ def test_an_overwriting_curve_loop_removes_what_an_earlier_run_left_at_its_submi
     assert not earlier.exists() and theirs.exists()
     assert not os.path.lexists(linked) and elsewhere.exists()
     assert not os.path.lexists(twin) and not target.exists()
+
+
+@pytest.mark.gpu
+def test_a_done_curve_loop_answers_its_call_again_after_removing_what_an_earlier_run_left(project, run_job):
+    _, c, _, tilt, _, _ = _curve_scan(project)
+    v = run_job(project, "recon.run", {"tag": "m", "center_px": c, "tilt_deg": tilt}).artifacts[0]
+    earlier = project.work_dir / "artifacts/m2_curve20.h5"
+    earlier.parent.mkdir(exist_ok=True)
+    earlier.touch()
+    old = datetime.now().timestamp() - 60
+    for f in [v, *(project.work_dir / s.h5 for s in project.data.scan)]:
+        os.utime(f, (old, old))
+    params = {"tag": "m", "volume": v, "new_tag": "m2", "max_rounds": 2}
+    done = jobs.wait(project, jobs.submit(project, "align.curve_loop", params | {"overwrite": True}, "cli").id, JOB_S)
+    assert done.status == "done" and not earlier.exists()
+    assert jobs.answering(project, "align.curve_loop", params).id == done.id
 
 
 @pytest.mark.gpu

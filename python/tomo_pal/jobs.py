@@ -35,7 +35,7 @@ from pydantic import BaseModel, ValidationError
 
 from tomo_pal import Refused, TomoPalError, _core, artifacts, calls, dispatch, gpus, locks
 from tomo_pal.dispatch import Caller
-from tomo_pal.ops.registry import REGISTRY, _In, _Out
+from tomo_pal.ops.registry import REGISTRY, _Housekeeping, _In, _Out
 from tomo_pal.project import Project, ProjectFile, is_under
 
 Status = Literal["queued", "running", "done", "failed", "cancelled"]
@@ -179,10 +179,10 @@ def _reap(proc: subprocess.Popen, path: Path) -> None:
 def answering(project: Project, name: str, params: dict[str, Any]) -> JobState | None:
     """The done job a submit of job op `name` on `params` would only redo: the
     newest job writing its outputs, which still exist, ran these params but
-    overwrite, and nothing an op reads as it runs changed after it: the
-    project file since the job left it, the stacks, its input files and what
-    its `reads` names since it was submitted. None when a submit is to start a
-    job or be refused."""
+    overwrite and its housekeeping (`_Housekeeping`), and nothing an op
+    reads as it runs changed after it: the project file since the job left
+    it, the stacks, its input files and what its `reads` names since it was
+    submitted. None when a submit is to start a job or be refused."""
     try:
         op = dispatch.lookup(name, job=True)
         p = dispatch.resolve(op, params, project)
@@ -194,7 +194,8 @@ def answering(project: Project, name: str, params: dict[str, Any]) -> JobState |
     last = next((st for st in reversed(list_(project)) if outs & _outs(st)), None)
     if last is None or last.status != "done" or last.op != name:
         return None
-    if {**last.params, "overwrite": False} != p.model_dump(mode="json"):
+    aside = {"overwrite", *op.path_fields(_Housekeeping)}
+    if {k: v for k, v in last.params.items() if k not in aside} != p.model_dump(mode="json", exclude=aside):
         return None
     if last.project_left is None or last.project_left != project.digest():
         return None
