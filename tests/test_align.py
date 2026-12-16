@@ -863,7 +863,9 @@ def test_a_curve_op_declares_every_file_it_and_its_parts_write_or_remove(project
         (artifacts / theirs).unlink()
 
 
-def test_an_overwriting_loop_takes_what_an_earlier_run_left_by_its_real_path(project):
+def test_an_overwriting_loop_takes_what_an_earlier_run_left_by_its_real_path(project, monkeypatch):
+    # Submit refuses a GPU op first on a core without CUDA; nothing here runs.
+    monkeypatch.setattr(dispatch._core, "cuda_enabled", lambda: True)
     _scan(project, "a", [0.0, 90, 180, 270])
     save_h5(project.work_dir / "c.h5", {"tag": "a"}, theta_deg=np.zeros(4))
     artifacts = project.work_dir / "artifacts"
@@ -899,7 +901,9 @@ def test_an_overwriting_loop_takes_what_an_earlier_run_left_by_its_real_path(pro
     assert target.read_text() == "earlier" and twin.resolve() == target
 
 
-def test_a_curve_op_refuses_a_file_it_writes_or_removes_through_a_link_out_of_the_work_directory(project):
+def test_a_curve_op_refuses_a_file_it_writes_or_removes_through_a_link_out_of_the_work_directory(project, monkeypatch):
+    # Submit refuses a GPU op first on a core without CUDA; nothing here runs.
+    monkeypatch.setattr(dispatch._core, "cuda_enabled", lambda: True)
     _scan(project, "a", [0.0, 90, 180, 270])
     save_h5(project.work_dir / "c.h5", {"tag": "a"}, theta_deg=np.zeros(4))
     (project.work_dir / "artifacts").mkdir()
