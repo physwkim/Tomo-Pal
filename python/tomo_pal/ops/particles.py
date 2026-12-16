@@ -31,7 +31,9 @@ from tomo_pal import Refused
 from tomo_pal.artifacts import load_h5, save_h5
 from tomo_pal.dispatch import Context
 from tomo_pal.ops.energy import StackParams, StackResult, _stack_out, _stack_reads, _stamp, registered_volumes, stack_keys, stacked
+from tomo_pal.ops.export import _within
 from tomo_pal.ops.registry import InPath, OptOutPath, OutputParams, Result, ZRange, op
+from tomo_pal.ops.volume import data
 from tomo_pal.project import Project, Tag
 
 
@@ -436,7 +438,15 @@ def layer_rows(path: Path, margin: int) -> tuple[int, int]:
     return max(0, int(r.min()) - margin), min(len(t), int(r.max()) + 1 + margin)
 
 
-@op("particles.segment", cost="job", params=SegmentParams, result=SegmentResult, default_out=_segment_out, scans=())
+def _bind_segment(p: SegmentParams, project: Project) -> SegmentParams:
+    path = project.work_dir / p.volume
+    # The dispatcher refuses a missing volume.
+    if p.z is not None and path.exists():
+        _within(p.z, data(path).shape[0])
+    return p
+
+
+@op("particles.segment", cost="job", params=SegmentParams, result=SegmentResult, default_out=_segment_out, bind=_bind_segment, scans=())
 def segment(ctx: Context, p: SegmentParams) -> SegmentResult:
     """Particles of reconstruction `volume`, taken below the absorption edge
     where they are the brightest phase: x = (v - local background) /

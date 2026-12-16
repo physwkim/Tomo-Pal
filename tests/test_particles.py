@@ -232,6 +232,17 @@ def test_a_table_is_refused_a_file_that_is_no_segmentation(project):
         dispatch.validate(REGISTRY["particles.table"], {"series": "s", "segmentation": str(bare), "voxel_um": VX}, project)
 
 
+def test_a_segment_is_refused_slices_past_the_volume(project):
+    vol = project.work_dir / "v.h5"
+    with h5py.File(vol, "w") as f:
+        f["exchange/data"] = np.zeros((6, 8, 8), np.float32)
+    op = REGISTRY["particles.segment"]
+    for z in ((10, 12), (4, 7)):
+        with pytest.raises(Refused, match=rf"slices \[{z[0]}, {z[1]}\) are outside the 6-slice volume"):
+            dispatch.validate(op, {"volume": str(vol), "voxel_um": VX, "z": z}, project)
+    assert dispatch.validate(op, {"volume": str(vol), "voxel_um": VX, "z": (0, 6)}, project).z == (0, 6)
+
+
 def test_a_particle_with_no_core_voxel_has_spectra_of_none():
     # The highest label's particle lies outside the core, here all of it.
     core = np.zeros((4, 4, 4), np.int32)
