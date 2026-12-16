@@ -416,6 +416,20 @@ def test_a_job_refused_for_what_exists_is_submitted_again_with_overwrite_on_a_ye
         assert (got, sent, failed) == (None, [{"volume": "v.h5"}], ["out: v_bin2.h5 exists; pass overwrite to replace it"])
 
 
+def test_a_call_on_a_project_file_half_edited_is_told_as_its_failure(app, scene):
+    runner, failed, told = Runner(scene, lambda q: False), [], []
+    runner.failed.connect(lambda op, m: failed.append((op, m)))
+    scene.path.write_text("[project\n")
+    try:
+        assert runner.submit("export.bin", {"volume": "v.h5"}) is None
+        runner.run("log.tail", {}, lambda r: pytest.fail("ran"), failed=told.append)
+        assert pump(app, 10, lambda: told)
+    finally:
+        runner.shutdown()
+    why = "TOMLDecodeError: Expected ']' at the end of a table declaration (at line 1, column 9)"
+    assert failed == [("export.bin", why), ("log.tail", why)] and told == [why]
+
+
 def test_shutdown_cancels_the_call_running_and_nothing_is_told_after(app, project, monkeypatch):
     started, gate, ran, tokens, done, failed, ended = threading.Event(), threading.Event(), [], [], [], [], []
     monkeypatch.setattr(dispatch, "run", _blocking_run(started, gate, ran, tokens))

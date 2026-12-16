@@ -14,11 +14,10 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable
 
-from pydantic import ValidationError
 from silx.gui import qt
 from silx.gui.utils.concurrent import submitToQtMainThread
 
-from tomo_pal import Exists, TomoPalError, _core, dispatch, jobs
+from tomo_pal import Exists, _core, dispatch, jobs
 from tomo_pal.dispatch import message
 from tomo_pal.gui import prompts
 from tomo_pal.jobs import JobState
@@ -150,13 +149,13 @@ class Runner(qt.QObject):
             on_qt(done, r)
 
         # What exists is asked about now, within the press that asked for the
-        # call; the run reports any other refusal itself.
+        # call; the run reports whatever else the check raises.
         try:
             dispatch.validate(dispatch.lookup(name, job=False), params, self.project)
         except Exists as e:
             replace(e, True)
             return
-        except (TomoPalError, ValidationError, OSError):
+        except Exception:
             pass
         (self._gpu if REGISTRY[name].gpu else self._cpu).submit(work)
 
@@ -173,7 +172,8 @@ class Runner(qt.QObject):
 
     def submit(self, name: str, params: dict[str, Any]) -> JobState | None:
         """Start job op `name`, or answer with the done job that ran these
-        params (`jobs.answering`); None, with `failed` emitted, when refused."""
+        params (`jobs.answering`); None, with `failed` emitted, when refused or
+        failing."""
         try:
             caller = "agent" if prompts.by_agent() else "gui"
             st = jobs.answering(self.project, name, params) or jobs.submit(self.project, name, params, caller)
@@ -182,7 +182,7 @@ class Runner(qt.QObject):
                 return self.submit(name, {**params, "overwrite": True})
             self.failed.emit(name, message(e))
             return None
-        except (TomoPalError, ValidationError, OSError) as e:
+        except Exception as e:
             self.failed.emit(name, message(e))
             return None
         self.submitted.emit(st)
