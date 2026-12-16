@@ -25,6 +25,7 @@ mod h5;
 mod import;
 
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -387,10 +388,12 @@ fn chain(path: &Path) -> Vec<PathBuf> {
 /// A fly scan folder holding the camera h5 instead of TIFFs: its metadata.
 const DB_META: &str = "metadata_from_db.txt";
 
-/// `<dir>/../<scan>.dat` for a `<scan>_proj` folder.
+/// `<dir>/../<scan>.dat` for a `<scan>_proj` folder, `<scan>` UTF-8 or not.
 fn step_dat(dir: &Path) -> Option<PathBuf> {
-    let stem = dir.file_name()?.to_str()?.strip_suffix("_proj")?;
-    Some(dir.with_file_name(format!("{stem}.dat")))
+    let stem = dir.file_name()?.as_encoded_bytes().strip_suffix(b"_proj")?;
+    // SAFETY: split just before UTF-8 "_proj" and joined to UTF-8 ".dat".
+    let dat = unsafe { OsString::from_encoded_bytes_unchecked([stem, b".dat"].concat()) };
+    Some(dir.with_file_name(dat))
 }
 
 fn rel(root: &Path, path: &Path) -> String {
