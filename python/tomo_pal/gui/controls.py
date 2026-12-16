@@ -12,6 +12,7 @@ thread only."""
 
 from __future__ import annotations
 
+import html
 import re
 from typing import Any, Callable
 
@@ -27,7 +28,7 @@ _TAG = re.compile(r"<[^>]+>")
 
 
 def _plain(text: str) -> str:
-    return _TAG.sub("", text).strip()
+    return html.unescape(_TAG.sub("", text)).strip()
 
 
 def _kind(w: qt.QObject) -> str | None:

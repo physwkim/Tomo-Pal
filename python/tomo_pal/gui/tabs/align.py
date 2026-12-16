@@ -5,6 +5,7 @@ figure it was read from."""
 
 from __future__ import annotations
 
+import html
 import json
 from pathlib import Path
 
@@ -20,7 +21,7 @@ from tomo_pal.gui.tabs.base import BAD, GOOD, WARN, Tab, badge, button, dspin, f
 from tomo_pal.gui.viewer import clicked
 from tomo_pal.jobs import JobState
 from tomo_pal.mcp import figures
-from tomo_pal.ops.curve import _moved_from, runout, stage_mean
+from tomo_pal.ops.curve import PLATEAU_EVALS, PLATEAU_GAIN, _moved_from, runout, stage_mean
 from tomo_pal.ops.registry import REGISTRY, Result
 from tomo_pal.ops.volume import provenance
 from tomo_pal.project import ProjectFile, under
@@ -745,14 +746,18 @@ class AlignTab(Tab):
         if r.get("seed_gain") is not None:
             head += f"; the stage curve gave the band focus {r['seed_gain']:+.0%}"
         last = levels[-1]
+        # L-BFGS-B's, as "CONVERGENCE: REL_REDUCTION_OF_F_<=_FACTR*EPSMCH", in a rich-text label.
+        stop = html.escape(last["message"])
         if r["converged"]:
-            badge(self.verdict, f"{head}; converged", GOOD)
+            gain = last.get("tail_gain")
+            flat = f", focus {gain:+.2%} over the last {PLATEAU_EVALS}" if gain is not None and gain < PLATEAU_GAIN else ""
+            badge(self.verdict, f"{head}; converged ({stop}{flat})", GOOD)
         elif railed := last["railed"]:
             # A frames level can rail thousands of frames.
             named = ", ".join(railed[:3]) + (f" and {len(railed) - 3} more" if len(railed) > 3 else "")
             badge(self.verdict, f"{head}; not converged: {named} at the bound", WARN)
         else:
-            badge(self.verdict, f"{head}; not converged: {last['message']}", WARN)
+            badge(self.verdict, f"{head}; not converged: {stop}", WARN)
 
     def _show_geometry(self, st: JobState) -> None:
         """The last cycle's roll scan as a roll scan shows, every cycle's on

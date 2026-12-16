@@ -2908,6 +2908,41 @@ def test_a_curve_climb_shows_each_levels_focus_and_its_curve_feeds_the_roll_scan
     assert "it is scan s_curve's" in at.verdict.text()
 
 
+@pytest.mark.parametrize(
+    "message, tail_gain, said",
+    [
+        # Stopped at its cap, the focus flat over its last evaluations.
+        (
+            "STOP: TOTAL NO. of ITERATIONS REACHED LIMIT",
+            2.23e-4,
+            "converged (STOP: TOTAL NO. of ITERATIONS REACHED LIMIT, focus +0.02% over the last 20)",
+        ),
+        # L-BFGS-B's own convergence, the focus still rising at its end.
+        (
+            "CONVERGENCE: REL_REDUCTION_OF_F_<=_FACTR*EPSMCH",
+            4.1e-3,
+            "converged (CONVERGENCE: REL_REDUCTION_OF_F_<=_FACTR*EPSMCH)",
+        ),
+    ],
+    ids=["cap_on_a_plateau", "optimizer_converged"],
+)
+def test_a_converged_climb_says_why_its_last_level_stopped_to_its_user_and_an_agent(app, win, message, tail_gain, said):
+    win.set_context(tag="s")
+    at = win.tabs["Align"]
+    r = _climbed("c.h5", message=message)
+    r["levels"][-1]["tail_gain"] = tail_gain
+    st = JobState(
+        id="j", project="", op="align.curve_climb", params={"tag": "s"}, caller="mcp", gpu=None, status="done",
+        created="", result=r,
+    )
+    win.show_tab("Align")
+    at.on_job(st)
+    shown = qt.QTextDocument()
+    shown.setHtml(at.verdict.text())
+    assert shown.toPlainText().endswith(f"; {said}")
+    assert _remote(app, win, "controls", scope="Align")["says"]["verdict"].endswith(f"; {said}")
+
+
 def test_a_curve_loop_shows_each_rounds_focus_and_its_last_curve_feeds_the_roll_scan(app, win, monkeypatch):
     win.set_context(tag="s")
     at, submitted = win.tabs["Align"], []

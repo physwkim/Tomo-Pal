@@ -488,7 +488,9 @@ Chemistry의 피팅이 온다.
      band focus를 그 단계 시작값에 대한 비로 이어 그리고, 오른 center와
      focus 변화, 수렴 여부를 보인다. 단계는 L-BFGS-B가 수렴했거나, 평가 상한에
      멈췄어도 마지막 20번 평가에서 최고 focus가 0.1% 미만 올랐으면(`tail_gain`,
-     curve rule의 `min_gain`) 수렴한 것이다. 수렴하지 않았으면 경계에 닿은
+     curve rule의 `min_gain`) 수렴한 것이다. 수렴했으면 마지막 단계가 멈춘 까닭으로
+     L-BFGS-B의 message를, focus가 평평해서였으면 마지막 20번의 상승도 함께 적는다
+     (`converged (STOP: …, focus +0.02% over the last 20)`). 수렴하지 않았으면 경계에 닿은
      parameter를(셋이 넘으면 앞의 셋과 나머지 개수), 없으면 L-BFGS-B의
      message를 적는다.
      "Hold-out"은 같은 volume과 method 칸의 방식(climb 또는 loop),
