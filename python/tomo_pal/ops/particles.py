@@ -24,7 +24,7 @@ from pathlib import Path
 import h5py
 import numpy as np
 from numpy.fft import irfftn, rfftn
-from pydantic import Field
+from pydantic import Field, ValidationError
 from scipy import ndimage
 
 from tomo_pal import Refused
@@ -527,11 +527,19 @@ def labels_on(
 
 
 def _segmentation(path: str) -> None:
-    """Refused unless `path` is particles.segment's file."""
+    """Refused unless `path` is particles.segment's file, told by the result
+    its meta records: a table holds voxel_um, labels and solid as well."""
     with h5py.File(path, "r") as f:
         held = json.loads(f.attrs.get("meta", "{}"))
-        if "voxel_um" not in held or not {"labels", "solid"} <= set(f):
-            raise Refused(f"{Path(path).name} is not a segmentation of particles.segment")
+    for by, result in (("particles.segment", SegmentResult), ("particles.table", TableResult), ("particles.pair", PairResult)):
+        try:
+            result.model_validate(held)
+        except ValidationError:
+            continue
+        if by == "particles.segment":
+            return
+        raise Refused(f"{Path(path).name} is {by}'s file, not a segmentation of particles.segment")
+    raise Refused(f"{Path(path).name} is not a segmentation of particles.segment")
 
 
 def _bind_table(p: TableParams, project: Project) -> TableParams:

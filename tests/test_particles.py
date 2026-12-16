@@ -171,6 +171,9 @@ def test_the_ops_follow_the_particles_of_a_series_into_itself(stacked, run_job):
     assert tab.artifacts == [str(p.work_dir / "artifacts/s_particle_table.h5")]
     with pytest.raises(Refused, match="structure_particles.h5 is not a table of particles.table"):
         run_job(p, "particles.pair", {"table": seg.artifacts[0], "series_b": "s"})
+    # A table holds voxel_um, labels and solid as a segmentation does; refused at its submit.
+    with pytest.raises(Refused, match="s_particle_table.h5 is particles.table's file, not a segmentation of particles.segment"):
+        dispatch.validate(REGISTRY["particles.table"], {"series": "s", "segmentation": tab.artifacts[0], "voxel_um": VX, "overwrite": True}, p)
     with h5py.File(tab.artifacts[0], "r") as f:
         assert f["labels"].shape == f["ncm"].shape and set(np.unique(f["labels"][()])) == {0, 1, 2}
     pr = run_job(p, "particles.pair", {"table": tab.artifacts[0], "series_b": "s", "turn_max_deg": 0.5})
