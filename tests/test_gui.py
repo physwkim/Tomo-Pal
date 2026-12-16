@@ -1559,6 +1559,38 @@ def test_a_start_error_is_said_on_the_console_else_in_a_message_box(app, monkeyp
     assert said == [] if console else len(said) == 1
 
 
+def test_the_gui_asking_its_user_for_a_new_project_refuses_an_agent_and_opens_one_project_open_made(
+    app, monkeypatch, tmp_path
+):
+    from tomo_pal.gui import app as gui_app
+
+    path = tmp_path / "w" / "project.toml"
+    monkeypatch.setattr(launch, "pin", lambda gpu: None)
+    told = []
+
+    def asked(dialog):
+        with pytest.raises(TomoPalError) as e:
+            _elsewhere(app, lambda: remote.call(path, "controls", {"scope": "Window"}))
+        told.append(str(e.value))
+        return qt.QDialog.Rejected
+
+    with monkeypatch.context() as m:
+        m.setattr(NewProjectDialog, "exec", asked)
+        assert gui_app.main(["--project", str(path)]) == 1
+    assert told == [
+        f"the GUI on {path} waits in its New project dialog for its user to create the project: "
+        "create it with project_open, and the GUI opens on it"
+    ]
+    with pytest.raises(remote.NoGui):
+        remote.call(path, "state")
+    # Made meanwhile, as project_open makes it, it is the dialog's project.
+    d = NewProjectDialog(str(path))
+    qt.QTimer.singleShot(100, lambda: Project.create(path, str(tmp_path / "raw"), "tomo", True))
+    qt.QTimer.singleShot(10000, d.reject)
+    assert d.exec() == qt.QDialog.Accepted
+    assert d.project.path == path and (d.project.data.geometry.kind, d.project.data.energy) == ("tomo", Energy())
+
+
 def test_open_project_closes_the_window_as_quit_does_and_starts_nothing_in_its_slot(app, scene, monkeypatch):
     from tomo_pal.gui.window import MainWindow
 

@@ -16,7 +16,10 @@ tomo-pal-gui --project ~/work/lamino_pal_guide/project.toml
 raw root에서 찾은 scan의 energy가 여럿이면 XANES를 미리 고른다(0.15 eV 안의
 값은 한 energy: step scan의 E0는 설정값, fly scan의 것은 읽은 값이다). tilt는
 metadata에 없어서 geometry는 직접 고른다. 띄운 뒤에는 File ▸ Open project…로
-바꾼다. GUI는 그 프로젝트의 GPU에 묶여 다시 실행된다.
+바꾼다. GUI는 그 프로젝트의 GPU에 묶여 다시 실행된다. New project 창이 떠 있는
+동안 agent의 `gui_*` 호출은 창이 사용자를 기다린다는 말과 함께 거절된다. 그 사이
+agent가 `project_open`으로 같은 `project.toml`을 만들면 창이 닫히고 GUI가 그
+프로젝트로 열린다.
 
 ## 0. 화면 구성
 

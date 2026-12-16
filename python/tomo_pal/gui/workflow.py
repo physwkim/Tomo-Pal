@@ -124,7 +124,8 @@ class WorkflowBar(qt.QFrame):
 class NewProjectDialog(qt.QDialog):
     """A project created in one of the four workflows; the raw root's scans
     suggest the energy, nothing the geometry. `path`: project.toml's, else a
-    work directory is asked for."""
+    work directory is asked for; created there by another process, as
+    project_open creates it, it is the project."""
 
     def __init__(self, path: str | None = None, parent: qt.QWidget | None = None):
         super().__init__(parent, windowTitle="New project")
@@ -155,6 +156,11 @@ class NewProjectDialog(qt.QDialog):
             grid.addWidget(b, 1 + xanes, 1 + KINDS.index(kind))
         self.cards.button(WORKFLOWS.index(("lamino", False))).setChecked(True)
         self.cards.idToggled.connect(lambda *_: self._ready())
+        if path is not None:
+            made = qt.QTimer(self, interval=500)
+            made.timeout.connect(self._made_elsewhere)
+            self.finished.connect(made.stop)
+            made.start()
 
         note = qt.QLabel(
             "Written to project.toml as [geometry] kind and [energy]; changed later in the window's header.",
@@ -212,6 +218,16 @@ class NewProjectDialog(qt.QDialog):
         self.error.clear()
         self.create_button.setText(f"Create {NAMES[self.chosen()]} project")
         self.create_button.setEnabled(bool(self.raw.text() and (self.path or self.work.text())))
+
+    def _made_elsewhere(self) -> None:
+        if not os.path.exists(self.path):
+            return
+        try:
+            self.project = Project(self.path)
+        except (TomoPalError, OSError, ValueError) as e:
+            self.error.setText(f"{self.path}: {message(e)}")
+            return
+        self.accept()
 
     def _create(self) -> None:
         path = self.path or os.path.join(self.work.text(), "project.toml")

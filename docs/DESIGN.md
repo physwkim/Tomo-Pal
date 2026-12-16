@@ -399,7 +399,10 @@ viewer에서는 `gui_click`이 data pixel에 클릭·더블클릭·drag를 canva
 맨 위 줄은 프로젝트의 workflow(geometry Tomo|Lamino, energy Single|XANES)를
 보여주고 `project.workflow`로 바꾼다. 새 프로젝트는 New project 창이 네
 workflow 중 하나로 만든다. raw root scan의 energy가 여럿이면 XANES를 제안하고,
-tilt는 metadata에 없어 geometry는 제안하지 않는다.
+tilt는 metadata에 없어 geometry는 제안하지 않는다. 그 창이 떠 있는 동안 GUI는 project의
+socket을 열어 agent의 명령마다 까닭을 말하며 거절한다: 그 물음은 agent의 press가 낸 것이
+아니어서 `answers`로 답할 곳이 없다. 그 사이 `project_open`이 그 `project.toml`을 만들면
+창은 그것을 새 프로젝트로 받는다.
 
 그 아래 bar는 선택한 group 상태를 보여준다: 보고 있는 scan의 center
 ✓(rings/halves/sweep/eye/curve/agent), scan을 고르지 않았으면 center가 정해진 scan 수 n/m,
