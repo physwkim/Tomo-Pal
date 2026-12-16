@@ -39,6 +39,12 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: the tag is pyproject.toml's version
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        run: |
+          v=$(python -c "import tomllib; print(tomllib.load(open('pyproject.toml', 'rb'))['project']['version'])")
+          [ "$GITHUB_REF_NAME" = "v$v" ] || { echo "::error::tag $GITHUB_REF_NAME is not pyproject.toml's version $v"; exit 1; }
       - uses: ilammy/msvc-dev-cmd@v1
       # Git's usr\bin, whose link is coreutils', sits ahead of MSVC on PATH.
       - run: '"CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=${env:VCToolsInstallDir}bin\HostX64\x64\link.exe" >> $env:GITHUB_ENV'
