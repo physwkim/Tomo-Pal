@@ -678,13 +678,16 @@ def test_a_reconstruction_uses_the_gpus_tomoxide_spreads_it_over_to_its_gain(rec
     assert align.recon_gpus(recipe, shape, tilt, cli, depth) == used
 
 
-def test_only_the_reconstructions_tomoxide_spreads_take_several_gpus():
+def test_only_the_work_tomoxide_spreads_takes_several_gpus():
     assert {n for n, o in REGISTRY.items() if o.max_gpus and not n.startswith("test.")} == {
         "recon.run",
         "recon.compare",
         "recon.split",
         "align.angle_sweep",
         "align.roll_apply",
+        "align.curve_climb",
+        "align.curve_holdout",
+        "align.geometry_loop",
     }
 
 
@@ -698,6 +701,15 @@ def test_only_the_reconstructions_tomoxide_spreads_take_several_gpus():
         ("recon.compare", {"tag": "w", "tilt_deg": 20.0, "recipe": RECIPE, "variants": [{}, {"algorithm": "fbp"}]}, 14),
         ("align.angle_sweep", {"tag": "w"}, 1),
         ("align.tilt_scan", {"tag": "w"}, 1),
+        ("align.curve_climb", {"tag": "w", "volume": "v.h5", "new_tag": "m", "z": [0, 100]}, 2),
+        ("align.curve_climb", {"tag": "s", "volume": "v.h5", "new_tag": "m"}, 1),
+        ("align.curve_loop", {"tag": "w", "volume": "v.h5", "new_tag": "m"}, 1),
+        ("align.geometry_loop", {"tag": "w", "volume": "v.h5", "new_tag": "m"}, 2),
+        ("align.geometry_loop", {"tag": "w", "volume": "v.h5", "new_tag": "m", "method": "rounds"}, 1),
+        ("align.curve_holdout", {"tag": "w", "volume": "v.h5", "new_tag": "m"}, 2),
+        # Each half holds one of the two frames: half the work, one GPU's.
+        ("align.curve_holdout", {"tag": "w", "volume": "v.h5", "new_tag": "m", "z": [0, 100]}, 1),
+        ("align.curve_holdout", {"tag": "w", "volume": "v.h5", "new_tag": "m", "method": "loop"}, 1),
     ],
 )
 def test_a_job_takes_no_more_gpus_than_its_call_is_spread_over(project, op, params, used):
