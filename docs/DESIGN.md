@@ -342,24 +342,35 @@ card는 거절) 목록으로 하여 자신을 다시 실행하고(`jobs._hand_ov
 프로세스가 어떻게 끝나든(정상, 실패, 취소, 죽음) 끝날 때 풀린다. op의
 `prepare`(recon.run의 CLI 빌드)는 GPU를 잡기 전에 돈다(`dispatch.prepare_job`).
 
-`Op.max_gpus`는 call의 recipe, geometry와 scan의 크기로 tomoxide 0.16이 일을 나눠
-실제로 빨라지는 GPU 수를 센다(`align.recon_gpus`). RTX 5090 두 장에서 잰 결과:
-laminography의 fbp·linerec은 출력 행을 tile로 나눠 한 round에 장치마다 tile 하나씩
-돌리는데, tile 하나는 2³¹의 88%까지의 voxel(`cuda::lamino_ncz`)을 담으므로 volume이
-tile 하나에 들면 첫 장치만 쓴다. 정사각 detector에 20°면 폭 약 1212 이상(bin 1)에서
-나뉘고, 640×2048, 721장의 CLI recon은 12.8 s에서 13.9 s이던 것이 두 장에서 10.0 s,
-10.6 s였고 volume은 같았다. 1024×1024(bin 2)는 두 장을 줘도 7.7 s 그대로였고 둘째
-GPU는 놀았다. `recon.run`의 CLI는 h5 출력을 process로 shard하지 않고(TIFF만),
-parallel-beam fbp·linerec을 phase retrieval 없이 첫 장치에서 stream한다. paganin을 켜면
-나뉘어 1024×1024에서 17.5 s가 14.1 s였다. 프로세스 안의 parallel-beam fbp(8행 chunk,
-3.9 s → 4.1 s), gridrec(96 s → 101 s), laminography sirt(각도를 나눠 23 s → 32 s)는
-두 장에 나뉘지만 빨라지지 않아 하나로 센다. fourierrec(project 기본값)·lprec·다른
-iterative 방법은 첫 장치만 쓴다. 그래서 `recon.run`, `recon.compare`, `recon.split`,
-`align.angle_sweep`, `align.roll_apply`만 recipe와 크기가 위에 들 때 여러 GPU를
-잡는다. `align.center_halves`(parallel-beam band), tilt·roll scan(fourierrec 고정),
-`align.center_compare`, `align.curve_measure`(reprojector), band focus로 도는 curve
-loop·climb·holdout·geometry loop(마지막 `recon.run`만 나눌 수 있으나 job은 GPU를
-끝까지 쥔다), texture op(reprojector, `median3d`)는 GPU 하나를 잡는다.
+`Op.max_gpus`는 call의 recipe, geometry와 scan의 크기로 tomoxide가 일을 나눠
+실제로 빨라지는 GPU 수를 센다(`align.recon_gpus`). tomoxide는 여러 장치에 나누는 일을
+한 규칙으로 나눈다: 장치마다 `MIN_PART_WORK`(출력 voxel × 투영 수로 2²⁸) 이상이
+돌아갈 만큼만 나눈다. RTX 5000 Ada에서 pouch scan(1800장, 1024²)을 CLI로 잰 결과:
+laminography fbp는 44°에서 한 장 28.6 s, 두 장 23.2 s, 세 장 21.4 s였다. 그래서
+laminography의 fbp·linerec은 행이 장치마다 `MIN_PART_WORK`를 줄 만큼 세고, 실제
+크기면 빈 GPU 전부다. laminography fourierrec(project 기본값)은 나뉘어 세 장이 각자
+일했지만 한 장부터 세 장까지 20 s 그대로였고, 2048²에서는 host 경로로 한 장에서
+돌았다(116 s). parallel-beam CLI stream은 fbp 약 6.5 s, fourierrec 약 6.9 s로 장 수와
+상관없었다. CLI는 h5 출력을 process로 shard하지 않는다(TIFF만). paganin을 켠
+parallel-beam fbp·linerec CLI는 행마다 나뉘어 RTX 5090 두 장에서 1024×1024가 17.5 s에서
+14.1 s였다. 프로세스 안의 parallel-beam fbp(8행 chunk, 3.9 s → 4.1 s), gridrec(96 s →
+101 s), laminography sirt(각도를 나눠 23 s → 32 s)는 RTX 5090 두 장에 나뉘지만 빨라지지
+않았고, lprec과 프로세스 안의 parallel-beam fourierrec은 나뉘지만 재지 않았다. 이들은
+하나로 센다.
+
+band focus는 band의 행을 장치마다 나눈다. 같은 scan의 200-slice band에서 한 번의
+계산이 한 장 1.98 s, 두 장 1.38 s, 세 장 1.22 s였고, `align.curve_climb`은 그 band에서
+한 장 618 s, 두 장 495 s였다. `align.curve_loop`은 round 대부분이 한 장에서 도는
+reprojector라 201 s와 190 s였다. 그래서 climb(과 climb으로 도는 holdout·geometry
+loop)은 tomoxide가 나누는 만큼, 많아야 두 장(`curve.CLIMB_GPUS`)을 잡는다. job은 잡은
+GPU를 끝까지 쥐므로 나머지는 GUI와 다른 job에 남긴다.
+
+그래서 `recon.run`, `recon.compare`, `recon.split`, `align.angle_sweep`,
+`align.roll_apply`는 recipe와 크기가 위에 들 때, `align.curve_climb`,
+`align.curve_holdout`, `align.geometry_loop`은 climb으로 돌 때 여러 GPU를 잡는다.
+`align.center_halves`(parallel-beam band), tilt·roll scan(fourierrec 고정),
+`align.center_compare`, `align.curve_measure`(reprojector), `align.curve_loop`,
+texture op(reprojector, `median3d`)는 GPU 하나를 잡는다.
 
 ## 6. GUI (napari + silx)
 
