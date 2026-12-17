@@ -15,7 +15,7 @@ from napari.layers import Points
 from silx.gui import qt
 
 from tomo_pal import Refused, artifacts
-from tomo_pal.gui import prompts
+from tomo_pal.gui import colormaps, prompts
 from tomo_pal.gui.charge3d import Charge3D
 from tomo_pal.gui.filled import Filled
 from tomo_pal.gui.tabs.base import GOOD, WARN, Tab, badge, button, dspin, floats, refill, spin
@@ -26,6 +26,8 @@ from tomo_pal.ops.chem import FitParams, FitResult, fit_holds, fit_params, fits
 from tomo_pal.ops.energy import _stamp, stack_keys, stacked
 from tomo_pal.ops.texture import grains
 from tomo_pal.render import opened, window
+
+colormaps.register()  # the maps' coolwarm, and BL7C's two HSV ramps a layer can take
 
 # The viewer's layers, bottom to top: the stack at one energy, then each map's
 # dataset in the fit.
