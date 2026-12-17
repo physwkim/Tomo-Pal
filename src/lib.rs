@@ -51,15 +51,19 @@ mod python {
         cfg!(feature = "cuda")
     }
 
-    /// The devices tomoxide runs CUDA work on: `TOMOXIDE_CUDA_DEVICES`, else
-    /// every visible one; none without the `cuda` feature or a device CUDA
-    /// shows, where tomoxide's own list falls back to device 0.
+    /// The devices tomoxide runs this process's CUDA work on outside a
+    /// `Devices` block: `TOMOXIDE_CUDA_DEVICES`, else every visible one;
+    /// none without the `cuda` feature or a device CUDA shows, where
+    /// tomoxide's own list falls back to device 0.
     #[pyfunction]
     fn cuda_devices() -> Vec<i32> {
         if tomoxide::cuda::device_name().is_none() {
             return Vec::new();
         }
-        tomoxide::cuda::selected_devices()
+        // Read on a thread of its own, which no `Devices` block is around.
+        std::thread::spawn(tomoxide::cuda::selected_devices)
+            .join()
+            .expect("selected_devices does not panic")
     }
 
     fn bl7c_err(e: bl7c::Error) -> PyErr {

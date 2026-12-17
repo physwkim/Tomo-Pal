@@ -556,6 +556,26 @@ def test_a_parallel_beam_band_roundtrips_without_a_tilt(tmp_path):
     assert Project(p.path).data.group[0].z_band == ZBand(z=(2, 5), bin=2, tilt_deg=None, depth=8)
 
 
+@pytest.mark.parametrize(
+    "roles, cards",
+    [
+        ({}, None),
+        ({"interactive": 0, "batch": [1, 2, 3]}, None),  # the roles' defaults: every GPU
+        ({"interactive": 2}, [1, 2, 3]),
+        ({"interactive": 1, "batch": [1, 3]}, [1, 3]),
+        ({"batch": []}, [0]),
+    ],
+)
+def test_a_file_of_the_gpu_roles_reads_as_the_gpus_they_name_together(project, roles, cards):
+    data = tomllib.loads(project.path.read_text(encoding="utf-8"))
+    data["gpu"] = roles
+    project.path.write_text(tomli_w.dumps(data), encoding="utf-8")
+    assert Project(project.path).data.gpu.cards == cards
+    # Written back in the one key.
+    project.commit(lambda f: None)
+    assert tomllib.loads(project.path.read_text(encoding="utf-8")).get("gpu", {}) == ({} if cards is None else {"cards": cards})
+
+
 def test_a_tomo_project_holds_no_tilt(tmp_path):
     (tmp_path / "raw").mkdir()
     p = Project.create(tmp_path / "w" / "project.toml", str(tmp_path / "raw"), kind="tomo")

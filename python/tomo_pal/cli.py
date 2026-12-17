@@ -2,7 +2,7 @@
 
 A job op is submitted as a job, which the GUI lists and can cancel, to take
 GPUs of those `--gpu` or the shell's TOMOXIDE_CUDA_DEVICES names, else of the
-batch GPUs, and followed here to its end: its progress and out.log on
+project's, and followed here to its end: its progress and out.log on
 stderr, Ctrl-C its cancel. Ctrl-C cancels a call that is no job too. `tomo-pal job <dir>` is the body of a job that `jobs.submit` started.
 """
 
@@ -37,8 +37,9 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument(
         "--gpu",
         type=_cards,
-        help="the batch GPUs a GPU job op may take, as N or N,M,…: the machine's cards of those numbers as the "
-        "project's [gpu] counts them; default those TOMOXIDE_CUDA_DEVICES names, else every batch GPU",
+        help="the GPUs a GPU job op may take, as N or N,M,…: the machine's cards of those numbers as the "
+        "project's [gpu] counts them; default those TOMOXIDE_CUDA_DEVICES names, else every one the project's [gpu] "
+        "cards names (all, unset)",
     )
     j = sub.add_parser("job")
     j.add_argument("dir")
@@ -57,9 +58,6 @@ def main(argv: list[str] | None = None) -> int:
         project = Project(a.project)
         op = REGISTRY.get(a.op)
         job = op is not None and op.cost == "job"
-        if op is not None and op.gpu and not job:
-            # Before stdin is read: the process this becomes reads the params.
-            launch.pin(lambda: project.data.gpu.interactive)
         if a.params is None:
             params = {}
         else:

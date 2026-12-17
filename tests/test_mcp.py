@@ -18,7 +18,7 @@ from pydantic import Field
 from test_align import _group
 from test_recon import _scan
 
-from tomo_pal import dispatch, jobs, launch, remote
+from tomo_pal import dispatch, gpus, jobs, launch, remote
 from tomo_pal.mcp import figures
 from tomo_pal.mcp.figures import FIGURES
 from tomo_pal.render import to_u8, window
@@ -449,7 +449,7 @@ async def test_project_open_opens_or_creates_and_resources_follow_it(project, tm
         assert r.is_error and f"exists with raw root {project.raw_root}" in r.content[0].text
         r = await c.call_tool("project_open", {"path": str(project.path)})
         info = r.structured_content
-        assert (info["work_dir"], info["process_gpu"]) == (str(project.work_dir), dispatch.process_gpu())
+        assert (info["work_dir"], info["gpus"]) == (str(project.work_dir), dispatch.allowed_gpus(project))
         await c.call_tool("log_tail", {"n": 1})
         toml = (await c.read_resource("lamino://project")).contents[0].text
         log = (await c.read_resource("lamino://log")).contents[0].text
@@ -485,7 +485,7 @@ def _env():
     return {k: v for k, v in os.environ.items() if k != launch.ENV}
 
 
-async def test_the_stdio_server_answers_once_it_has_pinned_its_gpu(project):
+async def test_the_stdio_server_answers_on_its_project(project):
     server = StdioServerParameters(
         command=sys.executable, args=["-m", "tomo_pal.mcp", "--project", str(project.path)], env=_env()
     )
@@ -496,14 +496,19 @@ async def test_the_stdio_server_answers_once_it_has_pinned_its_gpu(project):
 
 @pytest.mark.gpu
 @pytest.mark.gpus(2)
-async def test_the_stdio_server_runs_on_the_projects_interactive_gpu(project):
-    project.commit(lambda f: setattr(f.gpu, "interactive", 1))
+async def test_the_stdio_server_takes_the_gpus_the_project_names(project):
+    project.commit(lambda f: setattr(f.gpu, "cards", [1]))
     server = StdioServerParameters(
         command=sys.executable, args=["-m", "tomo_pal.mcp", "--project", str(project.path)], env=_env()
     )
     async with Client(server) as c:
         r = await c.call_tool("project_info", {})
-    assert (r.structured_content["path"], r.structured_content["process_gpu"]) == (str(project.path), 1)
+        assert (r.structured_content["path"], r.structured_content["gpus"]) == (str(project.path), [1])
+        r = await c.call_tool("project_gpus", {"cards": None})
+        assert not r.is_error and r.structured_content["previous"] == [1]
+        r = await c.call_tool("project_info", {})
+    # Every one CUDA shows it.
+    assert r.structured_content["gpus"] == [n for n in range(len(gpus.cards())) if gpus.shown(n)]
 
 
 def test_an_unreadable_project_stops_the_server(tmp_path):

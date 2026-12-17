@@ -266,8 +266,8 @@ job이 끝나며 남긴 그대로(`project_left`, 도는 동안 그 job 말고 �
   `--progress_json`).
 - job 프로세스는 `python -m tomo_pal.cli job <dir>`이고 `dispatch.run_job`으로
   op를 돌린다. `tomo-pal run --project P [--gpu N[,M…]] <op> [params.json]`은 job op를
-  caller cli인 job으로 제출하고(pool은 `--gpu`의 batch GPU들, 없으면 셸이
-  `TOMOXIDE_CUDA_DEVICES`에 준 장치들의 card, 그도 없으면 batch GPU 전부), 끝날 때까지 진행률과 `out.log`를 stderr로 보이며 기다린다. Ctrl-C는 그
+  caller cli인 job으로 제출하고(pool은 `--gpu`의 GPU들, 없으면 셸이
+  `TOMOXIDE_CUDA_DEVICES`에 준 장치들의 card, 그도 없으면 project의 GPU 전부), 끝날 때까지 진행률과 `out.log`를 stderr로 보이며 기다린다. Ctrl-C는 그
   job을 취소한다. job은 `out.log`를 다 쓴 뒤에 끝을 적는다.
 - 취소는 state.json에 `cancel_sent`를 적는다. 실행 중인 job 프로세스는 0.2초마다
   그것을 읽어 cancel token을 끊고 자기 자식 프로세스를 끝낸다. 아직 op를 시작하지
@@ -310,14 +310,23 @@ MCP 서버와 `tomo-pal run`의 interactive 호출은 도는 동안 `work_dir/ca
 사용자별 디렉터리로 물러나지 않고 거절한다(다른 사용자가 못 보는 lock은 GPU를 잡지
 못한다): 관리자가 `install -d -m 1777 /var/lock/tomo-pal`로 만들거나(재부팅 뒤에도
 남기려면 tmpfiles.d에 `d /var/lock/tomo-pal 1777 root root -`), 모든 사용자가 함께 쓰는
-다른 디렉터리를 `TOMO_PAL_GPU_LOCK_DIR`로 준다. 기본값은 interactive = GPU 0, batch = GPU 1–3이고, 설정으로 바꾼다.
-tomoxide는 CUDA 장치를 호출마다 `TOMOXIDE_CUDA_DEVICES`(쉼표로 나눈 목록)에서
-읽으므로(없으면 GPU 전부), 프로세스의 GPU는 띄우는 쪽이 이 env로 정하고 실행
-중에는 바꾸지 않는다. GUI, MCP 서버, job op가 아닌 `tomo-pal run`은 interactive GPU
-하나로 뜨고, dispatcher는 그 GPU가 project의 interactive GPU일 때만 GPU op를 돌린다.
+다른 디렉터리를 `TOMO_PAL_GPU_LOCK_DIR`로 준다.
+GPU op와 GPU job이 잡을 수 있는 GPU는 project의 `[gpu] cards`이고, 없으면 기계의
+GPU 전부다(`dispatch.allowed_gpus`; Batch 탭의 checkbox나 `project.gpus` op로
+바꾼다). 이 중 프로세스의 CUDA가 보이는 것만 잡고, 셸이 `TOMOXIDE_CUDA_DEVICES`를
+주면 그 장치들의 card로 더 좁힌다. 예전 파일의 `interactive`와 `batch`는 읽을 때
+둘을 합친 `cards`가 되고, 둘 다 기본값(0, 1–3)이면 전부가 된다. GPU에 고정해 뜨는
+프로세스는 없다: GUI, MCP 서버, `tomo-pal run`의 dispatcher가 GPU op마다 그 목록에서
+지금 빈 GPU를 잡고(slot 0을 모든 GPU에서 먼저, `dispatch.gpu_lock`; `gpu_wait_s`
+동안 기다리고 그 뒤 거절한다. GUI용으로 따로 남겨 두는 GPU는 없다), op를
+`_core.Devices` 블록 안에서 돌린다. 그 블록은 tomoxide의 `DeviceScope`로 이 스레드와
+tomoxide가 그 일에 띄우는 스레드의 CUDA 일을 잡은 GPU에 둔다. 블록 밖의 GPU 일은
+core가 거절한다(잠그지 않은 GPU에서 돌 것이므로). GPU 없이도 되는 일(chem.fit의
+median)은 op의 GPU, 없으면 지금 빈 GPU를 잡고(`Context.spare_gpu`), 그도 없으면
+CPU에서 한다.
 
-GPU job은 제출 때 잡을 수 있는 batch GPU를 `pool`에 적고(`--gpu`로 준 것, 없으면
-CUDA가 보이는 batch GPU 전부), 시작할 때 GPU를 잡는다(`jobs._take`). 기계 하나의
+GPU job은 제출 때 잡을 수 있는 GPU를 `pool`에 적고(`--gpu`로 준 것, 없으면
+`allowed_gpus`), 시작할 때 GPU를 잡는다(`jobs._take`). 기계 하나의
 `take.lock` 아래에서 pool 중 지금 잠글 수 있는 GPU만 잡고 그중 `jobs.share`만큼
 남긴다. 기다리며 쥐는 lock이 없으니 동시에 시작하는 두 job이 서로를 기다리지
 않는다. `share`는 빈 GPU를 지금 시작할 수 있는 대기 job과 고르게 나눈 몫이되, 각
@@ -333,24 +342,35 @@ card는 거절) 목록으로 하여 자신을 다시 실행하고(`jobs._hand_ov
 프로세스가 어떻게 끝나든(정상, 실패, 취소, 죽음) 끝날 때 풀린다. op의
 `prepare`(recon.run의 CLI 빌드)는 GPU를 잡기 전에 돈다(`dispatch.prepare_job`).
 
-`Op.max_gpus`는 call의 recipe, geometry와 scan의 크기로 tomoxide 0.16이 일을 나눠
-실제로 빨라지는 GPU 수를 센다(`align.recon_gpus`). RTX 5090 두 장에서 잰 결과:
-laminography의 fbp·linerec은 출력 행을 tile로 나눠 한 round에 장치마다 tile 하나씩
-돌리는데, tile 하나는 2³¹의 88%까지의 voxel(`cuda::lamino_ncz`)을 담으므로 volume이
-tile 하나에 들면 첫 장치만 쓴다. 정사각 detector에 20°면 폭 약 1212 이상(bin 1)에서
-나뉘고, 640×2048, 721장의 CLI recon은 12.8 s에서 13.9 s이던 것이 두 장에서 10.0 s,
-10.6 s였고 volume은 같았다. 1024×1024(bin 2)는 두 장을 줘도 7.7 s 그대로였고 둘째
-GPU는 놀았다. `recon.run`의 CLI는 h5 출력을 process로 shard하지 않고(TIFF만),
-parallel-beam fbp·linerec을 phase retrieval 없이 첫 장치에서 stream한다. paganin을 켜면
-나뉘어 1024×1024에서 17.5 s가 14.1 s였다. 프로세스 안의 parallel-beam fbp(8행 chunk,
-3.9 s → 4.1 s), gridrec(96 s → 101 s), laminography sirt(각도를 나눠 23 s → 32 s)는
-두 장에 나뉘지만 빨라지지 않아 하나로 센다. fourierrec(project 기본값)·lprec·다른
-iterative 방법은 첫 장치만 쓴다. 그래서 `recon.run`, `recon.compare`, `recon.split`,
-`align.angle_sweep`, `align.roll_apply`만 recipe와 크기가 위에 들 때 여러 GPU를
-잡는다. `align.center_halves`(parallel-beam band), tilt·roll scan(fourierrec 고정),
-`align.center_compare`, `align.curve_measure`(reprojector), band focus로 도는 curve
-loop·climb·holdout·geometry loop(마지막 `recon.run`만 나눌 수 있으나 job은 GPU를
-끝까지 쥔다), texture op(reprojector, `median3d`)는 GPU 하나를 잡는다.
+`Op.max_gpus`는 call의 recipe, geometry와 scan의 크기로 tomoxide가 일을 나눠
+실제로 빨라지는 GPU 수를 센다(`align.recon_gpus`). tomoxide는 여러 장치에 나누는 일을
+한 규칙으로 나눈다: 장치마다 `MIN_PART_WORK`(출력 voxel × 투영 수로 2²⁸) 이상이
+돌아갈 만큼만 나눈다. RTX 5000 Ada에서 pouch scan(1800장, 1024²)을 CLI로 잰 결과:
+laminography fbp는 44°에서 한 장 28.6 s, 두 장 23.2 s, 세 장 21.4 s였다. 그래서
+laminography의 fbp·linerec은 행이 장치마다 `MIN_PART_WORK`를 줄 만큼 세고, 실제
+크기면 빈 GPU 전부다. laminography fourierrec(project 기본값)은 나뉘어 세 장이 각자
+일했지만 한 장부터 세 장까지 20 s 그대로였고, 2048²에서는 host 경로로 한 장에서
+돌았다(116 s). parallel-beam CLI stream은 fbp 약 6.5 s, fourierrec 약 6.9 s로 장 수와
+상관없었다. CLI는 h5 출력을 process로 shard하지 않는다(TIFF만). paganin을 켠
+parallel-beam fbp·linerec CLI는 행마다 나뉘어 RTX 5090 두 장에서 1024×1024가 17.5 s에서
+14.1 s였다. 프로세스 안의 parallel-beam fbp(8행 chunk, 3.9 s → 4.1 s), gridrec(96 s →
+101 s), laminography sirt(각도를 나눠 23 s → 32 s)는 RTX 5090 두 장에 나뉘지만 빨라지지
+않았고, lprec과 프로세스 안의 parallel-beam fourierrec은 나뉘지만 재지 않았다. 이들은
+하나로 센다.
+
+band focus는 band의 행을 장치마다 나눈다. 같은 scan의 200-slice band에서 한 번의
+계산이 한 장 1.98 s, 두 장 1.38 s, 세 장 1.22 s였고, `align.curve_climb`은 그 band에서
+한 장 618 s, 두 장 495 s였다. `align.curve_loop`은 round 대부분이 한 장에서 도는
+reprojector라 201 s와 190 s였다. 그래서 climb(과 climb으로 도는 holdout·geometry
+loop)은 tomoxide가 나누는 만큼, 많아야 두 장(`curve.CLIMB_GPUS`)을 잡는다. job은 잡은
+GPU를 끝까지 쥐므로 나머지는 GUI와 다른 job에 남긴다.
+
+그래서 `recon.run`, `recon.compare`, `recon.split`, `align.angle_sweep`,
+`align.roll_apply`는 recipe와 크기가 위에 들 때, `align.curve_climb`,
+`align.curve_holdout`, `align.geometry_loop`은 climb으로 돌 때 여러 GPU를 잡는다.
+`align.center_halves`(parallel-beam band), tilt·roll scan(fourierrec 고정),
+`align.center_compare`, `align.curve_measure`(reprojector), `align.curve_loop`,
+texture op(reprojector, `median3d`)는 GPU 하나를 잡는다.
 
 ## 6. GUI (napari + silx)
 
@@ -659,8 +679,9 @@ Chemistry의 피팅이 온다.
    - even/odd split 버튼.
 6. **Batch**
    - group 결정 × scan 선택으로 계획된 명령 목록을 만든다(CLI 그대로 복사 가능).
-   - batch GPU lock 상태, 실행/취소. 실행은 scan마다 job 하나이고 GPU는 job이
-     시작할 때 잡는다(§5). GPU 선택은 복사하는 명령의 `--gpu`에만 쓰인다.
+   - project의 GPU checkbox(모두 켜면 전부), 그 GPU들의 lock 상태, 실행/취소.
+     실행은 scan마다 job 하나이고 GPU는 job이 시작할 때 잡는다(§5). GPU 선택은
+     복사하는 명령의 `--gpu`에만 쓰인다(project의 GPU, 없으면 이 기계의 GPU).
 7. **Volume**
    - h5를 dask로 lazy하게 열어 napari에 올린다(z slider). xz/yz ortho는 보조
      `QtViewer` 두 개로 보여 주고, `dims.events.current_step`으로 crosshair를
@@ -726,9 +747,8 @@ Chemistry의 피팅이 온다.
 ## 7. MCP 서버
 
 `tomo-pal-mcp [--project PATH]`, Python `mcp` SDK 2.3의 `MCPServer`, stdio.
-서버는 그 project의 interactive GPU에서 돈다. `TOMOXIDE_CUDA_DEVICES`가 비어
-있으면 그 GPU로 채워 자신을 다시 실행한다. 아직 없는 경로면 새 project의 기본
-GPU로 뜨고, `project_open`이 project를 만든다. New project 창처럼 raw root와
+GPU op는 GUI처럼 project의 GPU 중 빈 것을 잡는다(§5). 아직 없는 경로면
+`project_open`이 project를 만든다. New project 창처럼 raw root와
 workflow(`kind` tomo|lamino, `xanes`)를 모두 받아야 만들고, 있는 project에 그와
 다른 값을 주면 거절한다(바꾸는 것은 `project_workflow`).
 
@@ -764,7 +784,7 @@ log에 `invalid`로 남는다. 고정 tool로 `project_open`, `project_info`,
   artifact에서 그린다.
 
 **job 모델.** job op는 즉시 `{job_id, status, pool, last_run_s}`를 돌려준다.
-`pool`은 GPU job이 잡을 수 있는 batch GPU이고, 잡은 GPU는 job state의 `gpus`에
+`pool`은 GPU job이 잡을 수 있는 GPU이고, 잡은 GPU는 job state의 `gpus`에
 시작할 때 적힌다.
 `last_run_s`는 같은 op가 마지막으로 성공했을 때 걸린 시간(log 기준)이다.
 `job_wait(job_id, timeout_s ≤ 45)`는 끝나거나 timeout이 될 때까지 기다린 뒤

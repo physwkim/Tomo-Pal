@@ -57,11 +57,10 @@ def _recipe_at(recipe: dict[str, Any], tilt: float | None) -> dict[str, Any]:
     return recipe
 
 
-# tomoxide 0.16 back-projects laminography fbp and linerec in output-row
-# tiles, a round of them at once over its devices; a tile holds at most
-# this many voxels (cuda::lamino_ncz's 32-bit index bound), so a volume
-# within one is made on the first device alone.
-LAMINO_TILE_VOXELS = (2**31 - 1) // 100 * 88
+# tomoxide's cuda::MIN_PART_WORK: the least voxel-angle updates (output
+# voxels x projections) a laminography back-projection or a band focus
+# gives a device of its own, splitting its rows.
+MIN_PART_WORK = 1 << 28
 
 
 def recon_gpus(
@@ -70,17 +69,19 @@ def recon_gpus(
     """How many GPUs tomoxide spreads a reconstruction by `recipe` of a stack
     of `shape` (projections, rows, columns) at `tilt` over, to its gain,
     here or with `cli` as recon.run's `tomoxide recon` writing h5 (`depth`
-    its --lamino_rh): laminography fbp or linerec one per tile, and the
-    CLI's parallel-beam fbp or linerec with phase retrieval one per row.
-    Fourierrec, the default, and lprec run on the first device; parallel-
-    beam fbp here, gridrec and sirt split but ran no faster on two."""
+    its --lamino_rh): laminography fbp or linerec as many as its rows give
+    MIN_PART_WORK each, and the CLI's parallel-beam fbp or linerec with
+    phase retrieval one per row. The rest count one: laminography
+    fourierrec, the default, the CLI's parallel-beam stream, parallel-beam
+    fbp here, gridrec and sirt split but ran no faster on several; lprec
+    and parallel-beam fourierrec here split, unmeasured."""
     c = json.loads(_core.recipe_config(json.dumps(recipe)))
     if c["algorithm"].strip() not in ("fbp", "linerec"):
         return 1
     if tilt is None:
         return shape[1] if cli and c["retrieve_phase_method"].lower() != "none" else 1
-    n = shape[2]
-    return -(-(depth or _core.lamino_depth(shape[1], tilt)) // max(1, LAMINO_TILE_VOXELS // (n * n)))
+    rows = depth or _core.lamino_depth(shape[1], tilt)
+    return max(1, min(rows, rows * shape[2] ** 2 * shape[0] // MIN_PART_WORK))
 
 
 def stack_shape(project: Project, tag: str) -> tuple[int, int, int]:

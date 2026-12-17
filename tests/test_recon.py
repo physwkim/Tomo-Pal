@@ -651,19 +651,21 @@ def test_the_cli_is_built_only_from_the_cores_own_commit_and_arches_and_kept(tmp
     assert recon.tomoxide_cli() == exe
 
 
-# Measured on two RTX 5090s, tomoxide 0.16: laminography fbp of 721
-# projections at 20 deg took 7.7 s on one and two GPUs at 1024 x 1024 (one
-# tile, the second idle), 12.8 s on one and 10.0 s on two at 640 x 2048
-# (two tiles, the same volume); parallel-beam fbp with paganin through the
-# CLI 17.5 s and 14.1 s at 1024 x 1024; without it the CLI used one GPU.
+# Measured through the CLI on RTX 5000 Adas, the pouch scan (1800 x 1024 x
+# 1024): laminography fbp at 44 deg took 28.6 s on one GPU, 23.2 s on two,
+# 21.4 s on three; fourierrec 20 s on one to three, 116 s on one and three
+# at 2048 x 2048. Parallel-beam fbp and fourierrec took ~6.5 s and ~6.9 s
+# on one to three. On two RTX 5090s, tomoxide 0.16: parallel-beam fbp with
+# paganin 17.5 s and 14.1 s at 721 x 1024 x 1024.
 @pytest.mark.parametrize(
     "recipe, shape, tilt, cli, depth, used",
     [
-        (RECIPE, (721, 640, 2048), 20.0, True, None, 1),  # fourierrec: the first device only
-        ({"algorithm": "fbp"}, (721, 1024, 1024), 20.0, True, None, 1),  # a bin-2 volume is one tile
-        ({"algorithm": "fbp"}, (721, 640, 2048), 20.0, True, None, 2),
-        ({"algorithm": "linerec"}, (721, 2048, 2048), 20.0, False, None, 5),
-        ({"algorithm": "fbp"}, (721, 640, 2048), 20.0, True, 450, 1),
+        (RECIPE, (721, 640, 2048), 20.0, True, None, 1),  # fourierrec: split, no faster
+        ({"algorithm": "fbp"}, (721, 1024, 1024), 20.0, True, None, 1090),  # a device a row at most
+        ({"algorithm": "linerec"}, (721, 2048, 2048), 20.0, False, None, 2180),
+        ({"algorithm": "fbp"}, (721, 640, 2048), 20.0, True, 450, 450),
+        ({"algorithm": "fbp"}, (2, 448, 2048), 20.0, True, None, 14),  # MIN_PART_WORK each
+        ({"algorithm": "fbp"}, (16, 8, 64), 20.0, True, None, 1),
         ({"algorithm": "sirt"}, (721, 640, 2048), 20.0, False, None, 1),
         ({"algorithm": "fbp"}, (721, 1024, 1024), None, False, None, 1),
         ({"algorithm": "fbp"}, (721, 1024, 1024), None, True, None, 1),
@@ -676,26 +678,38 @@ def test_a_reconstruction_uses_the_gpus_tomoxide_spreads_it_over_to_its_gain(rec
     assert align.recon_gpus(recipe, shape, tilt, cli, depth) == used
 
 
-def test_only_the_reconstructions_tomoxide_spreads_take_several_gpus():
+def test_only_the_work_tomoxide_spreads_takes_several_gpus():
     assert {n for n, o in REGISTRY.items() if o.max_gpus and not n.startswith("test.")} == {
         "recon.run",
         "recon.compare",
         "recon.split",
         "align.angle_sweep",
         "align.roll_apply",
+        "align.curve_climb",
+        "align.curve_holdout",
+        "align.geometry_loop",
     }
 
 
 @pytest.mark.parametrize(
     "op, params, used",
     [
-        ("recon.run", {"tag": "w", "tilt_deg": 20.0, "recipe": {"algorithm": "fbp"}}, 2),
+        ("recon.run", {"tag": "w", "tilt_deg": 20.0, "recipe": {"algorithm": "fbp"}}, 14),
         ("recon.run", {"tag": "w", "tilt_deg": 20.0, "recipe": RECIPE}, 1),
         ("recon.run", {"tag": "s", "tilt_deg": 20.0, "recipe": {"algorithm": "fbp"}}, 1),
-        ("recon.split", {"tag": "w", "tilt_deg": 20.0, "recipe": {"algorithm": "fbp"}}, 2),
-        ("recon.compare", {"tag": "w", "tilt_deg": 20.0, "recipe": RECIPE, "variants": [{}, {"algorithm": "fbp"}]}, 2),
+        ("recon.split", {"tag": "w", "tilt_deg": 20.0, "recipe": {"algorithm": "fbp"}}, 14),
+        ("recon.compare", {"tag": "w", "tilt_deg": 20.0, "recipe": RECIPE, "variants": [{}, {"algorithm": "fbp"}]}, 14),
         ("align.angle_sweep", {"tag": "w"}, 1),
         ("align.tilt_scan", {"tag": "w"}, 1),
+        ("align.curve_climb", {"tag": "w", "volume": "v.h5", "new_tag": "m", "z": [0, 100]}, 2),
+        ("align.curve_climb", {"tag": "s", "volume": "v.h5", "new_tag": "m"}, 1),
+        ("align.curve_loop", {"tag": "w", "volume": "v.h5", "new_tag": "m"}, 1),
+        ("align.geometry_loop", {"tag": "w", "volume": "v.h5", "new_tag": "m"}, 2),
+        ("align.geometry_loop", {"tag": "w", "volume": "v.h5", "new_tag": "m", "method": "rounds"}, 1),
+        ("align.curve_holdout", {"tag": "w", "volume": "v.h5", "new_tag": "m"}, 2),
+        # Each half holds one of the two frames: half the work, one GPU's.
+        ("align.curve_holdout", {"tag": "w", "volume": "v.h5", "new_tag": "m", "z": [0, 100]}, 1),
+        ("align.curve_holdout", {"tag": "w", "volume": "v.h5", "new_tag": "m", "method": "loop"}, 1),
     ],
 )
 def test_a_job_takes_no_more_gpus_than_its_call_is_spread_over(project, op, params, used):
@@ -703,10 +717,10 @@ def test_a_job_takes_no_more_gpus_than_its_call_is_spread_over(project, op, para
     _scan(project, "w", nproj=2, shape=(448, 2048))  # 478 rows at 20 deg: two tiles
     st = jobs.JobState(id="j", project=str(project.path), op=op, params=params, caller="cli", created="")
     assert jobs._most(st, project) == used
-    assert jobs.share(3, jobs._most(st, project), []) == used
+    assert jobs.share(3, jobs._most(st, project), []) == min(3, used)
     if op == "align.angle_sweep":
         project.commit(lambda f: f.recon.update(algorithm="fbp"))
-        assert jobs._most(st, project) == 2
+        assert jobs._most(st, project) == 14
 
 
 @pytest.mark.gpu
@@ -726,10 +740,10 @@ def test_a_split_reconstruction_runs_on_two_gpus_and_makes_the_volume_one_does(p
         f["exchange/data_dark"] = np.zeros((1, rows, n), "u2")
         f["exchange/theta"] = th
     run(project, "scan.adopt", tag="w", h5=str(path), bin=1, kind="step")
-    project.commit(lambda f: setattr(f.gpu, "batch", [0, 1]))
     params = {"tag": "w", "center_px": n / 2, "tilt_deg": 20.0, "recipe": {"algorithm": "fbp"}}
     ended = []
-    for out, asked in (("one.h5", [1]), ("two.h5", None)):
+    # Named: this process's own CUDA runs on GPU 0 alone, which narrows a job's pool to it.
+    for out, asked in (("one.h5", [1]), ("two.h5", [0, 1])):
         st = jobs.submit(project, "recon.run", {**params, "out": out}, "cli", gpus=asked)
         ended.append(jobs.wait(project, st.id, JOB_S))
     one, two = ended

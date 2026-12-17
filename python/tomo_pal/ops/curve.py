@@ -33,7 +33,7 @@ from scipy.optimize import minimize, minimize_scalar
 from tomo_pal import Exists, Refused, _core, dxchange, scans, units
 from tomo_pal.artifacts import load_h5, save_h5, staged, written
 from tomo_pal.dispatch import AGENTS, Context, refuse_record, validate, write_target
-from tomo_pal.ops.align import Recipe, TiltFocus, TiltScanResult, _band_as_read, _bar, _digest, _padded, _project_recipe, _recipe_at, _stem, _tilt, recon_gpus, stack_shape
+from tomo_pal.ops.align import MIN_PART_WORK, Recipe, TiltFocus, TiltScanResult, _band_as_read, _bar, _digest, _padded, _project_recipe, _recipe_at, _stem, _tilt, recon_gpus, stack_shape
 from tomo_pal.ops.recon import _build_cli
 from tomo_pal.ops.registry import LAMINO, REGISTRY, InPath, OptInPath, OptOutPath, OutputParams, Params, Result, ZRange, _Housekeeping, op
 from tomo_pal.ops.scan import _import_lock, _put, _relative
@@ -46,6 +46,11 @@ CORRECTED = "curve"
 # each scored on SCORED frames.
 BAND = 200
 SCORED = 32
+# The most GPUs a climb holds to its end, the others left to the GUI's ops.
+# On RTX 5000 Adas a climb on a 200-slice band of the pouch scan took 618 s
+# on one and 495 s on two; a curve loop, its rounds mostly the reprojector's
+# on one GPU, 201 s and 190 s, so a loop takes one.
+CLIMB_GPUS = 2
 WORKERS = min(16, os.cpu_count() or 1)
 # 40-frame chunks curve_measure reprojects and reads ahead of the one it
 # registers; each holds both arrays, 335 MB at 1024 px.
@@ -322,6 +327,15 @@ def _prepped(path: Path, index: list[int], roll: float) -> Any:
     turned = _core.move_frames(np.exp(-np.asarray(frames)), none, none, roll)
     # The spline can dip under zero beside an edge: floored as tomoxide's −log floors it.
     return -np.log(np.maximum(turned, 1e-6))
+
+
+def _climb_gpus(project: Project, tag: str, z: tuple[int, int] | None, every: int = 1) -> int:
+    """How many GPUs tomoxide splits a climb's band focus of slices `z`
+    (None: a BAND-slice band) of every `every`th frame of scan `tag` over,
+    CLIMB_GPUS at most."""
+    nproj, _, n = stack_shape(project, tag)
+    rows = BAND if z is None else z[1] - z[0]
+    return max(1, min(CLIMB_GPUS, rows, rows * n * n * (nproj // every) // MIN_PART_WORK))
 
 
 def _best_band(
@@ -2129,6 +2143,7 @@ def _settled(r: Any, focus: list[float]) -> bool:
     writes_scan="new_tag",
     scans=("tag", "new_tag"),
     open_ended=True,
+    max_gpus=lambda p, project: _climb_gpus(project, p.tag, p.z),
 )
 @_whole(lambda ctx, p: [p.out, p.volume_out, p.curve_out])
 def curve_climb(ctx: Context, p: ClimbParams) -> ClimbResult:
@@ -2458,6 +2473,7 @@ def _write_half(path: Path, dst: Path, frames: np.ndarray) -> None:
     also_writes=_holdout_writes,
     scans=lambda p, _: [p.tag, *(h + moved for h in _halves(p) for moved in ("", "_moved"))],
     open_ended=True,
+    max_gpus=lambda p, project: _climb_gpus(project, p.tag, p.z, every=2) if p.method == "climb" else 1,
 )
 @_whole(lambda ctx, p: _half_files(ctx.project, p), _halves)
 def curve_holdout(ctx: Context, p: HoldoutParams) -> HoldoutResult:
@@ -2999,6 +3015,7 @@ def _geometry_writes(p: GeometryParams, project: Project) -> tuple[list[str], li
     kinds=LAMINO,
     scans=("tag", "new_tag"),
     open_ended=True,
+    max_gpus=lambda p, project: _climb_gpus(project, p.tag, p.z) if p.method == "climb" else 1,
 )
 def geometry_loop(ctx: Context, p: GeometryParams) -> GeometryResult:
     """The shift curve, then the roll, until the roll stops moving, in one

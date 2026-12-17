@@ -40,8 +40,23 @@ class Meta(_Model):
 
 
 class Gpu(_Model):
-    interactive: int = 0
-    batch: list[int] = [1, 2, 3]
+    # The GPUs a GPU op or job may take, as nvidia-smi numbers the machine's
+    # cards; None: every one.
+    cards: list[int] | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _from_roles(cls, v: Any) -> Any:
+        """A file of the interactive GPU and the batch GPUs, the roles
+        before any GPU took either: their cards, or every card for the
+        roles' defaults."""
+        if not isinstance(v, dict) or not {"interactive", "batch"} & v.keys():
+            return v
+        v = dict(v)
+        roles = (v.pop("interactive", 0), v.pop("batch", [1, 2, 3]))
+        if "cards" not in v and roles != (0, [1, 2, 3]):
+            v["cards"] = sorted({roles[0], *roles[1]})
+        return v
 
 
 class ZBand(_Model):

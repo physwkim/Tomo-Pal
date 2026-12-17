@@ -190,7 +190,7 @@ def test_select_keeps_the_named_projections(turn):
 
 
 @pytest.mark.gpu
-def test_a_fired_cancel_stops_the_center_sweep(turn):
+def test_a_fired_cancel_stops_the_center_sweep(turn, on_gpu):
     s = _core.Stack(turn)
     sl = s.default_slice(20.0)
     frames, focus, scored = s.center_sweep(20.0, sl, None, [15.5, 16.0], _core.CancelToken())
@@ -202,7 +202,7 @@ def test_a_fired_cancel_stops_the_center_sweep(turn):
 
 
 @pytest.mark.gpu
-def test_a_band_sweep_reports_each_candidate_scored(turn):
+def test_a_band_sweep_reports_each_candidate_scored(turn, on_gpu):
     s = _core.Stack(turn)
     sl = s.default_slice(20.0)
     said = []
@@ -217,7 +217,7 @@ def test_a_band_sweep_reports_each_candidate_scored(turn):
 
 
 @pytest.mark.gpu
-def test_a_fired_cancel_stops_the_tilt_scan(turn):
+def test_a_fired_cancel_stops_the_tilt_scan(turn, on_gpu):
     s = _core.Stack(turn)
     assert len(json.loads(s.tilt_scan(16.0, [20.0], None, _core.CancelToken()))) == 1
     cancel = _core.CancelToken()
@@ -227,7 +227,7 @@ def test_a_fired_cancel_stops_the_tilt_scan(turn):
 
 
 @pytest.mark.gpu
-def test_planes_cross_at_the_voxel(turn):
+def test_planes_cross_at_the_voxel(turn, on_gpu):
     s = _core.Stack(turn)
     recipe = json.dumps({"algorithm": "fourierrec"})
     rh = s.depth(20.0)
@@ -250,7 +250,7 @@ def test_planes_cross_at_the_voxel(turn):
 
 
 @pytest.mark.gpu
-def test_band_holds_the_rows_planes_slices(turn):
+def test_band_holds_the_rows_planes_slices(turn, on_gpu):
     s = _core.Stack(turn)
     recipe = json.dumps({"algorithm": "fourierrec"})
     rh = s.depth(20.0)
@@ -268,7 +268,7 @@ def test_band_holds_the_rows_planes_slices(turn):
 
 
 @pytest.mark.gpu
-def test_a_parallel_beam_band_holds_only_its_rows_planes_slices(turn):
+def test_a_parallel_beam_band_holds_only_its_rows_planes_slices(turn, on_gpu):
     # fbp: fourierrec's pair packing and atomic gather tie a row to the
     # rows reconstructed with it at the 1e-4 level.
     s = _core.Stack(turn)
@@ -285,7 +285,7 @@ def test_a_parallel_beam_band_holds_only_its_rows_planes_slices(turn):
 
 @pytest.mark.parametrize("tilt", [None, 20.0])
 @pytest.mark.gpu
-def test_focus_rows_scores_the_rows_band_reconstructs(turn, tilt):
+def test_focus_rows_scores_the_rows_band_reconstructs(turn, tilt, on_gpu):
     s = _core.Stack(turn)
     recipe = json.dumps({"algorithm": "fourierrec"})
     z0, z1 = 2, 5
@@ -299,7 +299,7 @@ def test_focus_rows_scores_the_rows_band_reconstructs(turn, tilt):
 
 
 @pytest.mark.gpu
-def test_shift_gradient_dots_the_band_frames_with_the_projection_derivatives(turn):
+def test_shift_gradient_dots_the_band_frames_with_the_projection_derivatives(turn, on_gpu):
     s = _core.Stack(turn)
     rh = s.depth(20.0)
     g = np.random.default_rng(4).normal(size=(rh - 2, 32, 32)).astype("f4")
@@ -320,7 +320,7 @@ def test_shift_gradient_dots_the_band_frames_with_the_projection_derivatives(tur
 
 
 @pytest.mark.gpu
-def test_band_focus_scores_the_moved_band_as_linerec_reconstructs_it(turn):
+def test_band_focus_scores_the_moved_band_as_linerec_reconstructs_it(turn, on_gpu):
     s = _core.Stack(turn)
     rh = s.depth(20.0)
     z = (1, rh - 2)

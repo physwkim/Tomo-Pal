@@ -7,9 +7,10 @@ import tempfile
 import threading
 import time
 
-# Before anything can start a thread: GPU ops run on this process's one GPU.
+# Before anything can start a thread: GPU ops take this process's one GPU.
 os.environ.setdefault("TOMOXIDE_CUDA_DEVICES", "0")
 
+from contextlib import contextmanager
 from functools import cache
 from pathlib import Path
 
@@ -17,35 +18,19 @@ import h5py
 import numpy as np
 import pytest
 
-from tomo_pal import dispatch, launch
+from tomo_pal import _core, dispatch, launch
 from tomo_pal.ops import load_all
 from tomo_pal.ops.registry import REGISTRY, Params, Result, build
 from tomo_pal.project import Project
-from tomo_pal.project import _write as project_write
 
 load_all()
 
-# The card this process's CUDA runs on, which a mask can make any of the machine's.
-GPU = dispatch.process_gpu()
+# The card this process's CUDA runs on, which a mask can make any of the
+# machine's: the one GPU a test's project, naming none, lets an op take.
+GPU = next(iter(dispatch.process_gpus()), None)
 # How long a test waits for a job to end: a CI runner takes several times a
 # workstation's time, and a job that ends returns the wait at once.
 JOB_S = 300
-_create = Project.create.__func__
-
-
-def _on_this_gpu(cls, *a, **kw):
-    """A test's project, with this process's card as its interactive GPU."""
-    p = _create(cls, *a, **kw)
-    if GPU:
-        # Not a commit: the project is at revision 0, as one just created is.
-        data = p.data.model_copy(deep=True)
-        data.gpu.interactive = GPU
-        project_write(p.path, data)
-        p.reload()
-    return p
-
-
-Project.create = classmethod(_on_this_gpu)
 
 
 @cache
@@ -70,33 +55,47 @@ def project(tmp_path):
 
 
 @pytest.fixture
+def on_gpu():
+    """The test's own GPU work, no op's, on this process's GPU."""
+    with _core.Devices([0]):
+        yield
+
+
+@pytest.fixture
 def masked(monkeypatch):
     """A core built with CUDA on a machine of three cards whose CUDA shows
-    this process the last, then the first: its device 0 is card 2."""
+    this process the last, then the first: its device 0 is card 2. Yields
+    the devices of each `_core.Devices` block entered, as entered."""
     monkeypatch.setattr(dispatch._core, "cuda_enabled", lambda: True)
     monkeypatch.setattr(dispatch.gpus, "cards", lambda: ["0000:01:00", "0000:21:00", "0000:41:00"])
     monkeypatch.setattr(dispatch.gpus, "devices", lambda: ["0000:41:00", "0000:01:00"])
     monkeypatch.setattr(dispatch._core, "cuda_devices", lambda: [0])
+    entered = []
+
+    @contextmanager
+    def devices(d):
+        entered.append(list(d))
+        yield
+
+    monkeypatch.setattr(dispatch._core, "Devices", devices)
     dispatch.process_gpus.cache_clear()
-    yield
+    yield entered
     dispatch.process_gpus.cache_clear()
 
 
 @pytest.fixture
 def run_job():
     """Run a job op in-process as its job process will, a GPU op's holding
-    this process's GPU, if CUDA shows it one, as the project's batch GPU."""
+    this process's GPU, if CUDA shows it one."""
 
     def run(project, name, params, progress=None, cancel=None):
         at = {"project": project, "caller": "cli", "progress": progress, "cancel": cancel}
         if GPU is None or not REGISTRY[name].gpu:
             return dispatch.run_job(name, params, **at)
-        if project.data.gpu.batch != [GPU]:
-            project.commit(lambda f: setattr(f.gpu, "batch", [GPU]))
         # Checked once, as at a submit: the job runs on the params it records.
         params = dispatch.validate(REGISTRY[name], params, project).model_dump(mode="json")
         dispatch.prepare_job(name, params, **at)
-        with dispatch.gpu_lock(GPU, None):
+        with dispatch.gpu_lock([GPU], None):
             return dispatch.run_job(name, params, gpus=[GPU], **at)
 
     return run

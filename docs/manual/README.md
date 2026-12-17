@@ -16,7 +16,7 @@ tomo-pal-gui --project ~/work/lamino_pal_guide/project.toml
 raw root에서 찾은 scan의 energy가 여럿이면 XANES를 미리 고른다(0.15 eV 안의
 값은 한 energy: step scan의 E0는 설정값, fly scan의 것은 읽은 값이다). tilt는
 metadata에 없어서 geometry는 직접 고른다. 띄운 뒤에는 File ▸ Open project…로
-바꾼다. GUI는 그 프로젝트의 GPU에 묶여 다시 실행된다. New project 창이 떠 있는
+바꾼다. GUI는 그 프로젝트로 다시 실행된다. New project 창이 떠 있는
 동안 agent의 `gui_*` 호출은 창이 사용자를 기다린다는 말과 함께 거절된다. 그 사이
 agent가 `project_open`으로 같은 `project.toml`을 만들면 창이 닫히고 GUI가 그
 프로젝트로 열린다.
@@ -72,7 +72,7 @@ agent가 `project_open`으로 같은 `project.toml`을 만들면 창이 닫히�
   사각형을 그리는 레이어(ROI)가 선택돼 있으면 왼쪽 끌기는 그 레이어가 쓴다.
   3D는 6절 5번에 있다.
 - **아래 Jobs / Log**: 탭 아래에 있다. GPU 작업의 상태·진행률·남은 시간·GPU와
-  진행 메시지. GPU 칸은 작업이 시작하며 잡은 batch GPU이고, 여럿이면 쉼표로
+  진행 메시지. GPU 칸은 작업이 시작하며 잡은 GPU이고, 여럿이면 쉼표로
   나뉜다. 몇 번 돌지 미리 모르는 정렬 작업(curve climb·loop, geometry
   loop, holdout, center halves)은 진행률이 시간에 비례하지 않아 남은 시간이
   비어 있다. 끝난(`done`) 작업의 메시지 칸은 비고, 결과는 그 작업의 탭에
@@ -342,17 +342,20 @@ Replace it?`라고 물어 Yes면 그 결과 파일을 덮어쓰며 다시 돌린
 1. 위 머리글에 group과 적용될 레시피가 나온다(`group mount_step: recipe [recon]
    algorithm = 'fourierrec', filter_name = 'parzen', dtype = 'float32'`). 표는
    group의 scan마다 center px, tilt °, algorithm, filter, 출력 파일, 상태(`exists`,
-   `to make`, `not recorded`, `not a final volume: <이유>`)다. 아래에 batch GPU의
-   사용 여부가 나온다.
+   `to make`, `not recorded`, `not a final volume: <이유>`)다. 아래에 프로젝트가
+   쓰는 GPU의 사용 여부가 나온다. GUI·MCP·작업의 GPU op는 모두 이 GPU들 중 빈
+   것을 그때그때 잡고, 다 차 있으면 빌 때까지 기다린다(GUI 몫으로 남겨 두는 GPU는
+   없다). **project GPUs**의 checkbox로 쓸 GPU를 고른다. 모두 켜면 기계의 GPU
+   전부이고(기본), 하나는 남아야 한다.
 
    ![batch](20-batch.png)
 
 2. 만들 scan을 고르고 **Run selected**를 누르면 scan마다 작업이 하나씩 돈다.
-   작업은 시작할 때 빈 batch GPU를 잡는다. tomoxide가 여러 GPU에 나눠 빨라지는
-   경우에만 GPU를 여럿 잡는다: laminography의 fbp·linerec으로 폭이 약 1212
-   이상(bin 1)인 volume, phase retrieval을 켠 평행빔 fbp·linerec. 그때는 기다리는
-   다른 작업과 빈 GPU를 고르게 나눠 잡고, 혼자면 쓸 수 있는 만큼 잡는다. 기본
-   레시피(fourierrec)와 bin 2 크기를 비롯한 다른 경우는 GPU 하나를 잡는다. 이미 있는 volume을 다시 만들려면
+   작업은 시작할 때 빈 GPU를 잡는다. tomoxide가 여러 GPU에 나눠 빨라지는
+   경우에만 GPU를 여럿 잡는다: laminography의 fbp·linerec, phase retrieval을 켠
+   평행빔 fbp·linerec. 그때는 기다리는 다른 작업과 빈 GPU를 고르게 나눠 잡고,
+   혼자면 쓸 수 있는 만큼 잡는다. 기본 레시피(fourierrec)를 비롯한 다른 경우는 GPU
+   하나를 잡는다. 이미 있는 volume을 다시 만들려면
    **overwrite an existing volume**을 켠다. 실행 중인 행의 상태는 `running`이고
    아래 줄에 쓰는 GPU가 `busy`로 나온다.
 
@@ -373,7 +376,8 @@ Replace it?`라고 물어 Yes면 그 결과 파일을 덮어쓰며 다시 돌린
 
 4. 다른 컴퓨터에서 돌리려면 **copy for GPU**를 고르고 **Copy commands**로 셸
    명령을 복사한다. 명령은 스캔마다 작업 폴더의 `batch/<tag>.json`에 적어 둔
-   인자를 읽고, GPU는 `--gpu`에 프로젝트의 번호로 준다. 손으로 고칠 때
+   인자를 읽고, GPU는 `--gpu`에 프로젝트의 번호로 준다(고를 수 있는 것은
+   프로젝트가 쓰는 GPU, 모두 켜 두었으면 이 기계의 GPU). 손으로 고칠 때
    `--gpu 1,2`처럼 쉼표로 여럿을 주면 작업은 그중에서 GPU를 잡는다.
 
 ## 6. Volume: 결과 보기와 z band 결정

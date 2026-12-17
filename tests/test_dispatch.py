@@ -5,9 +5,11 @@ import subprocess
 import sys
 import tempfile
 import threading
+from contextlib import ExitStack
 from pathlib import Path
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 from conftest import GPU
 from pydantic import ValidationError
@@ -257,7 +259,7 @@ def test_gpu_lock_is_exclusive():
     release = threading.Event()
 
     def holder():
-        with dispatch.gpu_lock(3, 1.0):
+        with dispatch.gpu_lock([3], 1.0):
             held.set()
             release.wait(5)
 
@@ -266,29 +268,43 @@ def test_gpu_lock_is_exclusive():
     held.wait(5)
     try:
         with pytest.raises(Refused, match="GPU 3 is busy"):
-            with dispatch.gpu_lock(3, 0.1):
+            with dispatch.gpu_lock([3], 0.1):
                 pass
     finally:
         release.set()
         t.join()
-    with dispatch.gpu_lock(3, 0.1) as n:
+    with dispatch.gpu_lock([3], 0.1) as n:
         assert n == 3
+
+
+def test_a_gpu_lock_takes_a_free_gpu_of_its_cards_spreading_before_sharing():
+    (locks.gpu_dir() / "gpu3.slots").write_text("2\n", encoding="utf-8")
+    with ExitStack() as held:
+        took = [held.enter_context(dispatch.gpu_lock([3, 5], 0.1)) for _ in range(3)]
+        assert took == [3, 5, 3]
+        with pytest.raises(Refused, match=r"GPUs 3, 5 are busy \(3: pid \d+; 5: pid \d+\)"):
+            with dispatch.gpu_lock([3, 5], 0.1):
+                pass
+        with dispatch.free_gpu([3, 5]) as n:
+            assert n is None
+    with dispatch.free_gpu([3, 5]) as n, dispatch.free_gpu([3, 5]) as m:
+        assert (n, m) == (3, 5)
 
 
 def test_gpu_slots_let_that_many_hold_a_gpu():
     slots = locks.gpu_dir() / "gpu3.slots"
     slots.write_text("2\n", encoding="utf-8")
-    with dispatch.gpu_lock(3, 0.1), dispatch.gpu_lock(3, 0.1):
+    with dispatch.gpu_lock([3], 0.1), dispatch.gpu_lock([3], 0.1):
         assert dispatch.gpu_busy(3)
         with pytest.raises(Refused, match="GPU 3 is busy"):
-            with dispatch.gpu_lock(3, 0.1):
+            with dispatch.gpu_lock([3], 0.1):
                 pass
     assert not dispatch.gpu_busy(3)
     slots.unlink()
-    with dispatch.gpu_lock(3, 0.1):
+    with dispatch.gpu_lock([3], 0.1):
         assert dispatch.gpu_busy(3)
         with pytest.raises(Refused, match="GPU 3 is busy"):
-            with dispatch.gpu_lock(3, 0.1):
+            with dispatch.gpu_lock([3], 0.1):
                 pass
 
 
@@ -342,7 +358,7 @@ def test_a_gpu_lock_directory_this_user_may_not_make_is_refused_saying_who_makes
         with pytest.raises(TomoPalError, match=said):
             ask()
     with pytest.raises(TomoPalError, match=said):
-        with dispatch.gpu_lock(1, 0.1):
+        with dispatch.gpu_lock([1], 0.1):
             pass
     assert os.listdir(tmp_path) == ["lock"]
 
@@ -401,13 +417,13 @@ def test_a_gpu_lock_this_user_may_not_write_is_refused_saying_what_it_needs(monk
         else f"its owner runs `chmod 666 {lock}` or removes it"
     )
     said = rf"{re.escape(str(lock))} is not this user's to write .*every user takes the locks in {re.escape(str(lock.parent))}; {re.escape(fix)}"
-    for ask in (lambda: dispatch.gpu_busy(3), lambda: dispatch.gpu_lock(3, 0.1).__enter__()):
+    for ask in (lambda: dispatch.gpu_busy(3), lambda: dispatch.gpu_lock([3], 0.1).__enter__()):
         with pytest.raises(Refused, match=said):
             ask()
     # What an op raises while it holds a GPU is its own.
     lock.chmod(0o644)
     with pytest.raises(PermissionError, match="the op's own"):
-        with dispatch.gpu_lock(3, 0.1):
+        with dispatch.gpu_lock([3], 0.1):
             raise PermissionError("the op's own")
 
 
@@ -420,7 +436,7 @@ def test_the_gpu_locks_are_the_machines_and_follow_no_link(tmp_path, monkeypatch
     assert locks.GPU_DIR == "/var/lock/tomo-pal"
     old = os.umask(0o077)
     try:
-        with dispatch.gpu_lock(3, 0.1):
+        with dispatch.gpu_lock([3], 0.1):
             assert (d / "gpu3.lock").stat().st_mode & 0o777 == 0o666
     finally:
         os.umask(old)
@@ -430,7 +446,7 @@ def test_the_gpu_locks_are_the_machines_and_follow_no_link(tmp_path, monkeypatch
     (d / "gpu3.lock").unlink()
     (d / "gpu3.lock").symlink_to(victim)
     with pytest.raises(TomoPalError, match="gpu3.lock is a link, not a lock"):
-        with dispatch.gpu_lock(3, 0.1):
+        with dispatch.gpu_lock([3], 0.1):
             pass
     assert victim.read_text() == "kept"
 
@@ -472,8 +488,13 @@ def test_a_gpu_op_on_a_core_without_cuda_is_refused(project, monkeypatch):
 
 
 @pytest.mark.gpu
-def test_a_gpu_op_runs_only_on_the_gpu_this_process_is_pinned_to(project, monkeypatch):
-    o = build("test.gpu", cost="interactive", params=Params, result=Result, fn=_gpu, gpu=True)
+def test_a_gpu_op_runs_only_on_a_gpu_the_project_names(project, monkeypatch):
+    def fn(ctx, p):
+        """Record its GPU, and run GPU work."""
+        _core.median3d(np.zeros((4, 4, 4), np.float32), None, 3)
+        return _gpu(ctx, p)
+
+    o = build("test.gpu", cost="interactive", params=Params, result=Result, fn=fn, gpu=True)
     monkeypatch.setitem(REGISTRY, "test.gpu", o)
     seen = []
     run = lambda: dispatch.run(  # noqa: E731
@@ -481,23 +502,27 @@ def test_a_gpu_op_runs_only_on_the_gpu_this_process_is_pinned_to(project, monkey
     )
     run()
     assert seen == [str(GPU)]
-    project.commit(lambda f: setattr(f.gpu, "interactive", GPU + 2))
-    with pytest.raises(Refused, match=f"interactive GPU {GPU + 2}; this process's CUDA runs on GPU {GPU}"):
+    project.commit(lambda f: setattr(f.gpu, "cards", [GPU + 2]))
+    said = rf"test.gpu runs on a GPU; this process's CUDA runs on GPU {GPU}, none of the project's GPUs \[{GPU + 2}\]"
+    with pytest.raises(Refused, match=said):
         run()
     assert seen == [str(GPU)]
+    # GPU work no op holds a GPU for is refused, as it would run on one no lock keeps.
+    with pytest.raises(TomoPalError, match="GPU work runs in a GPU op, on the GPU the op holds"):
+        _core.median3d(np.zeros((4, 4, 4), np.float32), None, 3)
 
 
 def test_a_process_cuda_shows_no_device_works_on_none():
     # tomoxide's own list falls back to device 0, which is none here.
     env = {k: v for k, v in os.environ.items() if k != "TOMOXIDE_CUDA_DEVICES"} | {"CUDA_VISIBLE_DEVICES": ""}
-    code = "from tomo_pal import _core, dispatch; print(_core.cuda_devices(), dispatch.process_gpu())"
+    code = "from tomo_pal import _core, dispatch; print(_core.cuda_devices(), dispatch.process_gpus())"
     run = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, encoding="utf-8", check=True)
-    assert run.stdout.split() == ["[]", "None"]
+    assert run.stdout.split() == ["[]", "[]"]
 
 
 def test_a_gpu_is_the_machines_card_whatever_cuda_numbers_it(project, masked, monkeypatch):
     # What a lock and the project's numbers name: the card, not CUDA's index.
-    assert dispatch.process_gpu() == 2
+    assert dispatch.process_gpus() == [2]
     assert [gpus.card(d) for d in range(3)] == [2, 0, None]
     assert (gpus.device(2), gpus.device(0)) == (0, 1)
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "2,0")
@@ -508,25 +533,40 @@ def test_a_gpu_is_the_machines_card_whatever_cuda_numbers_it(project, masked, mo
     seen, locked = [], []
 
     def fn(ctx, p):
-        """Record the GPU it ran under and the locks held."""
+        """Record the GPU it ran under and the locks held, once its call's record names the GPU."""
+        assert until(lambda: [c.gpu for c in calls.list_(project)] == [2])
         locked.append(sorted(x.name for x in locks.gpu_dir().iterdir()))
         return _gpu(ctx, p)
 
     o = build("test.gpu", cost="interactive", params=Params, result=Result, fn=fn, gpu=True)
     monkeypatch.setitem(REGISTRY, "test.gpu", o)
-    project.commit(lambda f: setattr(f.gpu, "interactive", 2))
+    project.commit(lambda f: setattr(f.gpu, "cards", [2]))
     dispatch.run("test.gpu", {}, project=project, caller="cli", progress=lambda f, m: seen.append(m))
-    assert (seen, locked) == (["2"], [["gpu2.lock"]])
-    project.commit(lambda f: setattr(f.gpu, "interactive", 0))
-    with pytest.raises(Refused, match="interactive GPU 0; this process's CUDA runs on GPU 2"):
+    # Its tomoxide work on CUDA's device 0.
+    assert (seen, locked, masked) == (["2"], [["gpu2.lock"]], [[0]])
+    project.commit(lambda f: setattr(f.gpu, "cards", [0]))
+    with pytest.raises(Refused, match=r"this process's CUDA runs on GPU 2, none of the project's GPUs \[0\]"):
         dispatch.run("test.gpu", {}, project=project, caller="cli")
+
+
+def test_gpu_work_with_a_cpu_way_takes_the_ops_gpu_else_one_free_now_else_none(project, masked):
+    ctx = dispatch.Context(project, "cli", lambda f, m: None, _core.CancelToken())
+    with ctx.spare_gpu() as on:
+        # Card 2, CUDA's device 0.
+        assert on and dispatch.gpu_busy(2) and masked == [[0]]
+    assert not dispatch.gpu_busy(2)
+    with dispatch.gpu_lock([2], 0), ctx.spare_gpu() as on:
+        assert not on and masked == [[0]]
+    # A GPU op's: in the block the dispatcher entered for it.
+    ctx.gpus = [2]
+    with ctx.spare_gpu() as on:
+        assert on and not dispatch.gpu_busy(2) and masked == [[0]]
 
 
 def test_a_call_cancelled_as_it_waits_for_its_gpu_stops_waiting(project, masked, monkeypatch):
     # A job waits for its GPUs before its op runs (test_jobs).
     o = build("test.gpu", cost="interactive", params=Params, result=Result, fn=_gpu, gpu=True)
     monkeypatch.setitem(REGISTRY, "test.gpu", o)
-    project.commit(lambda f: setattr(f.gpu, "interactive", 2))
     cancel, raised = _core.CancelToken(), []
 
     def call():
@@ -535,10 +575,12 @@ def test_a_call_cancelled_as_it_waits_for_its_gpu_stops_waiting(project, masked,
         except BaseException as e:
             raised.append(e)
 
-    with dispatch.gpu_lock(2, 0):
+    with dispatch.gpu_lock([2], 0):
         t = threading.Thread(target=call)
         t.start()
         assert until(lambda: calls.list_(project))
+        # Waiting, it holds none.
+        assert calls.list_(project)[0].gpu is None
         calls.cancel_call(project, calls.list_(project)[0].id)
         t.join(5)
         assert not t.is_alive()
@@ -547,15 +589,26 @@ def test_a_call_cancelled_as_it_waits_for_its_gpu_stops_waiting(project, masked,
     assert _log(project)[-1]["status"] == "cancelled"
 
 
-def test_a_process_on_several_devices_names_each_card_and_runs_no_interactive_op(project, masked, monkeypatch):
+def test_a_gpu_op_of_a_process_on_several_devices_takes_the_first_free(project, masked, monkeypatch):
     monkeypatch.setattr(dispatch._core, "cuda_devices", lambda: [1, 0])
     dispatch.process_gpus.cache_clear()
-    assert (dispatch.process_gpus(), dispatch.process_gpu()) == ([0, 2], None)
+    assert (dispatch.process_gpus(), dispatch.allowed_gpus(project)) == ([0, 2], [0, 2])
     o = build("test.gpu", cost="interactive", params=Params, result=Result, fn=_gpu, gpu=True)
     monkeypatch.setitem(REGISTRY, "test.gpu", o)
-    project.commit(lambda f: setattr(f.gpu, "interactive", 2))
-    with pytest.raises(Refused, match="interactive GPU 2; this process's CUDA runs on no single GPU"):
-        dispatch.run("test.gpu", {}, project=project, caller="cli")
+    seen = []
+    run = lambda: dispatch.run(  # noqa: E731
+        "test.gpu", {}, project=project, caller="cli", progress=lambda f, m: seen.append(m), gpu_wait_s=0.1
+    )
+    run()
+    with dispatch.gpu_lock([0], 0):
+        run()
+        with dispatch.gpu_lock([2], 0), pytest.raises(Refused, match="GPUs 0, 2 are busy"):
+            run()
+    # Card 0 is CUDA's device 1.
+    assert (seen, masked) == (["0", "2"], [[1], [0]])
+    project.commit(lambda f: setattr(f.gpu, "cards", [2]))
+    run()
+    assert seen[-1] == "2"
 
 
 def test_a_gpu_job_runs_on_the_gpus_its_process_holds_and_its_cuda_runs_on(project, masked, monkeypatch):
@@ -563,27 +616,30 @@ def test_a_gpu_job_runs_on_the_gpus_its_process_holds_and_its_cuda_runs_on(proje
     dispatch.process_gpus.cache_clear()
     o = build("test.gpu", cost="job", params=Params, result=Result, fn=_gpu, gpu=True, scans=())
     monkeypatch.setitem(REGISTRY, "test.gpu", o)
-    project.commit(lambda f: setattr(f.gpu, "batch", [0, 2]))
+    project.commit(lambda f: setattr(f.gpu, "cards", [0, 2]))
     seen = []
     dispatch.run_job("test.gpu", {}, project=project, caller="cli", gpus=[2, 0], progress=lambda f, m: seen.append(m))
-    assert seen[:1] == ["on GPUs 2, 0"]
+    assert (seen[:1], masked) == (["on GPUs 2, 0"], [[0, 1]])
     with pytest.raises(Refused, match=r"its job's GPU 2; this process's CUDA runs on \[0, 2\]"):
         dispatch.run_job("test.gpu", {}, project=project, caller="cli", gpus=[2])
-    with pytest.raises(Refused, match=r"runs on batch GPUs \[0, 2\]; its job holds none"):
+    with pytest.raises(Refused, match=r"runs on the project's GPUs \[0, 2\]; its job holds none"):
         dispatch.run_job("test.gpu", {}, project=project, caller="cli")
+    project.commit(lambda f: setattr(f.gpu, "cards", [0]))
+    with pytest.raises(Refused, match=r"runs on the project's GPUs \[0\]; its job holds \[2, 0\]"):
+        dispatch.run_job("test.gpu", {}, project=project, caller="cli", gpus=[2, 0])
 
 
 @pytest.mark.gpu
 def test_a_process_under_a_mask_names_the_card_it_runs_on():
     """Each card alone, then all in reverse: the driver's answer, in a child."""
     n = len(gpus.cards())
-    code = "from tomo_pal import dispatch; print(dispatch.process_gpu())"
+    code = "from tomo_pal import dispatch; print(dispatch.process_gpus())"
     env = {k: v for k, v in os.environ.items() if k not in ("TOMOXIDE_CUDA_DEVICES", "CUDA_VISIBLE_DEVICES")}
     masks = [(str(i), "0", i) for i in range(n)] + [(",".join(map(str, reversed(range(n)))), "0", n - 1)]
     for mask, device, card in masks:
         e = {**env, "CUDA_VISIBLE_DEVICES": mask, "TOMOXIDE_CUDA_DEVICES": device}
         out = subprocess.run([sys.executable, "-c", code], env=e, capture_output=True, text=True, check=True).stdout
-        assert out.strip() == str(card), mask
+        assert out.strip() == str([card]), mask
 
 
 def test_an_mcp_or_cli_interactive_call_is_listed_while_it_runs(project, held, monkeypatch):
@@ -701,7 +757,7 @@ def test_the_record_of_a_call_whose_process_is_gone_is_removed(project):
         "import sys, time\n"
         "from tomo_pal import _core, calls\n"
         "from tomo_pal.project import Project\n"
-        "with calls.recording(Project(sys.argv[1]), 'test.hold', 'mcp', None, _core.CancelToken(), None):\n"
+        "with calls.recording(Project(sys.argv[1]), 'test.hold', 'mcp', _core.CancelToken(), None):\n"
         "    print('in', flush=True)\n"
         "    time.sleep(60)\n"
     )
@@ -748,7 +804,7 @@ if sys.argv[2] == "as it starts":
 else:
     remove = calls._remove
     calls._remove = lambda d, cid, *s: (remove(d, cid, *s), "json" in s and die())
-with calls.recording(Project(sys.argv[1]), "test.hold", "mcp", None, _core.CancelToken(), None):
+with calls.recording(Project(sys.argv[1]), "test.hold", "mcp", _core.CancelToken(), None):
     pass
 """
 
@@ -792,7 +848,7 @@ def test_a_call_whose_lock_a_listing_took_before_it_did_is_listed(project, monke
     monkeypatch.setattr(locks, "_unlock", unlocking)
 
     def make():
-        with calls.recording(project, "test.hold", "mcp", None, _core.CancelToken(), None):
+        with calls.recording(project, "test.hold", "mcp", _core.CancelToken(), None):
             entered.set()
             done.wait(10)
 
