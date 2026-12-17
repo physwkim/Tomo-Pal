@@ -169,7 +169,7 @@ def op_tool(session: Session, op: Op) -> Tool:
     doc = inspect.cleandoc(op.doc or op.name)
     if op.cost == "job":
         doc += (
-            "\n\nRuns as a job: returns {job_id, status, pool, last_run_s} at once (pool: the batch GPUs a GPU "
+            "\n\nRuns as a job: returns {job_id, status, pool, last_run_s} at once (pool: the GPUs a GPU "
             "job may take, of which job_status's gpus are those it took once it starts; last_run_s: how long its "
             "last successful run took). Follow it with job_wait, then job_result."
         )
@@ -194,7 +194,7 @@ def _info(project: Project) -> dict[str, Any]:
     return {
         "path": str(project.path),
         "work_dir": str(project.work_dir),
-        "process_gpu": dispatch.process_gpu(),
+        "gpus": dispatch.allowed_gpus(project),
         **data.model_dump(mode="json"),
     }
 
@@ -218,9 +218,9 @@ def build(project: Project | None) -> MCPServer:
         `xanes` (whether its scans form energy series), the workflow the GUI's
         New project dialog asks for: no metadata tells the geometry. Each
         given for a project that exists must be its own; project_workflow
-        changes kind and xanes. Returns project_info. GPU ops run only when
-        this server's GPU (process_gpu) is the project's interactive GPU,
-        fixed when the server started."""
+        changes kind and xanes. Returns project_info. A GPU op runs on the
+        first of the project's GPUs here (project_info's gpus) free, waiting
+        for one."""
         with _errors():
             p = Path(path)
             if p.exists():
@@ -245,8 +245,9 @@ def build(project: Project | None) -> MCPServer:
     def project_info() -> dict[str, Any]:
         """The open project as it is on disk now: its path, work directory,
         GPUs, the tilt and roll with their decisions (geometry), groups with
-        their sample band's, scans with their center's, the reconstruction recipe, and the GPU this server's
-        CUDA runs on (process_gpu)."""
+        their sample band's, scans with their center's, the reconstruction recipe, and the GPUs this server's
+        GPU ops and jobs may take (gpus: the project's [gpu] cards, every GPU when unset, that its CUDA shows
+        it)."""
         with _errors():
             return _info(session.need())
 
@@ -572,12 +573,11 @@ def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(prog="tomo-pal-mcp")
     ap.add_argument(
         "--project",
-        help="project.toml the tools act on, once project_open creates it if it does not exist; "
-        "this process's CUDA runs on its interactive GPU",
+        help="project.toml the tools act on, once project_open creates it if it does not exist",
     )
     a = ap.parse_args(argv)
     try:
-        project = launch.open_or_pin(a.project)
+        project = launch.existing(a.project)
     except (TomoPalError, OSError, ValueError) as e:
         ap.error(f"cannot read project {a.project}: {dispatch.message(e)}")
     load_all()

@@ -1,8 +1,9 @@
-"""Starting a process that runs GPU ops (the GUI, the MCP server, `tomo-pal run`).
+"""Starting a process in place of this one: a job on the GPUs it took, the
+GUI on another project.
 
-tomoxide reads TOMOXIDE_CUDA_DEVICES on every call and nothing may set it in a
-running process (`dispatch.process_gpu`), so a launcher that finds it unset
-puts the project's GPU there by executing itself again.
+TOMOXIDE_CUDA_DEVICES, the GPUs a process's CUDA may run on, is read where
+the process starts (`dispatch.process_gpus`): a job names its GPUs there by
+executing itself again.
 """
 
 from __future__ import annotations
@@ -10,41 +11,20 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
-from collections.abc import Callable
 from typing import NoReturn
 from pathlib import Path
 
-from tomo_pal import gpus
-from tomo_pal.project import Gpu, Project
+from tomo_pal.project import Project
 
 ENV = "TOMOXIDE_CUDA_DEVICES"
 
 
-def open_or_pin(path: str | os.PathLike[str] | None) -> Project | None:
-    """Project `path`, None when it does not exist yet, with this process
-    re-executed on its interactive GPU unless TOMOXIDE_CUDA_DEVICES already
-    names the GPUs. A project still to be created pins the GPU it will be
-    created with. Raises what reading an existing project raises."""
-    if path is None:
+def existing(path: str | os.PathLike[str] | None) -> Project | None:
+    """Project `path`, None when it does not exist yet. Raises what reading
+    an existing project raises."""
+    if path is None or not Path(path).exists():
         return None
-    project = Project(path) if Path(path).exists() else None
-    pin(lambda: (project.data.gpu if project else Gpu()).interactive)
-    return project
-
-
-def pin(gpu: Callable[[], int]) -> None:
-    """This process re-executed on GPU `gpu()`, as `device` names it, unless
-    TOMOXIDE_CUDA_DEVICES already names the GPUs or `device` is None."""
-    if ENV in os.environ or (d := device(gpu())) is None:
-        return
-    replace([sys.executable, *sys.orig_argv[1:]], {**os.environ, ENV: str(d)})
-
-
-def device(card: int) -> int | None:
-    """The CUDA device `pin` names GPU `card` by; None where CUDA shows this
-    process none, as on a machine without NVIDIA's driver, where it runs on
-    the CPU. Refused for a card CUDA does not show it."""
-    return gpus.device(card) if gpus.devices() else None
+    return Project(path)
 
 
 def replace(argv: list[str], env: dict[str, str]) -> NoReturn:

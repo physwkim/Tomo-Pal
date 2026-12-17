@@ -726,10 +726,10 @@ def test_a_split_reconstruction_runs_on_two_gpus_and_makes_the_volume_one_does(p
         f["exchange/data_dark"] = np.zeros((1, rows, n), "u2")
         f["exchange/theta"] = th
     run(project, "scan.adopt", tag="w", h5=str(path), bin=1, kind="step")
-    project.commit(lambda f: setattr(f.gpu, "batch", [0, 1]))
     params = {"tag": "w", "center_px": n / 2, "tilt_deg": 20.0, "recipe": {"algorithm": "fbp"}}
     ended = []
-    for out, asked in (("one.h5", [1]), ("two.h5", None)):
+    # Named: this process's own CUDA runs on GPU 0 alone, which narrows a job's pool to it.
+    for out, asked in (("one.h5", [1]), ("two.h5", [0, 1])):
         st = jobs.submit(project, "recon.run", {**params, "out": out}, "cli", gpus=asked)
         ended.append(jobs.wait(project, st.id, JOB_S))
     one, two = ended

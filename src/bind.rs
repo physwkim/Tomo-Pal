@@ -2,7 +2,7 @@
 //!
 //! Arrays cross as numpy, results with fields as JSON (as the bl7c bindings
 //! do). Every call that reads a file or computes releases the GIL. CUDA work
-//! runs on the devices `TOMOXIDE_CUDA_DEVICES` names, read by tomoxide per call.
+//! runs inside a `Devices` block, on its devices.
 
 use std::borrow::Cow;
 use std::ops::Range;
@@ -36,6 +36,68 @@ fn tomoxide_err(e: Error) -> PyErr {
         Error::InvalidParam(why) => Refused::new_err(why),
         e => TomoPalError::new_err(e.to_string()),
     }
+}
+
+thread_local! {
+    /// How many `Devices` blocks this thread is inside.
+    static HELD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// CUDA work of this thread, and of the threads tomoxide starts for it, on
+/// CUDA devices `devices` through a `with` block: the dispatcher's, around a
+/// GPU op on the GPUs it holds. GPU work outside one is refused, as it would
+/// run on a GPU nothing holds.
+#[pyclass(unsendable, module = "tomo_pal._core")]
+struct Devices {
+    devices: Vec<i32>,
+    scope: Option<tomoxide::cuda::DeviceScope>,
+}
+
+#[pymethods]
+impl Devices {
+    #[new]
+    fn new(devices: Vec<i32>) -> Self {
+        Devices {
+            devices,
+            scope: None,
+        }
+    }
+
+    fn __enter__(mut slf: PyRefMut<'_, Self>) -> PyResult<PyRefMut<'_, Self>> {
+        if slf.scope.is_some() {
+            return Err(TomoPalError::new_err("a Devices block is entered once"));
+        }
+        // A device's first use makes its context, seconds on a busy machine:
+        // not with the GIL held.
+        let devices = slf.devices.clone();
+        slf.py()
+            .detach(|| tomoxide::cuda::DeviceScope::enter(&devices).map(drop))
+            .map_err(tomoxide_err)?;
+        slf.scope = Some(tomoxide::cuda::DeviceScope::enter(&slf.devices).map_err(tomoxide_err)?);
+        HELD.set(HELD.get() + 1);
+        Ok(slf)
+    }
+
+    fn __exit__(
+        &mut self,
+        _ty: Option<Bound<'_, PyAny>>,
+        _value: Option<Bound<'_, PyAny>>,
+        _tb: Option<Bound<'_, PyAny>>,
+    ) {
+        if self.scope.take().is_some() {
+            HELD.set(HELD.get() - 1);
+        }
+    }
+}
+
+/// Refused outside a `Devices` block.
+fn held_gpu() -> PyResult<()> {
+    if HELD.get() == 0 {
+        return Err(TomoPalError::new_err(
+            "GPU work runs in a GPU op, on the GPU the op holds",
+        ));
+    }
+    Ok(())
 }
 
 // numpy's ndarray is not tomoxide's, so arrays cross by value.
@@ -162,6 +224,7 @@ fn median3d<'py>(
     mask: Option<PyReadonlyArray3<u8>>,
     size: usize,
 ) -> PyResult<Bound<'py, PyAny>> {
+    held_gpu()?;
     let v = array3(&v);
     let mask = mask.map(|m| {
         let m = m.as_array();
@@ -196,6 +259,7 @@ impl LaminoReprojector {
         center: f32,
         rows: usize,
     ) -> PyResult<Self> {
+        held_gpu()?;
         let b = array3(&band);
         // Parallel beam projects as tilt 0: `depth` is given, not derived.
         let tilt_deg = tilt_deg.unwrap_or(0.0);
@@ -616,6 +680,7 @@ impl Stack {
         cancel: Option<&CancelToken>,
         progress: Option<Py<PyAny>>,
     ) -> PyResult<Sweep<'py>> {
+        held_gpu()?;
         let cancel = cancel.map(|c| &c.0);
         let (py, this) = (slf.py(), slf.borrow());
         let stack = &this.0;
@@ -894,6 +959,7 @@ impl Stack {
         z: (usize, usize),
         frames_on_gpu: bool,
     ) -> PyResult<BandFocus> {
+        held_gpu()?;
         let cfg = config(recipe)?;
         let prep = cfg.prep().map_err(tomoxide_err)?;
         if prep.stripe != StripeMethod::None || prep.phase != PhaseMethod::None {
@@ -930,6 +996,7 @@ impl Stack {
         cancel: Option<&CancelToken>,
         on_tilt: Option<Py<PyAny>>,
     ) -> PyResult<String> {
+        held_gpu()?;
         let band = band.map(|(z, tilt_deg)| SampleBand { z, tilt_deg });
         let cancel = cancel.map(|c| &c.0);
         let mut raised = None;
@@ -1045,6 +1112,7 @@ impl Stack {
         on_rows: Option<Py<PyAny>>,
         keep: &mut (dyn FnMut(usize, ArrayView3<f32>) + Send),
     ) -> PyResult<()> {
+        held_gpu()?;
         let (algorithm, params, prep) = (
             cfg.algorithm().map_err(tomoxide_err)?,
             cfg.recon_params().map_err(tomoxide_err)?,
@@ -1213,6 +1281,7 @@ pub(crate) fn add(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Stack>()?;
     m.add_class::<LaminoReprojector>()?;
     m.add_class::<BandFocus>()?;
+    m.add_class::<Devices>()?;
     m.add_function(wrap_pyfunction!(prep_frames, m)?)?;
     m.add_function(wrap_pyfunction!(mean_projection, m)?)?;
     m.add_function(wrap_pyfunction!(flat_field, m)?)?;

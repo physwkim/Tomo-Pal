@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+from contextlib import AbstractContextManager, nullcontext
 from pathlib import Path
 from typing import Literal
 
@@ -242,12 +243,12 @@ def _spectra(v: np.ndarray, p: FitParams) -> np.ndarray:
     return v
 
 
-def _gpu() -> bool:
-    """Whether the medians in space run on a GPU."""
-    return _core.cuda_enabled() and bool(_core.cuda_devices())
+def _median_gpu(ctx: Context, p: FitParams) -> AbstractContextManager[bool]:
+    """Whether `p`'s median in space runs on a GPU through the block."""
+    return ctx.spare_gpu() if p.space == "median" else nullcontext(False)
 
 
-def _smoothed(V: list[h5py.Dataset], rows: tuple[int, int], p: FitParams) -> np.ndarray:
+def _smoothed(V: list[h5py.Dataset], rows: tuple[int, int], p: FitParams, gpu: bool = False) -> np.ndarray:
     """[nE, rows, y, x] of the stack's energies `V`, smoothed as `p` says
     among every voxel: what the mask is found in. It reads past the rows by
     the smoothing's reach, so the rows come out as the whole volume's would."""
@@ -256,14 +257,16 @@ def _smoothed(V: list[h5py.Dataset], rows: tuple[int, int], p: FitParams) -> np.
     for i, d in enumerate(V):
         v = _planar(np.asarray(d[a:b], np.float32), p)
         if p.space == "median":
-            v = _core.median3d(v, None, p.size) if _gpu() else ndimage.median_filter(v, p.size)
+            v = _core.median3d(v, None, p.size) if gpu else ndimage.median_filter(v, p.size)
         elif p.sigma_vox > 0:
             v = ndimage.gaussian_filter(v, p.sigma_vox)
         out[i] = v[rows[0] - a : rows[1] - a]
     return _spectra(out, p)
 
 
-def _within(V: list[h5py.Dataset], rows: tuple[int, int], mask: np.ndarray, p: FitParams) -> np.ndarray:
+def _within(
+    V: list[h5py.Dataset], rows: tuple[int, int], mask: np.ndarray, p: FitParams, gpu: bool = False
+) -> np.ndarray:
     """[nE, N] of the stack's energies `V` at the `mask`'s N voxels in the
     rows, smoothed in space as `p` says among the mask's voxels alone: a voxel
     at an object's rim is not thinned by the ground beside it."""
@@ -274,7 +277,7 @@ def _within(V: list[h5py.Dataset], rows: tuple[int, int], mask: np.ndarray, p: F
     gauss = p.space == "gaussian" and p.sigma_vox > 0
     if gauss:
         weight = ndimage.gaussian_filter(m.astype(np.float32), p.sigma_vox)[own].ravel()[idx]
-    elif p.space == "median" and not _gpu():
+    elif p.space == "median" and not gpu:
         h = p.size // 2
         # Flat places in the rows padded by h each way: the mask's voxels, and a cube's about its middle.
         ny, nx = m.shape[1] + 2 * h, m.shape[2] + 2 * h
@@ -287,7 +290,7 @@ def _within(V: list[h5py.Dataset], rows: tuple[int, int], mask: np.ndarray, p: F
         v = _planar(np.asarray(d[a:b], np.float32), p)
         if gauss:
             out[i] = ndimage.gaussian_filter(v * m, p.sigma_vox)[own].ravel()[idx] / weight
-        elif p.space == "median" and _gpu():
+        elif p.space == "median" and gpu:
             out[i] = _core.median3d(v, m.view(np.uint8), p.size)[own].ravel()[idx]
         elif p.space == "median":
             # Folded at the volume's ends, as scipy's filters and the GPU's median.
@@ -427,7 +430,8 @@ def fit(ctx: Context, p: FitParams) -> FitResult:
         use = pre | post if p.spectrum == "none" else np.ones(len(E), bool)
         for a in range(0, len(J), rows):
             b = min(len(J), a + rows)
-            v = _smoothed([W[i] for i in np.flatnonzero(use)], (a, b), p)
+            with _median_gpu(ctx, p) as gpu:
+                v = _smoothed([W[i] for i in np.flatnonzero(use)], (a, b), p, gpu)
             J[a:b] = v[post[use]].mean(0) - v[pre[use]].mean(0)
             ctx.progress(b / len(J) / 2, "edge jump")
         J = J[own]
@@ -465,7 +469,8 @@ def fit(ctx: Context, p: FitParams) -> FitResult:
                 b = min(shape[0], a + rows)
                 idx = np.flatnonzero(mask[a:b])
                 if idx.size:
-                    v = _within(V, (a, b), mask, p)
+                    with _median_gpu(ctx, p) as gpu:
+                        v = _within(V, (a, b), mask, p, gpu)
                     if amplitude is not None:
                         v -= np.outer(g, amplitude @ (v - v[pre].mean(0))).astype(np.float32)
                     v = _spectra(v, p)

@@ -3,9 +3,9 @@ started them. Each job owns `work_dir/jobs/<id>/`: `state.json`, written
 atomically under `state.lock`, and the process's output in `out.log`.
 
 The job process runs its op through `dispatch.run_job`. A GPU op's first
-takes batch GPUs (`share` says how many) and hands over to a process of
-itself whose TOMOXIDE_CUDA_DEVICES names them, since CUDA's devices are fixed
-by the environment a process starts with. A job's pid and GPUs are its
+takes the project's GPUs (`share` says how many) and hands over to a process
+of itself whose TOMOXIDE_CUDA_DEVICES names them, since CUDA's devices are
+fixed by the environment a process starts with. A job's pid and GPUs are its
 host's: a work directory shared between hosts holds jobs another host checks
 and runs.
 Its own host ends a job whose process it sees gone; one whose process
@@ -64,7 +64,7 @@ class JobState(BaseModel):
     op: str
     params: dict[str, Any]
     caller: Caller
-    pool: list[int] = []  # the batch GPUs a GPU op's job may take, fixed at its submit
+    pool: list[int] = []  # the GPUs a GPU op's job may take, fixed at its submit
     gpus: list[int] = []  # those it took when it started, held to its end
     host: str = HOST  # where its process runs; a state written before hosts were is this host's
     status: Status = "queued"
@@ -105,8 +105,8 @@ def submit(
     project: Project, name: str, params: dict[str, Any], caller: Caller, gpus: list[int] | None = None
 ) -> JobState:
     """Validate job op `name`'s params here, so a bad call is refused now and
-    not minutes later, and start its process: a GPU op's takes batch GPUs of
-    `gpus`, else of the project's batch GPUs, as it starts (`_take`). The
+    not minutes later, and start its process: a GPU op's takes GPUs of
+    `gpus`, else of the project's (`_pool`), as it starts (`_take`). The
     submit is logged as a call of `name` that ended queued."""
     with ExitStack() as held:
         entry = held.enter_context(dispatch.logged(name, params, project, caller))
@@ -168,22 +168,21 @@ def submit(
 
 
 def _pool(project: Project, name: str, asked: list[int] | None) -> list[int]:
-    """The batch GPUs a job of GPU op `name` may take: `asked`, each refused
-    unless it is a batch GPU CUDA shows this process, which the job's CUDA
-    counts as this process's does; else every batch GPU CUDA shows it."""
-    batch = project.data.gpu.batch
-    if not batch:
-        raise Refused("the project has no batch GPU (gpu.batch)")
+    """The GPUs a job of GPU op `name` may take: `asked`, each refused unless
+    the project names it (gpu.cards, every GPU when it names none) and CUDA
+    shows it this process, which the job's CUDA counts as this process's
+    does; else `dispatch.allowed_gpus`."""
     if asked is None:
-        pool = [n for n in batch if gpus.shown(n)]
+        pool = dispatch.allowed_gpus(project)
         if not pool:
-            raise Refused(f"CUDA shows this process none of the batch GPUs {batch} (gpu.batch)")
+            raise Refused(f"{name} runs on a GPU; {dispatch.no_gpu(project)}")
         return pool
     if not asked:
-        raise Refused(f"{name} runs on batch GPUs {batch}; none was named")
+        raise Refused(f"{name} runs on a GPU; none was named")
+    mine = project.data.gpu.cards
     for n in asked:
-        if n not in batch:
-            raise Refused(f"{name} runs on a batch GPU {batch}; GPU {n} is not one")
+        if mine is not None and n not in mine:
+            raise Refused(f"{name} runs on the project's GPUs {mine}; GPU {n} is not one")
         gpus.device(n)
     return sorted(set(asked))
 
@@ -585,7 +584,7 @@ def _settle(d: Path, st: JobState) -> JobState:
 
 
 def share(free: int, most: int, waiting: list[int]) -> int:
-    """How many of `free` batch GPUs (one at least) a job starting now that
+    """How many of `free` GPUs (one at least) a job starting now that
     can use `most` takes: an even share with the jobs waiting that could
     start, `waiting` the most each can use, every one taking no more than
     that and leaving the rest to the others. A lone job takes all it can
@@ -635,7 +634,7 @@ def _take(d: Path, project: Project, st: JobState, progress: dispatch.Progress, 
                 return t
         if not told:
             told = True
-            progress(0.0, f"waiting for {gpus.named(st.pool) if len(st.pool) == 1 else 'one of ' + gpus.named(st.pool)}")
+            progress(0.0, f"waiting for {gpus.one_of(st.pool)}")
         time.sleep(TAKE_S)
 
 

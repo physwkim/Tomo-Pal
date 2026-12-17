@@ -39,6 +39,7 @@ ACTIONS = {
     "particles.table": "Chemistry",
     "particles.pair": "Chemistry",
     "project.workflow": "Data",
+    "project.gpus": "Batch",
     "raw.frame": "Raw",
     "raw.mean_projection": "Raw",
     "raw.range_check": "Raw",

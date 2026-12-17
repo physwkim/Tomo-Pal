@@ -101,7 +101,7 @@ def test_the_components_frames_are_the_dichroism_of_the_direction_along_the_radi
 
 
 @pytest.mark.gpu
-def test_in_parallel_beam_a_slices_lines_fall_on_its_own_row_at_every_angle():
+def test_in_parallel_beam_a_slices_lines_fall_on_its_own_row_at_every_angle(on_gpu):
     z, y, x = np.indices((24, 40, 40))
     s = (np.sqrt((z - 9) ** 2 + (y - 14) ** 2 + (x - 25) ** 2) < 6).astype("f4")
     parts = replace(_one(s), column=19.5)

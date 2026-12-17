@@ -12,7 +12,7 @@ from pathlib import Path
 from pydantic import ValidationError
 from silx.gui import qt
 
-from tomo_pal import TomoPalError, _core, dispatch, jobs, scans
+from tomo_pal import TomoPalError, _core, dispatch, gpus, jobs, scans
 from tomo_pal.gui.runner import message
 from tomo_pal.gui.table import fill
 from tomo_pal.gui.tabs.base import BAD, GOOD, WARN, Tab, badge, button, tilted
@@ -55,7 +55,16 @@ class BatchTab(Tab):
         self.overwrite = qt.QCheckBox("overwrite an existing volume")
         self.overwrite.toggled.connect(lambda _: self.refresh())
         run.addRow(self.overwrite)
-        run.addRow(button("Run selected", self.run_selected, "one job per scan, each on a free batch GPU"))
+        run.addRow(button("Run selected", self.run_selected, "one job per scan, each on a free GPU of the project's"))
+        cards = qt.QHBoxLayout()
+        self.cards: dict[int, qt.QCheckBox] = {}
+        for n in sorted(dispatch.process_gpus()):
+            self.cards[n] = qt.QCheckBox(f"GPU {n}", toolTip=f"whether the project's GPU ops and jobs may take GPU {n}")
+            # A click's, not a sync's.
+            self.cards[n].clicked.connect(lambda _: self._set_cards())
+            cards.addWidget(self.cards[n])
+        cards.addStretch(1)
+        run.addRow("project GPUs", cards)
         self.gpu = qt.QComboBox()
         run.addRow("copy for GPU", self.gpu)
         run.addRow(button("Copy commands", self.copy, "shell commands for the selected scans, to run elsewhere"))
@@ -89,9 +98,12 @@ class BatchTab(Tab):
 
     def refresh(self) -> None:
         g = self.win.find_group()
+        mine = self.project.data.gpu.cards
+        for n, b in self.cards.items():
+            b.setChecked(mine is None or n in mine)
         keep = self.gpu.currentText()
         self.gpu.clear()
-        self.gpu.addItems([str(n) for n in self.project.data.gpu.batch])
+        self.gpu.addItems([str(n) for n in self._copy_cards()])
         self.gpu.setCurrentText(keep)
         self._locks()
         tags = self.win.group_tags()
@@ -169,11 +181,33 @@ class BatchTab(Tab):
 
     def _locks(self) -> None:
         try:
-            held = [f"GPU {n} {'busy' if dispatch.gpu_busy(n) else 'free'}" for n in self.project.data.gpu.batch]
+            held = [f"GPU {n} {'busy' if dispatch.gpu_busy(n) else 'free'}" for n in dispatch.allowed_gpus(self.project)]
         except TomoPalError as e:  # no place for the locks: what a submit is refused with
-            badge(self.gpus, f"batch GPUs: {e}", BAD)
+            badge(self.gpus, f"GPUs: {e}", BAD)
             return
-        badge(self.gpus, "batch GPUs: " + (", ".join(held) or "none (gpu.batch is empty)"))
+        badge(self.gpus, "GPUs: " + (", ".join(held) or f"none ({dispatch.no_gpu(self.project)})"))
+
+    def _copy_cards(self) -> list[int]:
+        """The GPUs a copied command may name, to run elsewhere: the
+        project's, else this machine's."""
+        mine = self.project.data.gpu.cards
+        if mine is not None:
+            return mine
+        try:
+            return list(range(len(gpus.cards())))
+        except TomoPalError:
+            return []
+
+    def _set_cards(self) -> None:
+        """The project's GPUs set to those checked: every one when they are
+        all the machine's."""
+        on = [n for n, b in self.cards.items() if b.isChecked()]
+        if not on:
+            self.say("Batch: the project keeps one GPU at least")
+            self.refresh()
+            return
+        cards = None if len(on) == len(gpus.cards()) else on
+        self.run("project.gpus", {"cards": cards}, lambda r: self.win.on_project(), channel="gpus", failed=lambda _: self.refresh())
 
     def _selected(self, among: dict[str, object]) -> list[str]:
         """The selected scans in `among`; the others, or that none is
@@ -214,7 +248,9 @@ class BatchTab(Tab):
         tags = self._selected(self._params)
         if tags and not self.gpu.currentText():
             # Named empty, the variable still pins the run: to no GPU.
-            self.say("Batch: no batch GPU to copy commands for: gpu.batch is empty")
+            named = self.project.data.gpu.cards is not None
+            why = "the project names none (gpu.cards)" if named else "this machine shows none: name the project's (gpu.cards)"
+            self.say(f"Batch: no GPU to copy commands for: {why}")
         elif tags:
             qt.QApplication.clipboard().setText(self.commands(tags, self.gpu.currentText()))
             self.say(f"Batch: {len(tags)} commands for GPU {self.gpu.currentText()} copied", 10)

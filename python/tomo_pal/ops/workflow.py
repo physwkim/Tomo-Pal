@@ -1,7 +1,12 @@
 """The project's workflow: its geometry, tomo or lamino, and whether its scans
-form energy series (XANES). The GUI's tabs and Align sections follow it."""
+form energy series (XANES). The GUI's tabs and Align sections follow it.
+Also the GPUs its GPU ops and jobs may take."""
 
 from __future__ import annotations
+
+from typing import Annotated
+
+from pydantic import Field
 
 from tomo_pal.dispatch import Context
 from tomo_pal.ops.registry import Params, Result, op
@@ -36,3 +41,28 @@ def workflow(ctx: Context, p: WorkflowParams) -> WorkflowResult:
 
     ctx.project.commit(mutate)
     return WorkflowResult(previous_kind=previous[0], previous_xanes=previous[1])
+
+
+class GpusParams(Params):
+    # As nvidia-smi numbers the machine's cards; None: every one.
+    cards: Annotated[list[Annotated[int, Field(ge=0)]], Field(min_length=1)] | None
+
+
+class GpusResult(Result):
+    previous: list[int] | None
+
+
+@op("project.gpus", cost="instant", params=GpusParams, result=GpusResult)
+def set_gpus(ctx: Context, p: GpusParams) -> GpusResult:
+    """Set the GPUs the project's GPU ops and jobs may take ([gpu] cards):
+    `cards`, else every one. A GPU op takes the first of them free when it
+    starts; a job queued keeps the GPUs it was submitted for."""
+    previous: list[int] | None = None
+
+    def mutate(f: ProjectFile) -> None:
+        nonlocal previous
+        previous = f.gpu.cards
+        f.gpu.cards = None if p.cards is None else sorted(set(p.cards))
+
+    ctx.project.commit(mutate)
+    return GpusResult(previous=previous)

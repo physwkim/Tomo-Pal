@@ -121,3 +121,8 @@ def device(card: int) -> int:
 def named(cards: list[int]) -> str:
     """GPUs `cards` as a message names them: GPU 1, GPUs 1, 2."""
     return f"GPU{'s' if len(cards) > 1 else ''} {', '.join(map(str, cards))}"
+
+
+def one_of(cards: list[int]) -> str:
+    """A GPU of `cards` as a wait names it: GPU 1, one of GPUs 1, 2."""
+    return named(cards) if len(cards) == 1 else f"one of {named(cards)}"

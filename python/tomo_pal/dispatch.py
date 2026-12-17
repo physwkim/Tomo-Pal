@@ -140,6 +140,21 @@ class Context:
         if self.cancel.is_cancelled():
             raise Cancelled("cancelled")
 
+    @contextmanager
+    def spare_gpu(self) -> Iterator[bool]:
+        """Whether a GPU runs the block's GPU work, which has a CPU way too:
+        the op's own, else one of the project's free now (`free_gpu`), held
+        for the block."""
+        if self.gpus:
+            yield True
+            return
+        with free_gpu(allowed_gpus(self.project)) as n:
+            if n is None:
+                yield False
+                return
+            with _core.Devices([gpus.device(n)]):
+                yield True
+
 
 def run(
     name: str,
@@ -151,9 +166,10 @@ def run(
     cancel: _core.CancelToken | None = None,
     gpu_wait_s: float = 30.0,
 ) -> Result:
-    """Run instant or interactive op `name` here, a GPU op on the project's
-    interactive GPU. Once `cancel` fires, the op stops at its next progress
-    call and whatever it raises is raised as `Cancelled`."""
+    """Run instant or interactive op `name` here, a GPU op on the first of
+    the project's GPUs (`allowed_gpus`) free, waiting up to `gpu_wait_s` for
+    one. Once `cancel` fires, the op stops at its next progress call and
+    whatever it raises is raised as `Cancelled`."""
     return _run(name, params, project, caller, progress, gpu_wait_s, job=False, cancel=cancel)
 
 
@@ -167,9 +183,9 @@ def run_job(
     progress: Progress | None = None,
     cancel: _core.CancelToken | None = None,
 ) -> Result:
-    """Run job op `name` in this job process, a GPU op on batch GPUs `gpus`,
-    which this process holds and its CUDA runs on (`jobs.run`). `cancel` as
-    `run`'s."""
+    """Run job op `name` in this job process, a GPU op on the project's GPUs
+    `gpus`, which this process holds and its CUDA runs on (`jobs.run`).
+    `cancel` as `run`'s."""
     return _run(name, params, project, caller, progress, None, job=True, cancel=cancel, cards=gpus or [])
 
 
@@ -212,9 +228,10 @@ def _run(
         entry["params"] = p.model_dump(mode="json")
         with ExitStack() as held:
             # The GUI's own calls show on its status bar, a job in its state.
+            rec = None
             if op.cost == "interactive" and caller not in IN_GUI:
-                rec = calls.recording(project, name, caller, process_gpu() if op.gpu else None, cancel, progress, op.open_ended)
-                progress = held.enter_context(rec)
+                rec = held.enter_context(calls.recording(project, name, caller, cancel, progress, op.open_ended))
+                progress = rec.progress
             ctx = Context(project, caller, _heeding(cancel, progress), cancel)
             outs = writes(op, p, project)
             if outs and not job:
@@ -226,22 +243,23 @@ def _run(
             if op.prepare is not None and not (op.gpu and job):
                 op.prepare(ctx, p)
             if op.gpu and job:
-                batch = project.data.gpu.batch
-                if not cards or not set(cards) <= set(batch):
-                    raise Refused(f"{name} runs on batch GPUs {batch}; its job holds {cards or 'none'}")
+                mine = project.data.gpu.cards
+                if not cards or (mine is not None and not set(cards) <= set(mine)):
+                    raise Refused(f"{name} runs on the project's GPUs {mine}; its job holds {cards or 'none'}")
                 if sorted(process_gpus()) != sorted(cards):
                     raise Refused(f"{name} runs on its job's {gpus.named(cards)}; this process's CUDA runs on {process_gpus()}")
                 ctx.gpus = list(cards)
                 ctx.progress(0.0, f"on {gpus.named(cards)}")
             elif op.gpu:
-                gpu, mine = process_gpu(), project.data.gpu.interactive
-                if gpu != mine:
-                    on = "no single GPU" if gpu is None else f"GPU {gpu}"
-                    raise Refused(
-                        f"{name} runs on the interactive GPU {mine}; this process's "
-                        f"CUDA runs on {on} (start it with TOMOXIDE_CUDA_DEVICES set to one)"
-                    )
-                ctx.gpus = [held.enter_context(gpu_lock(gpu, gpu_wait_s, ctx.waiting(f"GPU {gpu}"), cancel))]
+                pool = allowed_gpus(project)
+                if not pool:
+                    raise Refused(f"{name} runs on a GPU; {no_gpu(project)}")
+                n = held.enter_context(gpu_lock(pool, gpu_wait_s, ctx.waiting(gpus.one_of(pool)), cancel))
+                ctx.gpus = [n]
+                if rec is not None:
+                    rec.holds(n)
+            if ctx.gpus:
+                held.enter_context(_core.Devices([gpus.device(n) for n in ctx.gpus]))
             r = op.fn(ctx, p)
         if not isinstance(r, op.result):
             raise TypeError(f"{name} returned {type(r).__name__}, not {op.result.__name__}")
@@ -270,7 +288,7 @@ def lookup(name: str, job: bool) -> Op:
         raise TomoPalError(f"unknown op {name}")
     if (op.cost == "job") != job:
         raise TomoPalError(f"{name} is a job op; submit it through jobs" if not job else f"{name} is not a job op")
-    # Such a core sees no GPU, which `_run` would take for a process pinned to none.
+    # Such a core sees no GPU, which `_run` would tell as CUDA showing none.
     if op.gpu and not _core.cuda_enabled():
         raise Refused(f"{name} runs on an NVIDIA GPU; this core is built without CUDA")
     return op
@@ -458,19 +476,31 @@ def _resolve_outputs(op: Op, p: Params, project: Project) -> Params:
 
 @cache
 def process_gpus() -> list[int]:
-    """The GPUs tomoxide runs this process's CUDA work on, as the machine's
-    cards of those numbers (`gpus`) whatever CUDA_VISIBLE_DEVICES hides, in
-    its order; none without CUDA. The launcher fixes them with
-    TOMOXIDE_CUDA_DEVICES, which tomoxide reads on every call; nothing sets
-    it in a running process, where setenv racing another thread's getenv is
-    undefined."""
+    """The GPUs this process's CUDA may run on, as the machine's cards of
+    those numbers (`gpus`) whatever CUDA_VISIBLE_DEVICES hides, in its
+    order: those TOMOXIDE_CUDA_DEVICES names, else every one CUDA shows it;
+    none without CUDA. Set where the process starts: setenv racing another
+    thread's getenv is undefined. A GPU op runs on those it holds, in a
+    `_core.Devices` block."""
     return [gpus.card(d) for d in _core.cuda_devices()]
 
 
-def process_gpu() -> int | None:
-    """`process_gpus`' one GPU; None for none or several."""
-    g = process_gpus()
-    return g[0] if len(g) == 1 else None
+def allowed_gpus(project: Project) -> list[int]:
+    """The GPUs a GPU op or job of `project` may take here: those of
+    `process_gpus` the project names (gpu.cards), every one when it names
+    none, in the order of their numbers."""
+    mine = project.data.gpu.cards
+    return sorted({n for n in process_gpus() if mine is None or n in mine})
+
+
+def no_gpu(project: Project) -> str:
+    """Why `allowed_gpus` is empty."""
+    mine = project.data.gpu.cards
+    if not process_gpus():
+        return "CUDA shows this process no GPU"
+    if not mine:
+        return "the project names no GPU (gpu.cards)"
+    return f"this process's CUDA runs on {gpus.named(process_gpus())}, none of the project's GPUs {mine} (gpu.cards)"
 
 
 def gpu_lock_path(n: int, slot: int = 0) -> Path:
@@ -542,36 +572,57 @@ def mark_held(f: IO) -> None:
     f.flush()
 
 
+def free_gpu(cards: list[int]) -> AbstractContextManager[int | None]:
+    """A slot of the first of GPUs `cards` with one free now, held for the
+    block: its card, or None with every one held. Slot 0 of each before slot
+    1 of any (`gpu_slots`), so ops spread over the GPUs before sharing one."""
+    return _free_slot(cards, [gpu_slots(n) for n in cards])
+
+
+@contextmanager
+def _free_slot(cards: list[int], slots: list[int]) -> Iterator[int | None]:
+    for s in range(max(slots, default=0)):
+        for n, k in zip(cards, slots):
+            if s < k:
+                with _gpu_slot(n, s) as f:
+                    if f is not None:
+                        mark_held(f)
+                        yield n
+                        return
+    yield None
+
+
 @contextmanager
 def gpu_lock(
-    n: int,
+    cards: list[int],
     wait_s: float | None,
     waiting: Callable[[], None] | None = None,
     cancel: _core.CancelToken | None = None,
 ) -> Iterator[int]:
-    """Hold a slot of GPU `n` across processes (one slot unless `gpu_slots`
-    says more); refuse after `wait_s`, or wait for good with None, `waiting`
-    called before that wait; a wait `cancel` fires in raises `Cancelled`."""
+    """Hold a slot of one of GPUs `cards` across processes (`free_gpu`), its
+    card yielded; refuse after `wait_s`, or wait for good with None,
+    `waiting` called before that wait; a wait `cancel` fires in raises
+    `Cancelled`."""
     deadline = None if wait_s is None else time.monotonic() + wait_s
-    slots, read_at = gpu_slots(n), time.monotonic()
+    slots, read_at = [gpu_slots(n) for n in cards], time.monotonic()
     while True:
-        for s in range(slots):
-            with _gpu_slot(n, s) as f:
-                if f is not None:
-                    mark_held(f)
-                    yield n
-                    return
+        with _free_slot(cards, slots) as n:
+            if n is not None:
+                yield n
+                return
         if cancel is not None and cancel.is_cancelled():
             raise Cancelled("cancelled")
         if deadline is not None and time.monotonic() >= deadline:
-            holder = gpu_lock_path(n).read_text(encoding="utf-8").strip() or "holder unknown"
-            raise Refused(f"GPU {n} is busy ({holder})")
+            held = [gpu_lock_path(n).read_text(encoding="utf-8").strip() or "holder unknown" for n in cards]
+            if len(cards) == 1:
+                raise Refused(f"GPU {cards[0]} is busy ({held[0]})")
+            raise Refused(f"{gpus.named(cards)} are busy ({'; '.join(f'{n}: {h}' for n, h in zip(cards, held))})")
         if waiting is not None and wait_s is None:
             waiting()
             waiting = None
         time.sleep(0.05)
         if time.monotonic() - read_at > 2.0:
-            slots, read_at = gpu_slots(n), time.monotonic()
+            slots, read_at = [gpu_slots(n) for n in cards], time.monotonic()
 
 
 def _append_log(path: Path, entry: dict[str, Any]) -> None:

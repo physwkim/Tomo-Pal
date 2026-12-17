@@ -6,7 +6,7 @@ import pytest
 from pydantic import ValidationError
 from test_energy import _blob, _decided, _final, _frames, run
 
-from tomo_pal import Refused, dispatch
+from tomo_pal import Refused, _core, dispatch
 from tomo_pal.artifacts import save_h5
 from tomo_pal.ops import REGISTRY
 from tomo_pal.ops.chem import (
@@ -319,20 +319,17 @@ def test_the_fitted_spectra_are_smoothed_among_the_masks_voxels_alone_and_then_e
     assert np.abs(both - level[:, None]).std() < np.abs(got - level[:, None]).std()
 
 
+@pytest.mark.gpu
 @pytest.mark.parametrize("size", [3, 5])
-def test_the_gpus_median_is_the_hosts(size, monkeypatch):
+def test_the_gpus_median_is_the_hosts(size):
     """`_smoothed` and `_within` give the same medians on a GPU and off it,
     the volume's ends included."""
-    from tomo_pal.ops import chem
-
-    if not chem._gpu():
-        pytest.skip("no CUDA device")
     rng = np.random.default_rng(3)
     V = [rng.normal(size=(7, 12, 13)).astype(np.float32) for _ in range(2)]
     mask = rng.random((7, 12, 13)) < 0.6
     p = FitParams(series="s", pre_below_ev=1, post_above_ev=2, wl_range_ev=(1, 2), space="median", size=size)
-    got = [_smoothed(V, (0, 7), p), _within(V, (2, 7), mask, p)]
-    monkeypatch.setattr(chem, "_gpu", lambda: False)
+    with _core.Devices([0]):
+        got = [_smoothed(V, (0, 7), p, True), _within(V, (2, 7), mask, p, True)]
     want = [_smoothed(V, (0, 7), p), _within(V, (2, 7), mask, p)]
     for g, w in zip(got, want):
         np.testing.assert_array_equal(g, w)

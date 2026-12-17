@@ -434,7 +434,9 @@ def _curve_scan(
     dx = 8 * np.cos(np.radians(harmonics[1] * theta)) + drift[1] * ramp + rng.normal(0, jitter_px, n)
     band = vol - vol.mean(axis=(1, 2), keepdims=True)
     frames = []
-    for f, y, x in zip(_core.LaminoReprojector(band, 0, 80, tilt, center_b, size).project(theta.tolist()), dy / 2, dx / 2):
+    with _core.Devices([0]):
+        projected = _core.LaminoReprojector(band, 0, 80, tilt, center_b, size).project(theta.tolist())
+    for f, y, x in zip(projected, dy / 2, dx / 2):
         f = ndimage.shift(f, (y, x), order=3, mode="nearest")
         frames.append(ndimage.rotate(f, roll, reshape=False, order=3, mode="nearest") if roll else f)
     frames = np.array(frames)
@@ -453,7 +455,7 @@ def _curve_scan(
 
 
 @pytest.mark.gpu
-def test_curve_measure_recovers_a_known_curve_and_apply_removes_it(project, run_job):
+def test_curve_measure_recovers_a_known_curve_and_apply_removes_it(project, run_job, on_gpu):
     band, c, center_b, tilt, dy, dx = _curve_scan(project)
     params = {"tag": "m", "volume": "vol.h5", "center_px": c, "tilt_deg": tilt, "z": [0, 80]}
     r = run_job(project, "align.curve_measure", params | {"step_deg": 4.0, "smooth_deg": 0.0})
@@ -1639,7 +1641,7 @@ def test_kept_curves_make_a_stage_curve_in_another_project(project, shelf_dir, t
 
 
 @pytest.mark.gpu
-def test_a_stage_curve_leaves_out_all_of_an_objects_move_as_tomoxide_projects_it():
+def test_a_stage_curve_leaves_out_all_of_an_objects_move_as_tomoxide_projects_it(on_gpu):
     # A blob off the axis: its frames' shifts over the turn are all a move of the object.
     z, y, x = np.mgrid[:80, :128, :128]
     vol = np.exp(-((z - 40) ** 2 + (y - 80) ** 2 + (x - 45) ** 2) / 8.0).astype(np.float32)
@@ -1823,7 +1825,7 @@ def test_roll_scan_refuses_rolls_out_of_order_another_scans_curve_and_a_moved_sc
 
 
 @pytest.mark.gpu
-def test_curve_measure_registers_the_frames_turned_by_roll_deg_as_curve_apply_turns_them(project, run_job):
+def test_curve_measure_registers_the_frames_turned_by_roll_deg_as_curve_apply_turns_them(project, run_job, on_gpu):
     _, c, center_b, tilt, dy, dx = _curve_scan(project, roll=2.0)
     path, none, at = project.work_dir / "m.h5", [0.0] * 90, [0, 22, 45]
     _roll_curve(project, "m", np.arange(90) * 4.0, c, tilt, np.zeros(90), np.zeros(90))
@@ -3196,7 +3198,7 @@ def test_angle_apply_keeps_the_record_a_scan_file_has_under_the_programs_first_n
 
 
 @pytest.mark.gpu
-def test_the_angle_sweep_reads_how_far_the_stage_outran_the_scans_angles(project, run_job):
+def test_the_angle_sweep_reads_how_far_the_stage_outran_the_scans_angles(project, run_job, on_gpu):
     # The stage turned 2° further by the last frame (half a frame's step)
     # than the angles, cut evenly, say.
     n, size, center_b, tilt = 90, 128, 66.0, 20.0

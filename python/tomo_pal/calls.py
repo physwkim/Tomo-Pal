@@ -16,7 +16,7 @@ import time
 from contextlib import ExitStack, contextmanager
 from datetime import datetime
 from pathlib import Path
-from typing import Callable, Iterator
+from typing import Callable, Iterator, NamedTuple
 
 from pydantic import BaseModel, ValidationError
 
@@ -36,6 +36,11 @@ class Call(BaseModel):
     progress: float = 0.0
     message: str = ""
     eta_s: float | None = None
+
+
+class Recording(NamedTuple):
+    progress: Callable[[float, str], None]  # the call's, reported in its record too
+    holds: Callable[[int], None]  # records the GPU the call took
 
 
 class Eta:
@@ -71,25 +76,27 @@ def recording(
     project: Project,
     op: str,
     caller: str,
-    gpu: int | None,
     cancel: _core.CancelToken,
     progress: Callable[[float, str], None] | None,
     open_ended: bool = False,
-) -> Iterator[Callable[[float, str], None]]:
-    """A record of this call of `op` through the block; yields `progress`
-    also reporting there. A cancel asked through `cancel_call` fires
-    `cancel`. `open_ended`: the op's (`Eta`)."""
+) -> Iterator[Recording]:
+    """A record of this call of `op` through the block, its GPU once it
+    holds one. A cancel asked through `cancel_call` fires `cancel`.
+    `open_ended`: the op's (`Eta`)."""
     d = calls_dir(project)
     d.mkdir(parents=True, exist_ok=True)
     now = datetime.now().astimezone()
     cid = f"{now:%Y%m%d-%H%M%S}-{op}-{secrets.token_hex(2)}"
-    rec = Call(id=cid, op=op, caller=caller, gpu=gpu, started=now.isoformat(timespec="microseconds"))
+    rec = Call(id=cid, op=op, caller=caller, gpu=None, started=now.isoformat(timespec="microseconds"))
     latest, eta, stop = [rec], Eta(open_ended), threading.Event()
 
     def report(frac: float, msg: str) -> None:
         latest[0] = latest[0].model_copy(update={"progress": frac, "message": msg, "eta_s": eta(frac)})
         if progress is not None:
             progress(frac, msg)
+
+    def holds(gpu: int) -> None:
+        latest[0] = latest[0].model_copy(update={"gpu": gpu})
 
     def tick() -> None:
         # Off the op's thread: a report costs it no write, and a tomoxide
@@ -111,7 +118,7 @@ def recording(
         t.start()
         try:
             _write(d, rec)
-            yield report
+            yield Recording(report, holds)
         finally:
             stop.set()
             t.join()

@@ -1,6 +1,6 @@
 """Ops run off the Qt thread, their results handed back on it.
 
-GPU ops share one thread, as they share the interactive GPU. Calls on one
+GPU ops share one thread: the GUI holds one GPU at a time. Calls on one
 channel are latest-wins: a call superseded before it starts is skipped and a
 superseded call's result dropped. A call a click starts asks whether to
 cancel the one running on its channel, and is dropped on a no: the one

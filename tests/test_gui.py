@@ -99,14 +99,11 @@ def app():
 @pytest.fixture
 def scene(project):
     """Scan `s` in group `m` at center 64.5 px and tilt 20, and its volume
-    v.h5 with provenance; the batch GPU is this process's, if CUDA shows it
-    one."""
+    v.h5 with provenance."""
     _scan(project, "s", shape=(32, 64))
     dispatch.run("scan.assign_group", {"tags": ["s"], "group": "m"}, project=project, caller="cli")
 
     def decide(f):
-        if GPU is not None:
-            f.gpu.batch = [GPU]
         f.find_scan("s").center_px, f.geometry.tilt_deg = 64.5, 20.0
 
     project.commit(decide)
@@ -1475,66 +1472,22 @@ def test_a_project_chosen_at_start_that_does_not_load_is_said_and_the_choice_ask
     assert len(asked) == 2 and len(said) == 1 and said[0].startswith(f"{bad}: ")
 
 
-HIDDEN = "GPU 0 is hidden from this process by CUDA_VISIBLE_DEVICES=1"
+def test_a_project_naming_gpus_cuda_does_not_show_opens_all_the_same(app, project, monkeypatch):
+    # Nothing takes a GPU as the GUI starts: a GPU op says what it cannot take (test_dispatch).
+    from tomo_pal.gui import app as gui_app
 
-
-def _cuda_shows_card_1(monkeypatch):
-    """A machine of three cards whose CUDA shows this process card 1 only:
-    a project on GPU 0 (`_on_gpu_0`) is refused as the GUI relaunches."""
     cards = ["0000:01:00", "0000:21:00", "0000:41:00"]
     monkeypatch.setattr(gpus, "cards", lambda: cards)
     monkeypatch.setattr(gpus, "devices", lambda: cards[1:2])
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "1")
-
-
-def _on_gpu_0(p: Project) -> Project:
-    """`p` on GPU 0, as Project.create makes it outside the tests, which put
-    it on the test process's own card."""
-    p.commit(lambda f: setattr(f.gpu, "interactive", 0))
-    return p
-
-
-def test_a_project_picked_at_start_on_a_gpu_cuda_does_not_show_is_said_and_the_choice_asked_again(
-    app, project, monkeypatch, tmp_path
-):
-    from tomo_pal.gui import app as gui_app
-
-    _cuda_shows_card_1(monkeypatch)
-    _on_gpu_0(project)
-    with monkeypatch.context() as m:
-        m.delenv(launch.ENV)
-        with pytest.raises(TomoPalError, match=HIDDEN):
-            launch.open_or_pin(project.path)
-    on_1 = Project.create(tmp_path / "on1" / "project.toml", str(project.raw_root))
-    on_1.commit(lambda f: setattr(f.gpu, "interactive", 1))
-    new = tmp_path / "new" / "project.toml"
-    clicks, picked, said = ["Open…", "Create…", "Open…"], [str(project.path), str(on_1.path)], []
-
-    def choose(box):
-        text = clicks.pop(0)
-        next(b for b in box.buttons() if b.text() == text).click()
-
-    def create(dialog):
-        dialog.project = _on_gpu_0(Project.create(new, str(project.raw_root)))
-        return qt.QDialog.Accepted
-
-    monkeypatch.setattr(qt.QMessageBox, "exec", choose)
-    monkeypatch.setattr(qt.QFileDialog, "getOpenFileName", lambda *a: (picked.pop(0), "project.toml"))
-    monkeypatch.setattr(NewProjectDialog, "exec", create)
+    project.commit(lambda f: setattr(f.gpu, "cards", [0]))
+    monkeypatch.setattr(launch.os, "execve", lambda *a: pytest.fail("re-executed"))
+    assert launch.existing(project.path).path == project.path
+    said = []
+    monkeypatch.setattr(qt.QMessageBox, "exec", lambda box: next(b for b in box.buttons() if b.text() == "Open…").click())
+    monkeypatch.setattr(qt.QFileDialog, "getOpenFileName", lambda *a: (str(project.path), "project.toml"))
     monkeypatch.setattr(qt.QMessageBox, "warning", lambda parent, title, text: said.append(text))
-    assert gui_app._choose() == str(on_1.path)
-    assert clicks == [] and said == [f"{project.path}: {HIDDEN}", f"{new.resolve()}: {HIDDEN}"]
-
-
-def test_a_project_opened_on_a_gpu_cuda_does_not_show_is_said_and_the_window_stays(app, win, monkeypatch, tmp_path):
-    _cuda_shows_card_1(monkeypatch)
-    other = _on_gpu_0(Project.create(tmp_path / "other" / "project.toml", str(win.project.raw_root)))
-    said, again = [], []
-    monkeypatch.setattr(prompts, "open_file", lambda *a: str(other.path))
-    monkeypatch.setattr(qt.QMessageBox, "warning", lambda parent, title, text: said.append(text))
-    win.reopen.connect(again.append)
-    win._open()
-    assert said == [f"{other.path}: {HIDDEN}"] and not again and win.isVisible()
+    assert gui_app._choose() == str(project.path) and said == []
 
 
 @pytest.mark.parametrize("console", [False, True])
@@ -1565,7 +1518,6 @@ def test_the_gui_asking_its_user_for_a_new_project_refuses_an_agent_and_opens_on
     from tomo_pal.gui import app as gui_app
 
     path = tmp_path / "w" / "project.toml"
-    monkeypatch.setattr(launch, "pin", lambda gpu: None)
     told = []
 
     def asked(dialog):
@@ -1619,7 +1571,8 @@ def test_the_gui_reopened_on_windows_is_started_apart_and_the_old_process_ends(m
         with pytest.raises(SystemExit) as end:
             gui_app._relaunch("p/project.toml")
     (argv, env), = started
-    assert argv == [sys.executable, "-m", "tomo_pal.gui", "--project", "p/project.toml"] and launch.ENV not in env
+    # The shell's GPUs still the GUI's.
+    assert argv == [sys.executable, "-m", "tomo_pal.gui", "--project", "p/project.toml"] and env[launch.ENV] == "0"
     assert end.value.code == 0
 
 
@@ -2197,9 +2150,10 @@ def test_batch_says_on_its_gpu_badge_that_the_gpu_locks_have_no_place(app, win, 
     theirs = tmp_path / "lock"
     theirs.mkdir(mode=0o555)
     monkeypatch.setenv("TOMO_PAL_GPU_LOCK_DIR", str(theirs / "tomo-pal"))
+    monkeypatch.setattr(dispatch, "allowed_gpus", lambda p: [1])
     # As its timer calls it: nothing leaves the slot.
     tab._locks()
-    assert f"batch GPUs: {theirs / 'tomo-pal'} cannot be made (Permission denied)" in tab.gpus.text()
+    assert f"GPUs: {theirs / 'tomo-pal'} cannot be made (Permission denied)" in tab.gpus.text()
     assert "install -d -m 1777" in tab.gpus.text()
 
 
@@ -2228,20 +2182,52 @@ def test_batch_says_when_no_scan_is_selected_and_copies_no_command_without_a_gpu
     win.jobs.table.clearSelection()
     win.jobs.cancel.click()
     assert says() == "Jobs: select a job to cancel"
+    win.project.commit(lambda f: setattr(f.gpu, "cards", [1, 3]))
+    win.on_project()
     tab.table.selectRow(0)
     by_hand(tab.copy)
-    gpu = win.project.data.gpu.batch[0]
-    assert says() == f"Batch: 1 commands for GPU {gpu} copied" and f" --gpu {gpu} recon.run " in clip.text()
+    assert says() == "Batch: 1 commands for GPU 1 copied" and " --gpu 1 recon.run " in clip.text()
     # The command reads the params it runs from a file a shell takes as it is.
     params = win.project.work_dir / "batch" / "s.json"
     assert str(params) in clip.text() and json.loads(params.read_text(encoding="utf-8"))["tag"] == "s"
-    # gpu.batch emptied: no GPU to name, and a command naming none would run on none.
-    win.project.commit(lambda f: setattr(f.gpu, "batch", []))
+    # gpu.cards emptied: no GPU to name, and a command naming none would run on none.
+    win.project.commit(lambda f: setattr(f.gpu, "cards", []))
     win.on_project()
     clip.setText("before")
     tab.table.selectRow(0)
     by_hand(tab.copy)
-    assert says() == "Batch: no batch GPU to copy commands for: gpu.batch is empty" and clip.text() == "before"
+    assert says() == "Batch: no GPU to copy commands for: the project names none (gpu.cards)" and clip.text() == "before"
+
+
+def test_batch_sets_the_projects_gpus_by_its_checkboxes_every_one_when_all_are(app, scene, monkeypatch):
+    from tomo_pal.gui.window import MainWindow
+
+    monkeypatch.setattr(dispatch, "process_gpus", lambda: [1, 0])
+    monkeypatch.setattr(gpus, "cards", lambda: ["0000:01:00", "0000:21:00"])
+    w = MainWindow(scene)
+    w.show()
+    try:
+        w.show_tab("Batch")
+        tab, says = w.tabs["Batch"], w.statusBar().currentMessage
+        pump(app, 0.2)
+        assert list(tab.cards) == [0, 1] and all(b.isChecked() for b in tab.cards.values())
+        tab.cards[1].click()
+        assert pump(app, 10, lambda: w.project.data.gpu.cards == [0]) and not tab.cards[1].isChecked()
+        # None checked would leave its GPU ops none to take.
+        tab.cards[0].click()
+        assert pump(app, 2, lambda: says() == "Batch: the project keeps one GPU at least")
+        assert tab.cards[0].isChecked() and w.project.reload().gpu.cards == [0]
+        tab.cards[1].click()
+        assert pump(app, 10, lambda: w.project.data.gpu.cards is None)
+        # All this process may take, of a machine with a card more: those, not every one.
+        monkeypatch.setattr(gpus, "cards", lambda: ["0000:01:00", "0000:21:00", "0000:41:00"])
+        tab.cards[1].click()
+        assert pump(app, 10, lambda: w.project.data.gpu.cards == [0])
+        tab.cards[1].click()
+        assert pump(app, 10, lambda: w.project.data.gpu.cards == [0, 1])
+    finally:
+        w.close()
+        pump(app, 0.2)
 
 
 def selected(table: qt.QTableWidget) -> list[str]:
@@ -4416,6 +4402,7 @@ def test_a_message_reads_on_its_label_as_it_is_to_its_user_and_an_agent(app, win
         raise TomoPalError(said)
 
     monkeypatch.setattr(dispatch, "gpu_busy", refuse)
+    monkeypatch.setattr(dispatch, "allowed_gpus", lambda p: [1])
     monkeypatch.setattr("tomo_pal.gui.tabs.volume.data", refuse)
     bt, vt, at = win.tabs["Batch"], win.tabs["Volume"], win.tabs["Align"]
     win.set_context(tag="s", volume="v.h5")
@@ -4426,7 +4413,7 @@ def test_a_message_reads_on_its_label_as_it_is_to_its_user_and_an_agent(app, win
     loop = {"rounds": rounds, "curve": "artifacts/a.h5", "artifacts": [], "converged": False, "stop_reason": said}
     at.on_job(_job("align.curve_loop", {"tag": "s", "max_rounds": 12}, loop))
     shown = {
-        "Batch": {"gpus": f"batch GPUs: {said}"},
+        "Batch": {"gpus": f"GPUs: {said}"},
         "Volume": {"info": f"v.h5: {said}", "fov": f"field of view: {said}"},
         "Align": {"verdict": f"; not converged: {said}"},
     }

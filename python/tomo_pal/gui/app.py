@@ -1,5 +1,5 @@
-"""`tomo-pal-gui [--project project.toml]`: the GUI on one project, its CUDA
-on the project's interactive GPU."""
+"""`tomo-pal-gui [--project project.toml]`: the GUI on one project, its GPU
+ops on the project's GPUs."""
 
 from __future__ import annotations
 
@@ -16,9 +16,8 @@ if TYPE_CHECKING:
 
 
 def _relaunch(path: str | os.PathLike[str]) -> NoReturn:
-    """This GUI again on project `path`, pinned to that project's GPU."""
-    env = {k: v for k, v in os.environ.items() if k != launch.ENV}
-    launch.handover([sys.executable, "-m", "tomo_pal.gui", "--project", str(path)], env)
+    """This GUI again on project `path`."""
+    launch.handover([sys.executable, "-m", "tomo_pal.gui", "--project", str(path)], dict(os.environ))
 
 
 def _reopen(path: Path, runner: Runner) -> NoReturn:
@@ -102,7 +101,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--project", help="project.toml, asked for when missing; created when it does not exist")
     a = ap.parse_args(argv)
     try:
-        project = launch.open_or_pin(a.project)
+        project = launch.existing(a.project)
     except (TomoPalError, OSError, ValueError) as e:
         ap.error(f"cannot read project {a.project}: {dispatch.message(e)}")
     qt = _qt()
@@ -116,7 +115,7 @@ def main(argv: list[str] | None = None) -> int:
     if a.project is None:
         path = _choose()
         if path is not None:
-            # Again with --project, so the chosen project's GPU is pinned.
+            # Again with --project, as a GUI on a named project starts.
             _relaunch(path)
         return 1
     if project is None:
