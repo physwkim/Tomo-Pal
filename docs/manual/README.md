@@ -352,10 +352,10 @@ Replace it?`라고 물어 Yes면 그 결과 파일을 덮어쓰며 다시 돌린
 
 2. 만들 scan을 고르고 **Run selected**를 누르면 scan마다 작업이 하나씩 돈다.
    작업은 시작할 때 빈 GPU를 잡는다. tomoxide가 여러 GPU에 나눠 빨라지는
-   경우에만 GPU를 여럿 잡는다: laminography의 fbp·linerec으로 폭이 약 1212
-   이상(bin 1)인 volume, phase retrieval을 켠 평행빔 fbp·linerec. 그때는 기다리는
-   다른 작업과 빈 GPU를 고르게 나눠 잡고, 혼자면 쓸 수 있는 만큼 잡는다. 기본
-   레시피(fourierrec)와 bin 2 크기를 비롯한 다른 경우는 GPU 하나를 잡는다. 이미 있는 volume을 다시 만들려면
+   경우에만 GPU를 여럿 잡는다: laminography의 fbp·linerec, phase retrieval을 켠
+   평행빔 fbp·linerec. 그때는 기다리는 다른 작업과 빈 GPU를 고르게 나눠 잡고,
+   혼자면 쓸 수 있는 만큼 잡는다. 기본 레시피(fourierrec)를 비롯한 다른 경우는 GPU
+   하나를 잡는다. 이미 있는 volume을 다시 만들려면
    **overwrite an existing volume**을 켠다. 실행 중인 행의 상태는 `running`이고
    아래 줄에 쓰는 GPU가 `busy`로 나온다.
 
