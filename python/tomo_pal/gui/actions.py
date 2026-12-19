@@ -30,6 +30,7 @@ ACTIONS = {
     "energy.reference": "Energy",
     "energy.optics": "Energy",
     "energy.apply": "Energy",
+    "energy.light": "Energy",
     "energy.register": "Energy",
     "energy.stack": "Chemistry",
     "chem.fit": "Chemistry",

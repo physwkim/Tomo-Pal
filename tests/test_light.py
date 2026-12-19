@@ -1,0 +1,131 @@
+"""energy.light: the light the optics add to every pixel, taken off the
+projections and the flats (BL7C 2026-12-19), on planted answers."""
+
+import json
+
+import h5py
+import numpy as np
+import pytest
+
+from tomo_pal import Exists, Refused, dispatch, dxchange, scans
+from tomo_pal.ops import light as lt
+from tomo_pal.ops import shiftfit
+from tomo_pal.ops.registry import REGISTRY
+
+SHAPE = (48, 64)
+DARK = 100.0
+EVS = [8333.0, 8347.0, 8350.0, 8368.0]
+TAGS = ["e0", "e1", "e2", "e3"]
+
+
+def run(project, name, **params):
+    return dispatch.run(name, params, project=project, caller="cli")
+
+
+def _beam():
+    """A smooth flat, 8000 counts at the middle, broad against 9 pixels."""
+    r, c = np.indices(SHAPE)
+    return 8000.0 * (1 - 0.15 * ((r - 24) / 24) ** 2 - 0.1 * ((c - 32) / 32) ** 2)
+
+
+def _patterns(n, rng):
+    """A pixel gain every energy shares, and each energy's own fine pattern on top."""
+    shared = 0.004 * rng.standard_normal(SHAPE)
+    return shared, [0.003 * rng.standard_normal(SHAPE) for _ in range(n)]
+
+
+@pytest.fixture
+def series(project):
+    """Series s of four energies whose flats share a pixel gain and carry each its own fine pattern."""
+    rng = np.random.default_rng(3)
+    shared, own = _patterns(4, rng)
+    run(project, "project.workflow", kind="lamino", xanes=True)
+    for tag, o in zip(TAGS, own):
+        path = project.work_dir / f"{tag}.h5"
+        flat = _beam() * (1 + shared + o)
+        with h5py.File(path, "w") as f:
+            f["exchange/data"] = np.rint(0.5 * flat[None] * np.ones((4, 1, 1)) + DARK).astype("u2")
+            f["exchange/data_white"] = np.rint(flat[None] * np.ones((2, 1, 1)) + DARK).astype("u2")
+            f["exchange/data_dark"] = np.full((1, *SHAPE), DARK, "u2")
+            f["exchange/theta"] = np.array([0.0, 45.0, 90.0, 135.0], "f4")
+        run(project, "scan.adopt", tag=tag, h5=str(path), bin=2, kind="step")
+    run(project, "scan.assign_group", tags=TAGS, group="g")
+    run(project, "energy.series", tags=TAGS, series="s", energies_ev=EVS)
+    return project
+
+
+def test_a_planted_uniform_light_is_removed_and_the_white_line_restored():
+    rng = np.random.default_rng(6)
+    W = 40000.0 * (1 - 0.2 * rng.random(SHAPE))  # the open beam
+    f = 0.002
+    T = {"pre": 0.20, "white line": 0.02, "top": 0.05}  # a dark ray through a thick sample
+    glow = f * W
+    dark = np.full(SHAPE, DARK, np.float32)
+    flats = np.rint(DARK + W + glow)[None].astype("u2")
+    g = lt.added_light(flats.astype("f4").mean(0) - dark, f / (1 + f))
+    assert np.abs(g - glow).max() < 0.01
+    w1, held = lt.subtracted(flats, dark, g)
+    assert w1.dtype == flats.dtype and held == 0
+    mu, seen = {}, {}
+    for k, t in T.items():
+        frames = np.rint(DARK + t * W + glow)[None].astype("u2")
+        d1, held = lt.subtracted(frames, dark, g)
+        assert held == 0
+        seen[k] = float(-np.log((frames[0] - DARK) / (flats[0] - DARK)).mean())
+        mu[k] = float(-np.log((d1[0] - DARK) / (w1[0] - DARK)).mean())
+        assert mu[k] == pytest.approx(-np.log(t), abs=0.003)
+    wl = lambda m: (m["white line"] - m["pre"]) / (m["top"] - m["pre"])  # noqa: E731
+    true = wl({k: -np.log(t) for k, t in T.items()})
+    assert wl(mu) == pytest.approx(true, abs=0.003)
+    assert wl(seen) < true - 0.02  # the light squashes the white line of the dark ray
+
+
+def test_no_pixel_loses_more_than_its_share_and_those_held_are_counted():
+    dark = np.full((2, 2), 100.0, np.float32)
+    frames = np.array([[[100 + 1000, 100 + 100], [100 + 20, 100]]], "u2")
+    g = np.full((2, 2), 80.0, np.float32)
+    out, held = lt.subtracted(frames, dark, g)
+    # 1000 -> 920; 100 keeps 30 (not 20); 20 keeps 6 (not -60); a pixel at the dark stays there.
+    assert out.tolist() == [[[1020, 130], [106, 100]]] and held == 3
+    assert lt.subtracted(frames.astype("f4"), dark, g)[0].dtype == np.float32
+    assert (lt.added_light(np.array([[-5.0, 1000.0]]), 0.002) == [[0, 2.0]]).all()
+
+
+def test_light_writes_the_frames_less_the_light_and_takes_the_energys_place(series, run_job):  # noqa: F811
+    p = series
+    assert REGISTRY["energy.light"].xanes
+    with h5py.File(scans.find(p, "e1")[1], "r") as f:
+        d0, w0 = f["exchange/data"][()], f["exchange/data_white"][()]
+    r = run_job(p, "energy.light", {"tag": "e1", "new_tag": "e1l", "fraction": 0.01})
+    assert (r.tag, r.source, r.series, r.energy_ev, r.frames, r.flats) == ("e1l", "e1", "s", 8347.0, 4, 2)
+    assert r.floored_frames == 0 and r.floored_flats == 0 and 60 < r.light_counts < 85 and r.center_px is None
+    with h5py.File(scans.find(p, "e1l")[1], "r") as f:
+        d1, w1 = f["exchange/data"][()], f["exchange/data_white"][()]
+        mark = json.loads(dxchange.attrs(f, lt.LIGHT)[lt.LIGHT])
+        g = dxchange.record(f, lt.LIGHT)["light"][()]
+        assert np.array_equal(f["exchange/theta"][()], np.array([0.0, 45.0, 90.0, 135.0], "f4"))
+    assert mark == {"source": "e1", "fraction": 0.01, "keep": 0.3, "projections_changed": True, "floored_frames": 0, "floored_flats": 0}
+    assert g == pytest.approx(0.01 * (w0.astype("f4").mean(0) - DARK), abs=1e-3)
+    assert np.abs(d1 - (d0 - g[None])).max() <= 0.5 and np.abs(w1 - (w0 - g[None])).max() <= 0.5 and d1.dtype == d0.dtype
+    f = p.reload()
+    assert (f.find_scan("e1l").series, f.find_scan("e1l").energy_ev, f.find_scan("e1").series) == ("s", 8347.0, None)
+    op = REGISTRY["energy.light"]
+    with pytest.raises(Refused, match="scan e1l is already less the added light: use the scan it was made from, e1"):
+        dispatch.validate(op, {"tag": "e1l", "new_tag": "x"}, p)
+    with pytest.raises(Refused, match="new_tag: scan e0 keeps the measured frames"):
+        dispatch.validate(op, {"tag": "e0", "new_tag": "e0", "overwrite": True}, p)
+    with pytest.raises(Refused, match="scan e1 is in no energy series"):
+        dispatch.validate(op, {"tag": "e1", "new_tag": "y"}, p)
+    with pytest.raises(Exists, match="e1l"):
+        dispatch.validate(op, {"tag": "e0", "new_tag": "e1l"}, p)
+
+
+def test_a_template_made_before_the_light_step_reads_the_map_low():
+    # BL7C's deep spectra of one sample: with the light off (white line 1.63) and before (1.414).
+    E = np.array([8333, 8347, 8348, 8349, 8350, 8351, 8354, 8355, 8356, 8357, 8358, 8368.0])
+    T = np.array([0, 1.290, 1.425, 1.548, 1.617, 1.630, 1.355, 1.269, 1.201, 1.137, 1.073, 1])
+    old = np.where(T > 1, 1 + (T - 1) * 0.414 / 0.630, T)
+    Y = (0.8 * T + 0.1)[:, None] * np.ones((1, 4))
+    own = shiftfit.shift_fit(E, Y, shiftfit.template(E, T[:, None])[0])[0]
+    inherited = shiftfit.shift_fit(E, Y, shiftfit.template(E, old[:, None])[0])[0]
+    assert np.abs(own).max() < 1e-3 and (inherited < -0.15).all()
