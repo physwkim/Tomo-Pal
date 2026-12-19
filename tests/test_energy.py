@@ -51,6 +51,8 @@ def test_the_energy_ops_are_refused_in_a_project_without_energy_series(project):
         "energy.register",
         "energy.stack",
         "chem.fit",
+        "chem.correct",
+        "chem.shift",
         "chem.particles",
         "chem.texture_spectrum",
         "chem.texture",

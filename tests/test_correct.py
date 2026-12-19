@@ -1,0 +1,737 @@
+"""chem.correct and chem.shift: the plane-mean loss, the particles' motion
+between energies, the valid region and the checks, by known answers on a
+laminography phantom (its missing cone of 20 degrees and each slice's mean
+removed, as tomoxide's reconstruction loses them)."""
+
+import json
+from pathlib import Path
+
+import h5py
+import numpy as np
+import pytest
+from pydantic import ValidationError
+from test_chem import EV, FIT, _model, _mu, stacked  # noqa: F401  (stacked: the fixture)
+
+from tomo_pal import Refused
+from tomo_pal.artifacts import save_h5
+from tomo_pal.ops import drift, planeair, shiftfit
+from tomo_pal.ops.chem import fit_holds
+from tomo_pal.ops.correct import CorrectParams, ShiftParams, _raw_slope, corrected_path, valid_region
+from tomo_pal.ops.energy import stacked as stacked_of
+
+# The amorphous LNM91 run's energies and its big particles' deep spectrum (2026-12-17).
+E = np.array([8332.79, 8346.78, 8347.8, 8348.91, 8349.8, 8350.91, 8353.89, 8354.79, 8355.77, 8356.93, 8357.8, 8367.79])
+TPL = np.array([0.0, 0.887, 1.012, 1.128, 1.212, 1.296, 1.327, 1.272, 1.193, 1.119, 1.071, 1.0])
+T, _ = shiftfit.template(E, TPL[:, None])
+VX = 0.54  # um, bin 4
+SHAPE = (32, 96, 96)
+R = 6.0  # voxels: 6.5 um particles
+P0, A0 = 0.02, 0.02  # below the edge, the jump
+REF = len(E) - 1  # the particles are moved onto the last energy
+
+
+class Phantom:
+    """25 textured spheres in a layer, 18 voxels apart: their centres,
+    texture waves, labels (at the reference energy) and geometry."""
+
+    def __init__(self, seed=3):
+        rng = np.random.default_rng(seed)
+        grid = 12 + 18 * np.arange(5)
+        self.C = np.array([(16 + rng.uniform(-3, 3), y + rng.uniform(-1.5, 1.5), x + rng.uniform(-1.5, 1.5)) for y in grid for x in grid])
+        self.W = []
+        for _ in self.C:
+            k = rng.normal(size=(6, 3))
+            k /= np.linalg.norm(k, axis=1)[:, None]
+            self.W.append((k * (2 * np.pi / rng.uniform(3.5, 6, 6))[:, None], rng.uniform(0, 2 * np.pi, 6)))
+        z, y, x = np.indices(SHAPE)
+        self.lab = np.zeros(SHAPE, np.int32)
+        for j, c in enumerate(self.C):
+            self.lab[(z - c[0]) ** 2 + (y - c[1]) ** 2 + (x - c[2]) ** 2 <= R * R] = j + 1
+        self.n = len(self.C) + 1
+        self.valid = np.ones(SHAPE, bool)
+        self.g = shiftfit.geometry(self.lab)
+        self.big = shiftfit.d_eq(self.lab, VX) >= 5
+        self.big[0] = False
+        self.rng = rng
+
+    def mu(self, e, shift, dE, core=None):
+        """mu at energy e, particle j displaced by shift[j], chemistry dE(j, z from its centre)."""
+        out = np.zeros(SHAPE, np.float32)
+        for j, c in enumerate(self.C):
+            c = c + shift[j]
+            lo = np.maximum(np.floor(c - R - 3).astype(int), 0)
+            hi = np.minimum(np.ceil(c + R + 4).astype(int), SHAPE)
+            lz, ly, lx = np.broadcast_arrays(
+                np.arange(lo[0], hi[0])[:, None, None] - c[0],
+                np.arange(lo[1], hi[1])[None, :, None] - c[1],
+                np.arange(lo[2], hi[2])[None, None, :] - c[2],
+            )
+            r = np.sqrt(lz**2 + ly**2 + lx**2)
+            k, ph = self.W[j]
+            tex = 1 + 0.15 * np.cos(np.tensordot(k, np.stack([lz, ly, lx]), 1) + ph[:, None, None, None]).sum(0) / np.sqrt(len(ph))
+            rho = tex / (1 + np.exp(2 * (r - R)))
+            if core is not None and core[j]:
+                rho = rho * np.where(r < 0.6 * R, 0.5, 1.0)
+            out[lo[0] : hi[0], lo[1] : hi[1], lo[2] : hi[2]] += rho * (P0 + A0 * T(e - dE(j, lz, r)))
+        return out
+
+    def stack(self, shifts=None, dE=None, core=None):
+        """Every energy through the laminography transfer, with a little noise."""
+        shifts = np.zeros((len(E), len(self.C), 3)) if shifts is None else shifts
+        dE = dE or (lambda j, lz, r: np.zeros_like(r))
+        return [lamino(self.mu(e, shifts[i], dE, core)) + 3e-4 * np.random.default_rng(i).standard_normal(SHAPE).astype(np.float32) for i, e in enumerate(E)]
+
+    def zeroed(self, V):
+        air = planeair.air_mask(self.lab, self.valid)
+        return [planeair.zeroed(v, air)[0] for v in V]
+
+    def measured(self, V):
+        """Plane air to 0, then each particle's shift against REF on its cell."""
+        V = self.zeroed(V)
+        inside = shiftfit.whole_inside(self.lab, self.valid)
+        own, rest = drift.cells(self.lab, inside, self.valid)
+        ids = np.flatnonzero(inside)
+        S = np.full((len(E), self.n, 3), np.nan, np.float32)
+        ok = np.zeros((len(E), self.n), bool)
+        for i in range(len(E)):
+            if i != REF:
+                m = drift.particle_shifts(V[REF], V[i], own, ids, self.n)
+                S[i, ids], ok[i, ids] = m["shift"][ids], drift.good(m)[ids]
+        S[REF, ids], ok[REF, ids] = 0.0, True
+        return V, S, ok, own, rest, ids
+
+    def corrected(self, V, mode="line"):
+        V, S, ok, own, rest, ids = self.measured(V)
+        L, _ = drift.regularised(S, ok, ids, [], REF, self.g["com"], VX, mode)
+        return [v if i == REF else drift.warp(v, drift.field(own, rest, L[i])) for i, v in enumerate(V)]
+
+    def fit(self, V):
+        return shiftfit.shift_fit_chunked(E, np.stack([v[self.g["mask"]] for v in V]), T)[0]
+
+    def bottom_minus_top(self, d, which):
+        return shiftfit.surface_dipole(d, self.g, which)["bottom_minus_top"]["mean"]
+
+
+def lamino(v, half_angle=20.0):
+    """`v` without the missing cone about k_z and without its mean."""
+    F = np.fft.rfftn(v)
+    kz = np.fft.fftfreq(v.shape[0])[:, None, None]
+    kxy = np.hypot(np.fft.fftfreq(v.shape[1])[None, :, None], np.fft.rfftfreq(v.shape[2])[None, None, :])
+    F *= np.degrees(np.arctan2(np.abs(kz), kxy + 1e-9)) <= 90 - half_angle
+    F[0, 0, 0] = 0
+    return np.fft.irfftn(F, s=v.shape).astype(np.float32)
+
+
+@pytest.fixture(scope="module")
+def ph():
+    return Phantom()
+
+
+def _drift(ph, coherent=True):
+    """[nE, particles, 3]: z shifts falling linearly in measurement order to 0 at REF, coherent
+    (growing across x, as a creeping layer) or each particle's own."""
+    a = 0.3 + 0.3 * ph.C[:, 2] / SHAPE[2] if coherent else 0.5 + 0.15 * np.random.default_rng(5).standard_normal(len(ph.C))
+    s = np.zeros((len(E), len(ph.C), 3))
+    s[:, :, 0] = a[None] * (REF - np.arange(len(E)))[:, None] / REF
+    return s
+
+
+def _planted(ph, k=8, seed=1):
+    out = np.zeros(ph.n, bool)
+    out[1 + np.random.default_rng(seed).permutation(len(ph.C))[:k]] = True
+    return out
+
+
+def _apart(ph):
+    """Four particles more than 15 um from each other, each with 8
+    neighbours: as the KAT on the amorphous run planted 40 of 755, a planted
+    particle's neighbours are not."""
+    out = np.zeros(ph.n, bool)
+    out[1 + np.array([6, 8, 16, 18])] = True  # (1, 1), (1, 3), (3, 1), (3, 3) of the 5 x 5
+    return out
+
+
+# ---------------------------------------------------------------- the pieces
+
+
+def test_each_slices_air_median_goes_to_zero_and_a_slice_without_air_takes_its_neighbours():
+    v = np.zeros((5, 40, 40), np.float32) + np.arange(5, dtype=np.float32)[:, None, None]
+    lab = np.zeros(v.shape, np.int32)
+    lab[:, 15:25, 15:25] = 1
+    air = planeair.air_mask(lab, np.ones(v.shape, bool))
+    assert not air[:, 13:27, 13:27].any() and air[:, :10].all() and air[:, 11, 15:25].all()
+    air[2] = False  # slice 2 has no air: linear between 1 and 3
+    air[4] = False  # the last none: held from 3
+    z, o = planeair.zeroed(v, air)
+    assert np.allclose(o, [0, 1, 2, 3, 3])
+    assert np.allclose(z[:4], 0) and np.allclose(z[4], 1)
+    valid = np.ones(v.shape, bool)
+    assert planeair.thin_slices(air, lab, valid) == 2
+    valid[4] = False  # a slice outside the valid region does not count
+    assert planeair.thin_slices(air, lab, valid) == 1 and planeair.thin_slices(air, lab, valid, min_vox=10**6) == 4
+    assert planeair.thin_slices(air, np.zeros_like(lab), valid) == 0  # nor one without particles (the kit's air_check)
+    # BL7C v1's um: 4 and 500 voxels of 0.54 um, 8 and 2000 of 0.27 um
+    assert (planeair.gap_vox(0.54), planeair.min_vox(0.54), planeair.gap_vox(0.27), planeair.min_vox(0.27)) == (4, 500, 8, 2000)
+    with pytest.raises(ValueError, match="no slice"):
+        planeair.plane_air(v, np.zeros(v.shape, bool))
+
+
+def test_the_shift_fit_finds_the_template_moved_along_energy_and_flags_stuck_fits():
+    d = np.array([-2.0, -0.31, 0.0, 0.27, 1.1])
+    Y = 0.7 * T(E[:, None] - d[None]) + 0.05
+    got, a, res = shiftfit.shift_fit(E, Y, T)
+    assert np.allclose(got, d, atol=2e-3) and np.allclose(a, 0.7, atol=1e-3) and res.max() < 1e-3
+    assert list(shiftfit.failed(np.array([4.0, -4.0, 1.5, -1.5, 1.49, 0.0, np.nan]))) == [True] * 4 + [False] * 3
+
+
+def test_a_label_cut_by_the_valid_region_is_not_whole_and_its_cell_is_its_own_voxels():
+    lab = np.zeros((10, 30, 30), np.int32)
+    lab[3:7, 3:7, 3:7] = 1
+    lab[3:7, 3:7, 20:24] = 2
+    valid = np.ones(lab.shape, bool)
+    valid[:, :, 22:] = False  # cuts label 2
+    inside = shiftfit.whole_inside(lab, valid)
+    assert list(inside) == [False, True, False]
+    own, rest = drift.cells(lab, inside, valid)
+    assert set(np.unique(own)) == {0, 1} and (own[lab == 1] == 1).all()
+    assert (own[valid & (lab == 0)][:5] == 1).all()  # the valid space nearer to 1 than to 2 moves with 1
+    assert (rest == np.where(lab == 2, 2, 0)).all()
+
+
+def test_a_label_on_no_material_or_flagged_not_ncm_is_not_counted():
+    """A segmentation labels faint objects too: a label with no grey under it
+    has no spectrum and a ratio to its own grey no bound."""
+    lab = np.zeros((6, 12, 60), np.int32)
+    grey = np.zeros(lab.shape, np.float32)
+    for k, g in enumerate((1.0, 0.9, 1.1, 0.0, 0.2, 1.0), start=1):  # 4: nothing under it; 5: a fifth of the others
+        lab[1:5, 2:10, 10 * (k - 1) + 1 : 10 * k - 1] = k
+        grey[lab == k] = g
+    grey += np.random.default_rng(0).normal(0, 0.02, lab.shape).astype(np.float32)
+    m = lab > 0
+    ncm = np.ones(8, bool)  # the table holds a label 7 that is not on the stack
+    assert shiftfit.counted(lab[m], grey[m], 8, ncm).tolist() == [False, True, True, True, False, False, True, False]
+    ncm[6] = False
+    assert shiftfit.counted(lab, grey, 8, ncm).tolist() == [False, True, True, True, False, False, False, False]
+    assert shiftfit.counted(lab, grey, 8).tolist() == [False, True, True, True, False, False, True, False]
+    # The empty label alone moves the motion check: its fit is noise, the others' A is 0.
+    rng = np.random.default_rng(1)
+    lab = np.zeros((14, 14, 14 * 30), np.int32)
+    z, y, x = np.indices((14, 14, 14))
+    ball = (z - 6.5) ** 2 + (y - 6.5) ** 2 + (x - 6.5) ** 2 <= 6.2**2
+    for k in range(30):
+        lab[:, :, 14 * k : 14 * k + 14][ball] = k + 1
+    g = shiftfit.geometry(lab)
+    grey = np.ones(g["lab"].size, np.float32)
+    grey[g["lab"] == 30] = 0.0
+    d = rng.normal(0, 0.05, g["lab"].size)
+    d[g["lab"] == 30] = 3.0 * g["cos"][g["lab"] == 30]
+    shift_z = np.zeros((4, 31))
+    shift_z[:2] = rng.normal(0, 0.05, 31)
+    shift_z[:2, 30] = 0.5
+    ok, edge = np.ones((4, 31), bool), np.array([True, True, False, False])
+    every = shiftfit.d_eq(lab, 0.54) >= 5
+    every[0] = False
+    counted = every & shiftfit.counted(g["lab"], grey, 31)
+    assert every.sum() == 30 and counted.sum() == 29
+    all_, kept = (shiftfit.motion_pattern(d, g, u, 0.54, shift_z, ok, edge)["A_vs_edge_shift"] for u in (every, counted))
+    assert abs(all_["slope"]) > 3 * all_["se"] and abs(kept["slope"]) < 3 * kept["se"]
+
+
+def test_the_tables_ncm_flag_is_read_by_label(tmp_path):
+    from tomo_pal.ops.correct import table_ncm
+
+    with h5py.File(tmp_path / "t.h5", "w") as f:
+        f["label"] = np.array([2, 5, 6])
+        f["ok"] = np.array([1, 0, 1], np.uint8)
+    assert table_ncm(str(tmp_path / "t.h5"), 7).tolist() == [False, False, True, False, False, False, True]
+    assert table_ncm(str(tmp_path / "t.h5"), 6).tolist() == [False, False, True, False, False, False]
+    with h5py.File(tmp_path / "u.h5", "w") as f:  # no labels held: 1, 2, ... in order
+        f["ok"] = np.array([1, 0], np.uint8)
+    assert table_ncm(str(tmp_path / "u.h5"), 3).tolist() == [False, True, False]
+
+
+def test_lines_take_the_neighbours_median_and_a_cut_particle_its_own_or_its_neighbours():
+    nE, n = 8, 12
+    pos = np.zeros((n, 3))
+    pos[1:7, 2] = np.arange(6) * 2.0  # six particles 2 um apart: each has 5 within 15 um
+    pos[7:9, 2] = [100.0, 102.0]  # two far away: their own lines
+    pos[9:12, 2] = [3.0, 5.0, 150.0]  # cut ones
+    x = np.arange(nE)[:, None]
+    S = np.zeros((nE, n, 3), np.float32)
+    S[:, 1:9, 0] = 0.1 * (nE - 1 - x)  # one coherent line ...
+    S[:, 3, 0] += 0.5 * (nE - 1 - x[:, 0])  # ... one particle off it
+    S[:, 8, 0] = 0.2 * (nE - 1 - x[:, 0])
+    S[:, 9, 0] = -0.05 * (nE - 1 - x[:, 0])  # a cut particle measured at every energy
+    ok = np.ones((nE, n), bool)
+    ok[:, 10:] = False  # two cut particles not measured
+    ok[:, 0] = False
+    L, src = drift.regularised(S, ok, range(1, 9), [9, 10, 11], nE - 1, pos, 1.0, "line")
+    assert np.allclose(L[:, 3, 0], 0.1 * (nE - 1 - x[:, 0]), atol=1e-5)  # the neighbours' median, not its own
+    assert np.allclose(L[:, 8, 0], 0.2 * (nE - 1 - x[:, 0]), atol=1e-5) and src[8] == drift.OWN
+    assert np.allclose(L[:, 9, 0], -0.05 * (nE - 1 - x[:, 0]), atol=1e-5) and src[9] == drift.OWN
+    assert np.allclose(L[:, 10, 0], 0.1 * (nE - 1 - x[:, 0]), atol=1e-5) and src[10] == drift.NEIGHBOURS
+    assert src[11] == drift.NEAREST and np.allclose(L[:, 11], L[:, 8])
+    assert not L[nE - 1].any()
+
+
+def test_the_field_moves_a_particle_and_its_cell_back(ph):
+    s = np.zeros((len(E), len(ph.C), 3))
+    s[0, :, 0] = 0.4
+    v = ph.mu(E[0], s[0], lambda j, lz, r: np.zeros_like(r))
+    ref = ph.mu(E[0], s[REF], lambda j, lz, r: np.zeros_like(r))
+    inside = shiftfit.whole_inside(ph.lab, ph.valid)
+    own, rest = drift.cells(ph.lab, inside, ph.valid)
+    m = drift.particle_shifts(ref, v, own, np.flatnonzero(inside), ph.n)
+    assert np.allclose(m["shift"][1:, 0], -0.4, atol=0.01) and drift.good(m)[1:].all()
+    back = drift.warp(v, drift.field(own, rest, m["shift"]))
+    assert np.abs(back - ref).max() < 0.1 * np.abs(v - ref).max()
+
+
+def test_the_surface_dipole_reads_a_gradient_down_z_as_bottom_minus_top(ph):
+    d = 0.3 * np.clip((np.indices(SHAPE)[0] - ph.C[:, 0][ph.lab - 1])[ph.g["mask"]] / R, -1, 1)
+    r = shiftfit.surface_dipole(d.astype(np.float32), ph.g, ph.big)
+    assert r["particles"] == 25 and 0.3 < r["bottom_minus_top"]["mean"] < 0.6 and abs(r["cap"]["mean"]) < 0.05
+    e = shiftfit.every_dipole(d.astype(np.float32), ph.g, ph.big, {"all": np.ones(ph.n, bool)})
+    assert e["all"]["n"] == 25 and e["all"]["mean"] > 0.3
+
+
+def test_the_density_slope_finds_dE_that_follows_density_at_one_depth():
+    rng = np.random.default_rng(0)
+    lab = np.repeat(np.arange(1, 41), 300)
+    depth = np.tile(np.repeat([1.0, 2.0, 3.0], 100), 40)
+    rho = rng.uniform(0.6, 1.4, lab.size)
+    use = np.ones(lab.size, bool)
+    flat = shiftfit.density_slope(0.01 * rng.standard_normal(lab.size), rho, use, lab, depth)["all"]
+    assert abs(flat["per10"]) < 3 * flat["se"] + 1e-3
+    found = shiftfit.density_slope(0.5 * (rho - 1) + 0.01 * rng.standard_normal(lab.size), rho, use, lab, depth)["all"]
+    assert found["per10"] == pytest.approx(0.05, abs=0.005) and found["particles"] == 40
+
+
+def test_the_exact_depth_cells_read_no_density_slope_where_the_depth_bins_do():
+    """Method v2's known answer (the kit's dens_kat.py): dE and density both
+    follow depth and nothing else. A depth bin holds several depths, so its
+    slope reads the depth structure as density; one exact depth value cannot."""
+    rng = np.random.default_rng(0)
+    depths = np.array([1.0, 1.41, 1.73, 2.0, 2.24, 2.45, 2.83, 3.0, 3.16, 3.32], np.float32)
+    lab = np.repeat(np.arange(1, 41), len(depths) * 40)
+    depth = np.tile(np.repeat(depths, 40), 40)
+    rho = 1 - 0.3 / depth + 0.05 * rng.standard_normal(lab.size)
+    d = 0.4 / depth + 0.01 * rng.standard_normal(lab.size)  # no density term
+    use = np.ones(lab.size, bool)
+    bins = shiftfit.density_slope(d, rho, use, lab, depth)["all"]
+    exact = shiftfit.density_slope_exact(d, rho, use, lab, depth)["all"]
+    assert bins["per10"] < -0.02 and abs(bins["per10"]) > 10 * bins["se"]  # the bins call the depth structure a density slope
+    assert abs(exact["per10"]) < 3 * exact["se"] + 5e-4 and exact["particles"] == 40
+    planted = shiftfit.density_slope_exact(d + 0.2 * (rho - 1), rho, use, lab, depth)["all"]
+    assert planted["per10"] == pytest.approx(0.02, abs=0.002)
+    # A cell needs 10 voxels, and the surface's first half voxel is left out.
+    assert shiftfit.density_slope_exact(d, rho, use & (np.arange(lab.size) % 40 < 9), lab, depth) == {}
+    assert shiftfit.density_slope_exact(d, rho, use, lab, np.full(lab.size, 0.4, np.float32)) == {}
+    # On finer voxels the bins are the same um: twice the depth in voxels with scale 2 is the same slope.
+    assert shiftfit.density_slope(d, rho, use, lab, 2 * depth, scale=2.0)["all"] == bins
+    assert shiftfit.per_bin4(0.54) == 1.0 and shiftfit.per_bin4(0.27) == 2.0 and shiftfit.per_bin4(1.08) == 1.0
+
+
+def _pairs(n=12, r=7.0, gap=13.0, pitch=30):
+    """`n` pairs of touching balls along y, the pairs `pitch` voxels apart
+    along x (too far to see each other), and one lone ball: labels, centres."""
+    shape = (24, 36, pitch * (n + 1))
+    z, y, x = np.indices(shape)
+    C = [(12.0, 11.0 + gap * k, 15.0 + pitch * j) for j in range(n) for k in (0, 1)] + [(12.0, 18.0, 15.0 + pitch * n)]
+    D = np.stack([(z - c[0]) ** 2 + (y - c[1]) ** 2 + (x - c[2]) ** 2 for c in C])
+    lab = np.where(D.min(0) <= r * r, D.argmin(0) + 1, 0).astype(np.int32)
+    return lab, np.array(C)
+
+
+def test_contact_is_a_particles_own_surface_near_another_and_a_neck_is_surface():
+    lab, C = _pairs()
+    other, own = shiftfit.contact(lab, VX)
+    solid = lab > 0
+    assert np.isnan(own[~solid]).all() and np.isfinite(own[solid]).all() and np.isinf(other[~solid]).all()
+    assert np.isinf(other[solid & (own >= shiftfit.CONTACT_SURF_UM)]).all()  # only a particle's own surface has a distance
+    lone = lab == len(C)
+    srf = solid & (own < shiftfit.CONTACT_SURF_UM)
+    assert (other[lone & srf] == shiftfit.FREE).all()  # nothing within 3.5 um of the lone ball
+    # The neck of a pair: deep in the union of the particles, surface in each particle's own depth.
+    g = shiftfit.geometry(lab)
+    union = np.zeros(lab.shape, np.float32)
+    union[g["mask"]] = g["depth"]
+    neck = (lab == 1) & (other <= 0.6)
+    assert neck.sum() > 20 and (own[neck] < shiftfit.CONTACT_SURF_UM).all() and (union[neck].max() - 0.5) * VX > shiftfit.CONTACT_SURF_UM
+    assert other[lab == 1][np.isfinite(other[lab == 1])].min() == pytest.approx(VX)  # the next voxel is the other ball's
+    # What the mask hides: a few per cent of the voxels, more of the surface; every ball but the lone one touches another.
+    mapped = np.ones(int(solid.sum()), bool)
+    big = np.ones(len(C) + 1, bool)
+    big[0] = False
+    share = shiftfit.contact_share(g, mapped, big, other[solid], own[solid].astype(np.float32))
+    assert 0.02 < share["voxels"] < share["surface"] < share["outer"] < 0.5
+    assert share["particles"] == len(C) and share["particles_touching"] == pytest.approx((len(C) - 1) / len(C))
+    off = shiftfit.contact_share(g, mapped, big, other[solid], own[solid].astype(np.float32), contact_um=0.0)
+    assert off["voxels"] == 0 and off["particles_touching"] == 0
+
+
+def test_a_contact_face_is_read_against_the_same_particles_free_surface():
+    lab, C = _pairs()
+    other, own = shiftfit.contact(lab, VX)
+    g = shiftfit.geometry(lab)
+    m = g["mask"]
+    om, wm = other[m], own[m].astype(np.float32)
+    big = np.ones(len(C) + 1, bool)
+    big[0] = False
+    rng = np.random.default_rng(2)
+    level = rng.normal(0, 0.3, len(big))[g["lab"]]  # each particle's own chemistry: it must drop out
+    d = level + 0.01 * rng.standard_normal(m.sum()) + np.where(om <= shiftfit.CONTACT_UM, 0.2, 0.0)  # +0.2 eV on the faces that look at a neighbour
+    a = np.ones(m.sum(), np.float32)
+    split = shiftfit.surface_split(d, g, big, om, wm, VX)
+    assert split["free"]["mean"] == pytest.approx(0.0, abs=0.005) and split["free"]["n"] == len(C)
+    assert split["contact"]["mean"] == pytest.approx(0.2, abs=0.005) and split["contact"]["n"] == len(C) - 1
+    assert 0.005 < split["all"]["mean"] < 0.1  # mixed, the surface mean moves with how much of it touches
+    t = shiftfit.contact_table(d, a, g, big, om, wm, VX)
+    near_far = ("<=0.6", "0.6-1.1", "1.1-1.7", "1.7-2.3", "2.3-3.4", "free")
+    assert set(t) == {f"{z}|{dp}|{o}" for z in ("all", "side", "cap") for dp in ("0-0.54", "0.54-1.08") for o in near_far}
+    assert t["all|0.54-1.08|<=0.6"] == {"n": 0}  # two voxels deep in its own particle, a voxel is two voxels from the other at least
+    for dp, o in (("0-0.54", "<=0.6"), ("0-0.54", "0.6-1.1"), ("0.54-1.08", "0.6-1.1")):
+        near = t[f"all|{dp}|{o}"]
+        assert near["paired_minus_free"] == pytest.approx(0.2, abs=0.01) and near["paired_n"] == len(C) - 1 and near["a_rel_median"] == 1.0
+    for dp in ("0-0.54", "0.54-1.08"):
+        assert t[f"all|{dp}|1.7-2.3"]["paired_minus_free"] == pytest.approx(0.0, abs=0.01)  # past the contact: the particle's own surface again
+        assert "paired_minus_free" not in t[f"all|{dp}|free"] and t[f"all|{dp}|free"]["mean"] == pytest.approx(0.0, abs=0.005)
+    # A failed fit (NaN) is no voxel of the table.
+    d2 = d.copy()
+    d2[(om <= 0.6) & (wm < 0.54)] = np.nan
+    assert shiftfit.contact_table(d2, a, g, big, om, wm, VX)["all|0-0.54|<=0.6"] == {"n": 0}
+
+
+def test_the_particle_layer_is_held_where_valid_slices_reach_past_it():
+    lab = np.zeros((32, 20, 20), np.int32)
+    lab[10:21, 5:15, 5:15] = 1
+    lab[9, 9, 9] = 2  # under 5 % of the peak: not the layer
+    valid = np.ones(lab.shape, bool)
+    assert planeair.layer(lab, valid) == {"slices": (10, 20), "margin": (10, 11), "peak": 0.25}
+    valid[:12] = False  # the valid region starts inside the layer: it cuts particles laminography could use
+    assert planeair.layer(lab, valid)["margin"] == (-2, 11)
+    assert planeair.layer(np.zeros_like(lab), valid) is None and planeair.layer(lab, np.zeros(lab.shape, bool)) is None
+
+
+def test_pores_and_their_walls_keep_their_um_on_finer_voxels():
+    lab = np.zeros((48, 48, 48), np.int32)
+    z, y, x = np.indices(lab.shape)
+    lab[(z - 24) ** 2 + (y - 24) ** 2 + (x - 24) ** 2 <= 20**2] = 1
+    g = shiftfit.geometry(lab)
+    rho = np.ones(g["lab"].size, np.float32)
+    hole = ((z - 24) ** 2 + (y - 24) ** 2 + (x - 24) ** 2 <= 4**2)[g["mask"]]
+    shallow = (g["depth"] >= 1.5) & (g["depth"] < 3.0)  # 1.5 to 3 voxels deep: pore on 0.54 um voxels, surface on 0.27 um
+    rho[hole | shallow] = 0.3
+    big = np.array([False, True])
+    p1, w1 = shiftfit.pores(rho, g, big)
+    p2, w2 = shiftfit.pores(rho, g, big, 2.0)
+    assert p1[shallow].all() and not p2[shallow].any() and p1[hole].all() and p2[hole].all()
+    d = np.where(w2, -0.3, 0.0) + 0.0 * rho
+    assert w2.sum() > (w1 & ~shallow & (g["depth"] > 8)).sum()  # the wall is 3 voxels thick, not 1.5
+    assert shiftfit.wall_minus_body(d, rho, g, big, p2, w2, 2.0)["median"] == pytest.approx(-0.3)
+
+
+def _poles(ph, value):
+    """Per voxel of the phantom's particles: value(j, sign of cos) on the pole cones, 0 elsewhere."""
+    lab, cos = ph.g["lab"], ph.g["cos"]
+    pole = np.abs(cos) > shiftfit.POLE_COS
+    return np.where(pole, value(lab, np.sign(cos)), 0.0).astype(np.float32)
+
+
+def test_the_cones_split_a_pole_pattern_into_its_symmetric_and_antisymmetric_parts(ph):
+    shallow = (ph.g["depth"] - 0.5) * VX < 0.4  # the first surface-depth bin only
+    same = np.where(shallow, _poles(ph, lambda j, sg: -0.2 + 0 * sg), 0)  # both poles alike: dichroism, blur
+    r = shiftfit.cap_depth(same, ph.g, ph.big, VX)
+    assert r["0-0.4"]["n"] == 25 and r["0-0.4"]["symmetric"]["mean"] == pytest.approx(-0.2, abs=1e-6)
+    assert abs(r["0-0.4"]["antisymmetric"]["mean"]) < 1e-6 and r["0-0.4"]["top_minus_eq"]["mean"] == pytest.approx(-0.2, abs=1e-6)
+    assert abs(r["1.2-1.8"]["symmetric"]["mean"]) < 1e-6  # deeper: nothing
+    opposite = np.where(shallow, _poles(ph, lambda j, sg: 0.2 * sg), 0)  # a z shift: opposite signs
+    r = shiftfit.cap_depth(opposite, ph.g, ph.big, VX)
+    assert r["0-0.4"]["antisymmetric"]["mean"] == pytest.approx(0.2, abs=1e-6) and abs(r["0-0.4"]["symmetric"]["mean"]) < 1e-6
+    assert r["0-0.4"]["bottom_minus_eq"]["mean"] == pytest.approx(0.2, abs=1e-6) and r["0-0.4"]["top_minus_eq"]["mean"] == pytest.approx(-0.2, abs=1e-6)
+
+
+def test_a_pattern_that_follows_each_particles_own_edge_shift_is_the_motion(ph):
+    edge = shiftfit.edge_energies(E, TPL)
+    assert list(np.flatnonzero(edge)) == [1, 2, 3, 4, 5]  # 8347-8351 eV
+    rng = np.random.default_rng(7)
+    e = rng.normal(0, 0.3, ph.n)  # each particle's z shift at the edge energies
+    z = np.zeros((len(E), ph.n))
+    z[edge] = e[None]
+    z += 0.02 * rng.standard_normal(z.shape)
+    ok = np.ones(z.shape, bool)
+    follows = _poles(ph, lambda j, sg: 0.5 * e[j] * sg)
+    r = shiftfit.motion_pattern(follows, ph.g, ph.big, VX, z, ok, edge)
+    assert r["A_vs_edge_shift"]["n"] == 25 and r["A_vs_edge_shift"]["slope"] == pytest.approx(0.5, abs=0.03) and r["A_vs_edge_shift"]["r"] > 0.99
+    own = _poles(ph, lambda j, sg: 0.2 * rng.standard_normal(ph.n)[j] * sg)
+    r = shiftfit.motion_pattern(own, ph.g, ph.big, VX, z, ok, edge)
+    assert abs(r["A_vs_edge_shift"]["r"]) < 0.5
+
+
+def test_pore_walls_are_found_and_read_apart_from_the_density_slope(ph):
+    lab, depth = ph.g["lab"], ph.g["depth"]
+    z, y, x = (np.indices(SHAPE)[k][ph.g["mask"]] for k in range(3))
+    c = ph.C[lab - 1]
+    r = np.sqrt((z - c[:, 0]) ** 2 + (y - c[:, 1]) ** 2 + (x - c[:, 2]) ** 2)
+    hollow = _planted(ph, k=10, seed=8)[lab]
+    pore = hollow & (r <= 2.0)
+    P = np.zeros(SHAPE, bool)
+    P[ph.g["mask"]] = pore
+    from scipy import ndimage
+
+    wall = hollow & ~pore & (ndimage.distance_transform_edt(~P)[ph.g["mask"]] <= shiftfit.WALL_VOX)
+    rho = np.where(pore, 0.3, np.where(wall, 0.7, 1.0)) + 0.05 * np.random.default_rng(9).standard_normal(lab.size)
+    d = (np.where(wall, 0.3, 0.0) + 0.01 * np.random.default_rng(10).standard_normal(lab.size)).astype(np.float32)
+    found_pore, found_wall = shiftfit.pores(rho, ph.g, ph.big)
+    assert (found_pore == pore).all() and (found_wall == wall).all()
+    w = shiftfit.wall_minus_body(d, rho, ph.g, ph.big, found_pore, found_wall)
+    assert w["median"] == pytest.approx(0.3, abs=0.01) and w["particles"] == 10
+    use = ph.big[lab] & (rho > 0.5) & (rho < 1.5)
+    walls_in = shiftfit.density_slope(d, rho, use, lab, depth)["all"]
+    walls_out = shiftfit.density_slope(d, rho, use & ~found_wall, lab, depth)["all"]
+    assert walls_in["per10"] < -0.02 and abs(walls_out["per10"]) < 3 * walls_out["se"] + 1e-3
+
+
+# ---------------------------------------------------------------- known answers
+
+
+def test_the_v1_checks_pass_and_fail_as_the_kit_does():
+    A = lambda a: {"antisymmetric": {"mean": a, "se": 0.01, "median": a}}  # noqa: E731
+    capd = {"0-0.4": A(0.04), "0.4-0.8": A(-0.03), "0.8-1.2": {"n": 2}}
+    ok = shiftfit.v1_checks(capd, {"A_vs_edge_shift": {"slope": 0.05, "se": 0.02}}, (0.015, 0.001, 50))
+    assert ok == {"A_max": True, "A_slope": True, "density": True}  # density: over 3 SE but under 0.02 eV
+    bad = shiftfit.v1_checks({**capd, "1.2-1.8": A(-0.06)}, {"A_vs_edge_shift": {"slope": 0.5, "se": 0.1}}, (0.03, 0.005, 50))
+    assert bad == {"A_max": False, "A_slope": False, "density": False}
+    assert shiftfit.v1_checks({}, {"A_vs_edge_shift": {"n": 3}}, None) == {"A_max": None, "A_slope": None, "density": None}
+    # The core-shell's v1 map: 0.128 +- 0.019 is over 3 SE but under 5 % of the plain stack's 3.507: it passes, as in the kit.
+    cs = {"A_vs_edge_shift": {"slope": 0.128, "se": 0.019}}
+    assert not shiftfit.v1_checks(capd, cs, None)["A_slope"] and shiftfit.v1_checks(capd, cs, None, raw_slope=3.507)["A_slope"]
+
+
+def test_a_planted_per_particle_shift_is_measured_in_the_run_itself(ph):
+    s = _drift(ph)
+    s[:, :, 1] = 0.2 * np.random.default_rng(2).standard_normal(len(ph.C))[None] * (REF - np.arange(len(E)))[:, None] / REF
+    _, S, ok, *_ = ph.measured(ph.stack(s))
+    # A particle displaced by s is moved back by -s.
+    assert ok[:, 1:].all()
+    assert np.sqrt(np.mean((S[:, 1:] + s) ** 2)) < 0.03
+
+
+def test_a_drift_dipole_goes_and_a_planted_top_bottom_gradient_stays(ph):
+    flat_drift = ph.stack(_drift(ph))
+    before = ph.bottom_minus_top(ph.fit(ph.zeroed(flat_drift)), ph.big)
+    after = ph.bottom_minus_top(ph.fit(ph.corrected(flat_drift)), ph.big)
+    assert abs(before) > 0.5 and abs(after) < 0.05
+    # +-0.3 eV top to bottom in particles apart: kept by the alignment, without drift and with it.
+    plant = _apart(ph)
+    grad = lambda j, lz, r: 0.3 * np.clip(lz / R, -1, 1) if plant[j + 1] else np.zeros_like(r)  # noqa: E731
+    truth = ph.bottom_minus_top(ph.fit(ph.zeroed(ph.stack(None, grad))), ph.big & plant)
+    assert truth > 0.25
+    for shifts, least in ((None, 0.9), (_drift(ph), 0.9)):
+        d = ph.fit(ph.corrected(ph.stack(shifts, grad)))
+        assert least < ph.bottom_minus_top(d, ph.big & plant) / truth < 1.15
+        assert abs(ph.bottom_minus_top(d, ph.big & ~plant)) < 0.05
+
+
+def test_a_particle_planted_at_plus_0_3_ev_reads_it_and_the_others_zero(ph):
+    plant = _planted(ph, seed=4)
+    V = ph.corrected(ph.stack(_drift(ph), lambda j, lz, r: np.full_like(r, 0.3) if plant[j + 1] else np.zeros_like(r)))
+    lab = ph.g["lab"]
+    interior = shiftfit.zone_fits(E, np.stack([v[ph.g["mask"]] for v in V]), lab, {"i": ph.g["depth"] >= 1.5}, T, ph.n)["i"]
+    assert 0.25 < np.median(interior[plant]) < 0.33
+    assert abs(np.median(interior[ph.big & ~plant])) < 0.03
+
+
+def test_a_half_density_core_of_unchanged_chemistry_reads_zero_once_each_slices_air_is_zero(ph):
+    # The rest of the layer at +0.5 eV: the slice's mean spectrum is not the tested particles'.
+    rest = _planted(ph, k=12, seed=6)
+    chem = lambda j, lz, r: np.full_like(r, 0.5) if rest[j + 1] else np.zeros_like(r)  # noqa: E731
+    core = ~rest[1:]
+    tested = (~rest)[ph.g["lab"]] & (ph.g["depth"] >= 0.4 * R)  # the half-density cores
+    hollow, dense = ph.stack(None, chem, core), ph.stack(None, chem)
+    raw = shiftfit.fitted(ph.fit(hollow))[tested]
+    fixed = shiftfit.fitted(ph.fit(ph.zeroed(hollow)))[tested]
+    change = (shiftfit.fitted(ph.fit(ph.zeroed(hollow))) - shiftfit.fitted(ph.fit(ph.zeroed(dense))))[tested]
+    assert np.nanmedian(raw) < -0.08  # as reconstructed: looks reduced
+    assert abs(np.nanmedian(fixed)) < 0.03 and abs(np.nanmedian(change)) < 0.02
+
+
+def test_per_energy_follows_each_particle_but_takes_part_of_a_top_bottom_gradient(ph):
+    """The trade-off of the two modes: a particle's own shift at each energy
+    follows particles that move unlike their neighbours, which the
+    neighbours' median line cannot (the particles' bottom - top spreads);
+    but at the edge energies a real top/bottom chemistry gradient looks like
+    a z shift, and its own shift takes about half of it."""
+    own = ph.stack(_drift(ph, coherent=False))
+    spread = {}
+    for mode in ("per_energy", "line"):
+        d = ph.fit(ph.corrected(own, mode))
+        spread[mode] = shiftfit.every_dipole(d, ph.g, ph.big, {"all": ph.big})["all"]["sd"]
+        assert abs(ph.bottom_minus_top(d, ph.big)) < 0.05
+    assert spread["per_energy"] < 0.7 * spread["line"]
+    plant = _apart(ph)
+    grad = lambda j, lz, r: 0.3 * np.clip(lz / R, -1, 1) if plant[j + 1] else np.zeros_like(r)  # noqa: E731
+    V = ph.stack(None, grad)
+    truth = ph.bottom_minus_top(ph.fit(ph.zeroed(V)), ph.big & plant)
+    # BL7C's method v1 keeps about half (real core-shell 57 % thin slab, 54 % thick; here 55 %): a documented limit,
+    # its top/bottom differences are lower bounds.
+    assert 0.5 <= ph.bottom_minus_top(ph.fit(ph.corrected(V, "per_energy")), ph.big & plant) / truth < 0.75
+
+
+def test_the_method_v1_takes_out_a_planted_motion_and_leaves_the_others_alone(ph):
+    """BL7C's known-answer test of per_energy (rules 1.8), as planted in the
+    real core-shell run: some particles moved rigidly in z at each energy
+    (1.2 voxel over the run, 0.3 voxel scatter, at most 1.8), the others not.
+    The kit's pass criteria (V1_HOWTO.md, kat_align): motion removed by 90 %
+    and more, each moved particle's bottom - top within 0.15 eV rms of its
+    own, the others changed by under 0.03 eV."""
+    moved = _planted(ph, k=8, seed=11)
+    rng = np.random.default_rng(12)
+    s = np.zeros((len(E), len(ph.C), 3))
+    for i in range(len(E)):
+        if i != REF:
+            s[i, moved[1:], 0] = np.clip(1.2 * (i - REF) / (len(E) - 1) + rng.normal(0, 0.3, moved.sum()), -1.8, 1.8)
+    plain = ph.fit(ph.zeroed(ph.stack()))
+    V = ph.stack(s)
+    before, after = ph.fit(ph.zeroed(V)), ph.fit(ph.corrected(V, "per_energy"))
+    truth, rest = ph.bottom_minus_top(plain, ph.big & moved), ph.bottom_minus_top(plain, ph.big & ~moved)
+    planted = ph.bottom_minus_top(before, ph.big & moved) - truth
+    assert abs(planted) > 0.5
+    assert 1 - (ph.bottom_minus_top(after, ph.big & moved) - truth) / planted >= 0.9
+    one = [np.arange(len(moved)) == j for j in np.flatnonzero(ph.big & moved)]
+    assert np.sqrt(np.mean([(ph.bottom_minus_top(after, w) - ph.bottom_minus_top(plain, w)) ** 2 for w in one])) <= 0.15
+    assert abs(ph.bottom_minus_top(after, ph.big & ~moved) - rest) < 0.03
+
+
+# ---------------------------------------------------------------- the ops
+
+
+def test_the_params_are_checked():
+    c = CorrectParams(series="s", table="t.h5")
+    assert c.align == "per_energy"  # BL7C's method v1
+    assert (c.air_gap_vox, c.air_min_vox, c.max_shift_vox) == (None, None, None)  # v1's um at the stack's voxel
+    with pytest.raises(ValidationError, match="median_px is odd"):
+        CorrectParams(series="s", table="t.h5", median_px=4)
+    with pytest.raises(ValidationError, match="template_ev needs"):
+        ShiftParams(series="s", table="t.h5", template_ev=[1.0, 2.0])
+    with pytest.raises(ValidationError, match="4 energies"):
+        ShiftParams(series="s", table="t.h5", template=[0.0, 1.0])
+    assert ShiftParams(series="s", table="t.h5").edge_ev is None  # the template's rising edge
+    with pytest.raises(ValidationError, match="edge_ev runs from a lower energy"):
+        ShiftParams(series="s", table="t.h5", edge_ev=(8351.5, 8346.5))
+
+
+def _table(project, box, voxel_um=0.54, series="s"):
+    """A particles.table file of the stack: the model's ball, bead and speck
+    labelled on the stack's voxels."""
+    r, _, _, _ = _model()
+    z, y, x = np.indices(r.shape)
+    rb = np.sqrt((z - 16) ** 2 + (y - 32) ** 2 + (x - 52) ** 2)
+    speck = np.sqrt((z - 3) ** 2 + (y - 32) ** 2 + (x - 50) ** 2)
+    lab = np.zeros(r.shape, np.int32)
+    lab[r <= 11] = 1
+    lab[rb <= 3] = 2
+    lab[speck <= 3] = 3
+    lab = lab[tuple(slice(a, b) for a, b in box)]
+    stack = project.work_dir / "artifacts/s_stack.h5"
+    st = stack.stat()
+    path = project.work_dir / "artifacts/s_particle_table.h5"
+    save_h5(path, {"series": series, "stack": [st.st_mtime_ns, st.st_size], "energies": EV, "voxel_um": voxel_um},
+            labels=lab, ok=np.ones(3, bool))
+    return str(path), lab
+
+
+@pytest.mark.slow
+def test_the_stack_is_corrected_and_mapped_in_the_valid_region_alone(stacked, run_job):  # noqa: F811
+    project, box = stacked
+    table, lab = _table(project, box)
+    with pytest.raises(Refused, match="no corrected stack"):
+        run_job(project, "chem.shift", {"series": "s", "table": table})
+    with pytest.raises(Refused, match="no corrected stack"):
+        run_job(project, "chem.fit", {**FIT, "corrected": True})
+    r = run_job(project, "chem.correct", {"series": "s", "table": table, "z_margin_um": 0.0})
+    # The ball and the speck reach the caps, where the slices' disks are narrower than the widest: cut. The bead is whole.
+    assert (r.particles, r.inside, r.cut) == (3, 1, 2)
+    assert r.ref_ev == 8350.0 and len(r.shift_rms_vox) == len(EV) and r.plane_air and r.air_step is not None
+    assert r.align == "per_energy"
+    assert sum(r.sources.values()) == 3
+    stack, _ = stacked_of(project, "s")
+    caps = valid_region(project, "s", stack, 0.54, 0.0, True)
+    disks = valid_region(project, "s", stack, 0.54, 0.0, False)
+    assert (caps <= disks).all() and disks.any((1, 2)).sum() > caps.any((1, 2)).sum()
+    path = corrected_path(project, "s")
+    with h5py.File(path, "r") as f:
+        assert sorted(f["reconstructions"]) == sorted(f"{e:.2f}" for e in EV)
+        assert f["reconstructions/8350.00"].shape == lab.shape and f["shift"].shape == (len(EV), 4, 3)
+        assert not f["shift"][list(EV).index(8350.0)].any()  # the reference energy does not move
+        assert (f["valid"][()].astype(bool) == caps).all()
+    assert r.thin_air_slices == planeair.thin_slices(planeair.air_mask(lab, caps), lab, caps)
+    assert (r.air_gap_vox, r.air_min_vox, r.max_shift_vox) == (4, 500, 4.0)  # BL7C v1's um on 0.54 um voxels
+    # BL7C v2, step 0: the particle layer against the valid slices. The ball and the speck reach the caps, so the stack does not hold it.
+    assert r.layer_slices == planeair.layer(lab, caps)["slices"] and r.layer_margin_slices == planeair.layer(lab, caps)["margin"]
+    assert r.layer_shift_slices >= 0 and r.layer_held == (min(r.layer_margin_slices) >= r.layer_shift_slices) and not r.layer_held
+    # The run's own template needs a big particle whole in the valid region: the bead is 3 um.
+    with pytest.raises(Refused, match="give a template"):
+        run_job(project, "chem.shift", {"series": "s", "table": table, "z_margin_um": 0.0})
+    mu = _mu(np.array(EV), 8350.0)
+    tpl = ((mu - mu[0]) / (mu[-1] - mu[0])).tolist()
+    shift = {"series": "s", "table": table, "z_margin_um": 0.0, "template": tpl, "big_um": 3.0}
+    s = run_job(project, "chem.shift", shift)
+    assert s.corrected and not s.own_template and (s.particles, s.dropped_particles, s.big) == (1, 2, 1)
+    assert s.voxels == int((lab == 2).sum()) and s.voxels + s.dropped_voxels == int((lab > 0).sum())
+    assert set(s.cap_depth) == {"0-0.4", "0.4-0.8", "0.8-1.2", "1.2-1.8", "1.8-2.6"} and s.edge_ev
+    assert s.motion_pattern is not None and s.motion_pattern["A_vs_edge_shift"]["n"] <= 1  # chem.correct's shifts; one big particle
+    assert s.pore_fraction is not None and 0 <= s.pore_fraction < 0.05
+    assert set(s.v1_checks) == {"A_max", "A_slope", "density"} and s.raw_A_slope is None  # no plain-stack map yet
+    # BL7C v2: the surface by what it faces. Three particles apart: whatever of the bead's surface is near another is its contact.
+    other, own = shiftfit.contact(lab, 0.54)
+    assert set(s.surface_ev) == {"all", "free", "contact"} and len(s.contact) == 36
+    assert set(s.contact_share) == {"voxels", "outer", "surface", "particles_touching", "particles"}
+    assert s.contact_share["particles"] == 1 and s.contact_share["particles_touching"] in (0.0, 1.0)  # the bead is the one mapped big particle
+    assert all(v is None or len(v) == 3 for v in (s.density_slope_ev, s.density_slope_no_walls_ev, s.density_slope_bins_ev))
+    with h5py.File(s.artifacts[0], "r") as f:
+        dE = f["dE"][()]
+        assert np.isnan(dE[lab != 2]).all() and np.isfinite(dE[lab == 2]).mean() > 0.9
+        assert abs(np.nanmedian(dE[lab == 2])) < 0.3  # the bead's white line is the template's
+        assert list(f["label"][()]) == [1, 2, 3] and list(f["inside"][()]) == [0, 1, 0]
+        touch = f["contact"][()].astype(bool)
+        assert touch.shape == lab.shape and not touch[lab != 2].any()  # only mapped voxels are ever grey
+        assert (touch == ((lab == 2) & (other <= shiftfit.CONTACT_UM))).all()
+        assert s.contact_share["voxels"] == pytest.approx(touch.sum() / (lab == 2).sum())
+        assert np.array_equal(f["other_um"][()], other) and np.array_equal(f["own_depth_um"][()], own.astype(np.float32), equal_nan=True)
+    raw = run_job(project, "chem.shift", {**shift, "corrected": False})
+    assert not raw.corrected and Path(raw.artifacts[0]).name == "s_chem_shift_raw.h5"
+    assert raw.motion_pattern is not None  # the plain stack's map against the same measured shifts
+    # v1's 5 % rule reads the plain stack's A slope from that map while the stack holds (one bead here: no slope; plant one).
+    with h5py.File(raw.artifacts[0], "r+") as h:
+        meta = json.loads(h.attrs["meta"])
+        # A plain map made before chem.correct holds no pattern: the slope is then read from its dE against the shifts measured since.
+        held, meta["motion_pattern"] = meta["motion_pattern"], None
+        h.attrs["meta"] = json.dumps(meta)
+        seen = []
+        again = lambda d: seen.append(d) or {"A_vs_edge_shift": {"slope": 1.25}}  # noqa: E731
+    assert _raw_slope(project, "s") is None and _raw_slope(project, "s", lab > 0, again) == 1.25
+    assert seen[0].shape == ((lab > 0).sum(),) and np.isfinite(seen[0]).all() and (np.abs(seen[0][(lab != 2)[lab > 0]]) == shiftfit.BOUND_EV).all()
+    with h5py.File(raw.artifacts[0], "r+") as h:
+        meta["motion_pattern"] = held
+        meta["motion_pattern"]["A_vs_edge_shift"]["slope"] = 3.5
+        h.attrs["meta"] = json.dumps(meta)
+    assert _raw_slope(project, "s") == 3.5
+    f = run_job(project, "chem.fit", {**FIT, "corrected": True})
+    assert Path(f.artifacts[0]).name == "s_chem_fit_wl_quad5_cor.h5" and fit_holds(project, Path(f.artifacts[0]))
+    # Another stack: the corrected one is of an earlier stack.
+    run_job(project, "energy.stack", {"series": "s", "overwrite": True})
+    assert _raw_slope(project, "s") is None
+    with pytest.raises(Refused, match="of an earlier stack"):
+        run_job(project, "chem.shift", {**shift, "overwrite": True})
+    assert not fit_holds(project, Path(f.artifacts[0]))
+
+
+@pytest.mark.slow
+def test_a_table_of_another_series_or_stack_is_refused(stacked, run_job):  # noqa: F811
+    project, box = stacked
+    table, _ = _table(project, box, series="t")
+    with pytest.raises(Refused, match="a table of series t, not s"):
+        run_job(project, "chem.correct", {"series": "s", "table": table})
+    with pytest.raises(Refused, match="ref_ev 8351 is none of the stack's energies"):
+        run_job(project, "chem.correct", {"series": "s", "table": _table(project, box)[0], "ref_ev": 8351.0})

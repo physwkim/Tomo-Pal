@@ -1,0 +1,716 @@
+"""Laminography 3D-XANES before and after the fit: the stack corrected for
+the plane-mean loss and the particles' motion between energies
+(chem.correct), and the edge shift of every voxel and particle in the valid
+region with the checks it is read by (chem.shift).
+
+Order (the BL7C rules of 2026-12-17): the slice median if asked, the plane's
+air to 0 (`planeair`), each particle moved back onto the reference energy
+(`drift`), then the fit; maps and every number over the valid region only,
+particles cut by its boundary left out whole (they are still moved: a cut
+particle left where it was skews its neighbours' cells)."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Literal
+
+import h5py
+import numpy as np
+from pydantic import Field, model_validator
+from scipy import ndimage
+
+from tomo_pal import Refused
+from tomo_pal.artifacts import written
+from tomo_pal.dispatch import Context
+from tomo_pal.ops import drift, planeair, shiftfit
+from tomo_pal.ops.energy import StackParams, StackResult, _stack_reads, _stamp, registered_volumes, stack_keys, stack_path, stacked
+from tomo_pal.ops.particles import _table
+from tomo_pal.ops.registry import InPath, OptInPath, OptOutPath, OutputParams, Result, op
+from tomo_pal.ops.volume import _seen
+from tomo_pal.project import Project, Tag
+
+Z_MARGIN_UM = 1.62  # the stack's first and last slices this deep are not mapped (6 voxels at bin 2)
+
+
+class ValidParams(OutputParams):
+    """The valid region both ops map and count in."""
+
+    z_margin_um: float = Field(Z_MARGIN_UM, ge=0)  # slices this deep at the stack's top and bottom are left out
+    full_disk: bool = True  # leave out the slices whose valid disk is narrower than the widest (laminography's caps)
+
+
+class CorrectParams(ValidParams):
+    series: Tag
+    table: InPath  # particles.table of the series' stack: its particles' labels on the stack's voxels
+    stack: OptInPath = None  # the stack to correct, of energy.stack's layout on the series' grid (chem.radial's, chem.repeats', chem.face's); default energy.stack's
+    median_px: int = Field(0, ge=0)  # first of all, each energy's slices under a square median of this many px, odd; 0 or 1: none
+    plane_air: bool = True  # each slice's air median to 0, per energy
+    air_gap_vox: int | None = Field(None, ge=1)  # air: this far from every particle; default 2.16 um (4 voxels of 0.54 um)
+    air_min_vox: int | None = Field(None, ge=1)  # a slice with no more air takes its neighbours' level; default 500 voxels of 0.54 um, the same area
+    align: Literal["none", "line", "per_energy"] = "per_energy"  # BL7C method v1 (2026-12-17)
+    ref_ev: float | None = None  # the energy the particles are moved onto; default: the series' reference
+    reach_um: float = Field(drift.REACH_UM, gt=0)  # neighbours a particle takes the median of
+    max_shift_vox: float | None = Field(None, gt=0)  # a particle's match gives up past this; default 2.16 um (4 voxels of 0.54 um)
+    fit_min: float = Field(drift.FIT_MIN, ge=0, lt=1)  # r^2 of a particle's match for its shift to count
+    out: OptOutPath = None  # default artifacts/<series>_stack_corrected.h5
+
+    @model_validator(mode="after")
+    def _odd(self) -> CorrectParams:
+        if self.median_px > 1 and self.median_px % 2 == 0:
+            raise ValueError("median_px is odd")
+        return self
+
+
+class CorrectResult(Result):
+    series: str
+    stack: tuple[int, int]  # the stack file's mtime_ns and size as read
+    table: tuple[int, int]
+    energies_ev: list[float]
+    ref_ev: float | None  # None: nothing moved
+    plane_air: bool
+    air_step: float | None  # median over the slices of the last energy's air level less the first's: what the slices lost
+    thin_air_slices: int | None  # slices with particles and no more than air_min_vox air voxels: their level is their neighbours' (BL7C v1: none)
+    air_gap_vox: int  # as used: the param, or BL7C v1's um at this voxel
+    air_min_vox: int
+    max_shift_vox: float
+    align: str
+    particles: int  # labels on the stack
+    inside: int  # whole in the valid region: matched on their cells
+    cut: int  # cut by its boundary or the stack's: matched on their own voxels, moved, not mapped
+    sources: dict[str, int]  # what moved the particles (drift.SOURCES)
+    shift_rms_vox: list[tuple[float, float, float]]  # per energy, (z, y, x) over the inside particles' measured shifts
+    shift_median_vox: list[tuple[float, float, float]]
+    layer_slices: tuple[int, int] | None = None  # the particle layer: first and last slice with 5 % of its peak's labelled share and more
+    layer_margin_slices: tuple[int, int] | None = None  # valid slices beyond it, below and above; negative: the valid region cuts the layer
+    layer_shift_slices: int | None = None  # the largest median z shift between energies, rounded up: the room the layer needs
+    layer_held: bool | None = None  # both margins that and more (BL7C v2, step 0: the stack holds the whole particle layer)
+    source: str | None = None  # the calibrated stack corrected in place of energy.stack's (`stack`); None: energy.stack's
+
+
+def _correct_out(p: CorrectParams, _: Project) -> dict[str, str]:
+    return {"out": f"artifacts/{p.series}_stack_corrected.h5"}
+
+
+def corrected_path(project: Project, series: str) -> Path:
+    """Where chem.correct leaves series `series`' corrected stack."""
+    return project.work_dir / f"artifacts/{series}_stack_corrected.h5"
+
+
+def corrected(project: Project, series: str) -> tuple[CorrectResult, Path]:
+    """Series `series`' corrected stack and its path; refused while there is
+    none or it was made from another stack than the one that holds."""
+    _, stack = stacked(project, series)
+    path = corrected_path(project, series)
+    if not path.is_file():
+        raise Refused(f"series {series} has no corrected stack: correct it with chem.correct")
+    with h5py.File(path, "r") as h:
+        r = CorrectResult.model_validate_json(h.attrs["meta"])
+    if r.stack != _stamp(stack):
+        raise Refused(f"series {series}'s corrected stack is of an earlier stack: correct it again with chem.correct")
+    return r, path
+
+
+def _labels(project: Project, series: str, table: str) -> tuple[np.ndarray, float, tuple[int, int]]:
+    """particles.table `table`'s labels on series `series`' stack, its
+    voxel and its stamp; refused where the table is of another series or an
+    earlier stack."""
+    meta = _table(Path(table))
+    if meta["series"] != series:
+        raise Refused(f"{Path(table).name} is a table of series {meta['series']}, not {series}")
+    _, path = stacked(project, series)
+    if list(_stamp(path)) != list(meta["stack"]):
+        raise Refused(f"{Path(table).name} is of an earlier stack of series {series}: table it again with particles.table")
+    with h5py.File(table, "r") as f:
+        if "labels" not in f:
+            raise Refused(f"{Path(table).name} holds no labels")
+        lab = f["labels"][()].astype(np.int32)
+    return lab, float(meta["voxel_um"]), _stamp(Path(table))
+
+
+def table_ncm(table: str, n: int) -> np.ndarray:
+    """[n] per label of particles.table's file `table`: flagged NCM (its
+    `ok`: enough core voxels, the Ni edge jump, a sane index)."""
+    out = np.zeros(n, bool)
+    with h5py.File(table, "r") as f:
+        ok = f["ok"][()].astype(bool)
+        labels = f["label"][()].astype(np.int64) if "label" in f else np.arange(1, len(ok) + 1)
+    use = labels < n
+    out[labels[use]] = ok[use]
+    return out
+
+
+def valid_region(project: Project, series: str, stack: StackResult, voxel_um: float, z_margin_um: float, full_disk: bool) -> np.ndarray:
+    """[z, y, x] of the stack: what every projection saw (volume.valid_fov's
+    disk of each slice of the reference's volume), less `z_margin_um` at the
+    stack's top and bottom, and with `full_disk` less the slices whose disk is
+    narrower than the widest the detector allows (the caps)."""
+    ref = registered_volumes(project, series)[stack.reference]
+    *_, lateral, radius = _seen(project, ref, None, None, None)
+    with h5py.File(ref, "r") as h:
+        _, ny, nx = h["exchange/data"].shape
+    (z0, z1), (y0, y1), (x0, x1) = stack.box
+    r = np.array(radius[z0:z1], float)
+    if full_disk:
+        r[r < lateral - 1e-6] = -1.0
+    y, x = np.ogrid[y0:y1, x0:x1]
+    valid = np.hypot(y - ny / 2, x - nx / 2)[None] <= r[:, None, None]
+    m = int(round(z_margin_um / voxel_um))
+    if m:
+        valid[:m] = False
+        valid[max(0, valid.shape[0] - m) :] = False
+    return valid
+
+
+def _reads(p, project: Project) -> list[str]:
+    s = StackParams(series=p.series)
+    # chem.shift reads chem.correct's measured shifts for its motion check even when it maps the plain stack
+    take = getattr(p, "corrected", False) or (hasattr(p, "edge_ev") and corrected_path(project, p.series).is_file())
+    more = [str(corrected_path(project, p.series))] if take else []
+    return [*_stack_reads(s, project), str(stack_path(project, s.series)), *more]
+
+
+def _energies(path: Path) -> tuple[np.ndarray, list[str]]:
+    with h5py.File(path, "r") as h:
+        E = h["energies"][()]
+    return E, stack_keys(E.tolist(), path.name)
+
+
+def _ref_index(project: Project, stack: StackResult, E: np.ndarray, ref_ev: float | None) -> int:
+    want = next(s.energy_ev for s in stack.scans if s.tag == stack.reference) if ref_ev is None else ref_ev
+    i = int(np.argmin(np.abs(E - want)))
+    if abs(E[i] - want) > 0.005:
+        raise Refused(f"ref_ev {want:g} is none of the stack's energies, {', '.join(f'{e:g}' for e in E)} eV")
+    return i
+
+
+def source_stack(grid: Path, stack: str | None) -> Path:
+    """The file a series' energies are read from: its stack `grid` as
+    energy.stack wrote it, or `stack`, a file of the same layout made from it
+    (chem.radial's, chem.repeats', chem.face's); refused where `stack` holds
+    other energies or was made from an earlier stack."""
+    if stack is None:
+        return grid
+    src = Path(stack)
+    try:
+        keys = _energies(src)[1]
+        with h5py.File(src, "r") as h:
+            meta = json.loads(h.attrs.get("meta", "{}"))
+    except (OSError, KeyError) as e:
+        raise Refused(f"{src.name} is not a stack of energy.stack's layout ({type(e).__name__})") from e
+    if keys != _energies(grid)[1]:
+        raise Refused(f"{src.name} holds other energies than {grid.name}")
+    if "source_stamp" in meta and list(meta.get("stack", [])) != list(_stamp(grid)):
+        raise Refused(f"{src.name} is of an earlier stack: calibrate {grid.name} again")
+    return src
+
+
+def _to_correct(project: Project, p: CorrectParams) -> tuple[StackResult, Path, np.ndarray, float, tuple[int, int], int]:
+    stack, path = stacked(project, p.series)
+    lab, voxel_um, tstamp = _labels(project, p.series, p.table)
+    E, keys = _energies(path)
+    with h5py.File(path, "r") as h:
+        shape = h[f"reconstructions/{keys[0]}"].shape
+    if lab.shape != shape:
+        raise Refused(f"{Path(p.table).name}'s labels are {lab.shape}, the stack {shape}: table it again with particles.table")
+    return stack, path, lab, voxel_um, tstamp, _ref_index(project, stack, E, p.ref_ev)
+
+
+def _bind_correct(p: CorrectParams, project: Project) -> CorrectParams:
+    _to_correct(project, p)
+    source_stack(stacked(project, p.series)[1], p.stack)
+    return p
+
+
+def _read(path: Path, key: str, median_px: int) -> np.ndarray:
+    with h5py.File(path, "r") as h:
+        v = np.asarray(h[f"reconstructions/{key}"][()], np.float32)
+    v = np.nan_to_num(v)
+    return ndimage.median_filter(v, (1, median_px, median_px), mode="nearest") if median_px > 1 else v
+
+
+@op(
+    "chem.correct",
+    cost="job",
+    params=CorrectParams,
+    result=CorrectResult,
+    default_out=_correct_out,
+    bind=_bind_correct,
+    xanes=True,
+    reads=_reads,
+    scans=(),
+)
+def correct(ctx: Context, p: CorrectParams) -> CorrectResult:
+    """Series `series`' stack corrected for what laminography 3D-XANES adds
+    before any fit, on the particles of `table` (particles.table of this
+    stack; every label on the stack is moved, the valid region decides which
+    are matched on their cells). First, with `median_px`, each slice's median.
+    `plane_air`: per slice and energy, the median of the air (`air_gap_vox` from
+    every particle, in the valid region) subtracted: the missing cone loses each
+    slice's mean, so the air reads an upside-down particle spectrum and
+    low-density voxels read reduced; a slice with too little air takes its
+    neighbours' level, and `thin_air_slices` counts those with particles
+    (BL7C's method v1 asks for none). Unless given, the air's gap, a slice's
+    least air and the largest shift are BL7C v1's um (2.16 um, 146 um^2,
+    2.16 um: 4, 500 and 4 voxels of 0.54 um). `align`: each particle's rigid shift
+    against energy `ref_ev`, measured in this run (Gauss-Newton, gain and
+    offset nuisance) on its cell (inside particles) or its own voxels (cut
+    ones); `per_energy` (the default, BL7C's method v1) moves each by its own
+    shift at each energy (the robust affine fit of the others' where its own
+    failed): it takes out 99 % of a planted motion and leaves untouched
+    particles alone, but also part of a real top/bottom chemistry difference,
+    which looks like a z shift at the edge energies (57 % kept, 54.6 % on a
+    thick slab): its top/bottom differences are lower bounds. `line` moves each by the median,
+    over the particles within `reach_um`, of their straight lines over the
+    energies in order: it kept 96 % of such a difference on an amorphous run
+    but took out only 74 % of a core-shell powder's motion and moved untouched
+    particles by -0.17 eV. Every particle moves, by one cubic
+    resampling per energy; no whole-volume warp. The match's and the lines'
+    constants are set on 0.54 um voxels and mean the same um on finer ones
+    (shiftfit.per_bin4). `layer_held` is BL7C's method v2 step 0
+    (planeair.layer): the particle layer (the slices with 5 % of the peak's
+    labelled share and more) lies in the valid region with the largest
+    median z shift between energies to spare at both ends
+    (`layer_margin_slices` against `layer_shift_slices`); v2 asks the layer +
+    that shift + 3 slices of 0.54 um inside the stack, and those 3 are the
+    valid region's own `z_margin_um`. Where it is false the stack is too
+    thin: stack a thicker z range (energy.stack) before any map is read.
+    Written in energy.stack's layout, which chem.fit (`corrected`) and
+    chem.shift read, with the air levels, the measured and applied shifts and
+    where each came from. `stack`: a stack calibrated against the rotation
+    axis (chem.radial, chem.repeats, chem.face) corrected in place of
+    energy.stack's, on the same grid and table."""
+    ctx.project.reload()
+    stack, path, lab, voxel_um, tstamp, ir = _to_correct(ctx.project, p)
+    read_from = source_stack(path, p.stack)
+    E, keys = _energies(path)
+    valid = valid_region(ctx.project, p.series, stack, voxel_um, p.z_margin_um, p.full_disk)
+    n = int(lab.max()) + 1
+    present = np.bincount(lab.ravel(), minlength=n) > 0
+    present[0] = False
+    inside = shiftfit.whole_inside(lab, valid)
+    cut = present & ~inside
+    gap = p.air_gap_vox if p.air_gap_vox is not None else planeair.gap_vox(voxel_um)
+    least = p.air_min_vox if p.air_min_vox is not None else planeair.min_vox(voxel_um)
+    smax = p.max_shift_vox if p.max_shift_vox is not None else drift.MAX_SHIFT_UM / voxel_um
+    fb = shiftfit.per_bin4(voxel_um)
+    air = planeair.air_mask(lab, valid, gap) if p.plane_air else None
+    nz = lab.shape[0]
+    levels = np.zeros((len(E), nz), np.float32)
+
+    def prepared(i: int) -> np.ndarray:
+        v = _read(read_from, keys[i], p.median_px)
+        if air is None:
+            return v
+        try:
+            v, levels[i] = planeair.zeroed(v, air, least)
+        except ValueError:
+            raise Refused(
+                f"no slice of series {p.series}'s stack has more than {least} air voxels {gap} from every particle"
+            ) from None
+        return v
+
+    S = np.full((len(E), n, 3), np.nan, np.float32)
+    ok = np.zeros((len(E), n), bool)
+    L = np.zeros((len(E), n, 3), np.float32)
+    src = np.zeros(n, np.int8)
+    if p.align != "none":
+        own, rest = drift.cells(lab, inside, valid)
+        A = prepared(ir)
+        for i in range(len(E)):
+            ctx.progress(0.6 * i / len(E), f"particle shifts at {E[i]:g} eV")
+            if i == ir:
+                continue
+            B = prepared(i)
+            for zones, ids in ((own, np.flatnonzero(inside)), (rest, np.flatnonzero(cut))):
+                m = drift.particle_shifts(A, B, zones, ids, n, smooth=drift.SMOOTH_VOX * fb, smax=smax)
+                w = drift.good(m, p.fit_min)
+                S[i, ids] = m["shift"][ids]
+                ok[i, ids] = w[ids]
+            del B
+        del A
+        S[ir, present] = 0.0
+        ok[ir, present] = True
+        com = np.full((n, 3), np.nan)
+        if n > 1:
+            com[1:] = np.array(ndimage.center_of_mass(lab > 0, lab, np.arange(1, n)))
+        L, src = drift.regularised(S, ok, np.flatnonzero(inside), np.flatnonzero(cut), ir, com, voxel_um, p.align, p.reach_um, smax, fb)
+    with written(p.out) as part, h5py.File(part, "w") as out:
+        g = out.create_group("reconstructions")
+        for i, k in enumerate(keys):
+            ctx.progress(0.6 + 0.4 * i / len(E), f"writing {E[i]:g} eV")
+            v = prepared(i)
+            if p.align != "none" and i != ir:
+                v = drift.warp(v, drift.field(own, rest, L[i]))
+            g.create_dataset(k, data=v, compression="lzf", chunks=True)
+        out["energies"] = E
+        stats = [np.flatnonzero(ok[i] & inside) for i in range(len(E))]
+        medians = [tuple(float(x) for x in np.median(S[i, j], 0)) if j.size else (0.0, 0.0, 0.0) for i, j in enumerate(stats)]
+        lay = planeair.layer(lab, valid)
+        room = int(np.ceil(max(abs(m[0]) for m in medians) - 1e-9)) if p.align != "none" else 0
+        res = CorrectResult(
+            series=p.series,
+            stack=_stamp(path),
+            table=tstamp,
+            energies_ev=E.tolist(),
+            ref_ev=float(E[ir]) if p.align != "none" else None,
+            plane_air=p.plane_air,
+            air_step=float(np.median(levels[-1] - levels[0])) if p.plane_air else None,
+            thin_air_slices=planeair.thin_slices(air, lab, valid, least) if air is not None else None,
+            air_gap_vox=gap,
+            air_min_vox=least,
+            max_shift_vox=float(smax),
+            align=p.align,
+            particles=int(present.sum()),
+            inside=int(inside.sum()),
+            cut=int(cut.sum()),
+            sources={drift.SOURCES[s]: int((src[present] == s).sum()) for s in drift.SOURCES},
+            shift_rms_vox=[tuple(float(x) for x in np.sqrt((S[i, j] ** 2).mean(0))) if j.size else (0.0, 0.0, 0.0) for i, j in enumerate(stats)],
+            shift_median_vox=medians,
+            layer_slices=lay["slices"] if lay else None,
+            layer_margin_slices=lay["margin"] if lay else None,
+            layer_shift_slices=room if lay else None,
+            layer_held=bool(min(lay["margin"]) >= room) if lay else None,
+            source=str(read_from) if p.stack is not None else None,
+            artifacts=[p.out],
+        )
+        for k, a in dict(plane_air=levels, measured=S, measured_ok=ok.astype(np.uint8), shift=L, source=src,
+                         inside=inside.astype(np.uint8), valid=valid.astype(np.uint8)).items():
+            out.create_dataset(k, data=a, compression="lzf")
+        out.attrs["meta"] = json.dumps(res.model_dump(mode="json", exclude={"artifacts"}))
+        out.attrs["params"] = p.model_dump_json(exclude={"out", "overwrite"})
+    return res
+
+
+class ShiftParams(ValidParams):
+    series: Tag
+    table: InPath  # particles.table of the series' stack
+    corrected: bool = True  # read chem.correct's stack; False: energy.stack's as it is
+    template: list[float] | None = None  # normalised, 0 at its first energy and 1 at its last; None: this run's own
+    template_ev: list[float] | None = None  # template's energies; default the stack's
+    template_from: str | None = None  # where a given template came from, for the record: the data it was made from
+    big_um: float = Field(5.0, gt=0)  # particles this big and more enter the checks
+    template_um: float = Field(6.0, gt=0)  # ... and make the run's own template
+    deep_um: float = Field(1.75, gt=0)  # deep: at least this far below the surface
+    edge_ev: tuple[float, float] | None = None  # the edge energies of the motion check, from-to; None: the template's rising edge
+    out: OptOutPath = None  # default artifacts/<series>_chem_shift.h5; uncorrected, _chem_shift_raw.h5
+
+    @model_validator(mode="after")
+    def _template(self) -> ShiftParams:
+        if self.template_ev is not None and (self.template is None or len(self.template_ev) != len(self.template)):
+            raise ValueError("template_ev needs a template of as many values")
+        if self.template is not None and len(self.template) < 4:
+            raise ValueError("a template needs 4 energies at least")
+        if self.edge_ev is not None and not self.edge_ev[0] < self.edge_ev[1]:
+            raise ValueError("edge_ev runs from a lower energy to a higher")
+        return self
+
+
+class ShiftResult(Result):
+    series: str
+    source: tuple[int, int]  # the corrected or plain stack's mtime_ns and size as read
+    corrected: bool
+    energies_ev: list[float]
+    template: list[float]  # at the stack's energies
+    own_template: bool  # made from this run's big particles' deep voxels
+    template_from: str | None = None  # a given template's origin as told (`template_from`); "own" for the run's own
+    voxels: int  # mapped: of the particles whole in the valid region
+    failed: float  # share of the mapped voxels whose fit stuck at a bound
+    particles: int  # whole in the valid region
+    dropped_particles: int  # cut by its boundary or the stack's: not mapped, not counted
+    dropped_voxels: int  # theirs
+    voxel_dE_ev: tuple[float, float, float] | None  # 1st percentile, median, 99th of the map
+    big: int  # particles of big_um and more, whole and counted: the checks' and the particle numbers'
+    not_counted: int = 0  # whole labels left out of the template and the checks: not NCM by the table, or no grey under them (shiftfit.counted)
+    interior_dE_ev: float | None  # median over the big particles of their interior's dE
+    interior_sd_ev: float | None  # spread between them
+    rim_minus_deep_ev: float | None  # median over the big particles
+    bottom_minus_top_ev: tuple[float, float, int] | None  # direction-wise surface dE: mean, SE, particles
+    cap_ev: tuple[float, float] | None  # (top + bottom) / 2 - equator: mean, SE
+    every_dipole: dict[str, dict]  # bottom - top of every big particle: whole ones, cut ones
+    density_slope_ev: tuple[float, float, int] | None  # dE per 10 % density at the same exact depth (BL7C v2's cells): slope, SE, particles
+    density_slope_no_walls_ev: tuple[float, float, int] | None  # the same without the pore walls' voxels
+    density_slope_bins_ev: tuple[float, float, int] | None = None  # the same within depth bins (v1's cells), a record: no check reads it
+    wall_minus_body_ev: tuple[float, int, int] | None  # pore walls less their particle's body at the same depth: median, voxels, particles
+    pore_fraction: float | None  # of the big particles' voxels 1.5 voxels deep and more: pore (density under 0.5)
+    cap_depth: dict[str, dict]  # per surface-depth bin (um): top - equator, bottom - equator, S, A (shiftfit.cap_depth)
+    edge_ev: list[float]  # the energies motion_pattern took as the edge's
+    motion_pattern: dict | None  # A against each particle's edge z shift, S against its jitter; None: no chem.correct shifts
+    v1_checks: dict[str, bool | None]  # BL7C method v1's pass/fail of the map: A_max, A_slope, density (shiftfit.v1_checks)
+    raw_A_slope: float | None  # the plain stack's A slope (an earlier chem.shift corrected=False of this stack), v1's 5 % rule
+    # what the contact mask hides (shiftfit.contact_share): shares of the mapped voxels, their outer 0.54 um, their surface; particles touching
+    contact_share: dict | None = None
+    surface_ev: dict[str, dict] = Field(default_factory=dict)  # surface dE less the particle's deep median: all, free, contact (shiftfit.surface_split)
+    # the same by zone, own depth and distance to another particle, paired against the particle's free surface (shiftfit.contact_table)
+    contact: dict[str, dict] = Field(default_factory=dict)
+
+
+def _shift_out(p: ShiftParams, _: Project) -> dict[str, str]:
+    return {"out": f"artifacts/{p.series}_chem_shift{'' if p.corrected else '_raw'}.h5"}
+
+
+def _to_shift(project: Project, p: ShiftParams) -> tuple[StackResult, Path, np.ndarray, float]:
+    stack, path = stacked(project, p.series)
+    lab, voxel_um, _ = _labels(project, p.series, p.table)
+    if p.corrected:
+        _, path = corrected(project, p.series)
+    E, keys = _energies(path)
+    with h5py.File(path, "r") as h:
+        shape = h[f"reconstructions/{keys[0]}"].shape
+    if lab.shape != shape:
+        raise Refused(f"{Path(p.table).name}'s labels are {lab.shape}, the stack {shape}: table it again with particles.table")
+    if p.template is not None:
+        at = np.array(p.template_ev if p.template_ev is not None else E)
+        if p.template_ev is None and len(p.template) != len(E):
+            raise Refused(f"the template has {len(p.template)} values, the stack {len(E)} energies: give template_ev")
+        if not (at[0] <= E[0] + 1 and at[-1] >= E[-1] - 1):
+            raise Refused(f"the template's energies {at[0]:g}..{at[-1]:g} eV do not span the stack's {E[0]:g}..{E[-1]:g} eV")
+    return stack, path, lab, voxel_um
+
+
+def _raw_slope(project: Project, series: str, mask: np.ndarray | None = None, pattern=None) -> float | None:
+    """The A slope of series `series`' plain-stack chem.shift (corrected=False,
+    its default output), if it mapped the stack that holds now. A plain map
+    made before chem.correct had no shifts to read its pattern against: its
+    slope is then `pattern` (shiftfit.motion_pattern of a dE) of its map on
+    `mask`, against the shifts measured since."""
+    _, stack = stacked(project, series)
+    path = project.work_dir / f"artifacts/{series}_chem_shift_raw.h5"
+    if not path.is_file():
+        return None
+    with h5py.File(path, "r") as h:
+        meta = json.loads(h.attrs["meta"])
+        if tuple(meta.get("source") or ()) != _stamp(stack):
+            return None
+        held = meta.get("motion_pattern")
+        if held is None and pattern is not None and "dE" in h and h["dE"].shape == mask.shape:
+            raw = h["dE"][()][mask].astype(np.float64)
+            raw[~np.isfinite(raw)] = shiftfit.BOUND_EV  # off the plain map: not fitted
+            held = pattern(raw)
+    return ((held or {}).get("A_vs_edge_shift") or {}).get("slope")
+
+
+def _bind_shift(p: ShiftParams, project: Project) -> ShiftParams:
+    _to_shift(project, p)
+    return p
+
+
+def _measured(project: Project, series: str, table: str, E: np.ndarray, n: int) -> tuple[np.ndarray, np.ndarray] | None:
+    """chem.correct's measured shifts of series `series` [nE, n, 3] and
+    which held, if it measured them on table `table` at energies `E`."""
+    try:
+        r, path = corrected(project, series)
+    except Refused:
+        return None
+    if r.align == "none" or list(r.table) != list(_stamp(Path(table))) or len(r.energies_ev) != len(E) or not np.allclose(r.energies_ev, E):
+        return None
+    with h5py.File(path, "r") as h:
+        S, ok = h["measured"][()], h["measured_ok"][()].astype(bool)
+    return (S, ok) if S.shape[1] == n and ok.any() else None
+
+
+@op(
+    "chem.shift",
+    cost="job",
+    params=ShiftParams,
+    result=ShiftResult,
+    default_out=_shift_out,
+    bind=_bind_shift,
+    xanes=True,
+    reads=_reads,
+    scans=(),
+)
+def shift(ctx: Context, p: ShiftParams) -> ShiftResult:
+    """The edge shift dE of every particle voxel of series `series` (the
+    stack chem.correct made, or energy.stack's with `corrected` false), on the
+    particles of `table`: mu(E) = a T(E - dE) + b, T one template moved along
+    energy (not a linear combination): `template` at `template_ev`, else the
+    run's own, the median normalised spectrum of the deep voxels (`deep_um`)
+    of its particles of `template_um` and more: made from the data the fit
+    sees, as BL7C's rule asks (a template made before a step that changes
+    the white line's height, energy.light, reads the map low; in a
+    comparison each map takes its own, and `template_from` names a given
+    one's origin in the result). Mapped and counted are the
+    particles whole in the valid region (volume.valid_fov's disk less
+    `z_margin_um` at the stack's ends and, with `full_disk`, the narrower
+    slices); the cut ones are left out whole and counted. Per particle: dE of
+    the mean spectrum of all, the interior (1.5 voxels deep and more), the
+    rim and the deep voxels. The checks, on the big particles (`big_um`),
+    BL7C's order before any pattern inside particles is called dichroism:
+    bottom - top of the surface dE (a z shift between energies makes it; it
+    must be about 0 before any rim or core is read), the half-moon cap, the
+    same skew for every big particle cut ones included; per surface depth the
+    pole cones against the equator, split into the symmetric part S (the
+    same sign at both poles: dichroism, missing-cone blur) and the
+    antisymmetric A (opposite signs: a motion), to be read against an
+    amorphous sample's floor from the same chain; each particle's A against
+    its own z shift at the edge energies (`edge_ev`; chem.correct's measured
+    shifts, also for the plain stack); the slope of dE on the particle's own
+    density at the same depth (the plane-mean loss makes it) with the pore
+    walls in and out, and the walls less their particle's body; `v1_checks`
+    is BL7C method v1's pass/fail of them (|A| <= 0.05 eV at every depth, the
+    A slope under 3 SE or 5 % of an earlier plain-stack run's, the density
+    slope under 3 SE or 0.02 eV per +10 %). From method v2 on the density
+    slope is taken within one exact depth value of one particle
+    (shiftfit.density_slope_exact; the depth bins' slope stays as
+    `density_slope_bins_ev`), and the surface is read apart by what it
+    faces: `contact` voxels are a particle's own surface (own depth under
+    1.08 um) within 1.1 um of another particle, `free` ones have none within
+    3.4 um. A face that looks at a neighbour carries a neighbour term, not
+    chemistry (paired within particles, +0.13 to +0.18 eV on a core-shell
+    powder and -0.03 to -0.1 eV on an amorphous one), so a display shows the
+    contact voxels grey and surface numbers are quoted for the free surface.
+    The constants set in voxels mean the same um on finer voxels
+    (shiftfit.per_bin4). Writes the map (NaN off it), the amplitude, the
+    contact mask with each surface voxel's distance to another particle and
+    every voxel's own depth, the particle table and the checks."""
+    ctx.project.reload()
+    stack, path, lab, voxel_um = _to_shift(ctx.project, p)
+    stamp = _stamp(path)
+    E, keys = _energies(path)
+    valid = valid_region(ctx.project, p.series, stack, voxel_um, p.z_margin_um, p.full_disk)
+    n = int(lab.max()) + 1
+    present = np.bincount(lab.ravel(), minlength=n) > 0
+    present[0] = False
+    inside = shiftfit.whole_inside(lab, valid)
+    deq = shiftfit.d_eq(lab, voxel_um)
+    ctx.progress(0.02, "geometry")
+    g = shiftfit.geometry(lab)
+    m, labm, depth = g["mask"], g["lab"], g["depth"]
+    fb = shiftfit.per_bin4(voxel_um)
+    rim_vox, shell = shiftfit.RIM_VOX * fb, (shiftfit.SHELL_VOX[0] * fb, shiftfit.SHELL_VOX[1] * fb)
+    V = np.empty((len(E), int(m.sum())), np.float32)
+    first = None
+    for i, k in enumerate(keys):
+        ctx.progress(0.05 + 0.25 * i / len(E), f"reading {E[i]:g} eV")
+        v = _read(path, k, 0)
+        V[i] = v[m]
+        if i == 0:
+            first = v
+    # Density: the first energy's grey with each slice's air at 0 (again, where the stack had it done: no change).
+    try:
+        rho_grey = planeair.zeroed(first, planeair.air_mask(lab, valid, planeair.gap_vox(voxel_um)), planeair.min_vox(voxel_um))[0][m]
+    except ValueError:
+        rho_grey = first[m]
+    del first
+    counted = shiftfit.counted(labm, rho_grey, n, table_ncm(p.table, n))
+    big = inside & counted & (deq >= p.big_um)
+    if p.template is not None:
+        at = np.array(p.template_ev if p.template_ev is not None else E, float)
+        T, _ = shiftfit.template(at, np.array(p.template, float)[:, None])
+        own = False
+    else:
+        use = inside & counted & (deq >= p.template_um)
+        deep = use[labm] & (depth * voxel_um >= p.deep_um)
+        cnt = np.bincount(labm[deep], minlength=n)
+        S = np.stack([np.bincount(labm[deep], V[e][deep], minlength=n) for e in range(len(E))]) / np.maximum(cnt, 1)
+        S = S[:, cnt >= shiftfit.MIN_ZONE]
+        if not S.shape[1]:
+            raise Refused(f"no particle of {p.template_um:g} um or more of series {p.series} is whole in the valid region with deep voxels: give a template")
+        T, _ = shiftfit.template(E, S)
+        own = True
+    tpl = T(E)
+    ctx.progress(0.35, "fitting the voxels")
+    d, a = shiftfit.shift_fit_chunked(E, V, T)
+    ctx.progress(0.8, "particles")
+    zones = {"whole": np.ones(labm.size, bool), "interior": depth >= rim_vox, "rim": depth < rim_vox,
+             "deep": depth * voxel_um >= p.deep_um}
+    parts = shiftfit.zone_fits(E, V, labm, zones, T, n)
+    del V
+    ctx.progress(0.9, "checks")
+    dip = shiftfit.surface_dipole(d, g, big, shell, interior=shiftfit.INTERIOR_VOX * fb)
+    every = shiftfit.every_dipole(d, g, present & (deq >= p.big_um), {"whole": inside, "cut": ~inside}, shell)
+    df = shiftfit.fitted(d)
+    medp = np.zeros(n)
+    ib = big[labm] & (depth >= rim_vox)
+    if big.any():
+        medp[np.flatnonzero(big)] = ndimage.median(np.where(ib, rho_grey, 0), np.where(ib, labm, 0), index=np.flatnonzero(big))
+    with np.errstate(divide="ignore", invalid="ignore"):
+        rho = rho_grey / np.where(medp[labm] > 0, medp[labm], np.nan)
+    sel = big[labm] & np.isfinite(df) & (rho > 0.5) & (rho < 1.5)
+    slope = shiftfit.density_slope_exact(df, rho, sel, labm, depth).get("all")
+    slope_bins = shiftfit.density_slope(df, rho, sel, labm, depth, scale=fb).get("all")
+    pore, wall = shiftfit.pores(rho, g, big, fb)
+    slope_nw = shiftfit.density_slope_exact(df, rho, sel & ~wall, labm, depth).get("all")
+    walls = shiftfit.wall_minus_body(d, rho, g, big, pore, wall, fb)
+    deep_b = big[labm] & (depth >= rim_vox)
+    capd = shiftfit.cap_depth(d, g, big, voxel_um)
+    edge = (E >= p.edge_ev[0]) & (E <= p.edge_ev[1]) if p.edge_ev is not None else shiftfit.edge_energies(E, tpl)
+    moved = _measured(ctx.project, p.series, p.table, E, n)
+    pattern = None
+    if moved is not None and edge.any() and (~edge).any():
+        pattern = shiftfit.motion_pattern(d, g, big, voxel_um, moved[0][..., 0], moved[1], edge)
+    again = (lambda raw: shiftfit.motion_pattern(raw, g, big, voxel_um, moved[0][..., 0], moved[1], edge)) if pattern is not None else None  # noqa: E731
+    raw_slope = _raw_slope(ctx.project, p.series, m, again) if p.corrected else None
+    mapped = inside[labm]
+    ctx.progress(0.93, "contact")
+    other, own_depth = shiftfit.contact(lab, voxel_um)
+    om, wm = other[m], own_depth[m].astype(np.float32)
+    dm = df[mapped]
+    good_d = dm[np.isfinite(dm)]
+    it, rim, deep_ = (parts[k][big] for k in ("interior", "rim", "deep"))
+    bt = dip["bottom_minus_top"]
+    finite = lambda v: v[np.isfinite(v)]  # noqa: E731
+    res = ShiftResult(
+        series=p.series,
+        source=stamp,
+        corrected=p.corrected,
+        energies_ev=E.tolist(),
+        template=[float(x) for x in tpl],
+        own_template=own,
+        template_from="own" if own else p.template_from,
+        voxels=int(mapped.sum()),
+        failed=float(shiftfit.failed(d[mapped]).mean()) if mapped.any() else 0.0,
+        particles=int(inside.sum()),
+        dropped_particles=int((present & ~inside).sum()),
+        dropped_voxels=int((~mapped).sum()),
+        voxel_dE_ev=tuple(float(x) for x in np.percentile(good_d, (1, 50, 99))) if good_d.size else None,
+        big=int(big.sum()),
+        not_counted=int((inside & ~counted).sum()),
+        interior_dE_ev=float(np.median(finite(it))) if finite(it).size else None,
+        interior_sd_ev=float(np.std(finite(it))) if finite(it).size else None,
+        rim_minus_deep_ev=float(np.median(finite(rim - deep_))) if finite(rim - deep_).size else None,
+        bottom_minus_top_ev=(bt["mean"], bt["se"], bt["n"]) if bt["n"] else None,
+        cap_ev=(dip["cap"]["mean"], dip["cap"]["se"]) if dip["cap"]["n"] else None,
+        every_dipole=every,
+        density_slope_ev=(slope["per10"], slope["se"], slope["particles"]) if slope else None,
+        density_slope_no_walls_ev=(slope_nw["per10"], slope_nw["se"], slope_nw["particles"]) if slope_nw else None,
+        density_slope_bins_ev=(slope_bins["per10"], slope_bins["se"], slope_bins["particles"]) if slope_bins else None,
+        wall_minus_body_ev=(walls["median"], walls["n"], walls["particles"]) if walls["median"] is not None else None,
+        pore_fraction=float(pore.sum() / deep_b.sum()) if deep_b.any() else None,
+        cap_depth=capd,
+        edge_ev=E[edge].tolist(),
+        motion_pattern=pattern,
+        v1_checks=shiftfit.v1_checks(capd, pattern, (slope["per10"], slope["se"], slope["particles"]) if slope else None, raw_slope),
+        raw_A_slope=raw_slope,
+        contact_share=shiftfit.contact_share(g, mapped, big, om, wm) if mapped.any() else None,
+        surface_ev=shiftfit.surface_split(df, g, big, om, wm, voxel_um),
+        contact=shiftfit.contact_table(df, a, g, big, om, wm, voxel_um),
+        artifacts=[p.out],
+    )
+    shape = lab.shape
+    with written(p.out) as part, h5py.File(part, "w") as out:
+        out["energies"] = E
+        out["template"] = tpl
+        for k, val in (("dE", df), ("amplitude", a)):
+            full = np.full(m.size, np.nan, np.float32)
+            full[np.flatnonzero(m.ravel())[mapped]] = val[mapped]
+            out.create_dataset(k, data=full.reshape(shape), compression="lzf", chunks=(1, *shape[1:]))
+        out.create_dataset("valid", data=valid.astype(np.uint8), compression="lzf")
+        # BL7C v2's display rule: these voxels grey (the mapped particles' own surface within CONTACT_UM of another particle)
+        full = np.zeros(m.size, np.uint8)
+        full[np.flatnonzero(m.ravel())[mapped & (om <= shiftfit.CONTACT_UM)]] = 1
+        out.create_dataset("contact", data=full.reshape(shape), compression="lzf", chunks=(1, *shape[1:]))
+        out.create_dataset("other_um", data=other, compression="lzf", chunks=(1, *shape[1:]))  # inf: not a particle's own surface; 99: none near
+        out.create_dataset("own_depth_um", data=own_depth.astype(np.float32), compression="lzf", chunks=(1, *shape[1:]))
+        labs = np.flatnonzero(present)
+        out["label"] = labs
+        out["d_eq"] = deq[labs]
+        out["inside"] = inside[labs].astype(np.uint8)
+        out["z"], out["y"], out["x"] = (g["com"][labs, q] for q in range(3))
+        for k, x in parts.items():
+            out[f"dE_{k}"] = x[labs]
+        out["dipole_profile"] = np.array(dip["profile_mean"])
+        out.attrs["meta"] = json.dumps(res.model_dump(mode="json", exclude={"artifacts"}) | {"surface_dipole": dip})
+        out.attrs["params"] = p.model_dump_json(exclude={"out", "overwrite"})
+    return res

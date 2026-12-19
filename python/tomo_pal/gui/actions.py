@@ -33,6 +33,8 @@ ACTIONS = {
     "energy.register": "Energy",
     "energy.stack": "Chemistry",
     "chem.fit": "Chemistry",
+    "chem.correct": "Chemistry",
+    "chem.shift": "Chemistry",
     "chem.particles": "Chemistry",
     "chem.texture_spectrum": "Chemistry",
     "chem.texture": "Chemistry",
