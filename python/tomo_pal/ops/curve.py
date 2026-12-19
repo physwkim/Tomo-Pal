@@ -1749,6 +1749,7 @@ class LoopReportParams(Params):
     min_gain: float = Field(0.001, ge=0)
     max_center_px: float = Field(0.3, gt=0)
     gate: bool = False  # refused when a loop is outside the rule or not known
+    strict: bool = False  # a stall or a fallen focus does not meet the rule: only both updates under max_update_px do (BL7C's finals)
 
 
 class LoopState(BaseModel):
@@ -1781,14 +1782,15 @@ class LoopReportResult(Result):
     bands: list[tuple[int, int]]  # the bands the loops measured, each once: a map's energies are to share one
 
 
-def _outside(s: dict[str, Any], limit: float | None, stall: float | None, min_gain: float, max_center_px: float) -> str:
+def _outside(s: dict[str, Any], limit: float | None, stall: float | None, min_gain: float, max_center_px: float, strict: bool = False) -> str:
     """What keeps a loop with record `s` outside the curve rule at these
     limits; empty when it is within. It is judged again from the record's
     numbers, so a loop under another rule or other limits is judged by
     these: a cycle too, by its last two cosines, which a loop under the
     change rule never stops for (one that ran to its budget on frames
     flipping by 0.039 px RMS read as a stall); and by the loop's own stop,
-    for a record without them."""
+    for a record without them. `strict`: a stall and a fallen focus are
+    outside too."""
     nr, pend, gain, step = (s.get(k) for k in ("applied_nonrigid_px", "pending_nonrigid_px", "gain", "center_step_px"))
     cos = s.get("cos_prev")
     if s.get("stop_reason") == "cycle" or _turned(cos) and _turned(s.get("cos_before")):
@@ -1802,7 +1804,10 @@ def _outside(s: dict[str, Any], limit: float | None, stall: float | None, min_ga
     stalled = _stalled((pend, s.get("pending_before_px")), q, stall, cos) if stall is not None else False
     fell = s.get("stop_reason") == "focus fell" and under(pend, stall)
     outside = []
-    if not (under(nr, limit) and under(pend, limit) or stalled or fell):
+    if strict and (stalled or fell) and not (under(nr, limit) and under(pend, limit)):
+        what = "stalled" if stalled else "its focus fell"
+        outside.append(f"{what} with {pend:.4f} px pending, not under {limit:.4g}: run the loop again from its curve")
+    elif not (under(nr, limit) and under(pend, limit) or stalled or fell):
         if nr is None or pend is None or limit is None:
             outside.append("no non-rigid update known")
         else:
@@ -1829,7 +1834,12 @@ def loop_report(ctx: Context, p: LoopReportParams) -> LoopReportResult:
     stalled under `stall_px`, or its focus fell with under `stall_px`
     pending, and its gain and center step are in bounds; a loop that
     cycled does not, whether it stopped for that or its last two rounds'
-    cosines are both under -0.8, and `why` says what is outside. A curve
+    cosines are both under -0.8, and `why` says what is outside. With
+    `strict` (BL7C's rule for the finals of a 3D-XANES map, 2026-12-19) a
+    stall and a fallen focus are outside as well: such an energy's loop is
+    run again from its curve until both updates are under `max_update_px`,
+    and the new final replaces the first everywhere after it (registered
+    and stacked again). A curve
     loop's own `converged` is this judgement at its own limits. It is read from the
     loop record `align.curve_loop` leaves in its `volume_out`, and from
     nothing else: a volume without one, reconstructed again since its
@@ -1862,7 +1872,7 @@ def loop_report(ctx: Context, p: LoopReportParams) -> LoopReportResult:
         if s is None:
             why = "no loop record: reconstructed again since its loop, or never by align.curve_loop"
         else:
-            why = _outside(s, limit, stall, p.min_gain, p.max_center_px)
+            why = _outside(s, limit, stall, p.min_gain, p.max_center_px, p.strict)
         s = s or {}
         ours = ("stop_rule", "stop_reason", "rounds", "converged", "applied_nonrigid_px", "pending_nonrigid_px")
         states.append(

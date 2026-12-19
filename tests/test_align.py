@@ -3111,6 +3111,8 @@ def test_a_loop_report_judges_every_part_of_the_rule_from_the_records_numbers(pr
     # A stall is two rounds': the round before counts.
     stalled = looped(_rule(**PLAIN), creep=CREEP)
     assert stalled["stop_reason"] == "stalled" and why(stalled) == "" and stalled["pending_nonrigid_px"] > 0.01
+    # BL7C's strict rule: a stall does not meet it, the loop is run again; a loop with both updates under the limit does.
+    assert curve._outside(stalled, 0.01, 0.03, 0.001, 0.3, True).startswith("stalled with 0.") and curve._outside(inside, 0.01, 0.03, 0.001, 0.3, True) == ""
     assert "no stall under 0.03" in why(stalled | {"pending_before_px": 0.05})
     assert "no stall under 0.03" in why(stalled | {"q_before": 0.5}) and "no stall" in why(stalled | {"q_before": None})
     assert "no stall under 0.03" in why(stalled | {"q": 0.5})
