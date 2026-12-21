@@ -290,19 +290,20 @@ def correct(ctx: Context, p: CorrectParams) -> CorrectResult:
     src = np.zeros(n, np.int8)
     if p.align != "none":
         own, rest = drift.cells(lab, inside, valid)
+        # One match per energy: the cells and the cut particles' voxels are disjoint, and so are their labels.
+        zones, ids = own + rest, np.flatnonzero(present)
         A = prepared(ir)
         for i in range(len(E)):
             ctx.progress(0.6 * i / len(E), f"particle shifts at {E[i]:g} eV")
             if i == ir:
                 continue
             B = prepared(i)
-            for zones, ids in ((own, np.flatnonzero(inside)), (rest, np.flatnonzero(cut))):
-                m = drift.particle_shifts(A, B, zones, ids, n, smooth=drift.SMOOTH_VOX * fb, smax=smax)
-                w = drift.good(m, p.fit_min)
-                S[i, ids] = m["shift"][ids]
-                ok[i, ids] = w[ids]
+            m = drift.particle_shifts(A, B, zones, ids, n, smooth=drift.SMOOTH_VOX * fb, smax=smax)
+            w = drift.good(m, p.fit_min)
+            S[i, ids] = m["shift"][ids]
+            ok[i, ids] = w[ids]
             del B
-        del A
+        del A, zones
         S[ir, present] = 0.0
         ok[ir, present] = True
         com = np.full((n, 3), np.nan)
