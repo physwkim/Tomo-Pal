@@ -114,7 +114,7 @@ def shift_fit(E: np.ndarray, Y: np.ndarray, T, iters: int = 3) -> tuple[np.ndarr
         lost |= flat
         dd = np.clip(c / np.where(flat, np.nan, a), -STEP_EV, STEP_EV)
         d = np.clip(d + np.nan_to_num(dd), -BOUND_EV, BOUND_EV)
-    # No edge to move in some round: no dE, which reads as stuck at the bound.
+    # A round with a 0 leaves d, so every round after repeats it: no edge, no dE; it reads as stuck at the bound.
     d[lost] = BOUND_EV
     res = Y - (a * T(E[:, None] - d[None]) + b)
     with np.errstate(divide="ignore", invalid="ignore"):  # a flat spectrum: a 0, its relative residual inf or NaN
