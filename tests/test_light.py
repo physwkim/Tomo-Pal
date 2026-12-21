@@ -114,9 +114,9 @@ def test_a_pixel_under_the_dark_is_never_raised():
     frames = np.array([[[90, 97]]], "u2")
     out, held = lt.subtracted(frames, dark, np.zeros((1, 2), np.float32))
     assert out.tolist() == [[[90, 97]]] and held == 0
-    # Where light is taken, a pixel with no signal over the dark keeps what it read.
+    # Where light is taken, a pixel with no signal over the dark keeps what it read: none held at keep.
     out, held = lt.subtracted(frames, dark, np.full((1, 2), 5.0, np.float32))
-    assert out.tolist() == [[[90, 97]]] and held == 2
+    assert out.tolist() == [[[90, 97]]] and held == 0
     assert (lt.added_light(np.array([[-5.0, 1000.0]]), 0.002) == [[0, 2.0]]).all()
 
 
