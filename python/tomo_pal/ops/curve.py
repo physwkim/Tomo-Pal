@@ -122,24 +122,32 @@ def _moved_from(path: Path) -> str | None:
     return None if mark is None else json.loads(mark)["source"]
 
 
-def lit_from(path: Path) -> str | None:
-    """The scan whose frames scan file `path`'s were made from by
-    energy.light; None: no light was taken off them."""
+def _light_mark(path: Path) -> dict[str, Any] | None:
+    """energy.light's mark on scan file `path`; None: no light was taken off."""
     try:
         with h5py.File(path, "r") as f:
             mark = dxchange.attrs(f, LIGHT).get(LIGHT)
     except OSError as e:
         raise Refused(f"{path} is not a scan's h5 file ({e})") from e
-    return None if mark is None else json.loads(mark)["source"]
+    return None if mark is None else json.loads(mark)
+
+
+def lit_from(path: Path) -> str | None:
+    """The scan whose frames scan file `path`'s were made from by
+    energy.light; None: no light was taken off them."""
+    mark = _light_mark(path)
+    return None if mark is None else mark["source"]
 
 
 def _refuse_rederived(path: Path, tag: str) -> None:
-    """Refused where scan file `path`'s frames are moved ones less the added
-    light: what reads again the scan they were moved from drops the light."""
-    source, lit = _moved_from(path), lit_from(path)
-    if source is not None and lit is not None:
+    """Refused where scan file `path`'s frames had the light taken off after
+    they were moved: what reads again the scan they were moved from drops
+    the light. Frames moved after it was taken off read again with it."""
+    source, mark = _moved_from(path), _light_mark(path)
+    # A mark of before `moved_from` was recorded: as if lit after the move.
+    if source is not None and mark is not None and mark.get("moved_from", source) == source:
         raise Refused(
-            f"scan {tag} is {lit}'s frames, moved from {source}, less the added light: "
+            f"scan {tag} is {mark['source']}'s frames, moved from {source}, less the added light: "
             f"move {source} again, then take the light off with energy.light"
         )
 

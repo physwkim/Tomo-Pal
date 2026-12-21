@@ -133,7 +133,9 @@ def test_light_writes_the_frames_less_the_light_and_takes_the_energys_place(seri
         mark = json.loads(dxchange.attrs(f, lt.LIGHT)[lt.LIGHT])
         g = dxchange.record(f, lt.LIGHT)["light"][()]
         assert np.array_equal(f["exchange/theta"][()], np.array([0.0, 45.0, 90.0, 135.0], "f4"))
-    assert mark == {"source": "e1", "fraction": 0.01, "keep": 0.3, "projections_changed": True, "floored_frames": 0, "floored_flats": 0}
+    assert mark == {
+        "source": "e1", "moved_from": None, "fraction": 0.01, "keep": 0.3, "projections_changed": True, "floored_frames": 0, "floored_flats": 0
+    }
     assert g == pytest.approx(0.01 * (w0.astype("f4").mean(0) - DARK), abs=1e-3)
     assert np.abs(d1 - (d0 - g[None])).max() <= 0.5 and np.abs(w1 - (w0 - g[None])).max() <= 0.5 and d1.dtype == d0.dtype
     f = p.reload()
@@ -164,6 +166,18 @@ def test_the_frames_a_lit_moved_scan_was_moved_from_are_not_read_again(series, r
         dispatch.validate(REGISTRY["energy.apply"], {"tag": "e1l", "new_tag": "e1m"}, p)
     with pytest.raises(Refused, match=told):
         curve._refuse_corrected(scans.find(p, "e1l")[1], "e1l")
+
+
+def test_frames_moved_after_the_light_are_moved_again_with_it(series, run_job):  # noqa: F811
+    # e2's light taken off, then its frames moved: moving them again reads e2l's, which keep the light.
+    p = series
+    run(p, "energy.optics", magnification=25.0, optical_axis_px=None)
+    run(p, "energy.reference", ref_ev=8333.0)
+    run_job(p, "energy.light", {"tag": "e2", "new_tag": "e2l", "fraction": 0.002})
+    r = run_job(p, "energy.apply", {"tag": "e2l", "new_tag": "e2m"})
+    assert r.source == "e2l"
+    again = run_job(p, "energy.apply", {"tag": "e2m", "new_tag": "e2m", "overwrite": True, "roll_deg": 1.0})
+    assert again.source == "e2l" and curve.lit_from(scans.find(p, "e2m")[1]) == "e2"
 
 
 def test_a_series_lit_at_some_energies_alone_is_not_registered(series, run_job):  # noqa: F811

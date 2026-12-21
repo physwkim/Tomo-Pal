@@ -36,7 +36,7 @@ from pydantic import Field
 from tomo_pal import Exists, Refused, dxchange, scans
 from tomo_pal.artifacts import staged
 from tomo_pal.dispatch import Context, refuse_record
-from tomo_pal.ops.curve import LIGHT, _apply_out, _copied, lit_from
+from tomo_pal.ops.curve import LIGHT, _apply_out, _copied, _moved_from, lit_from
 from tomo_pal.ops.registry import OptOutPath, OutputParams, Result, op
 from tomo_pal.ops.scan import _import_lock, _put, _relative
 from tomo_pal.project import Project, ProjectFile, Scan, Tag
@@ -188,6 +188,7 @@ def light(ctx: Context, p: LightParams) -> LightResult:
                 frames, flats = int(ex0["data"].shape[0]), int(ex0["data_white"].shape[0])
                 mark = {
                     "source": p.tag,
+                    "moved_from": _moved_from(path),  # the frames lit were moved from this scan's: None, they were not
                     "fraction": p.fraction,
                     "keep": p.keep,
                     "projections_changed": True,
