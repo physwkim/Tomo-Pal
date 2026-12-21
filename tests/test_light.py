@@ -9,6 +9,7 @@ import pytest
 from pydantic import ValidationError
 
 from tomo_pal import Exists, Refused, dispatch, dxchange, scans
+from tomo_pal.ops import curve
 from tomo_pal.ops import light as lt
 from tomo_pal.ops import shiftfit
 from tomo_pal.ops.registry import REGISTRY
@@ -130,6 +131,23 @@ def test_light_writes_the_frames_less_the_light_and_takes_the_energys_place(seri
         dispatch.validate(op, {"tag": "e1", "new_tag": "y", "fraction": 0.002}, p)
     with pytest.raises(Exists, match="e1l"):
         dispatch.validate(op, {"tag": "e0", "new_tag": "e1l", "fraction": 0.002}, p)
+
+
+def test_the_frames_a_lit_moved_scan_was_moved_from_are_not_read_again(series, run_job):  # noqa: F811
+    # e1's frames as if a curve moved them from e1raw's: energy.light keeps that mark, and energy.apply or a
+    # curve op that read e1raw's frames again would drop the light.
+    p = series
+    raw = p.work_dir / "e1raw.h5"
+    raw.write_bytes(scans.find(p, "e1")[1].read_bytes())
+    run(p, "scan.adopt", tag="e1raw", h5=str(raw), bin=2, kind="step")
+    with h5py.File(scans.find(p, "e1")[1], "r+") as f:
+        dxchange.record(f, write=True).attrs[curve.CORRECTED] = json.dumps({"source": "e1raw"})
+    run_job(p, "energy.light", {"tag": "e1", "new_tag": "e1l", "fraction": 0.002})
+    told = "scan e1l is e1's frames, moved from e1raw, less the added light: move e1raw again, then take the light off"
+    with pytest.raises(Refused, match=told):
+        dispatch.validate(REGISTRY["energy.apply"], {"tag": "e1l", "new_tag": "e1m"}, p)
+    with pytest.raises(Refused, match=told):
+        curve._refuse_corrected(scans.find(p, "e1l")[1], "e1l")
 
 
 def test_a_scan_with_no_dark_frame_is_refused(series, run_job):  # noqa: F811

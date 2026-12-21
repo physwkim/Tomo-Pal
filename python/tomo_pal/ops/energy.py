@@ -19,7 +19,7 @@ from scipy import ndimage
 from tomo_pal import Exists, Refused, _core, dxchange, scans, units
 from tomo_pal.artifacts import load_h5, save_h5, staged, written
 from tomo_pal.dispatch import Context, refuse_record
-from tomo_pal.ops.curve import CORRECTED, _apply_out, _centered, _moved_from, _refuse_corrected, _shifts, _write_moved
+from tomo_pal.ops.curve import CORRECTED, _apply_out, _centered, _moved_from, _refuse_corrected, _refuse_rederived, _shifts, _write_moved
 from tomo_pal.ops.registry import OptInPath, OptOutPath, OutputParams, Params, Result, op
 from tomo_pal.ops.scan import _import_lock, _put, _relative
 from tomo_pal.ops.volume import provenance, tilt_of
@@ -216,6 +216,7 @@ def _source(project: Project, p: ApplyParams) -> tuple[ProjectFile, Scan, float,
     and the scan that keeps the original frames, by tag, entry and file."""
     f = project.reload()
     scan, path = scans.find(project, p.tag)
+    _refuse_rederived(path, p.tag)
     s = _scale(f, scan)
     source = _moved_from(path) or p.tag
     if p.new_tag == source:

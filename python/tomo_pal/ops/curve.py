@@ -42,6 +42,7 @@ from tomo_pal.project import CenterDecision, Project, Scan, Tag
 
 # The attribute of a scan's /tomo_pal that says its frames were already moved.
 CORRECTED = "curve"
+LIGHT = "added_light"  # energy.light's /tomo_pal group, its mark the attribute of the same name
 # The bands curve_measure tries when none is given: BAND slices every BAND // 2,
 # each scored on SCORED frames.
 BAND = 200
@@ -121,7 +122,30 @@ def _moved_from(path: Path) -> str | None:
     return None if mark is None else json.loads(mark)["source"]
 
 
+def lit_from(path: Path) -> str | None:
+    """The scan whose frames scan file `path`'s were made from by
+    energy.light; None: no light was taken off them."""
+    try:
+        with h5py.File(path, "r") as f:
+            mark = dxchange.attrs(f, LIGHT).get(LIGHT)
+    except OSError as e:
+        raise Refused(f"{path} is not a scan's h5 file ({e})") from e
+    return None if mark is None else json.loads(mark)["source"]
+
+
+def _refuse_rederived(path: Path, tag: str) -> None:
+    """Refused where scan file `path`'s frames are moved ones less the added
+    light: what reads again the scan they were moved from drops the light."""
+    source, lit = _moved_from(path), lit_from(path)
+    if source is not None and lit is not None:
+        raise Refused(
+            f"scan {tag} is {lit}'s frames, moved from {source}, less the added light: "
+            f"move {source} again, then take the light off with energy.light"
+        )
+
+
 def _refuse_corrected(path: Path, tag: str) -> None:
+    _refuse_rederived(path, tag)
     source = _moved_from(path)
     if source is not None:
         raise Refused(f"scan {tag} is already moved: use the scan it was made from, {source}")

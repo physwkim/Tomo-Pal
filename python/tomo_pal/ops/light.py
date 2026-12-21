@@ -36,12 +36,11 @@ from pydantic import Field
 from tomo_pal import Exists, Refused, dxchange, scans
 from tomo_pal.artifacts import staged
 from tomo_pal.dispatch import Context, refuse_record
-from tomo_pal.ops.curve import _apply_out, _copied
+from tomo_pal.ops.curve import LIGHT, _apply_out, _copied, lit_from
 from tomo_pal.ops.registry import OptOutPath, OutputParams, Result, op
 from tomo_pal.ops.scan import _import_lock, _put, _relative
 from tomo_pal.project import Project, ProjectFile, Scan, Tag
 
-LIGHT = "added_light"  # a scan file's /tomo_pal group of this step, its mark the attribute of the same name
 KEEP = 0.3  # a pixel keeps this share of its signal over the dark at least
 CHUNK = 100  # frames read at once
 
@@ -65,17 +64,6 @@ def subtracted(frames: np.ndarray, dark: np.ndarray, light: np.ndarray, keep: fl
         r = np.iinfo(frames.dtype)
         x = np.clip(np.round(x), r.min, r.max)
     return x.astype(frames.dtype), int(low.sum())
-
-
-def lit_from(path: Path) -> str | None:
-    """The scan whose frames scan file `path`'s were made from by this step;
-    None: no light was taken off them."""
-    try:
-        with h5py.File(path, "r") as f:
-            mark = dxchange.attrs(f, LIGHT).get(LIGHT)
-    except OSError as e:
-        raise Refused(f"{path} is not a scan's h5 file ({e})") from e
-    return None if mark is None else json.loads(mark)["source"]
 
 
 class LightParams(OutputParams):
