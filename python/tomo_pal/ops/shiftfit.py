@@ -5,7 +5,8 @@ dE: mu(E) = a T(E - dE) + b over every energy, T a normalised template (0 at
 the first energy, 1 at the last), by Gauss-Newton on (a, a dE, b) about the
 current dE (three rounds; a step at most STEP_EV, dE within BOUND_EV). It is
 a template moved along energy, not a linear combination of standards. A fit
-that ends on a bound or on exactly one clipped step has failed (`failed`).
+that ends on a bound, or of a spectrum with no edge to move, has failed
+(`failed`).
 
 The checks (made 2026-12-17 on the amorphous LNM91 SDD series):
 - `surface_dipole`: the surface voxels (0.5-2.5 voxels deep) of each big
@@ -98,6 +99,7 @@ def shift_fit(E: np.ndarray, Y: np.ndarray, T, iters: int = 3) -> tuple[np.ndarr
     a = np.ones(N)
     b = np.zeros(N)
     h = 0.05
+    lost = np.zeros(N, bool)
     for _ in range(iters):
         x = E[:, None] - d[None]
         T0 = T(x)
@@ -108,8 +110,12 @@ def shift_fit(E: np.ndarray, Y: np.ndarray, T, iters: int = 3) -> tuple[np.ndarr
         r = np.stack([(T0 * Y).sum(0), -(T1 * Y).sum(0), Y.sum(0)], -1)[..., None]
         M = np.stack([np.stack([S00, S01, S02], -1), np.stack([S01, S11, S12], -1), np.stack([S02, S12, S22], -1)], -2)
         a, c, b = np.linalg.solve(M + 1e-9 * np.eye(3), r)[..., 0].T
-        dd = np.clip(c / np.where(np.abs(a) > 1e-12, a, np.nan), -STEP_EV, STEP_EV)
+        flat = ~(np.abs(a) > 1e-12)
+        lost |= flat
+        dd = np.clip(c / np.where(flat, np.nan, a), -STEP_EV, STEP_EV)
         d = np.clip(d + np.nan_to_num(dd), -BOUND_EV, BOUND_EV)
+    # No edge to move in some round: no dE, which reads as stuck at the bound.
+    d[lost] = BOUND_EV
     res = Y - (a * T(E[:, None] - d[None]) + b)
     with np.errstate(divide="ignore", invalid="ignore"):  # a flat spectrum: a 0, its relative residual inf or NaN
         rel = np.sqrt((res**2).mean(0)) / np.abs(a)
@@ -126,9 +132,9 @@ def shift_fit_chunked(E: np.ndarray, Y: np.ndarray, T, chunk: int = 2_000_000) -
 
 
 def failed(d: np.ndarray) -> np.ndarray:
-    """Fits stuck at the bound or at exactly one clipped step; NaN is not failed."""
-    a = np.abs(d)
-    return (a >= BOUND_EV - 0.001) | (np.abs(a - STEP_EV) < 1e-4)
+    """Fits stuck at the bound, where shift_fit also puts a spectrum with no
+    edge to move; NaN is not failed."""
+    return np.abs(d) >= BOUND_EV - 0.001
 
 
 def fitted(d: np.ndarray) -> np.ndarray:

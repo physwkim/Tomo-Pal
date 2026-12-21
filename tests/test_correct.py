@@ -183,7 +183,16 @@ def test_the_shift_fit_finds_the_template_moved_along_energy_and_flags_stuck_fit
     Y = 0.7 * T(E[:, None] - d[None]) + 0.05
     got, a, res = shiftfit.shift_fit(E, Y, T)
     assert np.allclose(got, d, atol=2e-3) and np.allclose(a, 0.7, atol=1e-3) and res.max() < 1e-3
-    assert list(shiftfit.failed(np.array([4.0, -4.0, 1.5, -1.5, 1.49, 0.0, np.nan]))) == [True] * 4 + [False] * 3
+    assert list(shiftfit.failed(np.array([4.0, -4.0, 1.5, -1.5, 1.49, 0.0, np.nan]))) == [True] * 2 + [False] * 5
+
+
+def test_a_fit_of_one_clipped_step_holds_and_one_with_no_edge_fails():
+    # 1.5 eV is one step clipped at STEP_EV: a fit that lands there has converged.
+    d = np.array([1.5, -1.5])
+    got = shiftfit.shift_fit(E, 0.7 * T(E[:, None] - d[None]) + 0.05, T)[0]
+    assert np.allclose(got, d, atol=2e-3) and not shiftfit.failed(got).any()
+    # A spectrum whose fitted amplitude is 0 has no edge to move: no dE.
+    assert shiftfit.failed(shiftfit.shift_fit(E, np.zeros((len(E), 2)), T)[0]).all()
 
 
 def test_a_label_cut_by_the_valid_region_is_not_whole_and_its_cell_is_its_own_voxels():
