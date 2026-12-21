@@ -612,6 +612,9 @@ def test_the_params_are_checked():
     assert (c.air_gap_vox, c.air_min_vox, c.max_shift_vox) == (None, None, None)  # v1's um at the stack's voxel
     with pytest.raises(ValidationError, match="median_px is odd"):
         CorrectParams(series="s", table="t.h5", median_px=4)
+    # Only energy.stack's stack is corrected: no other file stands in for it.
+    with pytest.raises(ValidationError, match="stack"):
+        CorrectParams(series="s", table="t.h5", stack="other.h5")
     with pytest.raises(ValidationError, match="template_ev needs"):
         ShiftParams(series="s", table="t.h5", template_ev=[1.0, 2.0])
     with pytest.raises(ValidationError, match="4 energies"):

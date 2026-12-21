@@ -26,7 +26,7 @@ from tomo_pal.dispatch import Context
 from tomo_pal.ops import drift, planeair, shiftfit
 from tomo_pal.ops.energy import StackParams, StackResult, _stack_reads, _stamp, registered_volumes, stack_keys, stack_path, stacked
 from tomo_pal.ops.particles import _table
-from tomo_pal.ops.registry import InPath, OptInPath, OptOutPath, OutputParams, Result, op
+from tomo_pal.ops.registry import InPath, OptOutPath, OutputParams, Result, op
 from tomo_pal.ops.volume import _seen
 from tomo_pal.project import Project, Tag
 
@@ -43,7 +43,6 @@ class ValidParams(OutputParams):
 class CorrectParams(ValidParams):
     series: Tag
     table: InPath  # particles.table of the series' stack: its particles' labels on the stack's voxels
-    stack: OptInPath = None  # the stack to correct, of energy.stack's layout on the series' grid (chem.radial's, chem.repeats', chem.face's); default energy.stack's
     median_px: int = Field(0, ge=0)  # first of all, each energy's slices under a square median of this many px, odd; 0 or 1: none
     plane_air: bool = True  # each slice's air median to 0, per energy
     air_gap_vox: int | None = Field(None, ge=1)  # air: this far from every particle; default 2.16 um (4 voxels of 0.54 um)
@@ -85,7 +84,6 @@ class CorrectResult(Result):
     layer_margin_slices: tuple[int, int] | None = None  # valid slices beyond it, below and above; negative: the valid region cuts the layer
     layer_shift_slices: int | None = None  # the largest median z shift between energies, rounded up: the room the layer needs
     layer_held: bool | None = None  # both margins that and more (BL7C v2, step 0: the stack holds the whole particle layer)
-    source: str | None = None  # the calibrated stack corrected in place of energy.stack's (`stack`); None: energy.stack's
 
 
 def _correct_out(p: CorrectParams, _: Project) -> dict[str, str]:
@@ -184,27 +182,6 @@ def _ref_index(project: Project, stack: StackResult, E: np.ndarray, ref_ev: floa
     return i
 
 
-def source_stack(grid: Path, stack: str | None) -> Path:
-    """The file a series' energies are read from: its stack `grid` as
-    energy.stack wrote it, or `stack`, a file of the same layout made from it
-    (chem.radial's, chem.repeats', chem.face's); refused where `stack` holds
-    other energies or was made from an earlier stack."""
-    if stack is None:
-        return grid
-    src = Path(stack)
-    try:
-        keys = _energies(src)[1]
-        with h5py.File(src, "r") as h:
-            meta = json.loads(h.attrs.get("meta", "{}"))
-    except (OSError, KeyError) as e:
-        raise Refused(f"{src.name} is not a stack of energy.stack's layout ({type(e).__name__})") from e
-    if keys != _energies(grid)[1]:
-        raise Refused(f"{src.name} holds other energies than {grid.name}")
-    if "source_stamp" in meta and list(meta.get("stack", [])) != list(_stamp(grid)):
-        raise Refused(f"{src.name} is of an earlier stack: calibrate {grid.name} again")
-    return src
-
-
 def _to_correct(project: Project, p: CorrectParams) -> tuple[StackResult, Path, np.ndarray, float, tuple[int, int], int]:
     stack, path = stacked(project, p.series)
     lab, voxel_um, tstamp = _labels(project, p.series, p.table)
@@ -218,7 +195,6 @@ def _to_correct(project: Project, p: CorrectParams) -> tuple[StackResult, Path, 
 
 def _bind_correct(p: CorrectParams, project: Project) -> CorrectParams:
     _to_correct(project, p)
-    source_stack(stacked(project, p.series)[1], p.stack)
     return p
 
 
@@ -277,12 +253,9 @@ def correct(ctx: Context, p: CorrectParams) -> CorrectResult:
     thin: stack a thicker z range (energy.stack) before any map is read.
     Written in energy.stack's layout, which chem.fit (`corrected`) and
     chem.shift read, with the air levels, the measured and applied shifts and
-    where each came from. `stack`: a stack calibrated against the rotation
-    axis (chem.radial, chem.repeats, chem.face) corrected in place of
-    energy.stack's, on the same grid and table."""
+    where each came from."""
     ctx.project.reload()
     stack, path, lab, voxel_um, tstamp, ir = _to_correct(ctx.project, p)
-    read_from = source_stack(path, p.stack)
     E, keys = _energies(path)
     valid = valid_region(ctx.project, p.series, stack, voxel_um, p.z_margin_um, p.full_disk)
     n = int(lab.max()) + 1
@@ -299,7 +272,7 @@ def correct(ctx: Context, p: CorrectParams) -> CorrectResult:
     levels = np.zeros((len(E), nz), np.float32)
 
     def prepared(i: int) -> np.ndarray:
-        v = _read(read_from, keys[i], p.median_px)
+        v = _read(path, keys[i], p.median_px)
         if air is None:
             return v
         try:
@@ -371,7 +344,6 @@ def correct(ctx: Context, p: CorrectParams) -> CorrectResult:
             layer_margin_slices=lay["margin"] if lay else None,
             layer_shift_slices=room if lay else None,
             layer_held=bool(min(lay["margin"]) >= room) if lay else None,
-            source=str(read_from) if p.stack is not None else None,
             artifacts=[p.out],
         )
         for k, a in dict(plane_air=levels, measured=S, measured_ok=ok.astype(np.uint8), shift=L, source=src,
