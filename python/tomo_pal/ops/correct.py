@@ -442,6 +442,15 @@ def _to_shift(project: Project, p: ShiftParams) -> tuple[StackResult, Path, np.n
                 f"series {p.series}'s corrected stack moved the particles of another table than {Path(p.table).name}: "
                 "correct it again with chem.correct on this one"
             )
+        with h5py.File(path, "r") as h:
+            was = json.loads(h.attrs["params"])  # read by name: a file of another version's params still holds these
+        zm, fd = float(was.get("z_margin_um", Z_MARGIN_UM)), bool(was.get("full_disk", True))
+        if (zm, fd) != (p.z_margin_um, p.full_disk):
+            # Its particles whole in that region were matched on their cells, the others on their own voxels.
+            raise Refused(
+                f"series {p.series}'s corrected stack was aligned on the valid region of z_margin_um {zm:g}, "
+                f"full_disk {str(fd).lower()}: map it on the same"
+            )
     E, keys = _energies(path)
     with h5py.File(path, "r") as h:
         shape = h[f"reconstructions/{keys[0]}"].shape

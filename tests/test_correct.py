@@ -722,6 +722,8 @@ def test_the_stack_is_corrected_and_mapped_in_the_valid_region_alone(stacked, ru
     mu = _mu(np.array(EV), 8350.0)
     tpl = ((mu - mu[0]) / (mu[-1] - mu[0])).tolist()
     shift = {"series": "s", "table": table, "z_margin_um": 0.0, "template": tpl, "big_um": 3.0}
+    with pytest.raises(Refused, match="aligned on the valid region of z_margin_um 0, full_disk true: map it on the same"):
+        run_job(project, "chem.shift", {**shift, "z_margin_um": 1.62})
     s = run_job(project, "chem.shift", shift)
     assert s.corrected and not s.own_template and (s.particles, s.dropped_particles, s.big) == (1, 2, 1)
     assert s.voxels == int((lab == 2).sum()) and s.voxels + s.dropped_voxels == int((lab > 0).sum())
