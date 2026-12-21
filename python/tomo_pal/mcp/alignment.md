@@ -400,6 +400,35 @@ Another scan's curve does not transfer: Quartz's took Tape -11% at Tape's
 first center and +0.05% at its loop's, where Tape's own curve gave +284%,
 though the two correlate 0.93 in dy and 0.84 in dx.
 
+### Laminography 3D-XANES: the light, and the map after the stack
+
+A thick sample's darkest rays carry light that skipped the sample, which
+squashes the white line there. `energy_light(tag, new_tag, fraction)` takes
+`fraction` x the mean dark-subtracted flat off every projection and flat
+frame of an energy's final scan; `new_tag` takes its place in the series.
+State `fraction` for the setup (BL7C's 0.002 at 2 mm is a bound from its
+darkest pixels), reconstruct with the same center and recipe, then register
+and stack. The fit's template must come from the corrected data, as
+`chem_shift`'s own does. For a map's finals, `align_loop_report(volumes,
+gate: true, strict: true)` counts a loop only when both updates are under
+the limit.
+
+The missing cone takes each slice's mean (the air reads minus the slice's
+mean spectrum, low-density voxels read reduced), and particles move between
+the energies of one run (bottom and top surfaces read opposite edge
+shifts). After `particles_table` of the stack:
+1. `chem_correct(series, table)`: each slice's air at 0 per energy, every
+   particle moved back onto the reference energy. `thin_air_slices` should
+   be 0 and `layer_held` true (else stack a thicker z range). The default
+   `align` "per_energy" keeps only about half of a real top/bottom
+   gradient: give top/bottom differences as lower bounds.
+2. `chem_shift(series, table)`: dE per voxel by one template moved along
+   energy, in the valid region only. Read `bottom_minus_top_ev` first (about
+   0 before any rim, core or cap is read), then `cap_depth` (S, A),
+   `motion_pattern` and `density_slope_ev`; `v1_checks` is BL7C's pass/fail.
+   Quote surface numbers from `surface_ev["free"]`.
+3. `chem_fit(..., corrected=True)` fits the same corrected stack.
+
 ## 7. Methods that failed validation: do not retry
 
 Each was tried on a scan with a known center (396) and did not reproduce it.

@@ -50,9 +50,12 @@ tomoxide `docs/LAMINOGRAPHY_ALIGNMENT.md`.
 | 기준 에너지(REF) 결정 | `energy.reference` | instant | Python |
 | zone plate 배율, 광축 | `energy.optics` | instant | Python |
 | E별 frame을 기준 E 배율로 | `energy.apply` | job | tomoxide `warp_frames`, `move_frames` |
+| 광학계가 모든 픽셀에 더하는 빛(open beam의 `fraction`)을 투영과 flat에서 빼기(재구성 전; 두꺼운 시료의 어두운 광선에서 white line이 눌리는 것) | `energy.light` | job | Python |
 | E별 최종 볼륨을 기준 E 볼륨에 3D 정합 | `energy.register` | job | sitk-rs (`register_volume`) |
 | 정합된 E별 볼륨 stack(`final_recon.py` 출력) | `energy.stack` | job | Python |
 | voxel별 edge jump, e50, white line, 농도(`xanes_fit.py`) | `chem.fit` | job | Python |
+| 라미노 3D-XANES: slice 평균 손실(공기를 0으로)과 E 사이 입자 이동을 고친 stack | `chem.correct` | job | Python |
+| 라미노 3D-XANES: 템플릿 이동 dE(voxel·입자), 유효 영역 안만, 이색성이라 부르기 전의 점검 | `chem.shift` | job | Python |
 | 기준 E 볼륨을 입자로 나누기 | `chem.particles` | job | Python (scikit-image watershed) |
 | E별 선형 이색성 계수(frame에서) | `chem.texture_spectrum` | job | tomoxide `LaminoReprojector` |
 | 위 둘과 이색성을 뺀 fit(`chem.fit`의 `dichroism`)을 잇기 | `chem.texture` | job | Python |
@@ -671,6 +674,24 @@ Chemistry의 피팅이 온다.
      frame에 입자 모형의 무늬를 곱해 빼는 방식은 입자 안에 새 얼룩을
      더해서 버렸다. 계수 스펙트럼과 모양이 같은 실제 스펙트럼 변화는 함께
      빠진다.
+   - 라미노 3D-XANES 보정(`chem.correct`, `chem.shift`; BL7C, 라미노 프로젝트만).
+     빠진 원뿔이 slice마다 평균을 가져가서 공기가 입자 평균 스펙트럼을 뒤집은
+     값을 읽고 밀도 낮은 voxel이 환원된 것처럼 읽힌다. 한 run 안에서 입자가
+     E 사이에 따로 움직이면 입자 위·아래 겉면이 반대 부호의 dE를 읽는다.
+     `chem.correct`는 E·slice마다 입자에서 떨어진 유효 영역 공기의 중앙값을 0으로
+     하고, 입자마다 기준 E 대비 강체 이동을 그 run에서 재서 모든 입자를 되돌린다.
+     기본 `per_energy`는 심은 움직임을 99 % 지우지만 진짜 위아래 화학 차이도 절반쯤
+     지우므로 위아래 차이는 하한값이다. 출력은 energy.stack 배치라
+     `chem.fit`(`corrected`)과 `chem.shift`가 읽고, stack이나 입자 표가 바뀌면
+     거절된다. `chem.shift`는 voxel마다 μ(E) = a T(E − dE) + b를 맞춘다(T는 주어진
+     것이거나 run 자신의 큰 입자 깊은 voxel 중앙 스펙트럼). 유효 영역 안의 온전한
+     입자만 지도와 수에 쓰고, bottom − top, 겉 깊이별 대칭 S·반대칭 A, 무늬 vs 입자
+     이동, 같은 깊이 밀도 기울기와 BL7C 방법 v1의 판정(`v1_checks`)을 낸다.
+     `dichroism`과 `cap`은 그대로이고 순서는 chem.correct → 맞춤 → cap이다. 두꺼운
+     시료는 재구성 전에 `energy.light`로 더해진 빛을 뺀다. `fraction`은 셋업마다
+     정한다(BL7C 2 mm의 0.002는 가장 어두운 화소에서 얻은 한계값). 템플릿은 빛을
+     뺀 데이터로 만든다. 지도 색은 coolwarm 옆에 HSV 두 가지(`hsv_r2g`, `hsv_r2b`,
+     낮은 끝 = 빨강 = 환원)를 napari colormap으로 둔다.
 5. **Preview**
    - algorithm/filter/stripe/phase로 단일 slice와 ortho를 미리 본다. algorithm은
      CUDA laminography가 받는 fourierrec, fbp, linerec 셋뿐이다.

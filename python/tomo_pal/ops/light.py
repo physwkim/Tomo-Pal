@@ -123,19 +123,18 @@ def light(ctx: Context, p: LightParams) -> LightResult:
     """Write series scan `tag` as new scan `new_tag` less the light the
     optics add to every pixel; `new_tag` takes `tag`'s place in the series.
     Every projection and every flat frame loses `fraction` of the mean
-    dark-subtracted flat (BL7C: 0.002 of the open beam at 2 mm), so the
+    dark-subtracted flat (BL7C's bound: 0.002 of the open beam at 2 mm), so the
     transmission is (D - g) / (W - g); no pixel loses more than 1 - `keep` of
     its signal over the dark, and `floored_frames` is the share of the
     projections' pixels held there (BL7C: 0.74 % at the white line of a
     sample of transmission 0.05, none on one of 0.19). THE PROJECTIONS
-    CHANGE HERE, unlike in energy.ring_gain: the file's record names the
+    CHANGE HERE: the file's record names the
     source scan, the fraction and the pixels held, and keeps the light image.
     Darks, angles, the center and what was decided of the scan are copied: no
     frame moves, so run it on the aligned scan of each energy's final and
     reconstruct with that final's center and recipe; a registration measured
-    on the plain finals then holds for these. Before or after
-    energy.ring_gain (BL7C: the light first, then the flats' common pattern).
-    A scan this op wrote is refused. What it is for: the darkest rays of a
+    on the plain finals then holds for these. A scan this op wrote is
+    refused. What it is for: the darkest rays of a
     thick sample carry the white line squashed by this light; on a thin
     sample it changes nothing (BL7C's known answer). The spectrum fit's
     template must be made from the stacks of these scans (chem.shift's own
