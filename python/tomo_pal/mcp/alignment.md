@@ -407,8 +407,10 @@ squashes the white line there. `energy_light(tag, new_tag, fraction)` takes
 `fraction` x the mean dark-subtracted flat off every projection and flat
 frame of an energy's final scan; `new_tag` takes its place in the series.
 State `fraction` for the setup (BL7C's 0.002 at 2 mm is a bound from its
-darkest pixels), reconstruct with the same center and recipe, then register
-and stack. The fit's template must come from the corrected data, as
+darkest pixels) and take the same off every energy (energy_register refuses
+a series lit at some alone), reconstruct with the same center and recipe,
+then register and stack. `energy_series(tags: [tag], series, energies_ev:
+[E], replace: true)` puts the scan the light was taken off back. The fit's template must come from the corrected data, as
 `chem_shift`'s own does. For a map's finals, `align_loop_report(volumes,
 gate: true, strict: true)` counts a loop only when both updates are under
 the limit.
@@ -425,7 +427,10 @@ shifts). After `particles_table` of the stack:
 2. `chem_shift(series, table)`: dE per voxel by one template moved along
    energy, in the valid region only. Read `bottom_minus_top_ev` first (about
    0 before any rim, core or cap is read), then `cap_depth` (S, A),
-   `motion_pattern` and `density_slope_ev`; `v1_checks` is BL7C's pass/fail.
+   `motion_pattern` and `density_slope_ev`; `v1_checks` is BL7C's pass/fail,
+   None where a slope is within its noise of 0 but not under its bound (or
+   A_slope has no plain-stack slope: run `chem_shift(..., corrected=False)`
+   first).
    Quote surface numbers from `surface_ev["free"]`.
 3. `chem_fit(..., corrected=True)` fits the same corrected stack.
 
