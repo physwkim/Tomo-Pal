@@ -26,10 +26,10 @@ from skimage.segmentation import watershed
 from tomo_pal import Exists, Refused, _core, scans, units
 from tomo_pal.artifacts import save_h5, written
 from tomo_pal.dispatch import Context, validate
-from tomo_pal.ops.chem import Box, FitParams, _fit_out, _fit_reads, fit_holds, fit_params, fits, spectrum_path
+from tomo_pal.ops.chem import Box, FitParams, _fit_reads, fit_holds, fit_params, fit_path, fits, spectrum_path
 from tomo_pal.ops.curve import _refuse_part, _within
 from tomo_pal.ops.energy import _stamp, off_reference, stacked
-from tomo_pal.ops.registry import REGISTRY, OptInPath, OptOutPath, OutputParams, Result, ZRange, op
+from tomo_pal.ops.registry import REGISTRY, OptInPath, OutputParams, Result, ZRange, op
 from tomo_pal.ops.volume import provenance, seen, tilt_of
 from tomo_pal.project import Project, Scan, Tag
 
@@ -78,7 +78,6 @@ class ParticlesParams(OutputParams):
     # Slices [start, stop) of the reference's final volume. Default: its
     # group's sample band and 80 full-resolution voxels each side.
     z: ZRange | None = None
-    out: OptOutPath = None  # default artifacts/<series>_particles.h5
 
 
 class ParticlesResult(Result):
@@ -92,17 +91,10 @@ class ParticlesResult(Result):
     radius_vox: tuple[float, float, float]  # 10th percentile, median, 90th
 
 
-def _left(project: Project, series: str, what: str) -> Path:
-    """Series `series`' file `what`, at its op's default out."""
-    return project.work_dir / f"artifacts/{series}_{what}.h5"
-
-
-def _particles_out(p: Any, project: Project) -> dict[str, str]:
-    return {"out": _left(project, p.series, "particles").relative_to(project.work_dir).as_posix()}
-
-
-def _spectrum_out(p: Any, project: Project) -> dict[str, str]:
-    return {"out": spectrum_path(project, p.series).relative_to(project.work_dir).as_posix()}
+def particles_path(project: Project, series: str) -> Path:
+    """Where chem.particles leaves series `series`' particles: their one
+    place, where the ops after it read them."""
+    return project.work_dir / f"artifacts/{series}_particles.h5"
 
 
 def _series_scans(p: Any, project: Project) -> list[str]:
@@ -204,7 +196,7 @@ def _bind_particles(p: ParticlesParams, project: Project) -> ParticlesParams:
     cost="job",
     params=ParticlesParams,
     result=ParticlesResult,
-    default_out=_particles_out,
+    also_writes=lambda p, project: ([], [particles_path(project, p.series)]),
     bind=_bind_particles,
     xanes=True,
     reads=_reference_reads,
@@ -241,9 +233,9 @@ def particles(ctx: Context, p: ParticlesParams) -> ParticlesResult:
         floor=floor,
         particles=len(radius),
         radius_vox=tuple(float(x) for x in np.percentile(radius, (10, 50, 90))),
-        artifacts=[p.out],
+        artifacts=[str(particles_path(ctx.project, p.series))],
     )
-    with written(p.out) as part, h5py.File(part, "w") as f:
+    with written(res.artifacts[0]) as part, h5py.File(part, "w") as f:
         f.attrs["meta"] = json.dumps(res.model_dump(mode="json", exclude={"artifacts"}))
         f.create_dataset("labels", data=lab, compression="lzf", chunks=(1, *lab.shape[1:]))
         f["center"] = center
@@ -260,7 +252,7 @@ def _found(project: Project, series: str, volume: str | None = None) -> tuple[Pa
     final volume, `volume` (`_reference`); None while there are no particles
     of that volume as it stands. Refused where the file is another op's:
     particles.table's default out had this name."""
-    path = _left(project, series, "particles")
+    path = particles_path(project, series)
     ref, vol = _reference(project, series, volume)
     if not path.is_file():
         return None
@@ -317,7 +309,7 @@ def _parts(project: Project, series: str, volume: str | None = None) -> _Parts:
     """Series `series`' particles at chem.particles' default out; refused
     while there are none or the reference's volume, `volume` (`_reference`),
     is another."""
-    path = _left(project, series, "particles")
+    path = particles_path(project, series)
     if not path.is_file():
         raise Refused(f"series {series} has no particles: find them with chem.particles")
     at = _found(project, series, volume)
@@ -460,7 +452,6 @@ class SpectrumParams(OutputParams):
     volume: OptInPath = None  # the reference energy's final volume; default: the one recorded at the submit
     scans: list[str] | None = None  # the series' scans, whose frames it reads; default: those it holds at the submit
     stride: int = Field(10, ge=1)  # every `stride`th angle is read
-    out: OptOutPath = None  # default artifacts/<series>_texture_spectrum.h5
 
 
 class SpectrumResult(Result):
@@ -474,7 +465,7 @@ class SpectrumResult(Result):
 
 
 def _particles_reads(p: Any, project: Project) -> list[str]:
-    return [str(project.work_dir / _particles_out(p, project)["out"]), *_reference_reads(p, project)]
+    return [str(particles_path(project, p.series)), *_reference_reads(p, project)]
 
 
 def _frames(
@@ -517,7 +508,7 @@ def _bind_spectrum(p: SpectrumParams, project: Project) -> SpectrumParams:
     params=SpectrumParams,
     result=SpectrumResult,
     gpu=True,
-    default_out=_spectrum_out,
+    also_writes=lambda p, project: ([], [spectrum_path(project, p.series)]),
     bind=_bind_spectrum,
     xanes=True,
     reads=_particles_reads,
@@ -593,10 +584,10 @@ def spectrum(ctx: Context, p: SpectrumParams) -> SpectrumResult:
         coefficient=[float(x) for x in m],
         lines=[float(x) for x in g],
         angles=len(index),
-        artifacts=[p.out],
+        artifacts=[str(spectrum_path(ctx.project, p.series))],
     )
     save_h5(
-        p.out,
+        res.artifacts[0],
         res.model_dump(mode="json", exclude={"artifacts"}),
         coefficient=m,
         frames=c,
@@ -658,7 +649,7 @@ def _bind_texture(p: TextureParams, project: Project) -> TextureParams:
 
 def _asked(base: Path) -> dict[str, Any]:
     """The params fit `base` was asked, as chem.texture's `fit` takes them."""
-    return fit_params(base).model_dump(mode="json", exclude={"series", "dichroism", "out", "overwrite"})
+    return fit_params(base).model_dump(mode="json", exclude={"series", "dichroism", "overwrite"})
 
 
 def _texture_fit(p: TextureParams) -> FitParams | None:
@@ -666,15 +657,15 @@ def _texture_fit(p: TextureParams) -> FitParams | None:
     without `fit`."""
     if p.fit is None:
         return None
-    return FitParams.model_validate({**p.fit, "series": p.series, "dichroism": True, "out": None, "overwrite": True})
+    return FitParams.model_validate({**p.fit, "series": p.series, "dichroism": True, "overwrite": True})
 
 
 def _texture_writes(p: TextureParams, project: Project) -> tuple[list[str], list[Path]]:
     """Its chem.particles', chem.texture_spectrum's and chem.fit's outs."""
-    outs = [_particles_out(p, project), _spectrum_out(p, project)]
+    outs = [particles_path(project, p.series), spectrum_path(project, p.series)]
     if (fit := _texture_fit(_as_bound(p, project))) is not None:
-        outs.append(_fit_out(fit, project))
-    return [], [project.work_dir / o["out"] for o in outs]
+        outs.append(fit_path(project, fit))
+    return [], outs
 
 
 def _texture_reads(p: TextureParams, project: Project) -> list[str]:

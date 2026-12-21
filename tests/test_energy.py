@@ -13,7 +13,7 @@ from conftest import JOB_S
 from pydantic import ValidationError
 from scipy import ndimage
 
-from tomo_pal import Refused, _core, dispatch, jobs, scans
+from tomo_pal import Exists, Refused, _core, dispatch, jobs, scans
 from tomo_pal.artifacts import save_h5
 from tomo_pal.ops import energy as energy_ops
 from tomo_pal.ops.energy import off_reference, registration, scales, stack_keys
@@ -547,6 +547,25 @@ def test_a_job_holds_the_final_volumes_recorded_at_its_submit(energies, run_job)
     Path(old["hi"]).unlink()
     with pytest.raises(Refused, match=f"scan hi's final volume .*{Path(old['hi']).name}, recorded at the submit, does not exist"):
         dispatch.validate(REGISTRY["energy.register"], held[0][0].params, p)
+
+
+def test_a_file_the_next_ops_read_by_its_series_has_one_place(energies, run_job):
+    # With an out of their own, a stack written elsewhere left the ops after it reading an older one at its
+    # default name. These take no out: they write where their readers look, and replace a file there with overwrite.
+    p = energies
+    run(p, "energy.reference", ref_ev=6000.0)
+    _decided(p)
+    for i, t in enumerate(("lo", "hi")):
+        _final(p, t, _sample((0.5 * i, 0.0, 0.0), seed=i + 1))
+    r = run_job(p, "energy.register", {"series": "s"})
+    assert Path(r.artifacts[0]) == energy_ops.register_path(p, "s")
+    for name in ("energy.register", "energy.stack", "chem.particles", "chem.texture_spectrum", "chem.fit"):
+        with pytest.raises(ValidationError) as e:
+            REGISTRY[name].params.model_validate({"series": "s", "out": "artifacts/elsewhere.h5"})
+        assert {"loc": ("out",), "type": "extra_forbidden"} in [{k: x[k] for k in ("loc", "type")} for x in e.value.errors()], name
+    with pytest.raises(Exists):
+        dispatch.validate(REGISTRY["energy.register"], {"series": "s"}, p)
+    dispatch.validate(REGISTRY["energy.register"], {"series": "s", "overwrite": True}, p)
 
 
 def _stack(path):
