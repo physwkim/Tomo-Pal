@@ -381,7 +381,6 @@ class RegisterParams(OutputParams):
     series: Tag
     residual_limit_vox: float = Field(0.5, gt=0)  # an energy whose residual exceeds it reads "check"
     finals: dict[str, str] | None = None  # by tag, the final volumes it registers; default: those recorded at the submit
-    out: OptOutPath = None  # default artifacts/<series>_register.h5
 
 
 class Registered(BaseModel):
@@ -415,8 +414,10 @@ class RegisterResult(Result):
     scans: list[Registered]  # in energy order; dataset `field` holds each one's [3 (x, y, z), z, y, x] voxels
 
 
-def _register_out(p: RegisterParams, _: Project) -> dict[str, str]:
-    return {"out": f"artifacts/{p.series}_register.h5"}
+def register_path(project: Project, series: str) -> Path:
+    """Where energy.register leaves series `series`' registration: its one
+    place, where the ops after it read it."""
+    return project.work_dir / f"artifacts/{series}_register.h5"
 
 
 def _register_reads(p: RegisterParams, project: Project) -> list[str]:
@@ -437,7 +438,7 @@ def _register_reads(p: RegisterParams, project: Project) -> list[str]:
 def registered_volumes(project: Project, series: str) -> dict[str, Path]:
     """By tag, the final volumes series `series`' registration file names:
     those a stack of it is made of; none while there is no file."""
-    path = project.work_dir / _register_out(RegisterParams(series=series), project)["out"]
+    path = register_path(project, series)
     if not path.is_file():
         return {}
     with h5py.File(path, "r") as h:
@@ -732,7 +733,7 @@ def _bind_register(p: RegisterParams, project: Project) -> RegisterParams:
     cost="job",
     params=RegisterParams,
     result=RegisterResult,
-    default_out=_register_out,
+    also_writes=lambda p, project: ([], [register_path(project, p.series)]),
     bind=_bind_register,
     xanes=True,
     reads=_register_reads,
@@ -811,9 +812,9 @@ def register(ctx: Context, p: RegisterParams) -> RegisterResult:
         z=z,
         lattice=reference.lattice,
         scans=[e for e, _ in out],
-        artifacts=[p.out],
+        artifacts=[str(register_path(ctx.project, p.series))],
     )
-    save_h5(p.out, r.model_dump(mode="json", exclude={"artifacts"}), field=np.stack([k for _, k in out]))
+    save_h5(r.artifacts[0], r.model_dump(mode="json", exclude={"artifacts"}), field=np.stack([k for _, k in out]))
     return r
 
 
@@ -828,13 +829,13 @@ def _band(project: Project, ref: Scan, volume: Path, depth: int) -> tuple[int, i
 
 
 def registration(project: Project, series: str) -> tuple[RegisterResult, set[str]] | None:
-    """Series `series`' registration as `energy.register` last wrote it to
-    its default out, and the tags in it it no longer holds for: all when the
-    reference energy's scan changed or its group's z band reads other slices
-    than were registered; one that left the series or changed
-    energy, whose final volume is now another file, or whose volume was
-    rewritten since. None while there is none."""
-    path = project.work_dir / _register_out(RegisterParams(series=series), project)["out"]
+    """Series `series`' registration as `energy.register` last wrote it, and
+    the tags in it it no longer holds for: all when the reference energy's
+    scan changed or its group's z band reads other slices than were
+    registered; one that left the series or changed energy, whose final
+    volume is now another file, or whose volume was rewritten since. None
+    while there is none."""
+    path = register_path(project, series)
     if not path.is_file():
         return None
     r = RegisterResult.model_validate(load_h5(path)[0])
@@ -870,7 +871,6 @@ MARGIN = 24  # full-resolution voxels the stack keeps about the reference's obje
 
 class StackParams(OutputParams):
     series: Tag
-    out: OptOutPath = None  # default artifacts/<series>_stack.h5
 
 
 class Stacked(BaseModel):
@@ -909,7 +909,7 @@ def _held(project: Project, series: str) -> tuple[RegisterResult, tuple[int, int
         raise Refused(
             f"{', '.join(check)} of series {series} read check: register again with a larger residual_limit_vox"
         )
-    return r, _stamp(project.work_dir / _register_out(RegisterParams(series=series), project)["out"])
+    return r, _stamp(register_path(project, series))
 
 
 def stack_keys(energies_ev: list[float], whose: str) -> list[str]:
@@ -923,8 +923,10 @@ def stack_keys(energies_ev: list[float], whose: str) -> list[str]:
     return keys
 
 
-def _stack_out(p: StackParams, _: Project) -> dict[str, str]:
-    return {"out": f"artifacts/{p.series}_stack.h5"}
+def stack_path(project: Project, series: str) -> Path:
+    """Where energy.stack leaves series `series`' stack: its one place,
+    where the ops after it read it."""
+    return project.work_dir / f"artifacts/{series}_stack.h5"
 
 
 def _bind_stack(p: StackParams, project: Project) -> StackParams:
@@ -935,7 +937,7 @@ def _bind_stack(p: StackParams, project: Project) -> StackParams:
 
 def _stack_reads(p: StackParams, project: Project) -> list[str]:
     """Series `series`' registration and the final volumes it names."""
-    reg = project.work_dir / _register_out(RegisterParams(series=p.series), project)["out"]
+    reg = register_path(project, p.series)
     return [*map(str, registered_volumes(project, p.series).values()), str(reg)]
 
 
@@ -944,7 +946,7 @@ def _stack_reads(p: StackParams, project: Project) -> list[str]:
     cost="job",
     params=StackParams,
     result=StackResult,
-    default_out=_stack_out,
+    also_writes=lambda p, project: ([], [stack_path(project, p.series)]),
     bind=_bind_stack,
     xanes=True,
     reads=_stack_reads,
@@ -962,7 +964,7 @@ def stack(ctx: Context, p: StackParams) -> StackResult:
     f = ctx.project.reload()
     r, stamp = _held(ctx.project, p.series)
     keys = stack_keys([e.energy_ev for e in r.scans], f"series {p.series}")
-    reg = ctx.project.work_dir / _register_out(RegisterParams(series=p.series), ctx.project)["out"]
+    reg = register_path(ctx.project, p.series)
     fields = load_h5(reg)[1]["field"]
     vol = ctx.project.work_dir / next(e.volume for e in r.scans if e.tag == r.reference)
     with h5py.File(vol, "r") as h:
@@ -987,7 +989,8 @@ def stack(ctx: Context, p: StackParams) -> StackResult:
     if any(b <= a for a, b in box):
         raise Refused(f"series {p.series}'s registration leaves no voxel of the reference's object in every volume")
     shape = tuple(b - a for a, b in box)
-    with written(p.out) as part, h5py.File(part, "w") as out:
+    path = stack_path(ctx.project, p.series)
+    with written(path) as part, h5py.File(part, "w") as out:
         g = out.create_group("reconstructions")
         for i, (e, field) in enumerate(zip(r.scans, fields)):
             ds = g.create_dataset(keys[i], shape, np.float32, compression="lzf", chunks=True)
@@ -1005,7 +1008,7 @@ def stack(ctx: Context, p: StackParams) -> StackResult:
             box=tuple(box),
             registration=stamp,
             scans=[Stacked(tag=e.tag, energy_ev=e.energy_ev, shift_vox=e.shift_vox) for e in r.scans],
-            artifacts=[p.out],
+            artifacts=[str(path)],
         )
         out.attrs["meta"] = json.dumps(res.model_dump(mode="json", exclude={"artifacts"}))
     return res
@@ -1040,10 +1043,10 @@ def _resampled(e: Registered, lattice, field: np.ndarray, d: h5py.Dataset, rows:
 
 
 def stacked(project: Project, series: str) -> tuple[StackResult, Path]:
-    """Series `series`' stack as `energy.stack` last wrote it to its default
-    out, and its path; refused while there is none, the registration does not
-    hold, or the stack was written from another registration file."""
-    path = project.work_dir / _stack_out(StackParams(series=series), project)["out"]
+    """Series `series`' stack as `energy.stack` last wrote it, and its path;
+    refused while there is none, the registration does not hold, or the
+    stack was written from another registration file."""
+    path = stack_path(project, series)
     if not path.is_file():
         raise Refused(f"series {series} has no stack: stack it with energy.stack")
     _, stamp = _held(project, series)

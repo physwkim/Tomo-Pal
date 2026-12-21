@@ -211,10 +211,10 @@ def answering(project: Project, name: str, params: dict[str, Any]) -> JobState |
         p = dispatch.resolve(op, params, project)
     except (TomoPalError, ValidationError):
         return None  # the submit refuses them, logged
-    outs = {getattr(p, k) for k in op.path_fields(_Out)}
+    outs = dispatch.outputs(op, p, project)
     if not outs or getattr(p, "overwrite") or not all(Path(o).exists() for o in outs):
         return None
-    last = next((st for st in reversed(list_(project)) if outs & _outs(st)), None)
+    last = next((st for st in reversed(list_(project)) if outs & _outs(st, project)), None)
     if last is None or last.status != "done" or last.op != name:
         return None
     aside = {"overwrite", *op.path_fields(_Housekeeping)}
@@ -232,10 +232,16 @@ def answering(project: Project, name: str, params: dict[str, Any]) -> JobState |
     return last
 
 
-def _outs(st: JobState) -> set[str]:
-    """The paths job `st` writes."""
+def _outs(st: JobState, project: Project) -> set[str]:
+    """`dispatch.outputs` of job `st`; its output paths where that cannot
+    tell now."""
     o = REGISTRY.get(st.op)
-    return {st.params.get(k) for k in o.path_fields(_Out)} if o else set()
+    if o is None:
+        return set()
+    try:
+        return dispatch.outputs(o, o.params.model_validate(st.params), project)
+    except (TomoPalError, ValueError, OSError):
+        return {st.params.get(k) for k in o.path_fields(_Out)}
 
 
 def _writes(st: JobState, project: Project, f: ProjectFile) -> set[str]:
@@ -245,7 +251,7 @@ def _writes(st: JobState, project: Project, f: ProjectFile) -> set[str]:
     try:
         return set() if o is None else dispatch.writes(o, o.params.model_validate(st.params), project, f)
     except (TomoPalError, ValueError, OSError):
-        return _outs(st)
+        return _outs(st, project)
 
 
 def _reads(st: JobState, project: Project, f: ProjectFile) -> set[str] | None:

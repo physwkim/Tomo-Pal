@@ -30,7 +30,7 @@ from scipy import ndimage
 from tomo_pal import Refused
 from tomo_pal.artifacts import load_h5, save_h5
 from tomo_pal.dispatch import Context
-from tomo_pal.ops.energy import StackParams, StackResult, _stack_out, _stack_reads, _stamp, registered_volumes, stack_keys, stacked
+from tomo_pal.ops.energy import StackParams, StackResult, _stack_reads, _stamp, registered_volumes, stack_keys, stack_path, stacked
 from tomo_pal.ops.export import _within
 from tomo_pal.ops.registry import InPath, OptOutPath, OutputParams, Result, ZRange, op
 from tomo_pal.ops.volume import data
@@ -508,7 +508,7 @@ def _table_out(p: TableParams, _: Project) -> dict[str, str]:
 
 def _table_reads(p: TableParams, project: Project) -> list[str]:
     s = StackParams(series=p.series)
-    return [*_stack_reads(s, project), str(project.work_dir / _stack_out(s, project)["out"])]
+    return [*_stack_reads(s, project), str(stack_path(project, s.series))]
 
 
 def labels_on(
@@ -670,7 +670,7 @@ def _pair_reads(p: PairParams, project: Project) -> list[str]:
         series.append(_table(p.table)["series"])
     reads: list[str] = []
     for s in (StackParams(series=t) for t in series):
-        reads += [*_stack_reads(s, project), str(project.work_dir / _stack_out(s, project)["out"])]
+        reads += [*_stack_reads(s, project), str(stack_path(project, s.series))]
     return reads
 
 

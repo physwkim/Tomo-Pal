@@ -20,8 +20,8 @@ from tomo_pal import Refused, _core
 from tomo_pal.artifacts import load_h5, written
 from tomo_pal.dispatch import Context
 from tomo_pal.ops import cap
-from tomo_pal.ops.energy import StackParams, _stack_out, _stack_reads, _stamp, registered_volumes, stack_keys, stacked
-from tomo_pal.ops.registry import OptOutPath, OutputParams, Result, op
+from tomo_pal.ops.energy import StackParams, _stack_reads, _stamp, registered_volumes, stack_keys, stack_path, stacked
+from tomo_pal.ops.registry import OutputParams, Result, op
 from tomo_pal.ops.volume import seen
 from tomo_pal.project import Project, Tag
 
@@ -55,9 +55,6 @@ class FitParams(OutputParams):
     cap: bool = False  # the fitted maps lose the half-moon cap's direction term (ops.cap), before map_sigma_vox
     voxel_um: float | None = Field(None, gt=0)  # the stack's voxel; the cap needs it (its depths and sizes are in um)
     map_sigma_vox: float = Field(0.0, ge=0)  # last of all: a gaussian of the fitted maps reading the mask's voxels alone; 0: none
-    # Default artifacts/<series>_chem_fit_wl_quad<points>.h5 or _chem_fit_wl_kernel.h5; of a box,
-    # _z<a>-<b>_y<a>-<b>_x<a>-<b>.h5; with dichroism, _tex.h5.
-    out: OptOutPath = None
 
     @model_validator(mode="before")
     @classmethod
@@ -100,10 +97,14 @@ class FitResult(Result):
     cap_white_line_after_ev: tuple[float, float] | None = None  # and after (fitted on the same particles)
 
 
-def _fit_out(p: FitParams, _: Project) -> dict[str, str]:
+def fit_path(project: Project, p: FitParams) -> Path:
+    """Where chem.fit leaves fit `p`: artifacts/<series>_chem_fit_wl_quad<points>.h5
+    or _chem_fit_wl_kernel.h5; of a box, _z<a>-<b>_y<a>-<b>_x<a>-<b>.h5; with
+    dichroism, _tex.h5. Its one place, where `fits` finds it: a fit asked
+    again under other params of the same name replaces it."""
     how = f"quad{p.points}" if p.wl == "quadratic" else "kernel"
     box = "" if p.box is None else "".join(f"_{k}{a}-{b}" for k, (a, b) in zip("zyx", p.box))
-    return {"out": f"artifacts/{p.series}_chem_fit_wl_{how}{box}{'_tex' if p.dichroism else ''}.h5"}
+    return project.work_dir / f"artifacts/{p.series}_chem_fit_wl_{how}{box}{'_tex' if p.dichroism else ''}.h5"
 
 
 def spectrum_path(project: Project, series: str) -> Path:
@@ -116,7 +117,7 @@ def _fit_reads(p: FitParams, project: Project) -> list[str]:
     coefficients where they are used."""
     s = StackParams(series=p.series)
     more = [str(spectrum_path(project, p.series))] if p.dichroism else []
-    return [*_stack_reads(s, project), str(project.work_dir / _stack_out(s, project)["out"]), *more]
+    return [*_stack_reads(s, project), str(stack_path(project, s.series)), *more]
 
 
 def _coefficients(project: Project, series: str, E: np.ndarray) -> np.ndarray:
@@ -379,7 +380,7 @@ def _bind_fit(p: FitParams, project: Project) -> FitParams:
     cost="job",
     params=FitParams,
     result=FitResult,
-    default_out=_fit_out,
+    also_writes=lambda p, project: ([], [fit_path(project, p)]),
     bind=_bind_fit,
     xanes=True,
     reads=_fit_reads,
@@ -452,7 +453,8 @@ def fit(ctx: Context, p: FitParams) -> FitResult:
             amplitude = dichroic_part(E, mean, g).astype(np.float32)
         # A z slice a chunk: what the Chemistry tab reads.
         chunk = (1, *full[1:])
-        with written(p.out) as part, h5py.File(part, "w") as out:
+        dest = fit_path(ctx.project, p)
+        with written(dest) as part, h5py.File(part, "w") as out:
             out["energies"] = E
             jump = out.create_dataset("edge_jump", full, np.float32, fillvalue=np.nan, compression="lzf", chunks=chunk)
             jump[cut] = J
@@ -541,7 +543,7 @@ def fit(ctx: Context, p: FitParams) -> FitResult:
                 white_line_ev=_spread(np.concatenate(found["peak_energies"])),
                 e50_ev=_spread(np.concatenate(found["e50"])),
                 **capped,
-                artifacts=[p.out],
+                artifacts=[str(dest)],
             )
             out["histogram"] = hist
             out["histogram_edges"] = np.linspace(lo, hi, HIST_BINS + 1)
@@ -554,9 +556,9 @@ def fit(ctx: Context, p: FitParams) -> FitResult:
                 mask_frac=p.mask_fraction,
                 wl_method=f"quad{p.points}" if p.wl == "quadratic" else "kernel",
                 wl_sigma=p.kernel_sigma_ev if p.wl == "kernel" else 0.0,
-                input_file=os.path.relpath(path, Path(p.out).parent),
+                input_file=os.path.relpath(path, dest.parent),
                 meta=json.dumps(res.model_dump(mode="json", exclude={"artifacts"})),
-                params=p.model_dump_json(exclude={"out", "overwrite"}),
+                params=p.model_dump_json(exclude={"overwrite"}),
             )
             if p.median_px > 1:
                 out.attrs["median"] = p.median_px
@@ -576,9 +578,9 @@ def fit(ctx: Context, p: FitParams) -> FitResult:
 def fits(
     project: Project, series: str, dichroism: bool | None = None, box: Box | None | Literal["any"] = "any"
 ) -> list[Path]:
-    """Series `series`' fits at their default outs, newest first; with
-    `dichroism`, those that took it out, or those that left it in; with
-    `box`, those asked for that box, None the whole stack."""
+    """Series `series`' fits, newest first; with `dichroism`, those that took
+    it out, or those that left it in; with `box`, those asked for that box,
+    None the whole stack."""
     found = (project.work_dir / "artifacts").glob(f"{series}_chem_fit_wl_*.h5")
     found = sorted(found, key=lambda q: q.stat().st_mtime_ns, reverse=True)
     asked = {q: fit_params(q) for q in found}

@@ -412,15 +412,22 @@ def resolve(op: Op, params: dict[str, Any] | Params, project: Project) -> Params
     return _resolve_outputs(op, p, project)
 
 
+def outputs(op: Op, p: Params, project: Project) -> set[str]:
+    """The files a call of `op` on checked params `p` writes by name: its
+    output paths and the files its `also_writes` names."""
+    _, files = op.also_writes(p, project) if op.also_writes is not None else ([], [])
+    named = {getattr(p, k) for k in op.path_fields(_Out) if getattr(p, k) is not None}
+    return named | {str(Path(x).resolve()) for x in files}
+
+
 def writes(op: Op, p: Params, project: Project, f: ProjectFile | None = None) -> set[str]:
     """The files a call of `op` on checked params `p` writes or removes: its
-    output paths, the files its `also_writes` names, and the file each scan
-    it writes has now, which a commit under another name deletes."""
-    w = {getattr(p, k) for k in op.path_fields(_Out) if getattr(p, k) is not None}
-    tags, files = op.also_writes(p, project) if op.also_writes is not None else ([], [])
+    `outputs`, and the file each scan it writes has now, which a commit
+    under another name deletes."""
+    w = outputs(op, p, project)
+    tags, _ = op.also_writes(p, project) if op.also_writes is not None else ([], [])
     if op.writes_scan and getattr(p, op.writes_scan):
         tags = [getattr(p, op.writes_scan), *tags]
-    w |= {str(Path(x).resolve()) for x in files}
     f = f or project.reload()
     return w | {str((project.work_dir / s.h5).resolve()) for s in f.scan if s.tag in tags}
 
