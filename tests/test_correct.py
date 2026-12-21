@@ -14,7 +14,7 @@ from test_chem import EV, FIT, _model, _mu, stacked  # noqa: F401  (stacked: the
 
 from tomo_pal import Refused
 from tomo_pal.artifacts import save_h5
-from tomo_pal.ops import drift, planeair, shiftfit
+from tomo_pal.ops import drift, planeair, shiftfit, texture
 from tomo_pal.ops.chem import fit_holds
 from tomo_pal.ops.correct import CorrectParams, ShiftParams, _raw_slope, corrected_path, valid_region
 from tomo_pal.ops.energy import stacked as stacked_of
@@ -722,6 +722,9 @@ def test_the_stack_is_corrected_and_mapped_in_the_valid_region_alone(stacked, ru
     assert _raw_slope(project, "s") == 3.5
     f = run_job(project, "chem.fit", {**FIT, "corrected": True})
     assert Path(f.artifacts[0]).name == "s_chem_fit_wl_quad5_cor.h5" and fit_holds(project, Path(f.artifacts[0]))
+    # A fit of the corrected stack is not chem.texture's base: that is the plain stack's.
+    with pytest.raises(Refused, match="has no fit"):
+        texture._base_fit(project, "s")
     # The table made again: the corrected stack moved the particles of the one before.
     _table(project, box)
     with pytest.raises(Refused, match="moved the particles of another table than s_particle_table.h5"):

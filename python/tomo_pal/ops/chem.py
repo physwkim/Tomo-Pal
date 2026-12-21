@@ -583,16 +583,25 @@ def fit(ctx: Context, p: FitParams) -> FitResult:
 
 
 def fits(
-    project: Project, series: str, dichroism: bool | None = None, box: Box | None | Literal["any"] = "any"
+    project: Project,
+    series: str,
+    dichroism: bool | None = None,
+    box: Box | None | Literal["any"] = "any",
+    corrected: bool | None = None,
 ) -> list[Path]:
     """Series `series`' fits, newest first; with `dichroism`, those that took
     it out, or those that left it in; with `box`, those asked for that box,
-    None the whole stack."""
+    None the whole stack; with `corrected`, those of chem.correct's stack, or
+    those of energy.stack's."""
     found = (project.work_dir / "artifacts").glob(f"{series}_chem_fit_wl_*.h5")
     found = sorted(found, key=lambda q: q.stat().st_mtime_ns, reverse=True)
     asked = {q: fit_params(q) for q in found}
     return [
-        q for q in found if (dichroism is None or asked[q].dichroism == dichroism) and box in ("any", asked[q].box)
+        q
+        for q in found
+        if (dichroism is None or asked[q].dichroism == dichroism)
+        and box in ("any", asked[q].box)
+        and (corrected is None or asked[q].corrected == corrected)
     ]
 
 

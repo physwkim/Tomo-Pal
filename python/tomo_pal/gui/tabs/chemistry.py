@@ -672,7 +672,7 @@ class ChemistryTab(Tab):
             self.say(f"Chemistry: series {series} has no fit: Run fit first")
             return
         asked = fit_params(self.path)
-        found = fits(self.project, series, dichroism=not asked.dichroism, box=asked.box)
+        found = fits(self.project, series, dichroism=not asked.dichroism, box=asked.box, corrected=asked.corrected)
         if not found:
             self.say(f"Chemistry: series {series} has no texture correction: Run texture correction first")
             return
