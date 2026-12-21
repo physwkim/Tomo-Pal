@@ -307,6 +307,24 @@ def test_a_particle_with_no_line_of_its_own_is_no_neighbour_of_a_median():
     assert (src[2:7] == drift.NONE).all() and not L[:, 2:7].any()
 
 
+def test_per_energy_calls_a_particle_left_unmoved_at_an_energy_none():
+    # Affine fills an unmeasured particle where 4 inside particles were measured; at an energy with 3 it stays.
+    nE, n = 6, 8
+    pos = np.random.default_rng(3).uniform(0, 30, (n, 3))
+    pos[0] = np.nan
+    x = np.arange(nE)[:, None]
+    S = np.zeros((nE, n, 3), np.float32)
+    S[..., 0] = 0.1 * (nE - 1 - x) + 0.01 * pos[:, 2]
+    ok = np.ones((nE, n), bool)
+    ok[:, 0] = False
+    ok[2, 7] = False  # 6 measured at energy 2
+    ok[3, 3:7] = False  # 3 measured at energy 3: 1, 2 and 7
+    L, src = drift.regularised(S, ok, range(1, 8), [], nE - 1, pos, 1.0, "per_energy")
+    assert src[1] == src[2] == drift.OWN
+    assert src[7] == drift.AFFINE and L[2, 7, 0] == pytest.approx(S[2, 7, 0], abs=1e-4)
+    assert (src[3:7] == drift.NONE).all() and not L[3, 3:7].any()
+
+
 def test_the_field_moves_a_particle_and_its_cell_back(ph):
     s = np.zeros((len(E), len(ph.C), 3))
     s[0, :, 0] = 0.4

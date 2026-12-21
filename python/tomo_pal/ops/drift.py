@@ -248,7 +248,8 @@ def regularised(
       particles within `reach_um` (FILL_NEAR of them), else the nearest's.
     - per_energy: each particle's own shift where measured; else, at that
       energy, the robust affine fit of the inside particles' measured shifts
-      over position, at its centre.
+      over position, at its centre; with fewer than 4 of them, none (it stays
+      there, and its source is NONE).
     `scale` (shiftfit.per_bin4): LINE_OFF_VOX and SHIFT_SLACK_VOX times it."""
     nE, n, _ = S.shape
     inside = [int(j) for j in inside]
@@ -282,6 +283,8 @@ def regularised(
     L = np.zeros(S.shape, np.float32)
     ctr = np.nanmax(pos_vox, 0) / 2 if np.isfinite(pos_vox).any() else np.zeros(3)
     every = [j for j in inside + others if np.isfinite(pos_vox[j]).all()]
+    fitted = np.zeros(nE, bool)
+    fitted[ref] = True  # no particle moves there
     for i in range(nE):
         if i == ref:
             continue
@@ -290,12 +293,14 @@ def regularised(
             X = np.c_[np.ones(j.size), pos_vox[j] - ctr]
             Xa = np.c_[np.ones(len(every)), pos_vox[every] - ctr]
             L[i, every] = np.stack([Xa @ _robust(X, S[i, j, q].astype(float)) for q in range(3)], 1)
+            fitted[i] = True
         L[i, j] = S[i, j]
         w = [q for q in others if oko[i, q]]
         L[i, w] = S[i, w]
     for q in inside + others:
         measured = ok[:, q] if q in set(inside) else oko[:, q]
-        src[q] = OWN if measured.sum() == nE else AFFINE
+        filled = measured | fitted & np.isfinite(pos_vox[q]).all()
+        src[q] = OWN if measured.all() else AFFINE if filled.all() else NONE
     return L, src
 
 
