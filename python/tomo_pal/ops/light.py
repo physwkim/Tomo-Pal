@@ -42,12 +42,11 @@ from tomo_pal.ops.scan import _import_lock, _put, _relative
 from tomo_pal.project import Project, ProjectFile, Scan, Tag
 
 LIGHT = "added_light"  # a scan file's /tomo_pal group of this step, its mark the attribute of the same name
-FRACTION = 0.002  # of the open beam (BL7C, 2 mm sample-detector distance)
 KEEP = 0.3  # a pixel keeps this share of its signal over the dark at least
 CHUNK = 100  # frames read at once
 
 
-def added_light(flat: np.ndarray, fraction: float = FRACTION) -> np.ndarray:
+def added_light(flat: np.ndarray, fraction: float) -> np.ndarray:
     """What every frame loses: `fraction` of the mean dark-subtracted flat
     `flat` [rows, cols], 0 where it is not positive."""
     return (float(fraction) * np.maximum(np.asarray(flat, np.float64), 0)).astype(np.float32)
@@ -82,7 +81,7 @@ def lit_from(path: Path) -> str | None:
 class LightParams(OutputParams):
     tag: str  # a series' scan at one energy
     new_tag: Tag  # the scan less the added light: it takes the energy's place in the series
-    fraction: float = Field(FRACTION, gt=0, lt=0.2)  # of the open beam
+    fraction: float = Field(gt=0, lt=0.2)  # of the open beam; no default: BL7C's 0.002 is a bound for its setup, not a constant
     keep: float = Field(KEEP, gt=0, le=1)  # a pixel keeps this share of its signal over the dark at least
     out: OptOutPath = None  # default h5/<new_tag>_bin<bin>.h5
 

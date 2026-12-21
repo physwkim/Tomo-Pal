@@ -6,6 +6,7 @@ import json
 import h5py
 import numpy as np
 import pytest
+from pydantic import ValidationError
 
 from tomo_pal import Exists, Refused, dispatch, dxchange, scans
 from tomo_pal.ops import light as lt
@@ -111,13 +112,20 @@ def test_light_writes_the_frames_less_the_light_and_takes_the_energys_place(seri
     assert (f.find_scan("e1l").series, f.find_scan("e1l").energy_ev, f.find_scan("e1").series) == ("s", 8347.0, None)
     op = REGISTRY["energy.light"]
     with pytest.raises(Refused, match="scan e1l is already less the added light: use the scan it was made from, e1"):
-        dispatch.validate(op, {"tag": "e1l", "new_tag": "x"}, p)
+        dispatch.validate(op, {"tag": "e1l", "new_tag": "x", "fraction": 0.002}, p)
     with pytest.raises(Refused, match="new_tag: scan e0 keeps the measured frames"):
-        dispatch.validate(op, {"tag": "e0", "new_tag": "e0", "overwrite": True}, p)
+        dispatch.validate(op, {"tag": "e0", "new_tag": "e0", "overwrite": True, "fraction": 0.002}, p)
     with pytest.raises(Refused, match="scan e1 is in no energy series"):
-        dispatch.validate(op, {"tag": "e1", "new_tag": "y"}, p)
+        dispatch.validate(op, {"tag": "e1", "new_tag": "y", "fraction": 0.002}, p)
     with pytest.raises(Exists, match="e1l"):
-        dispatch.validate(op, {"tag": "e0", "new_tag": "e1l"}, p)
+        dispatch.validate(op, {"tag": "e0", "new_tag": "e1l", "fraction": 0.002}, p)
+
+
+def test_the_fraction_is_stated_never_assumed():
+    # BL7C's 0.002 bounds its own setup's glow; another setup's is its own.
+    with pytest.raises(ValidationError, match="fraction"):
+        lt.LightParams(tag="e0", new_tag="e0l")
+    assert lt.LightParams(tag="e0", new_tag="e0l", fraction=0.002).fraction == 0.002
 
 
 def test_a_template_made_before_the_light_step_reads_the_map_low():
