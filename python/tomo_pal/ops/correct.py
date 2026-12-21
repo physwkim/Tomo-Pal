@@ -398,6 +398,7 @@ class ShiftParams(ValidParams):
 class ShiftResult(Result):
     series: str
     source: tuple[int, int]  # the corrected or plain stack's mtime_ns and size as read
+    table: tuple[int, int] | None = None  # the particle table's, as read
     corrected: bool
     energies_ev: list[float]
     template: list[float]  # at the stack's energies
@@ -426,7 +427,7 @@ class ShiftResult(Result):
     edge_ev: list[float]  # the energies motion_pattern took as the edge's
     motion_pattern: dict | None  # A against each particle's edge z shift, S against its jitter; None: no chem.correct shifts
     v1_checks: dict[str, bool | None]  # BL7C method v1's pass/fail of the map: A_max, A_slope, density (shiftfit.v1_checks)
-    raw_A_slope: float | None  # the plain stack's A slope (an earlier chem.shift corrected=False of this stack), v1's 5 % rule
+    raw_A_slope: float | None  # the plain stack's A slope (an earlier chem.shift corrected=False of this stack and table, on this map's particles), v1's 5 % rule
     # what the contact mask hides (shiftfit.contact_share): shares of the mapped voxels, their outer 0.54 um, their surface; particles touching
     contact_share: dict | None = None
     surface_ev: dict[str, dict] = Field(default_factory=dict)  # surface dE less the particle's deep median: all, free, contact (shiftfit.surface_split)
@@ -469,26 +470,27 @@ def _to_shift(project: Project, p: ShiftParams) -> tuple[StackResult, Path, floa
     return stack, path, voxel_um
 
 
-def _raw_slope(project: Project, series: str, mask: np.ndarray | None = None, pattern=None) -> float | None:
+def _raw_slope(project: Project, series: str, table: str, valid: np.ndarray, mask: np.ndarray, pattern) -> float | None:
     """The A slope of series `series`' plain-stack chem.shift (corrected=False,
-    its default output), if it mapped the stack that holds now. A plain map
-    made before chem.correct had no shifts to read its pattern against: its
-    slope is then `pattern` (shiftfit.motion_pattern of a dE) of its map on
-    `mask`, against the shifts measured since."""
+    its default output) as `pattern` (this run's shiftfit.motion_pattern of a
+    dE) reads its map on `mask`: on the same particles, edge energies and
+    shifts as the corrected map's, not the plain run's own. None without a
+    pattern, or while that map is not of the stack that holds, of table
+    `table` and of the valid region `valid`."""
+    if pattern is None:
+        return None
     _, stack = stacked(project, series)
     path = raw_path(project, series)
     if not path.is_file():
         return None
     with h5py.File(path, "r") as h:
         meta = json.loads(h.attrs["meta"])
-        if tuple(meta.get("source") or ()) != _stamp(stack):
+        held = tuple(meta.get("source") or ()) == _stamp(stack) and tuple(meta.get("table") or ()) == _stamp(Path(table))
+        if not held or "valid" not in h or h["dE"].shape != mask.shape or not np.array_equal(h["valid"][()].astype(bool), valid):
             return None
-        held = meta.get("motion_pattern")
-        if held is None and pattern is not None and "dE" in h and h["dE"].shape == mask.shape:
-            raw = h["dE"][()][mask].astype(np.float64)
-            raw[~np.isfinite(raw)] = shiftfit.BOUND_EV  # off the plain map: not fitted
-            held = pattern(raw)
-    return ((held or {}).get("A_vs_edge_shift") or {}).get("slope")
+        raw = h["dE"][()][mask].astype(np.float64)
+    raw[~np.isfinite(raw)] = shiftfit.BOUND_EV  # off the plain map: not fitted
+    return pattern(raw)["A_vs_edge_shift"].get("slope")
 
 
 def _bind_shift(p: ShiftParams, project: Project) -> ShiftParams:
@@ -645,7 +647,7 @@ def shift(ctx: Context, p: ShiftParams) -> ShiftResult:
     if moved is not None and edge.any() and (~edge).any():
         pattern = shiftfit.motion_pattern(d, g, big, voxel_um, moved[0][..., 0], moved[1], edge)
     again = (lambda raw: shiftfit.motion_pattern(raw, g, big, voxel_um, moved[0][..., 0], moved[1], edge)) if pattern is not None else None  # noqa: E731
-    raw_slope = _raw_slope(ctx.project, p.series, m, again) if p.corrected else None
+    raw_slope = _raw_slope(ctx.project, p.series, p.table, valid, m, again) if p.corrected else None
     mapped = inside[labm]
     ctx.progress(0.93, "contact")
     other, own_depth = shiftfit.contact(lab, voxel_um)
@@ -658,6 +660,7 @@ def shift(ctx: Context, p: ShiftParams) -> ShiftResult:
     res = ShiftResult(
         series=p.series,
         source=stamp,
+        table=_stamp(Path(p.table)),
         corrected=p.corrected,
         energies_ev=E.tolist(),
         template=[float(x) for x in tpl],

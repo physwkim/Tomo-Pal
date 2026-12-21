@@ -430,7 +430,7 @@ shifts). After `particles_table` of the stack:
    `motion_pattern` and `density_slope_ev`; `v1_checks` is BL7C's pass/fail,
    None where a slope is within its noise of 0 but not under its bound (or
    A_slope has no plain-stack slope: run `chem_shift(..., corrected=False)`
-   first).
+   first, on the same table, `z_margin_um` and `full_disk`).
    Quote surface numbers from `surface_ev["free"]`.
 3. `chem_fit(..., corrected=True)` fits the same corrected stack.
 

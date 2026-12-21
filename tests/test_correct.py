@@ -20,6 +20,7 @@ from tomo_pal.ops import drift, planeair, shiftfit, texture
 from tomo_pal.ops.chem import fit_holds
 from tomo_pal.ops.registry import REGISTRY
 from tomo_pal.ops.correct import CorrectParams, ShiftParams, _raw_slope, corrected_path, valid_region
+from tomo_pal.ops.energy import _stamp
 from tomo_pal.ops.energy import stacked as stacked_of
 
 # The amorphous LNM91 run's energies and its big particles' deep spectrum (2026-12-17).
@@ -753,21 +754,22 @@ def test_the_stack_is_corrected_and_mapped_in_the_valid_region_alone(stacked, ru
     # The corrected map reads it (v1's 5 % rule): a newer one is a newer input.
     assert raw.artifacts[0] in dispatch.reads(REGISTRY["chem.shift"], ShiftParams(**shift), project)
     assert raw.motion_pattern is not None  # the plain stack's map against the same measured shifts
-    # v1's 5 % rule reads the plain stack's A slope from that map while the stack holds (one bead here: no slope; plant one).
+    # v1's 5 % rule reads the plain stack's A slope off that map by the corrected map's pattern: its particles,
+    # edge energies and shifts, never the plain run's own (one bead here: no slope; plant one).
+    seen = []
+    again = lambda d: seen.append(d) or {"A_vs_edge_shift": {"slope": 1.25}}  # noqa: E731
     with h5py.File(raw.artifacts[0], "r+") as h:
         meta = json.loads(h.attrs["meta"])
-        # A plain map made before chem.correct holds no pattern: the slope is then read from its dE against the shifts measured since.
-        held, meta["motion_pattern"] = meta["motion_pattern"], None
-        h.attrs["meta"] = json.dumps(meta)
-        seen = []
-        again = lambda d: seen.append(d) or {"A_vs_edge_shift": {"slope": 1.25}}  # noqa: E731
-    assert _raw_slope(project, "s") is None and _raw_slope(project, "s", lab > 0, again) == 1.25
-    assert seen[0].shape == ((lab > 0).sum(),) and np.isfinite(seen[0]).all() and (np.abs(seen[0][(lab != 2)[lab > 0]]) == shiftfit.BOUND_EV).all()
-    with h5py.File(raw.artifacts[0], "r+") as h:
-        meta["motion_pattern"] = held
         meta["motion_pattern"]["A_vs_edge_shift"]["slope"] = 3.5
         h.attrs["meta"] = json.dumps(meta)
-    assert _raw_slope(project, "s") == 3.5
+    assert _raw_slope(project, "s", table, caps, lab > 0, None) is None and _raw_slope(project, "s", table, caps, lab > 0, again) == 1.25
+    assert seen[0].shape == ((lab > 0).sum(),) and np.isfinite(seen[0]).all() and (np.abs(seen[0][(lab != 2)[lab > 0]]) == shiftfit.BOUND_EV).all()
+    # A plain map of another valid region or another table maps other particles: no slope to hold the corrected one to.
+    assert _raw_slope(project, "s", table, disks, lab > 0, again) is None
+    with h5py.File(raw.artifacts[0], "r+") as h:
+        meta["table"] = [meta["table"][0] + 1, meta["table"][1]]
+        h.attrs["meta"] = json.dumps(meta)
+    assert _raw_slope(project, "s", table, caps, lab > 0, again) is None
     f = run_job(project, "chem.fit", {**FIT, "corrected": True})
     assert Path(f.artifacts[0]).name == "s_chem_fit_wl_quad5_cor.h5" and fit_holds(project, Path(f.artifacts[0]))
     # A fit of the corrected stack is not chem.texture's base: that is the plain stack's.
@@ -777,9 +779,13 @@ def test_the_stack_is_corrected_and_mapped_in_the_valid_region_alone(stacked, ru
     _table(project, box)
     with pytest.raises(Refused, match="moved the particles of another table than s_particle_table.h5"):
         run_job(project, "chem.shift", {**shift, "overwrite": True})
-    # Another stack: the corrected one is of an earlier stack.
+    # Another stack: the corrected one is of an earlier stack, and so is the plain map, of this table.
+    with h5py.File(raw.artifacts[0], "r+") as h:
+        meta["table"] = list(_stamp(Path(table)))
+        h.attrs["meta"] = json.dumps(meta)
+    assert _raw_slope(project, "s", table, caps, lab > 0, again) == 1.25
     run_job(project, "energy.stack", {"series": "s", "overwrite": True})
-    assert _raw_slope(project, "s") is None
+    assert _raw_slope(project, "s", table, caps, lab > 0, again) is None
     with pytest.raises(Refused, match="of an earlier stack"):
         run_job(project, "chem.shift", {**shift, "overwrite": True})
     assert not fit_holds(project, Path(f.artifacts[0]))
