@@ -42,9 +42,9 @@ BOUND_EV = 4.0  # |dE| at most
 BIN4_UM = 0.54  # BL7C's methods v1 and v2 set their voxel constants (the _VOX below, drift's) on this voxel, bin 4
 # BL7C's method v1 pass criteria of a corrected map (kit v1_checks.py, practice 1, kept in practice 2):
 V1_A_MAX_EV = 0.05  # |A| at every surface depth
-V1_DENSITY_EV = 0.02  # same-depth density slope per +10 % density, unless under V1_NSE SE
-V1_NSE = 3.0
-V1_RAW_FRAC = 0.05  # or the A slope under this share of the plain stack's
+V1_DENSITY_EV = 0.02  # same-depth density slope per +10 % density
+V1_NSE = 3.0  # a slope over its bound fails this many SE from 0, and is undecided within
+V1_RAW_FRAC = 0.05  # the A slope under this share of the plain stack's
 STEP_EV = 1.5  # one Gauss-Newton step at most
 GRID_EV = 0.02  # the template's fine grid
 PAD_EV = 8.0  # it reaches this far past the first and last energy, held flat

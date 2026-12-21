@@ -551,9 +551,10 @@ def shift(ctx: Context, p: ShiftParams) -> ShiftResult:
     density at the same depth (the plane-mean loss makes it) with the pore
     walls in and out, and the walls less their particle's body; `v1_checks`
     is BL7C method v1's pass/fail of them (|A| <= 0.05 eV at every depth, the
-    A slope under 3 SE or 5 % of an earlier plain-stack run's, the density
-    slope under 3 SE or 0.02 eV per +10 %). From method v2 on the density
-    slope is taken within one exact depth value of one particle
+    A slope under 5 % of an earlier plain-stack run's, the density slope
+    under 0.02 eV per +10 %; a slope over its bound fails past 3 SE and is
+    None within it, as is an A slope with no plain-stack run). From method
+    v2 on the density slope is taken within one exact depth value of one particle
     (shiftfit.density_slope_exact; the depth bins' slope stays as
     `density_slope_bins_ev`), and the surface is read apart by what it
     faces: `contact` voxels are a particle's own surface (own depth under
