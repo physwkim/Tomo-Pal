@@ -89,6 +89,17 @@ def test_no_pixel_loses_more_than_its_share_and_those_held_are_counted():
     # 1000 -> 920; 100 keeps 30 (not 20); 20 keeps 6 (not -60); a pixel at the dark stays there.
     assert out.tolist() == [[[1020, 130], [106, 100]]] and held == 3
     assert lt.subtracted(frames.astype("f4"), dark, g)[0].dtype == np.float32
+
+
+def test_a_pixel_under_the_dark_is_never_raised():
+    # Dark corners outside the beam read under the mean dark: no light is taken there, none is held.
+    dark = np.full((1, 2), 100.0, np.float32)
+    frames = np.array([[[90, 97]]], "u2")
+    out, held = lt.subtracted(frames, dark, np.zeros((1, 2), np.float32))
+    assert out.tolist() == [[[90, 97]]] and held == 0
+    # Where light is taken, a pixel with no signal over the dark keeps what it read.
+    out, held = lt.subtracted(frames, dark, np.full((1, 2), 5.0, np.float32))
+    assert out.tolist() == [[[90, 97]]] and held == 2
     assert (lt.added_light(np.array([[-5.0, 1000.0]]), 0.002) == [[0, 2.0]]).all()
 
 

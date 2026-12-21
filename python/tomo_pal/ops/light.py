@@ -54,10 +54,10 @@ def added_light(flat: np.ndarray, fraction: float) -> np.ndarray:
 
 def subtracted(frames: np.ndarray, dark: np.ndarray, light: np.ndarray, keep: float = KEEP) -> tuple[np.ndarray, int]:
     """Frames `frames` [n, rows, cols] less `light`, none under the mean dark
-    `dark` + `keep` of its signal over it, in their own dtype; and the pixels
-    held there."""
+    `dark` + `keep` of its signal over it, nor under itself where it has none
+    (at or below the dark), in their own dtype; and the pixels held there."""
     x0 = frames.astype(np.float32)
-    floor = dark[None] + np.float32(keep) * (x0 - dark[None])
+    floor = np.minimum(x0, dark[None] + np.float32(keep) * (x0 - dark[None]))
     x = x0 - light[None]
     low = x < floor
     x = np.where(low, floor, x)
