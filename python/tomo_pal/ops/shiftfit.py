@@ -642,21 +642,31 @@ def zone_fits(E: np.ndarray, V: np.ndarray, lab: np.ndarray, zones: dict[str, np
     return out
 
 
+def _small(value: float, se: float, bound: float | None) -> bool | None:
+    """True under `bound`; False over it by V1_NSE SE and more, or with no
+    bound past V1_NSE SE from 0; None in between: a slope within its noise
+    of 0 but not under the bound says nothing of its size."""
+    if bound is not None and abs(value) < bound:
+        return True
+    return False if abs(value) >= V1_NSE * se else None
+
+
 def v1_checks(capd: dict, pattern: dict | None, density: tuple[float, float, int] | None, raw_slope: float | None = None) -> dict[str, bool | None]:
     """BL7C's method v1 pass/fail of a map, kept by v2 (the kit's
     v1_checks.py), from `cap_depth`, `motion_pattern` and the same-depth
     density slope (per10, SE, particles; from method v2 on
     `density_slope_exact`'s, the depth bins' before):
-    `A_max` |A| at every surface depth <= V1_A_MAX_EV; `A_slope`
-    A against the particles' edge z shift under V1_NSE SE, or under
-    V1_RAW_FRAC of `raw_slope`, the plain stack's; `density` under V1_NSE SE
-    or V1_DENSITY_EV. None where there is no number. The other two of v1 are
+    `A_max` |A| at every surface depth <= V1_A_MAX_EV; `A_slope` A against
+    the particles' edge z shift under V1_RAW_FRAC of `raw_slope`, the plain
+    stack's; `density` under V1_DENSITY_EV. A slope over its bound, or with
+    no bound (no plain stack's), fails past V1_NSE SE and is None within it:
+    the kit passed one within V1_NSE SE of 0, which a noisy map always is.
+    None also where there is no number. The other two of v1 are
     chem.correct's `thin_air_slices` = 0 and the known-answer test."""
     a = [abs(v["antisymmetric"]["mean"]) for v in capd.values() if "antisymmetric" in v and np.isfinite(v["antisymmetric"]["mean"])]
     s = (pattern or {}).get("A_vs_edge_shift") or {}
     return dict(
         A_max=bool(max(a) <= V1_A_MAX_EV) if a else None,
-        A_slope=bool(abs(s["slope"]) < V1_NSE * s["se"] or (raw_slope is not None and abs(s["slope"]) < V1_RAW_FRAC * abs(raw_slope)))
-        if "slope" in s else None,
-        density=bool(abs(density[0]) < V1_NSE * density[1] or abs(density[0]) < V1_DENSITY_EV) if density else None,
+        A_slope=_small(s["slope"], s["se"], None if raw_slope is None else V1_RAW_FRAC * abs(raw_slope)) if "slope" in s else None,
+        density=_small(density[0], density[1], V1_DENSITY_EV) if density else None,
     )

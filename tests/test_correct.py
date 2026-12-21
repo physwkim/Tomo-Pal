@@ -509,14 +509,26 @@ def test_pore_walls_are_found_and_read_apart_from_the_density_slope(ph):
 def test_the_v1_checks_pass_and_fail_as_the_kit_does():
     A = lambda a: {"antisymmetric": {"mean": a, "se": 0.01, "median": a}}  # noqa: E731
     capd = {"0-0.4": A(0.04), "0.4-0.8": A(-0.03), "0.8-1.2": {"n": 2}}
-    ok = shiftfit.v1_checks(capd, {"A_vs_edge_shift": {"slope": 0.05, "se": 0.02}}, (0.015, 0.001, 50))
+    ok = shiftfit.v1_checks(capd, {"A_vs_edge_shift": {"slope": 0.05, "se": 0.02}}, (0.015, 0.001, 50), raw_slope=3.5)
     assert ok == {"A_max": True, "A_slope": True, "density": True}  # density: over 3 SE but under 0.02 eV
     bad = shiftfit.v1_checks({**capd, "1.2-1.8": A(-0.06)}, {"A_vs_edge_shift": {"slope": 0.5, "se": 0.1}}, (0.03, 0.005, 50))
     assert bad == {"A_max": False, "A_slope": False, "density": False}
     assert shiftfit.v1_checks({}, {"A_vs_edge_shift": {"n": 3}}, None) == {"A_max": None, "A_slope": None, "density": None}
     # The core-shell's v1 map: 0.128 +- 0.019 is over 3 SE but under 5 % of the plain stack's 3.507: it passes, as in the kit.
     cs = {"A_vs_edge_shift": {"slope": 0.128, "se": 0.019}}
-    assert not shiftfit.v1_checks(capd, cs, None)["A_slope"] and shiftfit.v1_checks(capd, cs, None, raw_slope=3.507)["A_slope"]
+    assert shiftfit.v1_checks(capd, cs, None)["A_slope"] is False and shiftfit.v1_checks(capd, cs, None, raw_slope=3.507)["A_slope"]
+
+
+def test_a_slope_within_its_noise_of_0_but_over_its_bound_is_not_a_pass():
+    # The kit passed any slope under 3 SE: a map with few particles or much noise passed whatever its size.
+    capd = {"0-0.4": {"antisymmetric": {"mean": 0.01, "se": 0.01, "median": 0.01}}}
+    noisy = shiftfit.v1_checks(capd, {"A_vs_edge_shift": {"slope": 0.5, "se": 0.4}}, (0.06, 0.05, 12), raw_slope=3.5)
+    assert noisy == {"A_max": True, "A_slope": None, "density": None}
+    # With no plain stack's slope there is no size to be under: within the noise says nothing.
+    assert shiftfit.v1_checks(capd, {"A_vs_edge_shift": {"slope": 0.05, "se": 0.02}}, None)["A_slope"] is None
+    # Small ones pass however noisy, and a clear one over the bound fails.
+    assert shiftfit.v1_checks(capd, {"A_vs_edge_shift": {"slope": 0.1, "se": 0.4}}, (0.01, 0.05, 12), raw_slope=3.5)["A_slope"]
+    assert shiftfit.v1_checks(capd, None, (0.03, 0.005, 50))["density"] is False
 
 
 def test_a_planted_per_particle_shift_is_measured_in_the_run_itself(ph):
