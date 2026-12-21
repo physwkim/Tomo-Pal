@@ -425,7 +425,12 @@ def _to_shift(project: Project, p: ShiftParams) -> tuple[StackResult, Path, np.n
     stack, path = stacked(project, p.series)
     lab, voxel_um, _ = _labels(project, p.series, p.table)
     if p.corrected:
-        _, path = corrected(project, p.series)
+        r, path = corrected(project, p.series)
+        if list(r.table) != list(_stamp(Path(p.table))):
+            raise Refused(
+                f"series {p.series}'s corrected stack moved the particles of another table than {Path(p.table).name}: "
+                "correct it again with chem.correct on this one"
+            )
     E, keys = _energies(path)
     with h5py.File(path, "r") as h:
         shape = h[f"reconstructions/{keys[0]}"].shape

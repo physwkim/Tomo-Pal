@@ -722,6 +722,10 @@ def test_the_stack_is_corrected_and_mapped_in_the_valid_region_alone(stacked, ru
     assert _raw_slope(project, "s") == 3.5
     f = run_job(project, "chem.fit", {**FIT, "corrected": True})
     assert Path(f.artifacts[0]).name == "s_chem_fit_wl_quad5_cor.h5" and fit_holds(project, Path(f.artifacts[0]))
+    # The table made again: the corrected stack moved the particles of the one before.
+    _table(project, box)
+    with pytest.raises(Refused, match="moved the particles of another table than s_particle_table.h5"):
+        run_job(project, "chem.shift", {**shift, "overwrite": True})
     # Another stack: the corrected one is of an earlier stack.
     run_job(project, "energy.stack", {"series": "s", "overwrite": True})
     assert _raw_slope(project, "s") is None
