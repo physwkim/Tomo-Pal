@@ -165,7 +165,16 @@ def _reads(p, project: Project) -> list[str]:
     # chem.shift reads chem.correct's measured shifts for its motion check even when it maps the plain stack
     take = getattr(p, "corrected", False) or (hasattr(p, "edge_ev") and corrected_path(project, p.series).is_file())
     more = [str(corrected_path(project, p.series))] if take else []
+    # ... and, mapping the corrected one, the plain stack's map for v1's 5 % rule (_raw_slope)
+    raw = raw_path(project, p.series)
+    if hasattr(p, "edge_ev") and getattr(p, "corrected", False) and raw.is_file():
+        more.append(str(raw))
     return [*_stack_reads(s, project), str(stack_path(project, s.series)), *more]
+
+
+def raw_path(project: Project, series: str) -> Path:
+    """Where chem.shift leaves series `series`' map of the plain stack."""
+    return project.work_dir / f"artifacts/{series}_chem_shift_raw.h5"
 
 
 def _energies(path: Path) -> tuple[np.ndarray, list[str]]:
@@ -454,7 +463,7 @@ def _raw_slope(project: Project, series: str, mask: np.ndarray | None = None, pa
     slope is then `pattern` (shiftfit.motion_pattern of a dE) of its map on
     `mask`, against the shifts measured since."""
     _, stack = stacked(project, series)
-    path = project.work_dir / f"artifacts/{series}_chem_shift_raw.h5"
+    path = raw_path(project, series)
     if not path.is_file():
         return None
     with h5py.File(path, "r") as h:

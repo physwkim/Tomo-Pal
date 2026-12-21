@@ -13,10 +13,11 @@ from pydantic import ValidationError
 from scipy import ndimage
 from test_chem import EV, FIT, _model, _mu, stacked  # noqa: F401  (stacked: the fixture)
 
-from tomo_pal import Refused
+from tomo_pal import Refused, dispatch
 from tomo_pal.artifacts import save_h5
 from tomo_pal.ops import drift, planeair, shiftfit, texture
 from tomo_pal.ops.chem import fit_holds
+from tomo_pal.ops.registry import REGISTRY
 from tomo_pal.ops.correct import CorrectParams, ShiftParams, _raw_slope, corrected_path, valid_region
 from tomo_pal.ops.energy import stacked as stacked_of
 
@@ -705,6 +706,8 @@ def test_the_stack_is_corrected_and_mapped_in_the_valid_region_alone(stacked, ru
         assert np.array_equal(f["other_um"][()], other) and np.array_equal(f["own_depth_um"][()], own.astype(np.float32), equal_nan=True)
     raw = run_job(project, "chem.shift", {**shift, "corrected": False})
     assert not raw.corrected and Path(raw.artifacts[0]).name == "s_chem_shift_raw.h5"
+    # The corrected map reads it (v1's 5 % rule): a newer one is a newer input.
+    assert raw.artifacts[0] in dispatch.reads(REGISTRY["chem.shift"], ShiftParams(**shift), project)
     assert raw.motion_pattern is not None  # the plain stack's map against the same measured shifts
     # v1's 5 % rule reads the plain stack's A slope from that map while the stack holds (one bead here: no slope; plant one).
     with h5py.File(raw.artifacts[0], "r+") as h:
