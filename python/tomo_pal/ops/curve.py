@@ -1838,7 +1838,8 @@ def _outside(s: dict[str, Any], limit: float | None, stall: float | None, min_ga
     outside = []
     if strict and (stalled or fell) and not (under(nr, limit) and under(pend, limit)):
         what = "stalled" if stalled else "its focus fell"
-        outside.append(f"{what} with {pend:.4f} px pending, not under {limit:.4g}: run the loop again from its curve")
+        bar = "" if limit is None else f", not under {limit:.4g}"
+        outside.append(f"{what} with {pend:.4f} px pending{bar}: run the loop again from its curve")
     elif not (under(nr, limit) and under(pend, limit) or stalled or fell):
         if nr is None or pend is None or limit is None:
             outside.append("no non-rigid update known")
