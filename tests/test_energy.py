@@ -587,7 +587,7 @@ def test_a_file_the_next_ops_read_by_its_series_has_one_place(energies, run_job)
         _final(p, t, _sample((0.5 * i, 0.0, 0.0), seed=i + 1))
     r = run_job(p, "energy.register", {"series": "s"})
     assert Path(r.artifacts[0]) == energy_ops.register_path(p, "s")
-    for name in ("energy.register", "energy.stack", "chem.particles", "chem.texture_spectrum", "chem.fit"):
+    for name in ("energy.register", "energy.stack", "chem.particles", "chem.texture_spectrum", "chem.fit", "chem.correct", "chem.shift"):
         with pytest.raises(ValidationError) as e:
             REGISTRY[name].params.model_validate({"series": "s", "out": "artifacts/elsewhere.h5"})
         assert {"loc": ("out",), "type": "extra_forbidden"} in [{k: x[k] for k in ("loc", "type")} for x in e.value.errors()], name

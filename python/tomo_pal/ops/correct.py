@@ -26,7 +26,7 @@ from tomo_pal.dispatch import Context
 from tomo_pal.ops import drift, planeair, shiftfit
 from tomo_pal.ops.energy import StackParams, StackResult, _stack_reads, _stamp, registered_volumes, stack_keys, stack_path, stacked
 from tomo_pal.ops.particles import _table
-from tomo_pal.ops.registry import LAMINO, InPath, OptOutPath, OutputParams, Result, op
+from tomo_pal.ops.registry import LAMINO, InPath, OutputParams, Result, op
 from tomo_pal.ops.volume import _seen
 from tomo_pal.project import Project, Tag
 
@@ -52,7 +52,6 @@ class CorrectParams(ValidParams):
     reach_um: float = Field(drift.REACH_UM, gt=0)  # neighbours a particle takes the median of
     max_shift_vox: float | None = Field(None, gt=0)  # a particle's match gives up past this; default 2.16 um (4 voxels of 0.54 um)
     fit_min: float = Field(drift.FIT_MIN, ge=0, lt=1)  # r^2 of a particle's match for its shift to count
-    out: OptOutPath = None  # default artifacts/<series>_stack_corrected.h5
 
     @model_validator(mode="after")
     def _odd(self) -> CorrectParams:
@@ -84,10 +83,6 @@ class CorrectResult(Result):
     layer_margin_slices: tuple[int, int] | None = None  # valid slices beyond it, below and above; negative: the valid region cuts the layer
     layer_shift_slices: int | None = None  # the largest median z shift between energies, rounded up: the room the layer needs
     layer_held: bool | None = None  # both margins that and more (BL7C v2, step 0: the stack holds the whole particle layer)
-
-
-def _correct_out(p: CorrectParams, _: Project) -> dict[str, str]:
-    return {"out": f"artifacts/{p.series}_stack_corrected.h5"}
 
 
 def corrected_path(project: Project, series: str) -> Path:
@@ -173,15 +168,16 @@ def _reads(p, project: Project) -> list[str]:
     take = getattr(p, "corrected", False) or (hasattr(p, "edge_ev") and corrected_path(project, p.series).is_file())
     more = [str(corrected_path(project, p.series))] if take else []
     # ... and, mapping the corrected one, the plain stack's map for v1's 5 % rule (_raw_slope)
-    raw = raw_path(project, p.series)
+    raw = shift_path(project, p.series, False)
     if hasattr(p, "edge_ev") and getattr(p, "corrected", False) and raw.is_file():
         more.append(str(raw))
     return [*_stack_reads(s, project), str(stack_path(project, s.series)), *more]
 
 
-def raw_path(project: Project, series: str) -> Path:
-    """Where chem.shift leaves series `series`' map of the plain stack."""
-    return project.work_dir / f"artifacts/{series}_chem_shift_raw.h5"
+def shift_path(project: Project, series: str, corrected: bool) -> Path:
+    """Where chem.shift leaves series `series`' map of the corrected stack, or
+    of the plain one."""
+    return project.work_dir / f"artifacts/{series}_chem_shift{'' if corrected else '_raw'}.h5"
 
 
 def _energies(path: Path) -> tuple[np.ndarray, list[str]]:
@@ -224,7 +220,7 @@ def _read(path: Path, key: str, median_px: int) -> np.ndarray:
     cost="job",
     params=CorrectParams,
     result=CorrectResult,
-    default_out=_correct_out,
+    also_writes=lambda p, project: ([], [corrected_path(project, p.series)]),
     bind=_bind_correct,
     kinds=LAMINO,
     xanes=True,
@@ -325,7 +321,8 @@ def correct(ctx: Context, p: CorrectParams) -> CorrectResult:
         if n > 1:
             com[1:] = np.array(ndimage.center_of_mass(lab > 0, lab, np.arange(1, n)))
         L, src = drift.regularised(S, ok, np.flatnonzero(inside), np.flatnonzero(cut), ir, com, voxel_um, p.align, p.reach_um, smax, fb)
-    with written(p.out) as part, h5py.File(part, "w") as out:
+    dest = corrected_path(ctx.project, p.series)
+    with written(dest) as part, h5py.File(part, "w") as out:
         g = out.create_group("reconstructions")
         for i, k in enumerate(keys):
             ctx.progress(0.6 + 0.4 * i / len(E), f"writing {E[i]:g} eV")
@@ -361,13 +358,13 @@ def correct(ctx: Context, p: CorrectParams) -> CorrectResult:
             layer_margin_slices=lay["margin"] if lay else None,
             layer_shift_slices=room if lay else None,
             layer_held=bool(min(lay["margin"]) >= room) if lay else None,
-            artifacts=[p.out],
+            artifacts=[str(dest)],
         )
         for k, a in dict(plane_air=levels, measured=S, measured_ok=ok.astype(np.uint8), shift=L, source=src,
                          inside=inside.astype(np.uint8), valid=valid.astype(np.uint8)).items():
             out.create_dataset(k, data=a, compression="lzf")
         out.attrs["meta"] = json.dumps(res.model_dump(mode="json", exclude={"artifacts"}))
-        out.attrs["params"] = p.model_dump_json(exclude={"out", "overwrite"})
+        out.attrs["params"] = p.model_dump_json(exclude={"overwrite"})
     return res
 
 
@@ -382,7 +379,6 @@ class ShiftParams(ValidParams):
     template_um: float = Field(6.0, gt=0)  # ... and make the run's own template
     deep_um: float = Field(1.75, gt=0)  # deep: at least this far below the surface
     edge_ev: tuple[float, float] | None = None  # the edge energies of the motion check, from-to; None: the template's rising edge
-    out: OptOutPath = None  # default artifacts/<series>_chem_shift.h5; uncorrected, _chem_shift_raw.h5
 
     @model_validator(mode="after")
     def _template(self) -> ShiftParams:
@@ -435,10 +431,6 @@ class ShiftResult(Result):
     contact: dict[str, dict] = Field(default_factory=dict)
 
 
-def _shift_out(p: ShiftParams, _: Project) -> dict[str, str]:
-    return {"out": f"artifacts/{p.series}_chem_shift{'' if p.corrected else '_raw'}.h5"}
-
-
 def _to_shift(project: Project, p: ShiftParams) -> tuple[StackResult, Path, float, tuple[int, int] | None]:
     """The stack chem.shift maps, its path, the table's voxel and the air
     rule (air_gap_vox, air_min_vox) chem.correct took on it; None for the
@@ -485,7 +477,7 @@ def _raw_slope(project: Project, series: str, table: str, valid: np.ndarray, mas
     if pattern is None:
         return None
     _, stack = stacked(project, series)
-    path = raw_path(project, series)
+    path = shift_path(project, series, False)
     if not path.is_file():
         return None
     with h5py.File(path, "r") as h:
@@ -522,7 +514,7 @@ def _measured(project: Project, series: str, table: str, E: np.ndarray, n: int) 
     cost="job",
     params=ShiftParams,
     result=ShiftResult,
-    default_out=_shift_out,
+    also_writes=lambda p, project: ([], [shift_path(project, p.series, p.corrected)]),
     bind=_bind_shift,
     kinds=LAMINO,
     xanes=True,
@@ -663,6 +655,7 @@ def shift(ctx: Context, p: ShiftParams) -> ShiftResult:
     it, rim, deep_ = (parts[k][big] for k in ("interior", "rim", "deep"))
     bt = dip["bottom_minus_top"]
     finite = lambda v: v[np.isfinite(v)]  # noqa: E731
+    dest = shift_path(ctx.project, p.series, p.corrected)
     res = ShiftResult(
         series=p.series,
         source=stamp,
@@ -699,10 +692,10 @@ def shift(ctx: Context, p: ShiftParams) -> ShiftResult:
         contact_share=shiftfit.contact_share(g, mapped, big, om, wm) if mapped.any() else None,
         surface_ev=shiftfit.surface_split(df, g, big, om, wm, voxel_um),
         contact=shiftfit.contact_table(df, a, g, big, om, wm, voxel_um),
-        artifacts=[p.out],
+        artifacts=[str(dest)],
     )
     shape = lab.shape
-    with written(p.out) as part, h5py.File(part, "w") as out:
+    with written(dest) as part, h5py.File(part, "w") as out:
         out["energies"] = E
         out["template"] = tpl
         for k, val in (("dE", df), ("amplitude", a)):
@@ -725,5 +718,5 @@ def shift(ctx: Context, p: ShiftParams) -> ShiftResult:
             out[f"dE_{k}"] = x[labs]
         out["dipole_profile"] = np.array(dip["profile_mean"])
         out.attrs["meta"] = json.dumps(res.model_dump(mode="json", exclude={"artifacts"}) | {"surface_dipole": dip})
-        out.attrs["params"] = p.model_dump_json(exclude={"out", "overwrite"})
+        out.attrs["params"] = p.model_dump_json(exclude={"overwrite"})
     return res
