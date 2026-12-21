@@ -2,6 +2,7 @@
 projections and the flats (BL7C 2026-12-19), on planted answers."""
 
 import json
+import tracemalloc
 
 import h5py
 import numpy as np
@@ -90,6 +91,21 @@ def test_no_pixel_loses_more_than_its_share_and_those_held_are_counted():
     # 1000 -> 920; 100 keeps 30 (not 20); 20 keeps 6 (not -60); a pixel at the dark stays there.
     assert out.tolist() == [[[1020, 130], [106, 100]]] and held == 3
     assert lt.subtracted(frames.astype("f4"), dark, g)[0].dtype == np.float32
+
+
+def test_a_chunk_is_taken_in_under_three_of_its_float_copies():
+    # 2048 x 2048 frames: the work of one chunk is what bounds the op's memory.
+    rng = np.random.default_rng(7)
+    frames = rng.integers(90, 9000, (lt.CHUNK, 256, 256)).astype("u2")
+    dark, g = np.full((256, 256), 100.0, np.float32), np.full((256, 256), 30.0, np.float32)
+    tracemalloc.start()
+    out, _ = lt.subtracted(frames, dark, g)
+    peak = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    assert peak < 3 * frames.size * 4
+    x = frames.astype("f4")
+    want = np.clip(np.rint(np.where(x - g < 100 + 0.3 * (x - 100), np.minimum(x, 100 + 0.3 * (x - 100)), x - g)), 0, 65535)
+    assert np.array_equal(out, want.astype("u2"))
 
 
 def test_a_pixel_under_the_dark_is_never_raised():

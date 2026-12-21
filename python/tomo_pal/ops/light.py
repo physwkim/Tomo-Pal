@@ -42,7 +42,7 @@ from tomo_pal.ops.scan import _import_lock, _put, _relative
 from tomo_pal.project import Project, ProjectFile, Scan, Tag
 
 KEEP = 0.3  # a pixel keeps this share of its signal over the dark at least
-CHUNK = 100  # frames read at once
+CHUNK = 16  # frames read at once: about 0.7 GB of work at 2048 x 2048
 
 
 def added_light(flat: np.ndarray, fraction: float) -> np.ndarray:
@@ -55,14 +55,19 @@ def subtracted(frames: np.ndarray, dark: np.ndarray, light: np.ndarray, keep: fl
     """Frames `frames` [n, rows, cols] less `light`, none under the mean dark
     `dark` + `keep` of its signal over it, nor under itself where it has none
     (at or below the dark), in their own dtype; and the pixels held there."""
-    x0 = frames.astype(np.float32)
-    floor = np.minimum(x0, dark[None] + np.float32(keep) * (x0 - dark[None]))
-    x = x0 - light[None]
+    x = frames.astype(np.float32)
+    floor = x - dark[None]
+    floor *= np.float32(keep)
+    floor += dark[None]
+    np.minimum(floor, x, out=floor)
+    x -= light[None]
     low = x < floor
-    x = np.where(low, floor, x)
+    np.copyto(x, floor, where=low)
+    del floor
     if np.issubdtype(frames.dtype, np.integer):
         r = np.iinfo(frames.dtype)
-        x = np.clip(np.round(x), r.min, r.max)
+        np.rint(x, out=x)
+        np.clip(x, r.min, r.max, out=x)
     return x.astype(frames.dtype), int(low.sum())
 
 
