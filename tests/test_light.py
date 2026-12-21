@@ -221,6 +221,19 @@ def test_the_scan_the_light_was_taken_off_is_put_back(series, run_job):  # noqa:
     assert f.energy.ref_ev == 8347.0
 
 
+def test_a_scan_put_back_takes_the_exact_energy_of_its_place(series, run_job):  # noqa: F811
+    # e0's file says 8333.0042, its place in the series is 8333.0, the reference's.
+    p = series
+    with h5py.File(scans.find(p, "e0")[1], "r+") as f:
+        dxchange.record(f, write=True).attrs["energy_ev"] = 8333.0042
+    run(p, "energy.reference", ref_ev=8333.0)
+    run_job(p, "energy.light", {"tag": "e0", "new_tag": "e0l", "fraction": 0.002})
+    r = run(p, "energy.series", tags=["e0"], series="s", replace=True)
+    assert (r.replaced, r.energies_ev) == (["e0l"], [8333.0])
+    f = p.reload()
+    assert (f.find_scan("e0").series, f.find_scan("e0").energy_ev, f.energy.ref_ev) == ("s", 8333.0, 8333.0)
+
+
 def test_a_scan_with_no_dark_frame_is_refused(series, run_job):  # noqa: F811
     # The mean of no dark is NaN: the frames would come out all 0.
     with h5py.File(scans.find(series, "e2")[1], "r+") as f:

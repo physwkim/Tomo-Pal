@@ -30,7 +30,7 @@ class SeriesParams(Params):
     tags: list[str] = Field(min_length=1)
     series: Tag | None  # None takes the scans out of their series
     energies_ev: list[float] | None = None  # one per tag; default: each scan file's
-    replace: bool = False  # a scan of `series` at one of these energies leaves it, for the one put there
+    replace: bool = False  # a scan of `series` at one of these energies leaves it, for the one put there at its energy
 
 
 class SeriesResult(Result):
@@ -61,9 +61,10 @@ def series(ctx: Context, p: SeriesParams) -> SeriesResult:
     `energies_ev`, by default the energy its import recorded: a step scan's
     E0 setpoint, a fly scan's readback. A series holds each energy once:
     with `replace`, a scan of the series at one of these energies (to 0.01 eV,
-    as a stack names them) leaves it, which is how a scan energy.apply or
-    energy.light made is swapped back for the one it was made from, the
-    reference energy's too. `series` None takes the scans out of theirs."""
+    as a stack names them) leaves it and the scan put there takes its exact
+    energy, which is how a scan energy.apply or energy.light made is swapped
+    back for the one it was made from, the reference energy's too. `series`
+    None takes the scans out of theirs."""
     dup = sorted({t for t in p.tags if p.tags.count(t) > 1})
     if dup:
         raise Refused(f"tags: {dup} repeated")
@@ -77,24 +78,30 @@ def series(ctx: Context, p: SeriesParams) -> SeriesResult:
         raise Refused(f"energies_ev: {len(energies)} for {len(p.tags)} tags")
 
     replaced: list[str] = []
+    put: list[float] | None = None if energies is None else list(energies)
 
     def mutate(f: ProjectFile) -> None:
         missing = [t for t in p.tags if f.find_scan(t) is None]
         if missing:
             raise Refused(f"no scan {missing}")
         replaced.clear()
-        if p.replace and p.series is not None:
-            names = {f"{e:.2f}" for e in energies}
-            for s in f.scan:
-                if s.tag not in p.tags and s.series == p.series and f"{s.energy_ev:.2f}" in names:
-                    s.series = s.energy_ev = None
-                    replaced.append(s.tag)
+        at = None if energies is None else list(energies)
+        if p.replace and at is not None:
+            for i in range(len(p.tags)):
+                for s in f.scan:
+                    if s.tag not in p.tags and s.series == p.series and f"{s.energy_ev:.2f}" == f"{at[i]:.2f}":
+                        # Its place, at its energy: the reference, if it was, stays held.
+                        at[i] = s.energy_ev
+                        s.series = s.energy_ev = None
+                        replaced.append(s.tag)
         for i, t in enumerate(p.tags):
             s = f.find_scan(t)
-            s.series, s.energy_ev = p.series, None if energies is None else energies[i]
+            s.series, s.energy_ev = p.series, None if at is None else at[i]
+        if at is not None:
+            put[:] = at
 
     ctx.project.commit(mutate)
-    return SeriesResult(energies_ev=energies, replaced=replaced)
+    return SeriesResult(energies_ev=put, replaced=replaced)
 
 
 class ReferenceParams(Params):
