@@ -241,9 +241,11 @@ def regularised(
     [n] (`SOURCES`). `inside`: the particles measured on their cells; `others`:
     those cut by the valid region, measured on their own voxels.
     - line: the inside particles' `lines` with the neighbours' median; a cut
-      particle keeps its own line where measured at OWN_LINE_MIN energies
-      (within `smax` less SHIFT_SLACK_VOX), else takes the median line of the
-      inside particles within `reach_um` (FILL_NEAR of them), else the nearest's.
+      particle measured at OWN_LINE_MIN energies (within `smax` less
+      SHIFT_SLACK_VOX) takes its line as `lines` gives it among the cut ones:
+      the median of their own lines within `reach_um` where LINE_NEAR have
+      one, else its own; else it takes the median line of the inside
+      particles within `reach_um` (FILL_NEAR of them), else the nearest's.
     - per_energy: each particle's own shift where measured; else, at that
       energy, the robust affine fit of the inside particles' measured shifts
       over position, at its centre.
