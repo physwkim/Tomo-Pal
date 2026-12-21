@@ -172,7 +172,7 @@ def light(ctx: Context, p: LightParams) -> LightResult:
         with staged(out) as part:
             with h5py.File(path, "r") as src, h5py.File(part, "w") as dst:
                 ex0 = src["exchange"]
-                if "data_white" not in ex0 or "data_dark" not in ex0 or not ex0["data_white"].shape[0]:
+                if any(k not in ex0 or not ex0[k].shape[0] for k in ("data_white", "data_dark")):
                     raise Refused(f"scan {p.tag} has no flat or no dark frames")
                 ex = _copied(src, dst, {"data", "data_white"})
                 dark = ex0["data_dark"][()].astype(np.float32).mean(0)

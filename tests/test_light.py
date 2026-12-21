@@ -132,6 +132,16 @@ def test_light_writes_the_frames_less_the_light_and_takes_the_energys_place(seri
         dispatch.validate(op, {"tag": "e0", "new_tag": "e1l", "fraction": 0.002}, p)
 
 
+def test_a_scan_with_no_dark_frame_is_refused(series, run_job):  # noqa: F811
+    # The mean of no dark is NaN: the frames would come out all 0.
+    with h5py.File(scans.find(series, "e2")[1], "r+") as f:
+        del f["exchange/data_dark"]
+        f["exchange/data_dark"] = np.zeros((0, *SHAPE), "u2")
+    with pytest.raises(Refused, match="scan e2 has no flat or no dark frames"):
+        run_job(series, "energy.light", {"tag": "e2", "new_tag": "e2l", "fraction": 0.002})
+    assert series.reload().find_scan("e2l") is None
+
+
 def test_the_fraction_is_stated_never_assumed():
     # BL7C's 0.002 bounds its own setup's glow; another setup's is its own.
     with pytest.raises(ValidationError, match="fraction"):
