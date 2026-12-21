@@ -266,27 +266,29 @@ def apply(ctx: Context, p: ApplyParams) -> ApplyResult:
     axis = mid if xy is None else np.array([units.center_for_scan(orig, xy[1]), units.center_for_scan(orig, xy[0])])
     c = (axis - mid) @ M + mid  # the optical axis in the turned frame
     d = np.zeros((n, 2))
-    if p.curve is not None:
-        meta, dy, dx = _shifts(orig, opath, p.curve)
-        d = np.stack([dy, dx], 1)
-        was = float(meta["next_center_px"])
-    else:
-        was = orig.center_px
 
     def carried(full: float) -> float:
         return units.center_full(orig, c[1] + (units.center_for_scan(orig, full) - c[1]) / s)
 
-    if was is None:
-        center = {}
-    elif p.curve is not None:
-        center = _centered(ctx, carried(was), p.curve)
-    else:
-        last = orig.decisions[-1:]
-        center = {
+    by_curve = None
+    if p.curve is not None:
+        meta, dy, dx = _shifts(orig, opath, p.curve)
+        d = np.stack([dy, dx], 1)
+        by_curve = _centered(ctx, carried(float(meta["next_center_px"])), p.curve)
+
+    def center_of(o: Scan) -> dict[str, Any]:
+        """The new scan's center from the curve, else from `o`, the scan the
+        frames are read from as the project holds it when they are committed."""
+        if by_curve is not None:
+            return by_curve
+        if o.center_px is None:
+            return {}
+        was = o.center_px
+        return {
             "center_px": carried(was),
             "decisions": [
                 x.model_copy(update={"value": carried(was), "note": f"scan {source}'s {was:g} px at scale {s:.6g}"})
-                for x in last
+                for x in o.decisions[-1:]
             ],
         }
     a = (s * M)[None]
@@ -332,24 +334,27 @@ def apply(ctx: Context, p: ApplyParams) -> ApplyResult:
                 lambda e, n: ctx.progress(e / n, f"{e}/{n} frames"),
             )
             h5 = _relative(ctx, p.out)
-            entry = Scan(
-                tag=p.new_tag,
-                kind=orig.kind,
-                raw=orig.raw,
-                h5=h5,
-                bin=orig.bin,
-                group=scan.group,
-                series=scan.series,
-                energy_ev=scan.energy_ev,
-                **center,
-            )
-
             def mutate(f: ProjectFile) -> None:
                 # Rechecked under the lock: the series could have changed while the frames were written.
                 cur = place(f)
+                # A center decided of the frames' scan meanwhile goes with them.
+                put.append(
+                    Scan(
+                        tag=p.new_tag,
+                        kind=orig.kind,
+                        raw=orig.raw,
+                        h5=h5,
+                        bin=orig.bin,
+                        group=cur.group,
+                        series=scan.series,
+                        energy_ev=scan.energy_ev,
+                        **center_of(f.find_scan(source) or orig),
+                    )
+                )
                 cur.series = cur.energy_ev = None
-                _put(f, entry, p.overwrite)
+                _put(f, put[-1], p.overwrite)
 
+            put: list[Scan] = []
             ctx.project.commit(mutate, {out: part})
     return ApplyResult(
         tag=p.new_tag,
@@ -358,7 +363,7 @@ def apply(ctx: Context, p: ApplyParams) -> ApplyResult:
         source=source,
         scale=s,
         roll_deg=p.roll_deg,
-        center_px=center.get("center_px"),
+        center_px=put[-1].center_px,
         artifacts=[p.out],
     )
 

@@ -164,6 +164,22 @@ def test_a_series_lit_at_some_energies_alone_is_not_registered(series, run_job):
         dispatch.validate(reg, {"series": "s"}, p)
 
 
+def test_a_center_decided_while_the_frames_are_written_goes_with_them(series, run_job, monkeypatch):  # noqa: F811
+    p = series
+    (p.work_dir / "e.png").write_bytes(b"")
+    real = lt.subtracted
+
+    def deciding(*a, **k):
+        if p.reload().find_scan("e1").center_px is None:
+            run(p, "scan.decide", tag="e1", field="center_px", value=60.5, evidence=["e.png"], method="halves")
+        return real(*a, **k)
+
+    monkeypatch.setattr(lt, "subtracted", deciding)
+    r = run_job(p, "energy.light", {"tag": "e1", "new_tag": "e1l", "fraction": 0.002})
+    s = p.reload().find_scan("e1l")
+    assert r.center_px == s.center_px == 60.5 and [(d.value, d.method) for d in s.decisions] == [(60.5, "halves")]
+
+
 def test_a_scan_with_no_dark_frame_is_refused(series, run_job):  # noqa: F811
     # The mean of no dark is NaN: the frames would come out all 0.
     with h5py.File(scans.find(series, "e2")[1], "r+") as f:

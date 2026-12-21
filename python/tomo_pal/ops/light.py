@@ -208,9 +208,12 @@ def light(ctx: Context, p: LightParams) -> LightResult:
 
             def mutate(f: ProjectFile) -> None:
                 cur = place(f)
+                # What was decided of `tag` while its frames were written goes with them.
+                put.append(entry.model_copy(update={"group": cur.group, "center_px": cur.center_px, "decisions": list(cur.decisions)}))
                 cur.series = cur.energy_ev = None
-                _put(f, entry, p.overwrite)
+                _put(f, put[-1], p.overwrite)
 
+            put: list[Scan] = []
             ctx.project.commit(mutate, {out: part})
     return LightResult(
         tag=p.new_tag,
@@ -225,6 +228,6 @@ def light(ctx: Context, p: LightParams) -> LightResult:
         flats=flats,
         floored_frames=held["data"] / max(total["data"], 1),
         floored_flats=held["data_white"] / max(total["data_white"], 1),
-        center_px=scan.center_px,
+        center_px=put[-1].center_px,
         artifacts=[p.out],
     )

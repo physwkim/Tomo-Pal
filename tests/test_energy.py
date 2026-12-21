@@ -179,6 +179,25 @@ def energies(project):
     return project
 
 
+def test_a_center_decided_while_an_energy_is_moved_goes_with_its_frames(energies, run_job, monkeypatch):
+    p = energies
+    run(p, "energy.optics", magnification=25.0, optical_axis_px=(70.5, 30.5))
+    run(p, "energy.reference", ref_ev=6000.0)
+    s = scales(p.reload(), "s")["hi"]
+    (p.work_dir / "e.png").write_bytes(b"")
+    real = energy_ops._write_moved
+
+    def deciding(*a, **k):
+        run(p, "scan.decide", tag="hi", field="center_px", value=60.5, evidence=["e.png"], method="halves")
+        return real(*a, **k)
+
+    monkeypatch.setattr(energy_ops, "_write_moved", deciding)
+    r = run_job(p, "energy.apply", {"tag": "hi", "new_tag": "hi_m"})
+    hi_m = p.reload().find_scan("hi_m")
+    assert r.center_px == hi_m.center_px == pytest.approx(2 * (35 + (30 - 35) / s) + 0.5, rel=1e-12)
+    assert [d.method for d in hi_m.decisions] == ["halves"]
+
+
 def test_an_energy_is_written_at_the_references_magnification_about_the_optical_axis(energies, run_job):
     p = energies
     with pytest.raises(Refused, match="magnification is unstated: state it with energy.optics"):
