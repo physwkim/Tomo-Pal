@@ -26,7 +26,7 @@ from tomo_pal.dispatch import Context
 from tomo_pal.ops import drift, planeair, shiftfit
 from tomo_pal.ops.energy import StackParams, StackResult, _stack_reads, _stamp, registered_volumes, stack_keys, stack_path, stacked
 from tomo_pal.ops.particles import _table
-from tomo_pal.ops.registry import InPath, OptOutPath, OutputParams, Result, op
+from tomo_pal.ops.registry import LAMINO, InPath, OptOutPath, OutputParams, Result, op
 from tomo_pal.ops.volume import _seen
 from tomo_pal.project import Project, Tag
 
@@ -212,6 +212,7 @@ def _read(path: Path, key: str, median_px: int) -> np.ndarray:
     result=CorrectResult,
     default_out=_correct_out,
     bind=_bind_correct,
+    kinds=LAMINO,
     xanes=True,
     reads=_reads,
     scans=(),
@@ -493,6 +494,7 @@ def _measured(project: Project, series: str, table: str, E: np.ndarray, n: int) 
     result=ShiftResult,
     default_out=_shift_out,
     bind=_bind_shift,
+    kinds=LAMINO,
     xanes=True,
     reads=_reads,
     scans=(),
