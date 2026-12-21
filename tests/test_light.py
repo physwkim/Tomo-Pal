@@ -150,6 +150,20 @@ def test_the_frames_a_lit_moved_scan_was_moved_from_are_not_read_again(series, r
         curve._refuse_corrected(scans.find(p, "e1l")[1], "e1l")
 
 
+def test_a_series_lit_at_some_energies_alone_is_not_registered(series, run_job):  # noqa: F811
+    p = series
+    reg = REGISTRY["energy.register"]
+    with pytest.raises(Refused, match="the reference energy is undecided"):
+        dispatch.validate(reg, {"series": "s"}, p)  # no light taken off any: on to the next check
+    run_job(p, "energy.light", {"tag": "e1", "new_tag": "e1l", "fraction": 0.002})
+    with pytest.raises(Refused, match=r"series s's scans differ in the light taken off them: e0 \(none\), e1l \(fraction 0.002, keep 0.3\)"):
+        dispatch.validate(reg, {"series": "s"}, p)
+    for t in ("e0", "e2", "e3"):
+        run_job(p, "energy.light", {"tag": t, "new_tag": f"{t}l", "fraction": 0.002})
+    with pytest.raises(Refused, match="the reference energy is undecided"):
+        dispatch.validate(reg, {"series": "s"}, p)
+
+
 def test_a_scan_with_no_dark_frame_is_refused(series, run_job):  # noqa: F811
     # The mean of no dark is NaN: the frames would come out all 0.
     with h5py.File(scans.find(series, "e2")[1], "r+") as f:
