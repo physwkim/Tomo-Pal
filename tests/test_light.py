@@ -88,8 +88,8 @@ def test_no_pixel_loses_more_than_its_share_and_those_held_are_counted():
     frames = np.array([[[100 + 1000, 100 + 100], [100 + 20, 100]]], "u2")
     g = np.full((2, 2), 80.0, np.float32)
     out, held = lt.subtracted(frames, dark, g)
-    # 1000 -> 920; 100 keeps 30 (not 20); 20 keeps 6 (not -60); a pixel at the dark stays there.
-    assert out.tolist() == [[[1020, 130], [106, 100]]] and held == 3
+    # 1000 -> 920; 100 keeps 30 (not 20); 20 keeps 6 (not -60); a pixel at the dark stays there, not held: it has no signal to keep.
+    assert out.tolist() == [[[1020, 130], [106, 100]]] and held == 2
     assert lt.subtracted(frames.astype("f4"), dark, g)[0].dtype == np.float32
 
 
@@ -110,13 +110,14 @@ def test_a_chunk_is_taken_in_under_three_of_its_float_copies():
 
 def test_a_pixel_under_the_dark_is_never_raised():
     # Dark corners outside the beam read under the mean dark: no light is taken there, none is held.
-    dark = np.full((1, 2), 100.0, np.float32)
-    frames = np.array([[[90, 97]]], "u2")
-    out, held = lt.subtracted(frames, dark, np.zeros((1, 2), np.float32))
-    assert out.tolist() == [[[90, 97]]] and held == 0
-    # Where light is taken, a pixel with no signal over the dark keeps what it read: none held at keep.
-    out, held = lt.subtracted(frames, dark, np.full((1, 2), 5.0, np.float32))
-    assert out.tolist() == [[[90, 97]]] and held == 0
+    dark = np.full((1, 4), 100.0, np.float32)
+    frames = np.array([[[90, 97, 100, 102]]], "u2")
+    out, held = lt.subtracted(frames, dark, np.zeros((1, 4), np.float32))
+    assert out.tolist() == [[[90, 97, 100, 102]]] and held == 0
+    # Where light is taken, a pixel with no signal over the dark (under it or at it) keeps what it read and is not
+    # held at keep; one over it is.
+    out, held = lt.subtracted(frames, dark, np.full((1, 4), 5.0, np.float32))
+    assert out.tolist() == [[[90, 97, 100, 101]]] and held == 1
     assert (lt.added_light(np.array([[-5.0, 1000.0]]), 0.002) == [[0, 2.0]]).all()
 
 
