@@ -285,6 +285,26 @@ def test_lines_take_the_neighbours_median_and_a_cut_particle_its_own_or_its_neig
     assert not L[nE - 1].any()
 
 
+def test_a_particle_with_no_line_of_its_own_is_no_neighbour_of_a_median():
+    # One measured particle among five unmeasured ones within 15 um, cut ones and inside ones alike:
+    # the median of their lines was 0, the unmeasured ones' lines, and the measured one moved by it.
+    nE, n = 8, 13
+    x = np.arange(nE)
+    pos = np.zeros((n, 3))
+    pos[1:7, 2] = np.arange(6) * 1.0  # inside, 1 measured, 2..6 not
+    pos[7:13, 2] = 50 + np.arange(6) * 1.0  # cut, 7 measured, 8..12 not
+    S = np.zeros((nE, n, 3), np.float32)
+    S[:, 1, 0] = 0.2 * (nE - 1 - x)
+    S[:, 7, 0] = 0.3 * (nE - 1 - x)
+    ok = np.zeros((nE, n), bool)
+    ok[:, [1, 7]] = True
+    L, src = drift.regularised(S, ok, range(1, 7), range(7, 13), nE - 1, pos, 1.0, "line")
+    assert np.allclose(L[:, 1, 0], 0.2 * (nE - 1 - x), atol=1e-5) and src[1] == drift.OWN
+    assert np.allclose(L[:, 7, 0], 0.3 * (nE - 1 - x), atol=1e-5) and src[7] == drift.OWN
+    # The unmeasured inside ones have no five lines to take the median of: none, as said.
+    assert (src[2:7] == drift.NONE).all() and not L[:, 2:7].any()
+
+
 def test_the_field_moves_a_particle_and_its_cell_back(ph):
     s = np.zeros((len(E), len(ph.C), 3))
     s[0, :, 0] = 0.4

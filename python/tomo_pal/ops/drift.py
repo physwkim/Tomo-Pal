@@ -164,18 +164,23 @@ def good(m: dict[str, np.ndarray], fit_min: float = FIT_MIN) -> np.ndarray:
     return m["ok"] & (m["r2"] > fit_min) & np.isfinite(m["shift"]).all(-1)
 
 
-def lines(S: np.ndarray, ok: np.ndarray, ids, ref: int, pos_um: np.ndarray | None = None, reach_um: float = REACH_UM, off: float = LINE_OFF_VOX) -> np.ndarray:
+def lines(
+    S: np.ndarray, ok: np.ndarray, ids, ref: int, pos_um: np.ndarray | None = None, reach_um: float = REACH_UM, off: float = LINE_OFF_VOX
+) -> tuple[np.ndarray, np.ndarray]:
     """[nE, n, 3]: per particle of `ids` and axis, the straight line over
     the energy index through its shifts `S` [nE, n, 3] where `ok` [nE, n]
     (fitted again without the points off it by more than `off` voxel and three
     times the median; 0 with fewer than LINE_MIN), zero at energy `ref`. With
-    positions `pos_um` [n, 3], each line is then the median of the lines of
-    the particles of `ids` within `reach_um` of it, itself included, where
-    there are LINE_NEAR."""
+    positions `pos_um` [n, 3], each line is then the median of the own lines
+    of the particles of `ids` within `reach_um` of it, itself included, where
+    there are LINE_NEAR: a particle with no line of its own is none of them.
+    And [n], where each particle's line came from: OWN, NEIGHBOURS or NONE."""
     nE = S.shape[0]
     x = np.arange(nE, dtype=float)
     L = np.zeros(S.shape, np.float32)
+    how = np.full(S.shape[1], NONE, np.int8)
     for j in ids:
+        fitted = 0
         for q in range(3):
             y = S[:, j, q].astype(float)
             w = ok[:, j] & np.isfinite(y)
@@ -187,20 +192,24 @@ def lines(S: np.ndarray, ok: np.ndarray, ids, ref: int, pos_um: np.ndarray | Non
             if w2.sum() >= LINE_MIN:
                 cf = np.polyfit(x[w2], y[w2], 1)
             L[:, j, q] = np.polyval(cf, x)
+            fitted += 1
+        if fitted == 3:
+            how[j] = OWN
     L[ref] = 0.0
     if pos_um is None or reach_um <= 0:
-        return L
+        return L, how
     idl = np.array([j for j in ids if np.isfinite(pos_um[j]).all()], int)
-    if not idl.size:
-        return L
-    P = pos_um[idl]
-    tree = cKDTree(P)
+    lined = idl[how[idl] == OWN] if idl.size else idl
+    if not lined.size:
+        return L, how
+    tree = cKDTree(pos_um[lined])
     smoothed = L.copy()
-    for k, j in enumerate(idl):
-        nb = idl[tree.query_ball_point(P[k], reach_um)]
+    for j in idl:
+        nb = lined[tree.query_ball_point(pos_um[j], reach_um)]
         if len(nb) >= LINE_NEAR:
             smoothed[:, j] = np.median(L[:, nb], axis=1)
-    return smoothed
+            how[j] = NEIGHBOURS
+    return smoothed, how
 
 
 def _robust(X: np.ndarray, y: np.ndarray, it: int = 6) -> np.ndarray:
@@ -246,12 +255,11 @@ def regularised(
     src = np.zeros(n, np.int8)
     oko = ok & (np.abs(np.nan_to_num(S, nan=np.inf)).max(-1) < smax - SHIFT_SLACK_VOX * scale)
     if mode == "line":
-        L = lines(S, ok, inside, ref, pos_um, reach_um, LINE_OFF_VOX * scale)
-        idl = np.array([j for j in inside if np.isfinite(pos_um[j]).all()], int)
+        L, how = lines(S, ok, inside, ref, pos_um, reach_um, LINE_OFF_VOX * scale)
+        src[inside] = how[inside]
+        # A cut particle without a line of its own takes those of the inside particles that hold one.
+        idl = np.array([j for j in inside if how[j] != NONE and np.isfinite(pos_um[j]).all()], int)
         tree = cKDTree(pos_um[idl]) if idl.size else None
-        for j in inside:
-            near = len(tree.query_ball_point(pos_um[j], reach_um)) if tree is not None and np.isfinite(pos_um[j]).all() else 0
-            src[j] = NEIGHBOURS if near >= LINE_NEAR else OWN if ok[:, j].sum() >= LINE_MIN else NONE
         if tree is not None:
             for j in others:
                 if not np.isfinite(pos_um[j]).all():
@@ -263,11 +271,11 @@ def regularised(
                 else:
                     L[:, j] = L[:, idl[tree.query(pos_um[j])[1]]]
                     src[j] = NEAREST
-        Lo = lines(S, oko, others, ref, pos_um, reach_um, LINE_OFF_VOX * scale)
+        Lo, how_o = lines(S, oko, others, ref, pos_um, reach_um, LINE_OFF_VOX * scale)
         for j in others:
             if oko[:, j].sum() >= OWN_LINE_MIN:
                 L[:, j] = Lo[:, j]
-                src[j] = OWN
+                src[j] = how_o[j]
         return L, src
     L = np.zeros(S.shape, np.float32)
     ctr = np.nanmax(pos_vox, 0) / 2 if np.isfinite(pos_vox).any() else np.zeros(3)
