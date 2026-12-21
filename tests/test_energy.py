@@ -94,6 +94,12 @@ def test_the_reference_is_an_energy_a_series_holds(xanes):
     with pytest.raises(ValidationError, match="ref_ev 8350.05 eV: no series holds it"):
         run(xanes, "energy.series", tags=["b"], series=None)
     assert xanes.reload().energy.ref_ev == 8350.05
+    # Swapped in one step, it stays held: c takes b's place, the reference's.
+    with pytest.raises(ValidationError, match="series s holds 8350.05 eV twice"):
+        run(xanes, "energy.series", tags=["c"], series="s", energies_ev=[8350.05])
+    assert run(xanes, "energy.series", tags=["c"], series="s", energies_ev=[8350.05], replace=True).replaced == ["b"]
+    assert [(s.tag, s.series, s.energy_ev) for s in xanes.reload().scan] == [("a", "s", 8333.0), ("b", None, None), ("c", "s", 8350.05)]
+    assert run(xanes, "energy.series", tags=["b"], series="s", energies_ev=[8350.05], replace=True).replaced == ["c"]
     assert run(xanes, "energy.reference", ref_ev=None).previous_ev == 8350.05
     run(xanes, "energy.series", tags=["b"], series=None)
 

@@ -180,6 +180,17 @@ def test_a_center_decided_while_the_frames_are_written_goes_with_them(series, ru
     assert r.center_px == s.center_px == 60.5 and [(d.value, d.method) for d in s.decisions] == [(60.5, "halves")]
 
 
+def test_the_scan_the_light_was_taken_off_is_put_back(series, run_job):  # noqa: F811
+    # The reference energy's too: energy.series swaps it back in one step.
+    p = series
+    run(p, "energy.reference", ref_ev=8347.0)
+    run_job(p, "energy.light", {"tag": "e1", "new_tag": "e1l", "fraction": 0.002})
+    assert run(p, "energy.series", tags=["e1"], series="s", energies_ev=[8347.0], replace=True).replaced == ["e1l"]
+    f = p.reload()
+    assert (f.find_scan("e1").series, f.find_scan("e1").energy_ev, f.find_scan("e1l").series) == ("s", 8347.0, None)
+    assert f.energy.ref_ev == 8347.0
+
+
 def test_a_scan_with_no_dark_frame_is_refused(series, run_job):  # noqa: F811
     # The mean of no dark is NaN: the frames would come out all 0.
     with h5py.File(scans.find(series, "e2")[1], "r+") as f:
