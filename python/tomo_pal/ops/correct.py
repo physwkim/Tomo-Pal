@@ -439,10 +439,15 @@ def _shift_out(p: ShiftParams, _: Project) -> dict[str, str]:
     return {"out": f"artifacts/{p.series}_chem_shift{'' if p.corrected else '_raw'}.h5"}
 
 
-def _to_shift(project: Project, p: ShiftParams) -> tuple[StackResult, Path, float]:
+def _to_shift(project: Project, p: ShiftParams) -> tuple[StackResult, Path, float, tuple[int, int] | None]:
+    """The stack chem.shift maps, its path, the table's voxel and the air
+    rule (air_gap_vox, air_min_vox) chem.correct took on it; None for the
+    plain stack."""
     stack, path = stacked(project, p.series)
+    air = None
     if p.corrected:
         r, path = corrected(project, p.series)
+        air = r.air_gap_vox, r.air_min_vox
         if list(r.table) != list(_stamp(Path(p.table))):
             raise Refused(
                 f"series {p.series}'s corrected stack moved the particles of another table than {Path(p.table).name}: "
@@ -467,7 +472,7 @@ def _to_shift(project: Project, p: ShiftParams) -> tuple[StackResult, Path, floa
             raise Refused(f"the template has {len(p.template)} values, the stack {len(E)} energies: give template_ev")
         if not (at[0] <= E[0] + 1 and at[-1] >= E[-1] - 1):
             raise Refused(f"the template's energies {at[0]:g}..{at[-1]:g} eV do not span the stack's {E[0]:g}..{E[-1]:g} eV")
-    return stack, path, voxel_um
+    return stack, path, voxel_um, air
 
 
 def _raw_slope(project: Project, series: str, table: str, valid: np.ndarray, mask: np.ndarray, pattern) -> float | None:
@@ -570,7 +575,7 @@ def shift(ctx: Context, p: ShiftParams) -> ShiftResult:
     contact mask with each surface voxel's distance to another particle and
     every voxel's own depth, the particle table and the checks."""
     ctx.project.reload()
-    stack, path, voxel_um = _to_shift(ctx.project, p)
+    stack, path, voxel_um, air = _to_shift(ctx.project, p)
     lab = _labels(p.table)
     stamp = _stamp(path)
     E, keys = _energies(path)
@@ -593,9 +598,10 @@ def shift(ctx: Context, p: ShiftParams) -> ShiftResult:
         V[i] = v[m]
         if i == 0:
             first = v
-    # Density: the first energy's grey with each slice's air at 0 (again, where the stack had it done: no change).
+    # Density: the first energy's grey with each slice's air at 0, by chem.correct's air rule on its stack.
+    gap, least = air or (planeair.gap_vox(voxel_um), planeair.min_vox(voxel_um))
     try:
-        rho_grey = planeair.zeroed(first, planeair.air_mask(lab, valid, planeair.gap_vox(voxel_um)), planeair.min_vox(voxel_um))[0][m]
+        rho_grey = planeair.zeroed(first, planeair.air_mask(lab, valid, gap), least)[0][m]
     except ValueError:
         rho_grey = first[m]
     del first

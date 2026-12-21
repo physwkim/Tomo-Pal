@@ -690,7 +690,7 @@ def _table(project, box, voxel_um=0.54, series="s"):
 
 
 @pytest.mark.slow
-def test_the_stack_is_corrected_and_mapped_in_the_valid_region_alone(stacked, run_job):  # noqa: F811
+def test_the_stack_is_corrected_and_mapped_in_the_valid_region_alone(stacked, run_job, monkeypatch):  # noqa: F811
     project, box = stacked
     table, lab = _table(project, box)
     with pytest.raises(Refused, match="no corrected stack"):
@@ -770,6 +770,14 @@ def test_the_stack_is_corrected_and_mapped_in_the_valid_region_alone(stacked, ru
         meta["table"] = [meta["table"][0] + 1, meta["table"][1]]
         h.attrs["meta"] = json.dumps(meta)
     assert _raw_slope(project, "s", table, caps, lab > 0, again) is None
+    # The density's air is the one chem.correct zeroed its stack on; the plain stack's is BL7C v1's.
+    run_job(project, "chem.correct", {"series": "s", "table": table, "z_margin_um": 0.0, "air_gap_vox": 6, "air_min_vox": 300, "overwrite": True})
+    used, zeroed = [], planeair.zeroed
+    monkeypatch.setattr(planeair, "zeroed", lambda v, air, least: used.append((air, least)) or zeroed(v, air, least))
+    run_job(project, "chem.shift", {**shift, "overwrite": True})
+    run_job(project, "chem.shift", {**shift, "corrected": False, "overwrite": True})
+    monkeypatch.undo()
+    assert [(np.array_equal(a, planeair.air_mask(lab, caps, g)), k) for (a, k), g in zip(used, (6, 4))] == [(True, 300), (True, 500)]
     f = run_job(project, "chem.fit", {**FIT, "corrected": True})
     assert Path(f.artifacts[0]).name == "s_chem_fit_wl_quad5_cor.h5" and fit_holds(project, Path(f.artifacts[0]))
     # A fit of the corrected stack is not chem.texture's base: that is the plain stack's.
