@@ -109,10 +109,10 @@ def corrected(project: Project, series: str) -> tuple[CorrectResult, Path]:
     return r, path
 
 
-def _labels(project: Project, series: str, table: str) -> tuple[np.ndarray, float, tuple[int, int]]:
-    """particles.table `table`'s labels on series `series`' stack, its
-    voxel and its stamp; refused where the table is of another series or an
-    earlier stack."""
+def _checked_table(project: Project, series: str, table: str, shape: tuple[int, ...]) -> tuple[float, tuple[int, int]]:
+    """particles.table `table`'s voxel and stamp; refused where the table is
+    of another series or an earlier stack, or its labels are not of the
+    stack's `shape`. Reads no label: a submit checks this."""
     meta = _table(Path(table))
     if meta["series"] != series:
         raise Refused(f"{Path(table).name} is a table of series {meta['series']}, not {series}")
@@ -122,8 +122,15 @@ def _labels(project: Project, series: str, table: str) -> tuple[np.ndarray, floa
     with h5py.File(table, "r") as f:
         if "labels" not in f:
             raise Refused(f"{Path(table).name} holds no labels")
-        lab = f["labels"][()].astype(np.int32)
-    return lab, float(meta["voxel_um"]), _stamp(Path(table))
+        got = f["labels"].shape
+    if got != tuple(shape):
+        raise Refused(f"{Path(table).name}'s labels are {got}, the stack {tuple(shape)}: table it again with particles.table")
+    return float(meta["voxel_um"]), _stamp(Path(table))
+
+
+def _labels(table: str) -> np.ndarray:
+    with h5py.File(table, "r") as f:
+        return f["labels"][()].astype(np.int32)
 
 
 def table_ncm(table: str, n: int) -> np.ndarray:
@@ -191,15 +198,13 @@ def _ref_index(project: Project, stack: StackResult, E: np.ndarray, ref_ev: floa
     return i
 
 
-def _to_correct(project: Project, p: CorrectParams) -> tuple[StackResult, Path, np.ndarray, float, tuple[int, int], int]:
+def _to_correct(project: Project, p: CorrectParams) -> tuple[StackResult, Path, float, tuple[int, int], int]:
     stack, path = stacked(project, p.series)
-    lab, voxel_um, tstamp = _labels(project, p.series, p.table)
     E, keys = _energies(path)
     with h5py.File(path, "r") as h:
         shape = h[f"reconstructions/{keys[0]}"].shape
-    if lab.shape != shape:
-        raise Refused(f"{Path(p.table).name}'s labels are {lab.shape}, the stack {shape}: table it again with particles.table")
-    return stack, path, lab, voxel_um, tstamp, _ref_index(project, stack, E, p.ref_ev)
+    voxel_um, tstamp = _checked_table(project, p.series, p.table, shape)
+    return stack, path, voxel_um, tstamp, _ref_index(project, stack, E, p.ref_ev)
 
 
 def _bind_correct(p: CorrectParams, project: Project) -> CorrectParams:
@@ -265,7 +270,8 @@ def correct(ctx: Context, p: CorrectParams) -> CorrectResult:
     chem.shift read, with the air levels, the measured and applied shifts and
     where each came from."""
     ctx.project.reload()
-    stack, path, lab, voxel_um, tstamp, ir = _to_correct(ctx.project, p)
+    stack, path, voxel_um, tstamp, ir = _to_correct(ctx.project, p)
+    lab = _labels(p.table)
     E, keys = _energies(path)
     valid = valid_region(ctx.project, p.series, stack, voxel_um, p.z_margin_um, p.full_disk)
     n = int(lab.max()) + 1
@@ -432,9 +438,8 @@ def _shift_out(p: ShiftParams, _: Project) -> dict[str, str]:
     return {"out": f"artifacts/{p.series}_chem_shift{'' if p.corrected else '_raw'}.h5"}
 
 
-def _to_shift(project: Project, p: ShiftParams) -> tuple[StackResult, Path, np.ndarray, float]:
+def _to_shift(project: Project, p: ShiftParams) -> tuple[StackResult, Path, float]:
     stack, path = stacked(project, p.series)
-    lab, voxel_um, _ = _labels(project, p.series, p.table)
     if p.corrected:
         r, path = corrected(project, p.series)
         if list(r.table) != list(_stamp(Path(p.table))):
@@ -454,15 +459,14 @@ def _to_shift(project: Project, p: ShiftParams) -> tuple[StackResult, Path, np.n
     E, keys = _energies(path)
     with h5py.File(path, "r") as h:
         shape = h[f"reconstructions/{keys[0]}"].shape
-    if lab.shape != shape:
-        raise Refused(f"{Path(p.table).name}'s labels are {lab.shape}, the stack {shape}: table it again with particles.table")
+    voxel_um, _ = _checked_table(project, p.series, p.table, shape)
     if p.template is not None:
         at = np.array(p.template_ev if p.template_ev is not None else E)
         if p.template_ev is None and len(p.template) != len(E):
             raise Refused(f"the template has {len(p.template)} values, the stack {len(E)} energies: give template_ev")
         if not (at[0] <= E[0] + 1 and at[-1] >= E[-1] - 1):
             raise Refused(f"the template's energies {at[0]:g}..{at[-1]:g} eV do not span the stack's {E[0]:g}..{E[-1]:g} eV")
-    return stack, path, lab, voxel_um
+    return stack, path, voxel_um
 
 
 def _raw_slope(project: Project, series: str, mask: np.ndarray | None = None, pattern=None) -> float | None:
@@ -563,7 +567,8 @@ def shift(ctx: Context, p: ShiftParams) -> ShiftResult:
     contact mask with each surface voxel's distance to another particle and
     every voxel's own depth, the particle table and the checks."""
     ctx.project.reload()
-    stack, path, lab, voxel_um = _to_shift(ctx.project, p)
+    stack, path, voxel_um = _to_shift(ctx.project, p)
+    lab = _labels(p.table)
     stamp = _stamp(path)
     E, keys = _energies(path)
     valid = valid_region(ctx.project, p.series, stack, voxel_um, p.z_margin_um, p.full_disk)

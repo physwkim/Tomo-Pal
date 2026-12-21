@@ -4,6 +4,7 @@ laminography phantom (its missing cone of 20 degrees and each slice's mean
 removed, as tomoxide's reconstruction loses them)."""
 
 import json
+import tracemalloc
 from pathlib import Path
 
 import h5py
@@ -812,6 +813,23 @@ def test_a_planted_shift_of_one_energy_is_moved_back(stacked, run_job):  # noqa:
     off, back = np.sqrt(((moved - want)[near] ** 2).mean()), np.sqrt(((got - want)[near] ** 2).mean())
     assert back < 0.2 * off
     assert r.inside == 1
+
+
+@pytest.mark.slow
+def test_a_submit_checks_the_tables_labels_without_reading_them(stacked):  # noqa: F811
+    # 800 MB of labels, none of it written: a submit that read them would hold it all.
+    project, box = stacked
+    table, _ = _table(project, box)
+    with h5py.File(table, "r+") as f:
+        del f["labels"]
+        f.create_dataset("labels", (200, 1024, 1024), "i4", chunks=(1, 1024, 1024))
+    for name, params in (("chem.correct", {}), ("chem.shift", {"corrected": False})):
+        tracemalloc.start()
+        with pytest.raises(Refused, match=r"labels are \(200, 1024, 1024\), the stack"):
+            dispatch.validate(REGISTRY[name], {"series": "s", "table": table, **params}, project)
+        peak = tracemalloc.get_traced_memory()[1]
+        tracemalloc.stop()
+        assert peak < 50e6, name
 
 
 @pytest.mark.slow
