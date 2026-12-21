@@ -10,6 +10,7 @@ import h5py
 import numpy as np
 import pytest
 from pydantic import ValidationError
+from scipy import ndimage
 from test_chem import EV, FIT, _model, _mu, stacked  # noqa: F401  (stacked: the fixture)
 
 from tomo_pal import Refused
@@ -735,6 +736,36 @@ def test_the_stack_is_corrected_and_mapped_in_the_valid_region_alone(stacked, ru
     with pytest.raises(Refused, match="of an earlier stack"):
         run_job(project, "chem.shift", {**shift, "overwrite": True})
     assert not fit_holds(project, Path(f.artifacts[0]))
+
+
+@pytest.mark.slow
+def test_a_planted_shift_of_one_energy_is_moved_back(stacked, run_job):  # noqa: F811
+    # The whole stack of one energy 1 voxel down in z: chem.correct measures it on every particle
+    # and writes that energy as it writes the unshifted stack's.
+    project, box = stacked
+    table, lab = _table(project, box)
+    params = {"series": "s", "table": table, "z_margin_um": 0.0}
+    run_job(project, "chem.correct", params)
+    path = corrected_path(project, "s")
+    k = f"{EV[-1]:.2f}"
+    with h5py.File(path, "r") as f:
+        want = f[f"reconstructions/{k}"][()]
+    stack = project.work_dir / "artifacts/s_stack.h5"
+    with h5py.File(stack, "r+") as f:
+        v = f[f"reconstructions/{k}"]
+        plain = v[()]
+        v[...] = ndimage.shift(plain, (1.0, 0.0, 0.0), order=1, mode="nearest")
+    table, _ = _table(project, box)
+    r = run_job(project, "chem.correct", {**params, "table": table, "overwrite": True})
+    with h5py.File(path, "r") as f:
+        got, S, ok = f[f"reconstructions/{k}"][()], f["measured"][()], f["measured_ok"][()].astype(bool)
+    i = list(EV).index(EV[-1])
+    assert ok[i, 2] and S[i, 2] == pytest.approx([-1.0, 0.0, 0.0], abs=0.1)  # the bead, whole in the valid region
+    near = ndimage.binary_dilation(lab == 2, iterations=2)
+    moved = ndimage.shift(want, (1.0, 0.0, 0.0), order=1, mode="nearest")
+    off, back = np.sqrt(((moved - want)[near] ** 2).mean()), np.sqrt(((got - want)[near] ** 2).mean())
+    assert back < 0.2 * off
+    assert r.inside == 1
 
 
 @pytest.mark.slow
