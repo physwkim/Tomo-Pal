@@ -602,6 +602,11 @@ def _base_fit(project: Project, series: str, at: Path | None = None) -> Path:
     `at` or else its newest, while it is of the stack as that stands."""
     found = fits(project, series, dichroism=False, box=None, corrected=False)
     if not found:
+        if fits(project, series, dichroism=False, box=None, corrected=True):
+            raise Refused(
+                f"series {series} has fits of chem.correct's stack only: "
+                "the texture builds on one of energy.stack's, chem.fit with corrected false"
+            )
         raise Refused(f"series {series} has no fit: fit it with chem.fit")
     base = found[0] if at is None else next((q for q in found if q.resolve() == at.resolve()), None)
     if base is None:

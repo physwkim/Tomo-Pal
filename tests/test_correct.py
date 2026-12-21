@@ -771,7 +771,7 @@ def test_the_stack_is_corrected_and_mapped_in_the_valid_region_alone(stacked, ru
     f = run_job(project, "chem.fit", {**FIT, "corrected": True})
     assert Path(f.artifacts[0]).name == "s_chem_fit_wl_quad5_cor.h5" and fit_holds(project, Path(f.artifacts[0]))
     # A fit of the corrected stack is not chem.texture's base: that is the plain stack's.
-    with pytest.raises(Refused, match="has no fit"):
+    with pytest.raises(Refused, match="series s has fits of chem.correct's stack only: the texture builds on one of energy.stack's"):
         texture._base_fit(project, "s")
     # The table made again: the corrected stack moved the particles of the one before.
     _table(project, box)
