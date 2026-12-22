@@ -511,6 +511,13 @@ def test_the_particle_layer_is_held_where_valid_slices_reach_past_it():
     assert planeair.layer(np.zeros_like(lab), valid) is None and planeair.layer(lab, np.zeros(lab.shape, bool)) is None
 
 
+def test_step_0_is_decided_wherever_the_margins_decide_it():
+    # The room is 0 slices and more: a margin under the spare fails whatever an unmeasured room is.
+    assert planeair.held((4, 9), 1, 3) is True and planeair.held((3, 9), 1, 3) is False
+    assert planeair.held((2, 9), None, 3) is False and planeair.held((3, 9), None, 3) is None
+    assert planeair.held(None, 1, 3) is None and planeair.held(None, None, 3, disk=False) is False
+
+
 def test_pores_and_their_walls_keep_their_um_on_finer_voxels():
     lab = np.zeros((48, 48, 48), np.int32)
     z, y, x = np.indices(lab.shape)
@@ -880,7 +887,8 @@ def test_a_shift_not_measured_is_unknown_not_zero(stacked, run_job):  # noqa: F8
         r = run_job(project, "chem.correct", {"series": "s", "table": table, "z_margin_um": 0.0, "overwrite": True, **more})
         ref = None if r.ref_ev is None else r.energies_ev.index(r.ref_ev)
         assert all(m is None for i, m in enumerate(r.shift_median_vox) if i != ref) and None in r.shift_rms_vox, more
-        assert r.layer_margin_slices is not None and (r.layer_shift_slices, r.layer_held) == (None, None), more
+        # The full disk cuts this layer (margins under 0): it fails whatever the room is.
+        assert min(r.layer_margin_slices) < 3 and (r.layer_shift_slices, r.layer_held) == (None, False), more
 
 
 @pytest.mark.slow

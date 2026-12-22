@@ -82,7 +82,7 @@ class CorrectResult(Result):
     layer_slices: tuple[int, int] | None = None  # the particle layer: first and last slice with 5 % of its peak's labelled share and more
     layer_margin_slices: tuple[int, int] | None = None  # slices of the stack's full disk beyond it, below and above; negative: they cut the layer
     layer_shift_slices: int | None = None  # the largest median z shift between energies, rounded up: the room the layer needs; None: an energy unmeasured
-    layer_held: bool | None = None  # both margins that + planeair.spare_slices and more (BL7C v2, step 0: the stack holds the whole particle layer)
+    layer_held: bool | None = None  # planeair.held (BL7C v2, step 0: the stack holds the whole particle layer); None: only the unmeasured room would tell
 
 
 def corrected_path(project: Project, series: str) -> Path:
@@ -259,7 +259,7 @@ def correct(ctx: Context, p: CorrectParams) -> CorrectResult:
     resampling per energy; no whole-volume warp. The match's and the lines'
     constants are set on 0.54 um voxels and mean the same um on finer ones
     (shiftfit.per_bin4). `layer_held` is BL7C's method v2 step 0
-    (planeair.layer): the particle layer (the slices with 5 % of the peak's
+    (planeair.layer, planeair.held): the particle layer (the slices with 5 % of the peak's
     labelled share and more) lies in the stack's full disk with the largest
     median z shift between energies and 3 slices of 0.54 um more to spare
     at both ends (`layer_margin_slices` against `layer_shift_slices`), as
@@ -269,7 +269,8 @@ def correct(ctx: Context, p: CorrectParams) -> CorrectResult:
     is false whatever the stack: the scan's detector is too short for its
     tilt.
     Where an energy has no inside particle's shift measured (with `align`
-    none, any), the room is unknown: both are None.
+    none, any), the room is unknown (None), and so is `layer_held` unless
+    the margins alone decide it.
     Written in energy.stack's layout, which chem.fit (`corrected`) and
     chem.shift read, with the air levels, the measured and applied shifts and
     where each came from."""
@@ -344,12 +345,7 @@ def correct(ctx: Context, p: CorrectParams) -> CorrectResult:
         disk = valid_region(ctx.project, p.series, stack, voxel_um, 0.0, True)
         lay = planeair.layer(lab, disk)
         room = None if None in medians else int(np.ceil(max(abs(m[0]) for m in medians) - 1e-9))
-        if not disk.any():
-            held = False
-        elif lay is None or room is None:
-            held = None
-        else:
-            held = bool(min(lay["margin"]) >= room + planeair.spare_slices(voxel_um))
+        held = planeair.held(lay["margin"] if lay else None, room, planeair.spare_slices(voxel_um), bool(disk.any()))
         res = CorrectResult(
             series=p.series,
             stack=_stamp(path),
