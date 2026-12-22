@@ -23,7 +23,7 @@ from pydantic import Field, model_validator
 from scipy import ndimage
 
 from tomo_pal import Refused
-from tomo_pal.artifacts import written
+from tomo_pal.artifacts import save_h5, written
 from tomo_pal.dispatch import Context
 from tomo_pal.ops import drift, planeair, shiftfit, source
 from tomo_pal.ops.energy import StackResult, _stamp, registered_volumes, stack_keys, stacked
@@ -208,6 +208,27 @@ def shift_path(project: Project, series: str, corrected: bool) -> Path:
     """Where chem.shift leaves series `series`' map of the corrected stack, or
     of the plain one."""
     return project.work_dir / f"artifacts/{series}_chem_shift{'' if corrected else '_raw'}.h5"
+
+
+def views_path(project: Project, series: str, corrected: bool) -> Path:
+    """Where chem.shift leaves the planes its map is judged by (`views`)."""
+    p = shift_path(project, series, corrected)
+    return p.with_name(f"{p.stem}_views.h5")
+
+
+def views(dE: np.ndarray, contact: np.ndarray) -> tuple[dict[str, np.ndarray], tuple[int, int]]:
+    """The planes map `dE` [z, y, x] (NaN off it) is judged by: `slice`, the
+    slice with the most mapped voxels, and `xz`, the plane through the row with
+    the most, each with its `contact` voxels; `above`, the mean along z of
+    every column's voxels less those, where what is tied to the rotation axis
+    adds up. With the slice's z and the plane's y."""
+    on = np.isfinite(dE)
+    z, y = int(on.sum((1, 2)).argmax()), int(on.sum((0, 2)).argmax())
+    free = on & ~contact
+    with np.errstate(invalid="ignore"):
+        above = (np.where(free, dE, 0).sum(0) / free.sum(0)).astype(np.float32)
+    planes = {"slice": dE[z], "slice_contact": contact[z], "xz": dE[:, y], "xz_contact": contact[:, y], "above": above}
+    return planes, (z, y)
 
 
 def _energies(path: Path) -> tuple[np.ndarray, list[str]]:
@@ -491,6 +512,8 @@ class ShiftResult(Result):
     surface_ev: dict[str, dict] = Field(default_factory=dict)  # surface dE less the particle's deep median: all, free, contact (shiftfit.surface_split)
     # the same by zone, own depth and distance to another particle, paired against the particle's free surface (shiftfit.contact_table)
     contact: dict[str, dict] = Field(default_factory=dict)
+    views: str | None = None  # the map from above and from the side (`views`), kept small beside it: the op's figure is drawn from it
+    views_at: tuple[int, int] | None = None  # its slice's z, its xz plane's y
 
 
 def _to_shift(project: Project, p: ShiftParams) -> tuple[StackResult, Path, float, tuple[int, int, planeair.Slope | None] | None]:
@@ -577,7 +600,7 @@ def _measured(project: Project, series: str, table: str, E: np.ndarray, n: int) 
     cost="job",
     params=ShiftParams,
     result=ShiftResult,
-    also_writes=lambda p, project: ([], [shift_path(project, p.series, p.corrected)]),
+    also_writes=lambda p, project: ([], [f(project, p.series, p.corrected) for f in (shift_path, views_path)]),
     bind=_bind_shift,
     kinds=LAMINO,
     xanes=True,
@@ -637,7 +660,9 @@ def shift(ctx: Context, p: ShiftParams) -> ShiftResult:
     The constants set in voxels mean the same um on finer voxels
     (shiftfit.per_bin4). Writes the map (NaN off it), the amplitude, the
     contact mask with each surface voxel's distance to another particle and
-    every voxel's own depth, the particle table and the checks."""
+    every voxel's own depth, the particle table and the checks, and `views`:
+    a slice, an xz plane and the mean of every column along z, which the
+    figure shows."""
     ctx.project.reload()
     stack, path, voxel_um, air = _to_shift(ctx.project, p)
     lab, field = _labels(p.table)
@@ -732,7 +757,19 @@ def shift(ctx: Context, p: ShiftParams) -> ShiftResult:
     it, rim, deep_ = (parts[k][big] for k in ("interior", "rim", "deep"))
     bt = dip["bottom_minus_top"]
     finite = lambda v: v[np.isfinite(v)]  # noqa: E731
-    dest = shift_path(ctx.project, p.series, p.corrected)
+    dest, seen = (f(ctx.project, p.series, p.corrected) for f in (shift_path, views_path))
+    at = np.flatnonzero(m.ravel())[mapped]
+
+    def on_grid(val: np.ndarray) -> np.ndarray:
+        full = np.full(m.size, np.nan, np.float32)
+        full[at] = val[mapped]
+        return full.reshape(lab.shape)
+
+    # BL7C v2's display rule: these voxels grey (the mapped particles' own surface within CONTACT_UM of another particle)
+    touching = np.zeros(m.size, bool)
+    touching[at[om[mapped] <= shiftfit.CONTACT_UM]] = True
+    touching = touching.reshape(lab.shape)
+    planes, views_at = views(on_grid(df), touching)
     res = ShiftResult(
         series=p.series,
         source=stamp,
@@ -771,21 +808,18 @@ def shift(ctx: Context, p: ShiftParams) -> ShiftResult:
         contact_share=shiftfit.contact_share(g, mapped, big, om, wm) if mapped.any() else None,
         surface_ev=shiftfit.surface_split(df, g, big, om, wm, voxel_um),
         contact=shiftfit.contact_table(df, a, g, big, om, wm, voxel_um),
-        artifacts=[str(dest)],
+        views=str(seen),
+        views_at=views_at,
+        artifacts=[str(dest), str(seen)],
     )
     shape = lab.shape
     with written(dest) as part, h5py.File(part, "w") as out:
         out["energies"] = E
         out["template"] = tpl
         for k, val in (("dE", df), ("amplitude", a)):
-            full = np.full(m.size, np.nan, np.float32)
-            full[np.flatnonzero(m.ravel())[mapped]] = val[mapped]
-            out.create_dataset(k, data=full.reshape(shape), compression="lzf", chunks=(1, *shape[1:]))
+            out.create_dataset(k, data=on_grid(val), compression="lzf", chunks=(1, *shape[1:]))
         out.create_dataset("valid", data=valid.astype(np.uint8), compression="lzf")
-        # BL7C v2's display rule: these voxels grey (the mapped particles' own surface within CONTACT_UM of another particle)
-        full = np.zeros(m.size, np.uint8)
-        full[np.flatnonzero(m.ravel())[mapped & (om <= shiftfit.CONTACT_UM)]] = 1
-        out.create_dataset("contact", data=full.reshape(shape), compression="lzf", chunks=(1, *shape[1:]))
+        out.create_dataset("contact", data=touching.astype(np.uint8), compression="lzf", chunks=(1, *shape[1:]))
         out.create_dataset("other_um", data=other, compression="lzf", chunks=(1, *shape[1:]))  # inf: not a particle's own surface; 99: none near
         out.create_dataset("own_depth_um", data=own_depth.astype(np.float32), compression="lzf", chunks=(1, *shape[1:]))
         labs = np.flatnonzero(present)
@@ -799,4 +833,5 @@ def shift(ctx: Context, p: ShiftParams) -> ShiftResult:
         out["dipole_profile"] = np.array(dip["profile_mean"])
         out.attrs["meta"] = json.dumps(res.model_dump(mode="json", exclude={"artifacts"}) | {"surface_dipole": dip})
         out.attrs["params"] = p.model_dump_json(exclude={"overwrite"})
+    save_h5(seen, {"series": p.series, "corrected": p.corrected, "views_at": views_at}, **planes)
     return res

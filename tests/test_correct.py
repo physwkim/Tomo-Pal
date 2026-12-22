@@ -16,7 +16,7 @@ from scipy import ndimage
 from test_chem import EV, FIT, _model, _mu, stacked  # noqa: F401  (stacked: the fixture)
 
 from tomo_pal import Refused, dispatch
-from tomo_pal.artifacts import save_h5
+from tomo_pal.artifacts import load_h5, save_h5
 from tomo_pal.ops import correct, drift, planeair, shiftfit, texture
 from tomo_pal.ops.chem import fit_holds
 from tomo_pal.ops.registry import REGISTRY
@@ -1099,8 +1099,19 @@ def test_the_stack_is_corrected_and_mapped_in_the_valid_region_alone(stacked, ru
         assert (touch == ((lab == 2) & (other <= shiftfit.CONTACT_UM))).all()
         assert s.contact_share["voxels"] == pytest.approx(touch.sum() / (lab == 2).sum())
         assert np.array_equal(f["other_um"][()], other) and np.array_equal(f["own_depth_um"][()], own.astype(np.float32), equal_nan=True)
+    # What the map is judged by, kept beside it for the figure: its fullest slice, its fullest row's xz plane, the columns' means less the contact voxels.
+    assert s.views == s.artifacts[1] and Path(s.views).name == "s_chem_shift_views.h5"
+    seen, (z, y) = load_h5(s.views)[1], s.views_at
+    on = np.isfinite(dE)
+    assert on[z].sum() == on.sum((1, 2)).max() > 0 and on[:, y].sum() == on.sum((0, 2)).max()
+    assert np.array_equal(seen["slice"], dE[z], equal_nan=True) and np.array_equal(seen["xz"], dE[:, y], equal_nan=True)
+    assert (seen["slice_contact"] == touch[z]).all() and (seen["xz_contact"] == touch[:, y]).all()
+    free = np.where(touch, np.nan, dE)
+    assert (np.isfinite(seen["above"]) == np.isfinite(free).any(0)).all()
+    up = np.isfinite(seen["above"])
+    assert np.allclose(seen["above"][up], np.nanmean(free[:, up], axis=0), atol=1e-6)
     raw = run_job(project, "chem.shift", {**shift, "corrected": False})
-    assert not raw.corrected and Path(raw.artifacts[0]).name == "s_chem_shift_raw.h5"
+    assert not raw.corrected and [Path(a).name for a in raw.artifacts] == ["s_chem_shift_raw.h5", "s_chem_shift_raw_views.h5"]
     # The corrected map reads it (v1's 5 % rule): a newer one is a newer input.
     assert raw.artifacts[0] in dispatch.reads(REGISTRY["chem.shift"], ShiftParams(**shift), project)
     assert raw.motion_pattern is not None  # the plain stack's map against the same measured shifts

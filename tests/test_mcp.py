@@ -19,6 +19,7 @@ from test_align import _group
 from test_recon import _scan
 
 from tomo_pal import dispatch, gpus, jobs, launch, remote
+from tomo_pal.gui.colormaps import hsv_ramp
 from tomo_pal.mcp import figures
 from tomo_pal.mcp.figures import FIGURES
 from tomo_pal.render import to_u8, window
@@ -416,6 +417,32 @@ def test_a_focus_curve_shades_its_band_air_and_z_wrap():
     im = np.asarray(Image.open(io.BytesIO(image)).convert("RGB"))
     for color, _ in figures.SHADES.values():
         assert (im == Image.new("RGB", (1, 1), color).getpixel((0, 0))).all(-1).any(), color
+
+
+def test_an_edge_shift_map_shows_in_the_map_colours_about_its_median():
+    ramp = to_u8(hsv_ramp(0.33)[:, :3], (0.0, 1.0))
+    sl = np.full((40, 40), np.nan, "f4")
+    sl[:20, :20], sl[:20, 20:], sl[20:, :20] = 0.2, 1.3, -0.9
+    touching = np.zeros((40, 40), bool)
+    touching[0, 0] = True
+    xz = np.full((10, 40), 0.2, "f4")
+    a = {"slice": sl, "slice_contact": touching, "above": sl[::-1], "xz": xz, "xz_contact": np.zeros((10, 40), bool)}
+    r = {"voxel_dE_ev": [-0.9, 0.2, 1.3], "corrected": True, "views": "v.h5", "views_at": [12, 7], "artifacts": ["map.h5", "v.h5"]}
+    assert figures.source("chem.shift", r) == "v.h5"
+    assert figures.source("chem.shift", {"artifacts": ["map.h5"]}) is None  # a map from before it kept its planes
+    image, caption = figures.render("chem.shift", r, a)
+    im = np.asarray(Image.open(io.BytesIO(image)))
+    assert im.shape == (40 + 4 + 10, 40 + 4 + 40, 3)
+    assert tuple(im[30, 5]) == tuple(ramp[0]) == (255, 0, 0)  # 1 eV under the median and more: the reduced end, red
+    assert tuple(im[5, 30]) == tuple(ramp[-1]) and ramp[-1][1] == 255 > 10 > ramp[-1][0]  # 1 eV over it: green
+    assert tuple(im[5, 5]) == tuple(ramp[127]) and tuple(im[50, 20]) == tuple(ramp[127])  # the median: yellow
+    assert not im[30, 30].any() and tuple(im[0, 0]) == (95, 95, 95)  # not mapped; a contact voxel
+    assert np.array_equal(im[:39, 44:], im[1:40, :40][::-1])  # the view from above, right of the slice
+    assert "slice z=12 [y, x]" in caption and "plane at y=7 [z, x]" in caption and "red -0.80 eV" in caption and "green 1.20 eV" in caption
+    # A map with no voxel fitted still shows, black.
+    blank = {k: np.full_like(v, np.nan) if v.dtype != bool else np.zeros_like(v) for k, v in a.items()}
+    image, _ = figures.render("chem.shift", r | {"voxel_dE_ev": None, "corrected": False}, blank)
+    assert not np.asarray(Image.open(io.BytesIO(image)))[:40, :40].any()
 
 
 def test_a_sweep_shows_its_best_rivals_and_candidates_spread_over_its_range():

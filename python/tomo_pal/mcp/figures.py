@@ -13,6 +13,7 @@ from PIL import Image
 
 from tomo_pal import units
 from tomo_pal.artifacts import written
+from tomo_pal.gui.colormaps import HSV_MAPS, MAP, hsv_ramp
 from tomo_pal.render import GAP, LONG_SIDE, grid, png, to_u8, window
 
 Arrays = dict[str, np.ndarray]
@@ -21,6 +22,8 @@ FIGURES = Path("artifacts/figures")  # under the work directory
 # comparisons were: the eye picked 512 there, neither the focus best nor a
 # rival, and 460/464 on a curve railed at 472.
 SPREAD = 5
+# An edge-shift map as BL7C shows its maps: its colours run this much either side of its median, contact voxels are this grey.
+EDGE_HALF_EV, CONTACT_GREY = 1.0, 95
 # A focus_by_z curve's shades: (color, its name in a caption).
 SHADES = {"suggested band": ("#d9d9d9", "gray"), "air": ("#cfe3f3", "blue"), "z wrap": ("#f7d3b5", "orange")}
 _FIGURES: dict[str, Callable[[dict[str, Any], Arrays], tuple[np.ndarray, str]]] = {}
@@ -318,6 +321,30 @@ def _mip(r: dict[str, Any], a: Arrays) -> tuple[np.ndarray, str]:
     return _ortho(a["z"], a["y"], a["x"], ws), (
         f"Maximum intensity projections of slices [{z0}, {z1}): down z [y, x] top left (window {_w(ws[0])}), "
         f"along y [z, x] below it (window {_w(ws[1])}), along x turned to [y, z] right of it (window {_w(ws[2])})."
+    )
+
+
+@_figure("chem.shift", source="views")
+def _edge_shift(r: dict[str, Any], a: Arrays) -> tuple[np.ndarray, str]:
+    mid = r["voxel_dE_ev"][1] if r["voxel_dE_ev"] else 0.0
+    w = (mid - EDGE_HALF_EV, mid + EDGE_HALF_EV)
+    ramp = to_u8(hsv_ramp(HSV_MAPS[MAP])[:, :3], (0.0, 1.0))
+
+    def tile(x: np.ndarray, contact: np.ndarray | None = None) -> np.ndarray:
+        rgb = ramp[to_u8(x, w)]
+        rgb[~np.isfinite(x)] = 0
+        if contact is not None:
+            rgb[contact.astype(bool)] = CONTACT_GREY
+        return rgb
+
+    rows = [[tile(a["slice"], a["slice_contact"]), tile(a["above"])], [tile(a["xz"], a["xz_contact"])]]
+    img = np.stack([grid([[t[..., c] for t in row] for row in rows]) for c in range(3)], axis=-1)
+    z, y = r["views_at"]
+    return img, (
+        f"Edge shift dE of the {'corrected' if r['corrected'] else 'plain'} stack: slice z={z} [y, x] top left, the mean"
+        f" of every column along z [y, x] right of it (rings about the rotation axis there are not chemistry), the xz"
+        f" plane at y={y} [z, x] below; red {w[0]:.2f} eV and less (the lower edge energy) over yellow to green"
+        f" {w[1]:.2f} eV and more, gray a surface that faces another particle, black not mapped."
     )
 
 
