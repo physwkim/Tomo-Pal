@@ -708,8 +708,9 @@ Chemistry의 피팅이 온다.
      `dichroism`과 `cap`은 그대로이고 순서는 chem.correct → 맞춤 → cap이다. 두꺼운
      시료는 재구성 전에 `energy.light`로 더해진 빛을 뺀다. `fraction`은 셋업마다
      정한다(BL7C 2 mm의 0.002는 가장 어두운 화소에서 얻은 한계값). 템플릿은 빛을
-     뺀 데이터로 만든다. 지도 색은 coolwarm 옆에 HSV 두 가지(`hsv_r2g`, `hsv_r2b`,
-     낮은 끝 = 빨강 = 환원)를 napari colormap으로 둔다.
+     뺀 데이터로 만든다. 지도는 `hsv_r2g`(HSV 0 → 0.33, 낮은 끝 = 빨강 = 환원)로
+     열리고(BL7C 2026-12-21), layer에서 coolwarm이나 `hsv_r2b`로 바꾸면 slice를 옮겨도
+     그대로다.
 5. **Preview**
    - algorithm/filter/stripe/phase로 단일 slice와 ortho를 미리 본다. algorithm은
      CUDA laminography가 받는 fourierrec, fbp, linerec 셋뿐이다.

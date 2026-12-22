@@ -898,7 +898,7 @@ def test_chemistry_fits_a_series_and_shows_its_maps_a_clicked_spectrum_and_the_w
         ("Absorbance", True), ("Edge jump", False), ("e50", False), ("White-line energy", True),
     ]
     np.testing.assert_array_equal(white.data, wl)
-    assert (white.colormap.name, white.contrast_limits, layers.selection.active) == ("coolwarm", [lo, hi], white)
+    assert (white.colormap.name, white.contrast_limits, layers.selection.active) == ("hsv_r2g", [lo, hi], white)
     # The split at the median halves the voxels; dragged, it counts off the histogram.
     cum = np.concatenate([[0], np.cumsum(counts)])
 
@@ -937,12 +937,14 @@ def test_chemistry_fits_a_series_and_shows_its_maps_a_clicked_spectrum_and_the_w
     assert ch.range.isHidden() and ch.span_label.isHidden()
     layers.selection.active = white
     assert ch.range.text() == "8350.00, 8353.00"
-    # Another slice refills the layers, each keeping its range and whether it shows.
+    # Another slice refills the layers, each keeping its range, its colours and whether it shows.
     layers["e50"].visible = True
+    white.colormap = "coolwarm"
     ch.z.setValue(z + 1)
     with h5py.File(fit, "r") as h:
         np.testing.assert_array_equal(layers["e50"].data, h["e50"][z + 1])
     assert layers["e50"].visible and layers["e50"].contrast_limits == [8340.0, 8342.25]
+    assert (white.colormap.name, layers["e50"].colormap.name) == ("coolwarm", "hsv_r2g")
     ch.z.setValue(z)
     # A click: the stack's spectrum about it, normalised by its own edge jump.
     assert ch.spectrum.caption.text() == "A click on the map draws the spectrum there"
@@ -1213,7 +1215,7 @@ def test_chemistry_shows_a_fits_box_in_3d_coloured_as_its_map(app, chem_win):
         assert drawn.shape == wl.shape and inside.any() and not drawn[~inside].any()
         want = 0.1 + 0.9 * np.clip((wl[inside] - ch.marks[0]) / (ch.marks[2] - ch.marks[0]), 0, 1)
         assert drawn[inside] == pytest.approx(want, abs=1e-5)
-        assert v.said.text().startswith(f"White-line energy, blue {ch.marks[0]:.1f} eV to red {ch.marks[2]:.1f} eV")
+        assert v.said.text().startswith(f"White-line energy, hsv_r2g from {ch.marks[0]:.1f} to {ch.marks[2]:.1f} eV")
 
     drawn_as_the_marks()
     # The white line's range, dragged on the histogram or set on its layer, is the 3D view's.

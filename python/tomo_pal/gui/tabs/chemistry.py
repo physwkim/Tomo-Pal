@@ -27,7 +27,7 @@ from tomo_pal.ops.energy import _stamp, stack_keys, stacked
 from tomo_pal.ops.texture import grains
 from tomo_pal.render import opened, window
 
-colormaps.register()  # the maps' coolwarm, and BL7C's two HSV ramps a layer can take
+colormaps.register()  # BL7C's two HSV ramps, beside napari's own, for the maps' layers
 
 # The viewer's layers, bottom to top: the stack at one energy, then each map's
 # dataset in the fit.
@@ -417,7 +417,8 @@ class ChemistryTab(Tab):
             layer.events.contrast_limits.connect(lambda _, name=name: self._limits(name))
         span = self._span(name)
         if span is not None:
-            layer.colormap = "coolwarm"
+            if made:  # one picked in its controls stays from slice to slice
+                layer.colormap = colormaps.MAP
             layer.contrast_limits = span
         elif made or levels:
             layer.contrast_limits = window(a)
@@ -685,7 +686,9 @@ class ChemistryTab(Tab):
             return
         # The one window: a fit's box of a wide stack holds the GPU's memory twice over otherwise.
         self._close_3d()
-        self.volume = Charge3D(self.path, self.marks[0], self.marks[2], self)
+        layers = self.view.model.layers
+        colors = layers["White-line energy"].colormap.name if "White-line energy" in layers else colormaps.MAP
+        self.volume = Charge3D(self.path, self.marks[0], self.marks[2], colors, self)
         self.volume.destroyed.connect(partial(self._deleted_3d, self.volume))
         self.volume.show()
 

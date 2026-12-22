@@ -8,12 +8,12 @@ from pathlib import Path
 
 import h5py
 import numpy as np
-from matplotlib import colormaps
+from napari.utils.colormaps import ensure_colormap
 from silx.gui import qt
 from vispy import scene
 from vispy.color import Colormap
 
-from tomo_pal.gui import prompts
+from tomo_pal.gui import colormaps, prompts
 from tomo_pal.ops.chem import FitResult
 
 MAPS = {"White-line energy": "peak_energies", "e50": "e50"}
@@ -33,10 +33,10 @@ def _binned(a: np.ndarray, bins: tuple[int, int, int]) -> np.ndarray:
 
 
 class Charge3D(qt.QWidget):
-    """Fit `path` in a window of its own, coloured coolwarm across `lo`..`hi`
-    eV as the Chemistry tab's map is."""
+    """Fit `path` in a window of its own, coloured across `lo`..`hi` eV by
+    napari's colormap `colors`, the Chemistry tab's map's own."""
 
-    def __init__(self, path: Path, lo: float, hi: float, parent: qt.QWidget | None = None):
+    def __init__(self, path: Path, lo: float, hi: float, colors: str = colormaps.MAP, parent: qt.QWidget | None = None):
         super().__init__(parent, qt.Qt.Window)
         # Else each one closed stays its parent's child, with its maps.
         self.setAttribute(qt.Qt.WA_DeleteOnClose)
@@ -56,6 +56,8 @@ class Charge3D(qt.QWidget):
             self.bins = tuple(min(self.bin, b - a) for a, b in self.box)
             self.maps = {name: _binned(h[key][cut], self.bins) for name, key in MAPS.items()}
         self.lo, self.hi = lo, hi
+        colormaps.register()
+        self.colors = ensure_colormap(colors)
 
         self.canvas = scene.SceneCanvas(keys="interactive", bgcolor="black", size=(720, 720))
         view = self.canvas.central_widget.add_view()
@@ -121,12 +123,12 @@ class Charge3D(qt.QWidget):
         self.volume.set_data(np.where(np.isfinite(t), FLOOR + (1 - FLOOR) * np.nan_to_num(t), 0).astype(np.float32))
         alpha = self.opacity.value() / 100
         steps = np.linspace(0, 1, 32)
-        colors = np.r_[[[0, 0, 0, 0]] * 2, [[*colormaps["coolwarm"](u)[:3], alpha] for u in steps]]
+        colors = np.r_[[[0, 0, 0, 0]] * 2, [[*c[:3], alpha] for c in self.colors.map(steps)]]
         self.volume.cmap = Colormap(colors, controls=np.r_[0.0, FLOOR - 1e-3, FLOOR + (1 - FLOOR) * steps])
         box = ", ".join(f"{k} {a}-{b}" for k, (a, b) in zip("zyx", self.box))
         binned = f", drawn in cubes of {self.bin} voxels" if self.bin > 1 else ""
         self.said.setText(
-            f"{self.map.currentText()}, blue {self.lo:.1f} eV to red {self.hi:.1f} eV; "
+            f"{self.map.currentText()}, {self.colors.name} from {self.lo:.1f} to {self.hi:.1f} eV; "
             f"the stack's {box}{binned}. Drag turns, the wheel zooms."
         )
         self.canvas.update()
