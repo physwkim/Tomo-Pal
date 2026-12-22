@@ -46,6 +46,96 @@ def test_small_and_big_particles_are_found_touching_ones_split_and_a_hollow_core
     assert d[0] == pytest.approx(2 * 4 * VX, rel=0.25) and d[-1] == pytest.approx(2 * 16 * VX, rel=0.15)
 
 
+def test_a_sparse_powder_is_segmented_without_the_faint_smear_beside_it():
+    """Particles in 4 % of the volume in a smear whose level varies from place
+    to place: the brightest fifth is mostly smear, and the level read under it
+    still climbs at the second pass."""
+    shape = (44, 128, 128)
+    rng = np.random.default_rng(2)
+    r, ball = 7, np.zeros(shape, bool)
+    z, y, x = np.ogrid[-r : r + 1, -r : r + 1, -r : r + 1]
+    while ball.mean() < 0.038:
+        s = tuple(slice(c - r, c + r + 1) for c in (int(rng.integers(r + 1, n - r - 1)) for n in shape))
+        ball[s] |= z**2 + y**2 + x**2 <= r * r
+    q = ndimage.gaussian_filter(rng.normal(size=shape), 5)
+    v = np.where(ball, 1.0, 0.03 * np.exp(0.95 * q / q.std()))
+    v = (ndimage.gaussian_filter(v, 1.0) + rng.normal(0, 0.03, shape)).astype(np.float32)
+    near = ndimage.binary_dilation(ball, iterations=2)
+    before, now = (P.segment_volume(v, 0.54, np.ones(shape[1:], bool), by_otsu=by) for by in (False, None))
+    assert (before["by_otsu"], now["by_otsu"]) == (False, True)
+    off = [((q["labels"] > 0) & ~near).sum() / (q["labels"] > 0).sum() for q in (before, now)]
+    assert off[0] > 0.3 and off[1] < 0.1 and (now["labels"] > 0)[ball].mean() > 0.99
+    assert np.median(now["x"][ndimage.binary_erosion(ball, iterations=3)]) == pytest.approx(1.0, abs=0.05)  # a particle's level is a particle's
+
+
+def test_the_start_is_the_users_where_the_level_does_not_tell():
+    """A smear of one level holds the passes at it, as particles would beside
+    grains of something brighter: which of the two the particles are is the
+    user's to say (`by_otsu`)."""
+    shape = (48, 160, 160)
+    centres = [(24, 30, 30), (24, 30, 80), (24, 80, 30), (24, 130, 130), (24, 60, 130), (24, 130, 60)]
+    v = _balls(shape, centres, [7] * 6)
+    ball = v > 0
+    for z, x in ((1, 40), (1, 110), (35, 75)):
+        v[z : z + 10, 50:110, x : x + 45] += 0.15
+    v = (ndimage.gaussian_filter(v, 1.0) + np.random.default_rng(0).normal(0, 0.03, shape)).astype(np.float32)
+    field = np.ones(shape[1:], bool)
+    r = P.segment_volume(v, 0.54, field)
+    assert not r["by_otsu"] and r["labels"].max() > 6
+    r = P.segment_volume(v, 0.54, field, by_otsu=True)
+    lab = r["labels"]
+    assert r["by_otsu"] and lab.max() == 6 and {int(lab[c]) for c in centres} == set(range(1, 7))
+    assert not (lab[~ball] > 0).any() and (lab > 0).sum() > 0.95 * ball.sum()
+
+
+def _powder(shape, share, seed, other=0.0, radius=4):
+    """[bool] balls of 8 voxels in `share` of the volume, and of `radius`
+    clear of them in `other` of it."""
+    rng = np.random.default_rng(seed)
+    out = []
+    for want, r in ((share, 8), (other, radius)):
+        m = np.zeros(shape, bool)
+        z, y, x = np.ogrid[-r : r + 1, -r : r + 1, -r : r + 1]
+        b = z**2 + y**2 + x**2 <= r * r
+        while m.mean() < want:
+            s = tuple(slice(c - r, c + r + 1) for c in (int(rng.integers(r + 1, n - r - 1)) for n in shape))
+            if not (out and (out[0][s] & b).any()):
+                m[s] |= b
+        out.append(m)
+    return out
+
+
+@pytest.mark.parametrize(
+    "share, other, level, radius, by_otsu",
+    [
+        (0.06, 0.012, 4.0, 5, False),  # grains four times as bright: Otsu's split is theirs, not the particles'
+        (0.20, 0.30, 0.45, 7, False),  # a phase half as bright: Otsu's split may take it for particles
+        (0.50, 0.0, 0.0, 4, True),  # so dense that the brightest fifth is speckle inside the particles
+    ],
+)
+def test_a_sample_of_other_kinds_is_segmented_as_before(share, other, level, radius, by_otsu):
+    shape = (44, 128, 128)
+    ncm, more = _powder(shape, share, 1, other, radius)
+    v = ndimage.gaussian_filter(ncm + level * (more & ~ncm), 1.0) + np.random.default_rng(1).normal(0, 0.05, shape)
+    r = P.segment_volume(v.astype(np.float32), 0.54, np.ones(shape[1:], bool))
+    lab = r["labels"] > 0
+    assert r["by_otsu"] == by_otsu and lab[ncm].mean() > 0.95
+    if level > 1:
+        assert lab[more].mean() > 0.95
+    elif level:
+        assert lab[more & ~ncm].mean() < 0.2
+
+
+def test_otsus_threshold_parts_a_few_bright_voxels_from_the_rest():
+    rng = np.random.default_rng(0)
+    for share in (0.02, 0.1, 0.5):  # of the voxels: particle
+        a = np.where(rng.random(200_000) < share, 1.0, 0.0) + rng.normal(0, 0.08, 200_000)
+        assert 0.3 < P.otsu(a) < 0.7
+        assert P.otsu(5 * a - 3) == pytest.approx(5 * P.otsu(a) - 3, abs=0.02)
+    assert P.otsu(np.full(100, 2.0)) == 2.0  # nothing above it
+    assert np.isnan(P.otsu(np.array([0.0, 1.0, np.nan])))
+
+
 def test_the_space_between_particles_is_not_filled_as_a_hole():
     shape = (24, 80, 80)
     z, y, x = np.indices(shape)

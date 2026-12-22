@@ -418,7 +418,10 @@ the limit.
 The missing cone takes the mean of the layer's planes (the air reads minus
 their mean spectrum, low-density voxels read reduced), and particles move between
 the energies of one run (bottom and top surfaces read opposite edge
-shifts). After `particles_table` of the stack:
+shifts). Look at `particles_segment`'s labels over the volume: where faint
+smear is labelled too, as a sparse powder's can be, segment with `by_otsu:
+true`; where only grains brighter than the particles are, with `false`. After
+`particles_table` of the stack:
 1. `chem_correct(series, table)`: the air at 0 per energy and height along
    the layer (`layer_slope`: the plane through the particles, where it brings
    the air closer to 0 than a level per slice does; 0, 0: per slice;

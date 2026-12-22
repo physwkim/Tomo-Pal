@@ -693,6 +693,13 @@ Chemistry의 피팅이 온다.
      것이거나 run 자신의 큰 입자 깊은 voxel 중앙 스펙트럼). 유효 영역 안의 온전한
      입자만 지도와 수에 쓰고, bottom − top, 겉 깊이별 대칭 S·반대칭 A, 무늬 vs 입자
      이동, 같은 깊이 밀도 기울기와 BL7C 방법 v1의 판정(`v1_checks`)을 낸다.
+     `particles.segment`는 입자의 밝기를 가장 밝은 20 %에서 읽기 시작해 두 번 고친다.
+     입자가 드문 분말에서는 그 20 %가 거의 공기와 옅은 얼룩이라 두 번으로는 입자의
+     밝기까지 오르지 못한다: 입자가 부피의 5 %인 BL7C 분말에서 label된 voxel의 절반이
+     입자 밖에 있었다. 그래서 두 번째에도 25 % 넘게 오르고, 멈출 때까지 이어 간 값이
+     Otsu가 가른 mask에서 읽은 값과 맞으면 그 mask에서 시작한다(결과의 `by_otsu`;
+     `particles.table`과 `particles.pair`도 따른다). 얼룩의 밝기가 고르면 알아채지
+     못하므로, label을 부피 위에 놓고 보아 얼룩까지 잡혔으면 `by_otsu` true를 준다.
      `dichroism`과 `cap`은 그대로이고 순서는 chem.correct → 맞춤 → cap이다. 두꺼운
      시료는 재구성 전에 `energy.light`로 더해진 빛을 뺀다. `fraction`은 셋업마다
      정한다(BL7C 2 mm의 0.002는 가장 어두운 화소에서 얻은 한계값). 템플릿은 빛을
