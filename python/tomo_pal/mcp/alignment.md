@@ -422,10 +422,10 @@ shifts). After `particles_table` of the stack:
 1. `chem_correct(series, table)`: each slice's air at 0 per energy, every
    particle moved back onto the reference energy. `thin_air_slices` should
    be 0 and `layer_held` true: false, stack a thicker z range (with
-   `layer_margin_slices` None, no slice is in the full disk, and no stack of
-   this scan holds the layer); None, a shift went unmeasured
-   (`shift_median_vox` None at an energy, or `align` "none"), so the room
-   the layer needs is unknown. The default
+   `layer_margin_slices` None, the stack has no slice in the full disk:
+   stack a z range inside it, where the volume has one); None, a shift went
+   unmeasured (`shift_median_vox` None at an energy, or `align` "none") and
+   only the room it needs would tell. The default
    `align` "per_energy" keeps only about half of a real top/bottom
    gradient: give top/bottom differences as lower bounds.
 2. `chem_shift(series, table)`: dE per voxel by one template moved along

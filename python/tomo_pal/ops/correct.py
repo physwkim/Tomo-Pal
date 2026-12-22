@@ -266,8 +266,8 @@ def correct(ctx: Context, p: CorrectParams) -> CorrectResult:
     v2 asks, whatever `z_margin_um` and `full_disk` the map takes. Where it
     is false the stack is too thin: stack a thicker z range (energy.stack)
     before any map is read. With no slice of the stack in the full disk it
-    is false whatever the stack: the scan's detector is too short for its
-    tilt.
+    is false: stack a z range inside the full disk, where the volume has
+    one.
     Where an energy has no inside particle's shift measured (with `align`
     none, any), the room is unknown (None), and so is `layer_held` unless
     the margins alone decide it.
