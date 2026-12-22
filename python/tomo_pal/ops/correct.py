@@ -92,15 +92,19 @@ def corrected_path(project: Project, series: str) -> Path:
 
 def corrected(project: Project, series: str) -> tuple[CorrectResult, Path]:
     """Series `series`' corrected stack and its path; refused while there is
-    none or it was made from another stack than the one that holds."""
+    none, or it was made from another stack than the one that holds or from
+    its particle table as that was before it was made again."""
     _, stack = stacked(project, series)
     path = corrected_path(project, series)
     if not path.is_file():
         raise Refused(f"series {series} has no corrected stack: correct it with chem.correct")
     with h5py.File(path, "r") as h:
         r = CorrectResult.model_validate_json(h.attrs["meta"])
+        table = Path(json.loads(h.attrs["params"])["table"])
     if r.stack != _stamp(stack):
         raise Refused(f"series {series}'s corrected stack is of an earlier stack: correct it again with chem.correct")
+    if not table.is_file() or _stamp(table) != r.table:
+        raise Refused(f"series {series}'s corrected stack is of an earlier particle table {table.name}: correct it again with chem.correct")
     return r, path
 
 

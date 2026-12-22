@@ -4,6 +4,7 @@ laminography phantom (its missing cone of 20 degrees and each slice's mean
 removed, as tomoxide's reconstruction loses them)."""
 
 import json
+import shutil
 import tracemalloc
 from pathlib import Path
 
@@ -812,10 +813,17 @@ def test_the_stack_is_corrected_and_mapped_in_the_valid_region_alone(stacked, ru
     # A fit of the corrected stack is not chem.texture's base: that is the plain stack's.
     with pytest.raises(Refused, match="series s has fits of chem.correct's stack only: the texture builds on one of energy.stack's"):
         texture._base_fit(project, "s")
-    # The table made again: the corrected stack moved the particles of the one before.
+    # Another table than the one it moved: it maps on that one.
+    other = shutil.copy(table, project.work_dir / "artifacts/other_table.h5")
+    with pytest.raises(Refused, match="moved the particles of another table than other_table.h5"):
+        run_job(project, "chem.shift", {**shift, "table": str(other), "overwrite": True})
+    # The table made again: the corrected stack moved the particles of the one before, for every reader.
     _table(project, box)
-    with pytest.raises(Refused, match="moved the particles of another table than s_particle_table.h5"):
+    with pytest.raises(Refused, match="is of an earlier particle table s_particle_table.h5"):
         run_job(project, "chem.shift", {**shift, "overwrite": True})
+    with pytest.raises(Refused, match="is of an earlier particle table s_particle_table.h5"):
+        run_job(project, "chem.fit", {**FIT, "corrected": True, "overwrite": True})
+    assert not fit_holds(project, Path(f.artifacts[0]))
     # Another stack: the corrected one is of an earlier stack, and so is the plain map, of this table.
     with h5py.File(raw.artifacts[0], "r+") as h:
         meta["table"] = list(_stamp(Path(table)))
