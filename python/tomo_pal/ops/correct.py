@@ -77,11 +77,11 @@ class CorrectResult(Result):
     inside: int  # whole in the valid region: matched on their cells
     cut: int  # cut by its boundary or the stack's: matched on their own voxels, moved, not mapped
     sources: dict[str, int]  # what moved the particles (drift.SOURCES)
-    shift_rms_vox: list[tuple[float, float, float]]  # per energy, (z, y, x) over the inside particles' measured shifts
-    shift_median_vox: list[tuple[float, float, float]]
+    shift_rms_vox: list[tuple[float, float, float] | None]  # per energy, (z, y, x) over the inside particles' measured shifts; None: none measured
+    shift_median_vox: list[tuple[float, float, float] | None]
     layer_slices: tuple[int, int] | None = None  # the particle layer: first and last slice with 5 % of its peak's labelled share and more
     layer_margin_slices: tuple[int, int] | None = None  # valid slices beyond it, below and above; negative: the valid region cuts the layer
-    layer_shift_slices: int | None = None  # the largest median z shift between energies, rounded up: the room the layer needs; None unmeasured (align none)
+    layer_shift_slices: int | None = None  # the largest median z shift between energies, rounded up: the room the layer needs; None: an energy unmeasured
     layer_held: bool | None = None  # both margins that and more (BL7C v2, step 0: the stack holds the whole particle layer)
 
 
@@ -266,7 +266,8 @@ def correct(ctx: Context, p: CorrectParams) -> CorrectResult:
     that shift + 3 slices of 0.54 um inside the stack, and those 3 are the
     valid region's own `z_margin_um`. Where it is false the stack is too
     thin: stack a thicker z range (energy.stack) before any map is read.
-    With `align` none no shift is measured: both are None.
+    Where an energy has no inside particle's shift measured (with `align`
+    none, any), the room is unknown: both are None.
     Written in energy.stack's layout, which chem.fit (`corrected`) and
     chem.shift read, with the air levels, the measured and applied shifts and
     where each came from."""
@@ -337,9 +338,9 @@ def correct(ctx: Context, p: CorrectParams) -> CorrectResult:
             g.create_dataset(k, data=v, compression="lzf", chunks=True)
         out["energies"] = E
         stats = [np.flatnonzero(ok[i] & inside) for i in range(len(E))]
-        medians = [tuple(float(x) for x in np.median(S[i, j], 0)) if j.size else (0.0, 0.0, 0.0) for i, j in enumerate(stats)]
+        medians = [tuple(float(x) for x in np.median(S[i, j], 0)) if j.size else None for i, j in enumerate(stats)]
         lay = planeair.layer(lab, valid)
-        room = int(np.ceil(max(abs(m[0]) for m in medians) - 1e-9)) if p.align != "none" else None
+        room = None if None in medians else int(np.ceil(max(abs(m[0]) for m in medians) - 1e-9))
         res = CorrectResult(
             series=p.series,
             stack=_stamp(path),
@@ -357,7 +358,7 @@ def correct(ctx: Context, p: CorrectParams) -> CorrectResult:
             inside=int(inside.sum()),
             cut=int(cut.sum()),
             sources={drift.SOURCES[s]: int((src[present] == s).sum()) for s in drift.SOURCES},
-            shift_rms_vox=[tuple(float(x) for x in np.sqrt((S[i, j] ** 2).mean(0))) if j.size else (0.0, 0.0, 0.0) for i, j in enumerate(stats)],
+            shift_rms_vox=[tuple(float(x) for x in np.sqrt((S[i, j] ** 2).mean(0))) if j.size else None for i, j in enumerate(stats)],
             shift_median_vox=medians,
             layer_slices=lay["slices"] if lay else None,
             layer_margin_slices=lay["margin"] if lay else None,

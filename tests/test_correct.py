@@ -858,12 +858,15 @@ def test_the_stack_is_corrected_and_mapped_in_the_valid_region_alone(stacked, ru
 
 
 @pytest.mark.slow
-def test_with_no_alignment_the_layer_is_not_called_held(stacked, run_job):  # noqa: F811
-    # align none measures no z shift: the room the layer needs is unknown, not 0.
+def test_a_shift_not_measured_is_unknown_not_zero(stacked, run_job):  # noqa: F811
+    # No match held at an energy, or none was tried: its shift, and the room the layer needs, are unknown, not 0.
     project, box = stacked
     table, _ = _table(project, box)
-    r = run_job(project, "chem.correct", {"series": "s", "table": table, "z_margin_um": 0.0, "align": "none"})
-    assert r.layer_margin_slices is not None and (r.layer_shift_slices, r.layer_held) == (None, None)
+    for more in ({"align": "none"}, {"fit_min": 0.9999}):
+        r = run_job(project, "chem.correct", {"series": "s", "table": table, "z_margin_um": 0.0, "overwrite": True, **more})
+        ref = None if r.ref_ev is None else r.energies_ev.index(r.ref_ev)
+        assert all(m is None for i, m in enumerate(r.shift_median_vox) if i != ref) and None in r.shift_rms_vox, more
+        assert r.layer_margin_slices is not None and (r.layer_shift_slices, r.layer_held) == (None, None), more
 
 
 @pytest.mark.slow
