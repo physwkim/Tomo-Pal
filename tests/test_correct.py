@@ -782,7 +782,7 @@ def test_the_stack_is_corrected_and_mapped_in_the_valid_region_alone(stacked, ru
     assert (r.air_gap_vox, r.air_min_vox, r.max_shift_vox) == (4, 500, 4.0)  # BL7C v1's um on 0.54 um voxels
     # BL7C v2, step 0: the particle layer against the valid slices. The ball and the speck reach the caps, so the stack does not hold it.
     assert r.layer_slices == planeair.layer(lab, caps)["slices"] and r.layer_margin_slices == planeair.layer(lab, caps)["margin"]
-    assert r.layer_shift_slices >= 0 and r.layer_held == (min(r.layer_margin_slices) >= r.layer_shift_slices) and not r.layer_held
+    assert r.layer_shift_slices >= 0 and r.layer_held == (min(r.layer_margin_slices) >= r.layer_shift_slices + 3) and not r.layer_held
     # The run's own template needs a big particle whole in the valid region: the bead is 3 um.
     with pytest.raises(Refused, match="give a template"):
         run_job(project, "chem.shift", {"series": "s", "table": table, "z_margin_um": 0.0})
@@ -881,6 +881,24 @@ def test_a_shift_not_measured_is_unknown_not_zero(stacked, run_job):  # noqa: F8
         ref = None if r.ref_ev is None else r.energies_ev.index(r.ref_ev)
         assert all(m is None for i, m in enumerate(r.shift_median_vox) if i != ref) and None in r.shift_rms_vox, more
         assert r.layer_margin_slices is not None and (r.layer_shift_slices, r.layer_held) == (None, None), more
+
+
+@pytest.mark.slow
+def test_the_layer_is_held_with_3_slices_to_spare_in_the_full_disk_whatever_the_z_margin(stacked, run_job):  # noqa: F811
+    # BL7C v2 step 0: layer + z shift + 3 slices inside the full disk. The z margin cuts the stack's own ends, not the
+    # disk's: where the disk ends inside the stack it gave none of the 3.
+    project, box = stacked
+    stack, path = stacked_of(project, "s")
+    disk = np.flatnonzero(valid_region(project, "s", stack, 0.54, 0.0, True).any((1, 2)))
+    z, y, x = np.indices(tuple(b - a for a, b in box))
+    lab = (np.sqrt((z - disk[0] - 5) ** 2 + (y - 32) ** 2 + (x - 32) ** 2) <= 3).astype(np.int32)
+    st = path.stat()
+    table = project.work_dir / "artifacts/bead_table.h5"
+    save_h5(table, {"series": "s", "stack": [st.st_mtime_ns, st.st_size], "energies": EV, "voxel_um": 0.54}, labels=lab, ok=np.ones(1, bool))
+    for zm in (0.0, 1.62):
+        r = run_job(project, "chem.correct", {"series": "s", "table": str(table), "z_margin_um": zm, "overwrite": True})
+        assert r.inside == 1 and r.layer_margin_slices[0] == 3 and r.layer_shift_slices <= 1, zm
+        assert r.layer_held is False, zm
 
 
 @pytest.mark.slow

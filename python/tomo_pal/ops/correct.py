@@ -80,9 +80,9 @@ class CorrectResult(Result):
     shift_rms_vox: list[tuple[float, float, float] | None]  # per energy, (z, y, x) over the inside particles' measured shifts; None: none measured
     shift_median_vox: list[tuple[float, float, float] | None]
     layer_slices: tuple[int, int] | None = None  # the particle layer: first and last slice with 5 % of its peak's labelled share and more
-    layer_margin_slices: tuple[int, int] | None = None  # valid slices beyond it, below and above; negative: the valid region cuts the layer
+    layer_margin_slices: tuple[int, int] | None = None  # slices of the stack's full disk beyond it, below and above; negative: they cut the layer
     layer_shift_slices: int | None = None  # the largest median z shift between energies, rounded up: the room the layer needs; None: an energy unmeasured
-    layer_held: bool | None = None  # both margins that and more (BL7C v2, step 0: the stack holds the whole particle layer)
+    layer_held: bool | None = None  # both margins that + planeair.spare_slices and more (BL7C v2, step 0: the stack holds the whole particle layer)
 
 
 def corrected_path(project: Project, series: str) -> Path:
@@ -260,12 +260,12 @@ def correct(ctx: Context, p: CorrectParams) -> CorrectResult:
     constants are set on 0.54 um voxels and mean the same um on finer ones
     (shiftfit.per_bin4). `layer_held` is BL7C's method v2 step 0
     (planeair.layer): the particle layer (the slices with 5 % of the peak's
-    labelled share and more) lies in the valid region with the largest
-    median z shift between energies to spare at both ends
-    (`layer_margin_slices` against `layer_shift_slices`); v2 asks the layer +
-    that shift + 3 slices of 0.54 um inside the stack, and those 3 are the
-    valid region's own `z_margin_um`. Where it is false the stack is too
-    thin: stack a thicker z range (energy.stack) before any map is read.
+    labelled share and more) lies in the stack's full disk with the largest
+    median z shift between energies and 3 slices of 0.54 um more to spare
+    at both ends (`layer_margin_slices` against `layer_shift_slices`), as
+    v2 asks, whatever `z_margin_um` and `full_disk` the map takes. Where it
+    is false the stack is too thin: stack a thicker z range (energy.stack)
+    before any map is read.
     Where an energy has no inside particle's shift measured (with `align`
     none, any), the room is unknown: both are None.
     Written in energy.stack's layout, which chem.fit (`corrected`) and
@@ -339,7 +339,7 @@ def correct(ctx: Context, p: CorrectParams) -> CorrectResult:
         out["energies"] = E
         stats = [np.flatnonzero(ok[i] & inside) for i in range(len(E))]
         medians = [tuple(float(x) for x in np.median(S[i, j], 0)) if j.size else None for i, j in enumerate(stats)]
-        lay = planeair.layer(lab, valid)
+        lay = planeair.layer(lab, valid_region(ctx.project, p.series, stack, voxel_um, 0.0, True))
         room = None if None in medians else int(np.ceil(max(abs(m[0]) for m in medians) - 1e-9))
         res = CorrectResult(
             series=p.series,
@@ -363,7 +363,7 @@ def correct(ctx: Context, p: CorrectParams) -> CorrectResult:
             layer_slices=lay["slices"] if lay else None,
             layer_margin_slices=lay["margin"] if lay else None,
             layer_shift_slices=room if lay else None,
-            layer_held=bool(min(lay["margin"]) >= room) if lay and room is not None else None,
+            layer_held=bool(min(lay["margin"]) >= room + planeair.spare_slices(voxel_um)) if lay and room is not None else None,
             artifacts=[str(dest)],
         )
         for k, a in dict(plane_air=levels, measured=S, measured_ok=ok.astype(np.uint8), shift=L, source=src,

@@ -35,11 +35,17 @@ GAP_UM = 2.16  # = GAP_VOX x 0.54 um
 MIN_AREA_UM2 = MIN_VOX * 0.54**2  # a slice's air area: 500 voxels at bin 4, 2000 at bin 2
 LAYER_FRAC = 0.02  # a slice "with particles": more than this share of its valid voxels labelled
 LAYER_LEVEL = 0.05  # the particle layer: the slices whose labelled share is this much of its peak and more (BL7C v2, step 0)
+LAYER_SPARE_UM = 1.62  # and the full disk holds it, its z shift and 3 slices of 0.54 um more at each end (BL7C v2, step 0)
 
 
 def gap_vox(voxel_um: float) -> int:
     """GAP_UM in voxels of `voxel_um`."""
     return max(1, int(round(GAP_UM / voxel_um)))
+
+
+def spare_slices(voxel_um: float) -> int:
+    """LAYER_SPARE_UM in slices of `voxel_um`."""
+    return max(1, int(round(LAYER_SPARE_UM / voxel_um)))
 
 
 def min_vox(voxel_um: float) -> int:
