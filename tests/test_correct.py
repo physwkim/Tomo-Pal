@@ -59,8 +59,9 @@ class Phantom:
         self.big[0] = False
         self.rng = rng
 
-    def mu(self, e, shift, dE, core=None):
-        """mu at energy e, particle j displaced by shift[j], chemistry dE(j, z from its centre)."""
+    def mu(self, e, shift, dE, core=None, make=None):
+        """mu at energy e, particle j displaced by shift[j], chemistry dE(j, z from its centre); `make`(r) the
+        pre-edge's and the edge step's own share of the density at r from the centre."""
         out = np.zeros(SHAPE, np.float32)
         for j, c in enumerate(self.C):
             c = c + shift[j]
@@ -77,14 +78,15 @@ class Phantom:
             rho = tex / (1 + np.exp(2 * (r - R)))
             if core is not None and core[j]:
                 rho = rho * np.where(r < 0.6 * R, 0.5, 1.0)
-            out[lo[0] : hi[0], lo[1] : hi[1], lo[2] : hi[2]] += rho * (P0 + A0 * T(e - dE(j, lz, r)))
+            pre, step = (1.0, 1.0) if make is None else make(r)
+            out[lo[0] : hi[0], lo[1] : hi[1], lo[2] : hi[2]] += rho * (P0 * pre + A0 * step * T(e - dE(j, lz, r)))
         return out
 
-    def stack(self, shifts=None, dE=None, core=None):
+    def stack(self, shifts=None, dE=None, core=None, make=None):
         """Every energy through the laminography transfer, with a little noise."""
         shifts = np.zeros((len(E), len(self.C), 3)) if shifts is None else shifts
         dE = dE or (lambda j, lz, r: np.zeros_like(r))
-        return [lamino(self.mu(e, shifts[i], dE, core)) + 3e-4 * np.random.default_rng(i).standard_normal(SHAPE).astype(np.float32) for i, e in enumerate(E)]
+        return [lamino(self.mu(e, shifts[i], dE, core, make)) + 3e-4 * np.random.default_rng(i).standard_normal(SHAPE).astype(np.float32) for i, e in enumerate(E)]
 
     def zeroed(self, V):
         air = planeair.air_mask(self.lab, self.valid)
@@ -890,6 +892,36 @@ def test_per_energy_follows_each_particle_but_takes_part_of_a_top_bottom_gradien
     # BL7C's method v1 keeps about half (real core-shell 57 % thin slab, 54 % thick; here 55 %): a documented limit,
     # its top/bottom differences are lower bounds.
     assert 0.5 <= ph.bottom_minus_top(ph.fit(ph.corrected(V, "per_energy")), ph.big & plant) / truth < 0.75
+
+
+def test_a_composition_that_changes_with_depth_reads_no_shift_and_a_planted_rim_stays(ph):
+    """BL7C 2026-12-22: in its thick core-shell sample the Ni step over the pre-edge falls 2.06 deep -> 0.77 at the
+    surface, so a particle's image changes shape between the energies with no change of the edge. The per-particle
+    shift takes the motion alone; a size of its own per energy would fit that change of shape and write it into the
+    surface's dE, which is why chem.correct has none."""
+
+    def make(r):  # step over pre-edge: 1 deep, 0.45 at the surface
+        deep = 1 / (1 + np.exp(2.5 * (r - 0.65 * R)))
+        return 1.25 - 0.25 * deep, 0.55 + 0.45 * deep
+
+    drift_z = np.zeros((len(E), len(ph.C), 3))
+    drift_z[..., 0] = np.linspace(0, 1, len(E))[:, None] * np.random.default_rng(5).normal(0, 0.6, len(ph.C))
+    drift_z -= drift_z[REF]
+    lab, depth = ph.lab[ph.g["mask"]], ndimage.distance_transform_edt(ph.lab > 0)[ph.g["mask"]]
+
+    def rim_less_deep(V):
+        d = ph.fit(V)
+        assert np.isfinite(d).mean() > 0.99
+        ok = np.isfinite(d)
+        return np.array([np.median(d[ok & (depth <= 1.5) & (lab == j)]) - np.median(d[ok & (depth >= 4) & (lab == j)]) for j in range(1, ph.n)]), d
+
+    V = ph.stack(drift_z, make=make)
+    moved, d0 = rim_less_deep(ph.zeroed(V))
+    one_edge, d1 = rim_less_deep(ph.corrected(V, "per_energy"))
+    assert ph.bottom_minus_top(d0, ph.big) < -0.3 and moved.mean() > 0.1  # the motion alone draws a shell and a dipole
+    assert abs(one_edge.mean()) < 0.02 and one_edge.std() < 0.08 and abs(ph.bottom_minus_top(d1, ph.big)) < 0.03
+    rim, _ = rim_less_deep(ph.corrected(ph.stack(drift_z, dE=lambda j, lz, r: np.where(r > R - 2, 0.3, 0.0), make=make), "per_energy"))
+    assert 0.27 < rim.mean() < 0.33
 
 
 def test_the_method_v1_takes_out_a_planted_motion_and_leaves_the_others_alone(ph):
