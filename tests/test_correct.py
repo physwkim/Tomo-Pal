@@ -433,6 +433,27 @@ def test_contact_is_a_particles_own_surface_near_another_and_a_neck_is_surface()
     assert off["voxels"] == 0 and off["particles_touching"] == 0
 
 
+def test_a_particle_with_no_deep_voxel_has_no_deep_median_to_read_its_surface_against():
+    # A hollow shell 2 voxels thick beside a solid ball: scipy's median gives the shell the ball's lowest deep dE.
+    assert np.array_equal(shiftfit.medians(np.array([5.0, 1.0, 2.0]), np.array([1, 1, 2]), [1, 2, 3], 4), [np.nan, 3.0, 2.0, np.nan], equal_nan=True)
+    z, y, x = np.ogrid[:40, :40, :80]
+    ra, rb = np.sqrt((z - 20) ** 2 + (y - 20) ** 2 + (x - 18) ** 2), np.sqrt((z - 20) ** 2 + (y - 20) ** 2 + (x - 58) ** 2)
+    lab = np.zeros((40, 40, 80), np.int32)
+    lab[ra <= 7] = 1
+    lab[(rb <= 11) & (rb > 9)] = 2
+    g = shiftfit.geometry(lab)
+    big = shiftfit.d_eq(lab, VX) >= 5
+    big[0] = False
+    other, own = shiftfit.contact(lab, VX)
+    om, wm = other[g["mask"]], own[g["mask"]].astype(np.float32)
+    d = np.where(g["lab"] == 1, 0.0, 0.1)
+    d[np.argmax(g["depth"])] = -2.0  # the ball's deepest voxel
+    split = shiftfit.surface_split(d, g, big, om, wm, VX)["all"]
+    assert big[1:].all() and (split["n"], split["mean"]) == (1, 0.0)
+    cells = shiftfit.contact_table(d, np.ones_like(d), g, big, om, wm, VX)
+    assert cells["all|0-0.54|free"]["mean"] == 0.0 and all(c.get("mean") in (None, 0.0) for c in cells.values())
+
+
 def test_a_contact_face_is_read_against_the_same_particles_free_surface():
     lab, C = _pairs()
     other, own = shiftfit.contact(lab, VX)

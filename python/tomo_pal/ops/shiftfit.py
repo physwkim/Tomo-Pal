@@ -181,6 +181,18 @@ def counted(labels: np.ndarray, grey: np.ndarray, n: int, ncm: np.ndarray | None
     return out & (med >= GREY_MIN * typical) if typical > 0 else out
 
 
+def medians(values: np.ndarray, labels: np.ndarray, ids: np.ndarray, n: int) -> np.ndarray:
+    """[n] the median of `values` over each label of `ids` (`labels`, one
+    per value); NaN off `ids` and for a label with no value. scipy's own
+    gives such a label another label's value."""
+    out = np.full(n, np.nan)
+    ids = np.asarray(ids, int)
+    ids = ids[np.bincount(labels, minlength=n)[ids] > 0]
+    if ids.size:
+        out[ids] = ndimage.median(values, labels, index=ids)
+    return out
+
+
 def d_eq(labels: np.ndarray, voxel_um: float) -> np.ndarray:
     """[n] each label's equivalent sphere diameter, um."""
     return 2 * (3 * np.bincount(labels.ravel()) * voxel_um**3 / (4 * np.pi)) ** (1 / 3)
@@ -225,9 +237,7 @@ def surface_dipole(d: np.ndarray, g: dict, big: np.ndarray, shell: tuple[float, 
     lab, cos, depth = g["lab"], g["cos"], g["depth"]
     ids = np.flatnonzero(big)
     inner = big[lab] & (depth >= interior) & np.isfinite(d)
-    med = np.full(len(big), np.nan)
-    if ids.size:
-        med[ids] = ndimage.median(np.where(inner, d, 0), np.where(inner, lab, 0), index=ids)
+    med = medians(d[inner], lab[inner], ids, len(big))
     srf = big[lab] & (depth >= shell[0]) & (depth < shell[1]) & np.isfinite(d)
     dev = d[srf] - med[lab[srf]]
     nb = len(COS_EDGES) - 1
@@ -558,9 +568,7 @@ def surface_split(d: np.ndarray, g: dict, big: np.ndarray, other: np.ndarray, ow
     ok = big[lab] & np.isfinite(d)
     deep = ok & ((g["depth"] - 0.5) * voxel_um >= CONTACT_DEEP_UM) & (own >= CONTACT_DEEP_UM)
     ids = np.flatnonzero(big)
-    med = np.full(n, np.nan)
-    if len(ids) and deep.any():
-        med[ids] = ndimage.median(d[deep], lab[deep], index=ids)
+    med = medians(d[deep], lab[deep], ids, n)
     surf = ok & (own < CONTACT_SURF_UM)
     rng = np.random.default_rng(seed)
     out = {}
@@ -593,10 +601,7 @@ def contact_table(d: np.ndarray, a: np.ndarray, g: dict, big: np.ndarray, other:
     ok = big[lab] & np.isfinite(d)
     deep = ok & ((g["depth"] - 0.5) * voxel_um >= CONTACT_DEEP_UM) & (own >= CONTACT_DEEP_UM)
     ids = np.flatnonzero(big)
-    med, amed = np.full(n, np.nan), np.full(n, np.nan)
-    if len(ids) and deep.any():
-        med[ids] = ndimage.median(d[deep], lab[deep], index=ids)
-        amed[ids] = ndimage.median(a[deep], lab[deep], index=ids)
+    med, amed = medians(d[deep], lab[deep], ids, n), medians(a[deep], lab[deep], ids, n)
     surf = ok & (own < CONTACT_SURF_UM)
     lb = lab[surf]
     with np.errstate(divide="ignore", invalid="ignore"):

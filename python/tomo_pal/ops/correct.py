@@ -630,10 +630,8 @@ def shift(ctx: Context, p: ShiftParams) -> ShiftResult:
     dip = shiftfit.surface_dipole(d, g, big, shell, interior=shiftfit.INTERIOR_VOX * fb)
     every = shiftfit.every_dipole(d, g, present & (deq >= p.big_um), {"whole": inside, "cut": ~inside}, shell)
     df = shiftfit.fitted(d)
-    medp = np.zeros(n)
     ib = big[labm] & (depth >= rim_vox)
-    if big.any():
-        medp[np.flatnonzero(big)] = ndimage.median(np.where(ib, rho_grey, 0), np.where(ib, labm, 0), index=np.flatnonzero(big))
+    medp = shiftfit.medians(rho_grey[ib], labm[ib], np.flatnonzero(big), n)
     with np.errstate(divide="ignore", invalid="ignore"):
         rho = rho_grey / np.where(medp[labm] > 0, medp[labm], np.nan)
     sel = big[labm] & np.isfinite(df) & (rho > 0.5) & (rho < 1.5)
