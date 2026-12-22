@@ -270,7 +270,7 @@ def correct(ctx: Context, p: CorrectParams) -> CorrectResult:
     one.
     Where an energy has no inside particle's shift measured (with `align`
     none, any), the room is unknown (None), and so is `layer_held` unless
-    the margins alone decide it.
+    the margins and the measured energies' room decide it.
     Written in energy.stack's layout, which chem.fit (`corrected`) and
     chem.shift read, with the air levels, the measured and applied shifts and
     where each came from."""
@@ -344,8 +344,9 @@ def correct(ctx: Context, p: CorrectParams) -> CorrectResult:
         medians = [tuple(float(x) for x in np.median(S[i, j], 0)) if j.size else None for i, j in enumerate(stats)]
         disk = valid_region(ctx.project, p.series, stack, voxel_um, 0.0, True)
         lay = planeair.layer(lab, disk)
-        room = None if None in medians else int(np.ceil(max(abs(m[0]) for m in medians) - 1e-9))
-        held = planeair.held(lay["margin"] if lay else None, room, planeair.spare_slices(voxel_um), bool(disk.any()))
+        room = int(np.ceil(max((abs(m[0]) for m in medians if m is not None), default=0.0) - 1e-9))
+        known = None not in medians
+        held = planeair.held(lay["margin"] if lay else None, room, planeair.spare_slices(voxel_um), known, bool(disk.any()))
         res = CorrectResult(
             series=p.series,
             stack=_stamp(path),
@@ -367,7 +368,7 @@ def correct(ctx: Context, p: CorrectParams) -> CorrectResult:
             shift_median_vox=medians,
             layer_slices=lay["slices"] if lay else None,
             layer_margin_slices=lay["margin"] if lay else None,
-            layer_shift_slices=room,
+            layer_shift_slices=room if known else None,
             layer_held=held,
             artifacts=[str(dest)],
         )

@@ -512,10 +512,11 @@ def test_the_particle_layer_is_held_where_valid_slices_reach_past_it():
 
 
 def test_step_0_is_decided_wherever_the_margins_decide_it():
-    # The room is 0 slices and more: a margin under the spare fails whatever an unmeasured room is.
-    assert planeair.held((4, 9), 1, 3) is True and planeair.held((3, 9), 1, 3) is False
-    assert planeair.held((2, 9), None, 3) is False and planeair.held((3, 9), None, 3) is None
-    assert planeair.held(None, 1, 3) is None and planeair.held(None, None, 3, disk=False) is False
+    # With an energy unmeasured the room is the measured energies' and more: a margin under that and the spare fails.
+    assert planeair.held((4, 9), 1, 3, True) is True and planeair.held((3, 9), 1, 3, True) is False
+    assert planeair.held((3, 9), 1, 3, False) is False and planeair.held((4, 9), 1, 3, False) is None
+    assert planeair.held((2, 9), 0, 3, False) is False and planeair.held((3, 9), 0, 3, False) is None
+    assert planeair.held(None, 1, 3, True) is None and planeair.held(None, 0, 3, False, disk=False) is False
 
 
 def test_pores_and_their_walls_keep_their_um_on_finer_voxels():
@@ -892,7 +893,7 @@ def test_a_shift_not_measured_is_unknown_not_zero(stacked, run_job):  # noqa: F8
 
 
 @pytest.mark.slow
-def test_the_layer_is_held_with_3_slices_to_spare_in_the_full_disk_whatever_the_z_margin(stacked, run_job):  # noqa: F811
+def test_the_layer_is_held_with_3_slices_to_spare_in_the_full_disk_whatever_the_z_margin(stacked, run_job, monkeypatch):  # noqa: F811
     # BL7C v2 step 0: layer + z shift + 3 slices inside the full disk. The z margin cuts the stack's own ends, not the
     # disk's: where the disk ends inside the stack it gave none of the 3.
     project, box = stacked
@@ -907,6 +908,13 @@ def test_the_layer_is_held_with_3_slices_to_spare_in_the_full_disk_whatever_the_
         r = run_job(project, "chem.correct", {"series": "s", "table": str(table), "z_margin_um": zm, "overwrite": True})
         assert r.inside == 1 and r.layer_margin_slices[0] == 3 and r.layer_shift_slices <= 1, zm
         assert r.layer_held is False, zm
+    # The first energy's match failing for every particle leaves the room unknown, but no less than the others' (1):
+    # the 3 slices still fall short.
+    good, calls = drift.good, []
+    monkeypatch.setattr(drift, "good", lambda m, fit_min=drift.FIT_MIN: good(m, fit_min) & (calls.append(1) or len(calls) > 1))
+    r = run_job(project, "chem.correct", {"series": "s", "table": str(table), "overwrite": True})
+    assert r.shift_median_vox[0] is None and max(abs(m[0]) for m in r.shift_median_vox if m) > 0
+    assert (r.layer_margin_slices[0], r.layer_shift_slices, r.layer_held) == (3, None, False)
 
 
 @pytest.mark.slow

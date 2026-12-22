@@ -112,19 +112,20 @@ def layer(labels: np.ndarray, valid: np.ndarray, level: float = LAYER_LEVEL) -> 
     return dict(slices=(int(at[0]), int(at[-1])), margin=(int(at[0] - zv[0]), int(zv[-1] - at[-1])), peak=float(f.max()))
 
 
-def held(margin: tuple[int, int] | None, room: int | None, spare: int, disk: bool = True) -> bool | None:
+def held(margin: tuple[int, int] | None, least: int, spare: int, known: bool, disk: bool = True) -> bool | None:
     """BL7C's method v2 step 0: whether the layer's `margin` (`layer`, on the
-    full disk) holds the z shift's `room` and `spare` slices more at both
-    ends. False with no slice in the full disk (`disk` false), or with a
-    margin under `spare` whatever an unmeasured room (None) is; None with no
-    layer, or where only that room would tell."""
+    full disk) holds the room its z shift needs and `spare` slices more at
+    both ends. The room is `least` slices, or with `known` false (an energy
+    unmeasured) `least` and more. False with no slice in the full disk
+    (`disk` false) or a margin under least + spare; None with no layer, or
+    where only the unmeasured room would tell."""
     if not disk:
         return False
     if margin is None:
         return None
-    if min(margin) < (room or 0) + spare:
+    if min(margin) < least + spare:
         return False
-    return None if room is None else True
+    return True if known else None
 
 
 def zeroed(v: np.ndarray, air: np.ndarray, min_vox: int = MIN_VOX) -> tuple[np.ndarray, np.ndarray]:
