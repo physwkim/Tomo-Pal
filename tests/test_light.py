@@ -169,6 +169,16 @@ def test_the_frames_a_lit_moved_scan_was_moved_from_are_not_read_again(series, r
         curve._refuse_corrected(scans.find(p, "e1l")[1], "e1l")
 
 
+def test_the_scan_a_moved_scan_was_moved_from_is_not_written_over_less_the_light(series, run_job):  # noqa: F811
+    # e2m took e2's place in the series; e2 keeps the original frames, as energy.apply keeps them.
+    p = series
+    run(p, "energy.optics", magnification=25.0, optical_axis_px=None)
+    run(p, "energy.reference", ref_ev=8333.0)
+    run_job(p, "energy.apply", {"tag": "e2", "new_tag": "e2m"})
+    with pytest.raises(Refused, match="new_tag: scan e2 keeps the original frames e2m's were moved from"):
+        dispatch.validate(REGISTRY["energy.light"], {"tag": "e2m", "new_tag": "e2", "overwrite": True, "fraction": 0.002}, p)
+
+
 def test_frames_moved_after_the_light_are_moved_again_with_it(series, run_job):  # noqa: F811
     # e2's light taken off, then its frames moved: moving them again reads e2l's, which keep the light.
     p = series

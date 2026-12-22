@@ -107,6 +107,8 @@ def _scan(project: Project, p: LightParams) -> tuple[Scan, Path]:
         raise Refused(f"scan {p.tag} is in no energy series")
     if p.new_tag == p.tag:
         raise Refused(f"new_tag: scan {p.tag} keeps the measured frames; name the scan less the added light")
+    if p.new_tag == _moved_from(path):
+        raise Refused(f"new_tag: scan {p.new_tag} keeps the original frames {p.tag}'s were moved from; name the scan less the added light")
     return scan, path
 
 
