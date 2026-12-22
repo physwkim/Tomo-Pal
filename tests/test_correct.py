@@ -211,6 +211,17 @@ def test_a_label_cut_by_the_valid_region_is_not_whole_and_its_cell_is_its_own_vo
     assert (rest == np.where(lab == 2, 2, 0)).all()
 
 
+def test_a_label_on_the_stacks_face_is_cut_where_the_valid_region_reaches_it():
+    # energy.stack's box cuts the volumes: a particle on its face may go on past it, valid there or not.
+    lab = np.zeros((10, 30, 30), np.int32)
+    lab[3:7, 3:7, 3:7] = 1
+    lab[3:7, 0:4, 12:16] = 2
+    lab[0:3, 12:16, 12:16] = 3
+    lab[3:7, 20:24, 26:30] = 4
+    inside = shiftfit.whole_inside(lab, np.ones(lab.shape, bool))
+    assert list(inside) == [False, True, False, False, False]
+
+
 def test_a_label_on_no_material_or_flagged_not_ncm_is_not_counted():
     """A segmentation labels faint objects too: a label with no grey under it
     has no spectrum and a ratio to its own grey no bound."""

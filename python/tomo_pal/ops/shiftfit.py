@@ -145,9 +145,13 @@ def fitted(d: np.ndarray) -> np.ndarray:
 
 
 def whole_inside(labels: np.ndarray, valid: np.ndarray) -> np.ndarray:
-    """[n] which labels lie wholly inside `valid` (0 never)."""
+    """[n] which labels lie wholly inside `valid` (0 never) and off the
+    array's faces: the stack is a box of the volumes, and a label on its
+    face may go on past it."""
     n = int(labels.max()) + 1
-    out = np.bincount(labels[~valid].ravel(), minlength=n) == 0
+    off = ~valid
+    off[[0, -1]] = off[:, [0, -1]] = off[:, :, [0, -1]] = True
+    out = np.bincount(labels[off].ravel(), minlength=n) == 0
     out &= np.bincount(labels.ravel(), minlength=n) > 0
     out[0] = False
     return out
