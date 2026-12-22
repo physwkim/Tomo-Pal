@@ -415,8 +415,8 @@ def fit(ctx: Context, p: FitParams) -> FitResult:
     is assumed of where a voxel lies in its particle. Written in the xanes_tools
     fitted layout with e50, the white line's histogram across `wl_range_ev`
     and the mask's mean normalised spectrum. With `corrected`, chem.correct's
-    stack is fitted instead (each slice's air at 0, every particle moved back
-    onto one energy; laminography 3D-XANES), refused while it is missing or
+    stack is fitted instead (the air at 0, every particle moved back onto
+    one energy; laminography 3D-XANES), refused while it is missing or
     of an earlier stack. Refused while the stack does not hold."""
     ctx.project.reload()
     path, E, box, disk, g = _to_fit(ctx.project, p)

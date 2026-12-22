@@ -223,6 +223,167 @@ def test_a_label_on_the_stacks_face_is_cut_where_the_valid_region_reaches_it():
     assert list(inside) == [False, True, False, False, False]
 
 
+SIX = [0, 3, 5, 6, 7, 11]  # of E: enough for the shifts
+
+
+def _layer(shape, at, radii):
+    """Particles of `radii` voxels about `at`, one that comes within a voxel of an earlier one left out: their labels, their
+    density, and which are there."""
+    grid = np.indices(shape, np.float32)
+    lab, rho, there = np.zeros(shape, np.int32), np.zeros(shape, np.float32), []
+    for j, (c, r) in enumerate(zip(at, radii)):
+        s = tuple(slice(max(0, int(a - r) - 3), int(a + r) + 5) for a in c)
+        d = np.sqrt(sum((g[s] - a) ** 2 for g, a in zip(grid, c)))
+        if not lab[s][d <= r + 1].any():
+            there.append(j)
+            lab[s][d <= r] = len(there)
+            rho[s] += 1 / (1 + np.exp(2 * (d - r)))
+    return lab, rho, there
+
+
+def _middle(a):
+    """The middle half of a phantom each way: the transfer joins its opposite sides, where a layer that leans does not meet itself."""
+    _, ny, nx = a.shape
+    return a[:, ny // 4 : ny - ny // 4, nx // 4 : nx - nx // 4]
+
+
+def _sheets(slope, shape=(72, 240, 240)):
+    """Three sheets of particles of 5 voxels, gaps between them, in a layer of `slope` over the slices, each particle with an edge
+    shift of +-0.3 eV of its own, through the laminography transfer at SIX energies: the volumes, the labels, the shifts, and
+    the particles that are whole in the outer sheets and in the middle one."""
+    rng = np.random.default_rng(2)
+    mid = (np.array(shape) - 1) / 2
+    at = [(mid[0] + h + slope[0] * (y - mid[1]) + slope[1] * (x - mid[2]), y, x, h) for h in (-13, 0, 13) for y in range(8, shape[1] - 7, 12) for x in range(8, shape[2] - 7, 12)]
+    at = np.array([a for a in at if rng.uniform() > 0.3])
+    lab, rho, there = _layer(shape, at[:, :3] + rng.uniform(-0.5, 0.5, (len(at), 3)), np.full(len(at), 5))
+    dE = 0.3 * np.r_[0, rng.choice([-1, 1], len(there))]
+    own = dE[lab[tuple(ndimage.distance_transform_edt(lab == 0, return_distances=False, return_indices=True))]]
+    V = [_middle(lamino(rho * (P0 + A0 * T(e - own)).astype(np.float32))) for e in E[SIX]]
+    whole = np.bincount(_middle(lab).ravel(), minlength=len(dE)) == np.bincount(lab.ravel())
+    outer = np.r_[0, at[there, 3]] != 0
+    whole[0] = False
+    return V, _middle(lab), dE, whole & outer, whole & ~outer
+
+
+def test_the_air_of_a_layer_that_leans_goes_to_zero_along_the_layer():
+    """The missing cone holds the normal of a layer a few degrees off the slices: what is lost is the mean of the layer's planes."""
+
+    def off(V, lab, dE, groups, slope):
+        m = lab > 0
+        W = [planeair.zeroed(v, air, 200, slope)[0][m] for v in V]
+        d, _ = shiftfit.shift_fit_chunked(E[SIX], np.stack(W), T)
+        d = np.bincount(lab[m], d, len(dE)) / np.maximum(np.bincount(lab[m], minlength=len(dE)), 1) - dE
+        return [float(np.sqrt(np.mean(d[g] ** 2))) for g in groups]
+
+    V, lab, dE, outer, middle = _sheets((0.10, -0.06))
+    air = planeair.air_mask(lab, np.ones(lab.shape, bool))
+    s, said = planeair.slope(lab, V[0], air, 200)
+    assert s == said["plane"] == planeair.plane(lab) == pytest.approx((0.10, -0.06), abs=0.02)
+    assert (said["per_slice"], said["along"]) == (planeair.left(V[0], air, 200), planeair.left(V[0], air, 200, s)) and said["along"] < 0.5 * said["per_slice"]
+    by_slice, along = (off(V, lab, dE, (outer, middle), q) for q in (planeair.FLAT, s))
+    assert by_slice[0] > 0.1 and by_slice[1] > 0.06 and max(along) < 0.035, (by_slice, along)  # the outer sheets, the middle one
+    # As good as a layer along the slices, which keeps a level a slice.
+    V, lab, dE, outer, middle = _sheets(planeair.FLAT)
+    air = planeair.air_mask(lab, np.ones(lab.shape, bool))
+    assert planeair.slope(lab, V[0], air, 200)[0] == planeair.FLAT
+    flat = off(V, lab, dE, (outer, middle), planeair.FLAT)
+    assert max(along) < 1.35 * max(flat), (along, flat)
+    # A rise of 4 slices to the corners would cost what the right one saves.
+    assert max(off(V, lab, dE, (outer, middle), (4 / 59.5, 0.0))) > 1.5 * max(flat)
+
+
+def test_a_slope_the_particles_centres_read_by_chance_is_the_airs_to_refuse():
+    """Few particles of mixed sizes in a layer along the slices: the plane through them leans. Taken or refused, the particles'
+    grey is no worse than with a level a slice; the plane taken without asking the air is, in some."""
+    ratio, rises, refused = [], [], 0
+    for seed in range(200, 210):
+        rng = np.random.default_rng(seed)
+        shape = (48, 192, 192)
+        radii = np.clip(5 * np.exp(0.4 * rng.normal(size=80)), 2.5, 9)
+        yx = rng.uniform(0, 191, (80, 2))
+        lab, rho, _ = _layer(shape, np.c_[23.5 + rng.uniform(-16, 16, 80), yx], radii)
+        v = _middle(lamino(rho) + 0.02 * rng.standard_normal(shape).astype(np.float32))
+        lab, rho = _middle(lab), _middle(rho)
+        m, n = lab > 0, np.bincount(lab.ravel())
+        big = np.flatnonzero(n[1:] > 100) + 1
+        air = planeair.air_mask(lab, np.ones(lab.shape, bool))
+        lies, (took, said) = planeair.plane(lab), planeair.slope(lab, v, air, 100)
+        if lies != planeair.FLAT:  # a refusal shows
+            assert said["plane"] == lies and took == (lies if said["along"] < planeair.LEAN * said["per_slice"] else planeair.FLAT)
+            refused += took == planeair.FLAT
+        off = [np.bincount(lab[m], (planeair.zeroed(v, air, 100, s)[0] - rho)[m], len(n))[big] / n[big] for s in (planeair.FLAT, lies, took)]
+        by_slice, by_plane, taken = (np.sqrt(np.mean(q**2)) for q in off)
+        ratio.append((by_plane / by_slice, taken / by_slice))
+        rises.append(np.abs(lies).sum() * 95 / 2)
+    ratio = np.array(ratio)
+    assert np.median(rises) > 5 and refused >= 3, (rises, refused)
+    assert ratio[:, 1].max() < 1.03 and ratio[:, 0].max() > 1.05, ratio
+    assert np.sqrt(np.mean(ratio[:, 1] ** 2)) < 0.98, ratio
+
+
+def test_the_plane_through_the_particles_centres():
+    def beads(at, shape=(60, 200, 200)):
+        lab = np.zeros(shape, np.int32)
+        for n, (z, y, x) in enumerate(np.rint(at).astype(int), 1):
+            lab[z - 1 : z + 2, y - 1 : y + 2, x - 1 : x + 2] = n
+        return lab
+
+    rng = np.random.default_rng(1)
+    yx = np.stack(np.meshgrid(np.arange(10, 191, 20), np.arange(10, 191, 20), indexing="ij"), -1).reshape(-1, 2)
+    on = lambda sl, spread, k=len(yx): np.c_[30 + sl * (yx[:, 0] - 99.5) + rng.uniform(-spread, spread, len(yx)), yx][:k]  # noqa: E731
+    assert planeair.plane(beads(on(0.1, 3))) == pytest.approx((0.1, 0.0), abs=0.02)
+    assert planeair.plane(beads(on(0.1, 0))) == pytest.approx((0.1, 0.0), abs=0.005)
+    assert planeair.plane(beads(on(0.0075, 0))) == planeair.FLAT  # under a slice at the corners
+    assert planeair.plane(beads(on(0.28, 0))) == planeair.FLAT  # past 15 degrees: out of the missing cone, or no layer
+    line = on(0.1, 0)
+    line[:, 2] = 100
+    assert planeair.plane(beads(line[::2])) == planeair.FLAT  # in one line: across it they say nothing
+    assert planeair.plane(beads(on(0.1, 0, 2))) == planeair.plane(np.zeros((4, 9, 9), np.int32)) == planeair.FLAT
+    # No air to ask, and an air at 0 either way: a level a slice.
+    lab = beads(on(0.1, 3))
+    air = planeair.air_mask(lab, np.ones(lab.shape, bool))
+    assert planeair.slope(lab, np.zeros(lab.shape, np.float32), air) == (planeair.FLAT, {"plane": planeair.plane(lab), "per_slice": 0.0, "along": 0.0})
+    assert planeair.slope(lab, np.ones(lab.shape, np.float32), np.zeros(lab.shape, bool)) == planeair.slope(np.zeros_like(lab), np.ones(lab.shape, np.float32), air) == (planeair.FLAT, None)
+    # What is left counts by the air it is read in: 1 in a quarter of a slice of air, 0 in the rest.
+    v = np.zeros((4, 64, 64), np.float32)
+    v[:, :32, :32] = 1
+    assert planeair.left(v, np.ones(v.shape, bool), 100) == pytest.approx(0.5)
+    half = np.ones(v.shape, bool)
+    half[:, :32, :32:2] = False  # and with half its air gone
+    assert planeair.left(v, half, 100) == pytest.approx((1 / 7) ** 0.5)
+
+
+def test_levels_along_a_leaning_layer_come_off_and_go_back():
+    shape, s = (20, 41, 61), (0.1, -0.05)
+    z, y, x = np.indices(shape)
+    height = z - 0.1 * (y - 20) + 0.05 * (x - 30)
+    v = (0.3 * height + 1).astype(np.float32)
+    air = np.ones(shape, bool)
+    assert planeair.heights(shape) == 20 and planeair.heights(shape, s) == 20 + 2 * 4  # 3.5 slices to a corner
+    w, levels = planeair.zeroed(v, air, 5, s)
+    inner = (height > 0) & (height < 19)
+    assert levels.shape == (28,) and np.abs(w[inner]).max() < 0.02
+    assert np.allclose(w + planeair.spread(levels, shape, s), v, atol=1e-5)
+    flat, by_slice = planeair.zeroed(v, air, 5)
+    assert np.array_equal(planeair.spread(by_slice, shape), np.broadcast_to(by_slice[:, None, None], shape)) and np.abs(flat[inner]).max() > 1
+    # The layer's extent: the slices its labels reach.
+    lab = ((height > 6.5) & (height < 11.5)).astype(np.int32)
+    on = np.flatnonzero(lab.any((1, 2)))
+    assert (on[0], on[-1]) == (4, 14)
+    assert planeair.layer(lab, air, slope=s) == {"slices": (4, 14), "margin": (4, 5), "peak": pytest.approx(1, abs=0.01)}
+    assert planeair.layer(lab, air)["slices"][0] > 4  # by its slices the corners' few particles are under 5 % of the peak
+    # A layer that ends before the corners reaches no further than its particles.
+    lab[:, :, :20] = lab[:, :, 41:] = 0
+    on = np.flatnonzero(lab.any((1, 2)))
+    assert planeair.layer(lab, air, slope=s)["slices"] == (on[0], on[-1]) and on[0] > 4
+    # A height with particles and no air: counted along the layer, where no slice is short of it.
+    lab = ((height > 9.5) & (height < 10.5)).astype(np.int32)
+    assert planeair.thin_slices(lab == 0, lab, air, 200, s) == 1 and planeair.thin_slices(lab == 0, lab, air, 200) == 0
+    # Of a stack full of particles every height but the corners' slivers, too small for a level whatever they hold.
+    at = np.bincount(np.rint(height + 4).astype(int).ravel(), minlength=28)
+    assert planeair.thin_slices(np.zeros(shape, bool), np.ones(shape, np.int32), air, 200, s) == (at > 200).sum() < 28
+
+
 def test_a_label_its_segmentations_disc_cut_is_not_whole_and_nothing_past_the_disc_is_air():
     # particles.segment looks for particles in a disc inside what every projection saw (field_frac): one on the
     # disc's edge is labelled in part, and past it particles have no label.
@@ -870,14 +1031,32 @@ def test_the_stack_is_corrected_and_mapped_in_the_valid_region_alone(stacked, ru
         meta["table"] = [meta["table"][0] + 1, meta["table"][1]]
         h.attrs["meta"] = json.dumps(meta)
     assert _raw_slope(project, "s", table, caps, lab > 0, again) is None
-    # The density's air is the one chem.correct zeroed its stack on; the plain stack's is BL7C v1's.
-    run_job(project, "chem.correct", {"series": "s", "table": table, "z_margin_um": 0.0, "air_gap_vox": 6, "air_min_vox": 300, "overwrite": True})
+    # The density's air is the one chem.correct zeroed its stack on, along the layer as it took it; the plain stack's is BL7C v1's, and asks its own.
+    assert r.layer_slope == planeair.FLAT
+    lean, other, asked, step0, layer = (0.05, -0.03), (-0.04, 0.02), [], [], planeair.layer
+    said = {"plane": lean, "per_slice": 0.2, "along": 0.1}
+    monkeypatch.setattr(planeair, "slope", lambda *a: asked.append(a) or (lean if len(asked) == 1 else other, said))
+    monkeypatch.setattr(planeair, "layer", lambda *a, slope: step0.append(slope) or layer(*a, slope=slope))
+    lower = {"series": "s", "table": table, "z_margin_um": 0.0, "air_gap_vox": 6, "air_min_vox": 300, "overwrite": True}
+    c = run_job(project, "chem.correct", lower)
+    assert (c.layer_slope, c.layer_air) == (lean, said) and c.thin_air_slices == planeair.thin_slices(planeair.air_mask(lab, caps, 6), lab, caps, 300, lean)
+    assert step0 == [lean]  # the layer in the full disk's slices too
+    with h5py.File(path, "r") as f, h5py.File(stacked_of(project, "s")[1], "r") as g:
+        (labels, first, air, least), = asked  # the lowest energy as the stack holds it, and the air the levels are taken in
+        assert np.array_equal(labels, lab) and np.array_equal(first, g[f"reconstructions/{EV[0]:.2f}"][()]) and np.array_equal(air, planeair.air_mask(lab, caps, 6)) and least == 300
+        assert f["plane_air"].shape == (len(EV), planeair.heights(lab.shape, lean)) and planeair.heights(lab.shape, lean) > len(lab)
+        a, b = f["reconstructions/8350.00"][()], g["reconstructions/8350.00"][()]
+        assert np.allclose(a + planeair.spread(f["plane_air"][EV.index(8350.0)], lab.shape, lean), b, atol=1e-6)  # the reference energy, not moved
     used, zeroed = [], planeair.zeroed
-    monkeypatch.setattr(planeair, "zeroed", lambda v, air, least: used.append((air, least)) or zeroed(v, air, least))
+    monkeypatch.setattr(planeair, "zeroed", lambda v, air, least, slope: used.append((air, least, slope)) or zeroed(v, air, least, slope))
     run_job(project, "chem.shift", {**shift, "overwrite": True})
     run_job(project, "chem.shift", {**shift, "corrected": False, "overwrite": True})
     monkeypatch.undo()
-    assert [(np.array_equal(a, planeair.air_mask(lab, caps, g)), k) for (a, k), g in zip(used, (6, 4))] == [(True, 300), (True, 500)]
+    assert [(np.array_equal(a, planeair.air_mask(lab, caps, g)), k, s) for (a, k, s), g in zip(used, (6, 4))] == [(True, 300, lean), (True, 500, other)]
+    # A stack whose air was left as it is says nothing of its layer.
+    c = run_job(project, "chem.correct", {**lower, "plane_air": False})
+    assert (c.plane_air, c.layer_slope, c.layer_air, c.thin_air_slices, c.layer_slices) == (False, planeair.FLAT, None, None, r.layer_slices)
+    run_job(project, "chem.correct", lower)
     f = run_job(project, "chem.fit", {**FIT, "corrected": True})
     assert Path(f.artifacts[0]).name == "s_chem_fit_wl_quad5_cor.h5" and fit_holds(project, Path(f.artifacts[0]))
     # A fit of the corrected stack is not chem.texture's base: that is the plain stack's.

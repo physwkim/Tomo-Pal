@@ -54,7 +54,7 @@ tomoxide `docs/LAMINOGRAPHY_ALIGNMENT.md`.
 | E별 최종 볼륨을 기준 E 볼륨에 3D 정합 | `energy.register` | job | sitk-rs (`register_volume`) |
 | 정합된 E별 볼륨 stack(`final_recon.py` 출력) | `energy.stack` | job | Python |
 | voxel별 edge jump, e50, white line, 농도(`xanes_fit.py`) | `chem.fit` | job | Python |
-| 라미노 3D-XANES: slice 평균 손실(공기를 0으로)과 E 사이 입자 이동을 고친 stack | `chem.correct` | job | Python |
+| 라미노 3D-XANES: 층의 평균 손실(공기를 0으로)과 E 사이 입자 이동을 고친 stack | `chem.correct` | job | Python |
 | 라미노 3D-XANES: 템플릿 이동 dE(voxel·입자), 유효 영역 안만, 이색성이라 부르기 전의 점검 | `chem.shift` | job | Python |
 | 기준 E 볼륨을 입자로 나누기 | `chem.particles` | job | Python (scikit-image watershed) |
 | E별 선형 이색성 계수(frame에서) | `chem.texture_spectrum` | job | tomoxide `LaminoReprojector` |
@@ -675,12 +675,18 @@ Chemistry의 피팅이 온다.
      더해서 버렸다. 계수 스펙트럼과 모양이 같은 실제 스펙트럼 변화는 함께
      빠진다.
    - 라미노 3D-XANES 보정(`chem.correct`, `chem.shift`; BL7C, 라미노 프로젝트만).
-     빠진 원뿔이 slice마다 평균을 가져가서 공기가 입자 평균 스펙트럼을 뒤집은
+     빠진 원뿔이 층의 면마다 평균을 가져가서 공기가 입자 평균 스펙트럼을 뒤집은
      값을 읽고 밀도 낮은 voxel이 환원된 것처럼 읽힌다. 한 run 안에서 입자가
      E 사이에 따로 움직이면 입자 위·아래 겉면이 반대 부호의 dE를 읽는다.
-     `chem.correct`는 E·slice마다 입자에서 떨어진 유효 영역 공기의 중앙값을 0으로
-     하고, 입자마다 기준 E 대비 강체 이동을 그 run에서 재서 모든 입자를 되돌린다.
-     기본 `per_energy`는 심은 움직임을 99 % 지우지만 진짜 위아래 화학 차이도 절반쯤
+     `chem.correct`는 E마다, 입자 층을 따른 높이마다 입자에서 떨어진 유효 영역
+     공기의 중앙값을 0으로 한다. 층의 법선은 회전축에서 몇 도 기울어도 빠진 원뿔
+     안에 있어서, 잃는 것은 slice의 평균이 아니라 층의 평균이다. 기울기는 label의
+     입자 중심에 맞춘 평면에서 얻고(`layer_slope`), 그것을 따른 0이 slice마다의 0보다
+     공기를 0에 더 가깝게 할 때만 쓴다(`planeair.slope`): 입자가 적으면 평평한 층의
+     중심들도 우연히 기울어 보인다. 그 평면과 두 가지로 남은 공기 값은 결과의
+     `layer_air`에 있다. 그리고 입자마다 기준 E 대비 강체 이동을 그
+     run에서 재서 모든 입자를 되돌린다. 기본 `per_energy`는 심은 움직임을 99 %
+     지우지만 진짜 위아래 화학 차이도 절반쯤
      지우므로 위아래 차이는 하한값이다. 출력은 energy.stack 배치라
      `chem.fit`(`corrected`)과 `chem.shift`가 읽고, stack이나 입자 표가 바뀌면
      거절된다. `chem.shift`는 voxel마다 μ(E) = a T(E − dE) + b를 맞춘다(T는 주어진

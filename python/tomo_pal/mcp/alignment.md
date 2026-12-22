@@ -415,11 +415,14 @@ then register and stack. `energy_series(tags: [tag], series, energies_ev:
 gate: true, strict: true)` counts a loop only when both updates are under
 the limit.
 
-The missing cone takes each slice's mean (the air reads minus the slice's
-mean spectrum, low-density voxels read reduced), and particles move between
+The missing cone takes the mean of the layer's planes (the air reads minus
+their mean spectrum, low-density voxels read reduced), and particles move between
 the energies of one run (bottom and top surfaces read opposite edge
 shifts). After `particles_table` of the stack:
-1. `chem_correct(series, table)`: each slice's air at 0 per energy, every
+1. `chem_correct(series, table)`: the air at 0 per energy and height along
+   the layer (`layer_slope`: the plane through the particles, where it brings
+   the air closer to 0 than a level per slice does; 0, 0: per slice;
+   `layer_air` has that plane and what either leaves of the air), every
    particle moved back onto the reference energy. `thin_air_slices` should
    be 0 and `layer_held` true: false, stack a thicker z range (with
    `layer_margin_slices` None, the stack has no slice in the full disk:

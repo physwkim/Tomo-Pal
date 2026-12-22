@@ -44,9 +44,9 @@ class CorrectParams(ValidParams):
     series: Tag
     table: InPath  # particles.table of the series' stack: its particles' labels on the stack's voxels
     median_px: int = Field(0, ge=0)  # first of all, each energy's slices under a square median of this many px, odd; 0 or 1: none
-    plane_air: bool = True  # each slice's air median to 0, per energy
+    plane_air: bool = True  # the air's median to 0, per energy and height along the particle layer (per slice, where it lies along them)
     air_gap_vox: int | None = Field(None, ge=1)  # air: this far from every particle; default 2.16 um (4 voxels of 0.54 um)
-    air_min_vox: int | None = Field(None, ge=1)  # a slice with no more air takes its neighbours' level; default 500 voxels of 0.54 um, the same area
+    air_min_vox: int | None = Field(None, ge=1)  # a height with no more air takes its neighbours' level; default 500 voxels of 0.54 um, the same area
     align: Literal["none", "line", "per_energy"] = "per_energy"  # BL7C method v1 (2026-12-17)
     ref_ev: float | None = None  # the energy the particles are moved onto; default: the series' reference
     reach_um: float = Field(drift.REACH_UM, gt=0)  # neighbours a particle takes the median of
@@ -67,8 +67,12 @@ class CorrectResult(Result):
     energies_ev: list[float]
     ref_ev: float | None  # None: nothing moved
     plane_air: bool
-    air_step: float | None  # median over the slices of the last energy's air level less the first's: what the slices lost
-    thin_air_slices: int | None  # slices with particles and no more than air_min_vox air voxels: their level is their neighbours' (BL7C v1: none)
+    layer_slope: tuple[float, float] = planeair.FLAT  # dz/dy and dz/dx of the particle layer, along which the air was brought to 0; (0, 0): slice by slice, or not asked
+    # What the air said of the plane through the particles' centres (planeair.slope): its slope (`plane`), how far off 0 the air lies by a level
+    # `per_slice` and by levels `along` it. None: not asked.
+    layer_air: dict | None = None
+    air_step: float | None  # median over the heights of the last energy's air level less the first's: what the layer's planes lost
+    thin_air_slices: int | None  # slices, or heights along the layer, with particles and no more than air_min_vox air voxels: their level is their neighbours' (BL7C v1: none)
     air_gap_vox: int  # as used: the param, or BL7C v1's um at this voxel
     air_min_vox: int
     max_shift_vox: float
@@ -79,7 +83,7 @@ class CorrectResult(Result):
     sources: dict[str, int]  # what moved the particles (drift.SOURCES)
     shift_rms_vox: list[tuple[float, float, float] | None]  # per energy, (z, y, x) over the inside particles' measured shifts; None: none measured
     shift_median_vox: list[tuple[float, float, float] | None]
-    layer_slices: tuple[int, int] | None = None  # the particle layer: first and last slice with 5 % of its peak's labelled share and more
+    layer_slices: tuple[int, int] | None = None  # the first and last slice the particle layer (5 % of its peak's labelled share and more, along it) reaches
     layer_margin_slices: tuple[int, int] | None = None  # slices of the stack's full disk beyond it, below and above; negative: they cut the layer
     layer_shift_slices: int | None = None  # the largest median z shift between energies, rounded up: the room the layer needs; None: an energy unmeasured
     layer_held: bool | None = None  # planeair.held (BL7C v2, step 0: the stack holds the whole particle layer); None: only the unmeasured room would tell
@@ -240,15 +244,20 @@ def correct(ctx: Context, p: CorrectParams) -> CorrectResult:
     before any fit, on the particles of `table` (particles.table of this
     stack; every label on the stack is moved, the valid region decides which
     are matched on their cells). First, with `median_px`, each slice's median.
-    `plane_air`: per slice and energy, the median of the air (`air_gap_vox` from
-    every particle, in the valid region and as far inside where the table's
-    segmentation looked for particles) subtracted: the missing cone loses each
-    slice's mean, so the air reads an upside-down particle spectrum and
-    low-density voxels read reduced; a slice with too little air takes its
-    neighbours' level, and `thin_air_slices` counts those with particles
-    (BL7C's method v1 asks for none). Unless given, the air's gap, a slice's
-    least air and the largest shift are BL7C v1's um (2.16 um, 146 um^2,
-    2.16 um: 4, 500 and 4 voxels of 0.54 um). `align`: each particle's rigid shift
+    `plane_air`: per energy and height along the particle layer, the median of
+    the air (`air_gap_vox` from every particle, in the valid region and as far
+    inside where the table's segmentation looked for particles) subtracted: the
+    missing cone loses the mean of the layer's planes, so the air reads an
+    upside-down particle spectrum and low-density voxels read reduced. How the
+    layer lies (`layer_slope`, planeair.slope) is the plane through the
+    particles' centres where levels along it bring the lowest energy's air
+    closer to 0 than a level per slice does (`layer_air` has both); else a
+    height is a slice. One with too little air takes its neighbours' level,
+    and `thin_air_slices` counts those with
+    particles (BL7C's method v1 asks for none). Unless given, the air's gap,
+    a height's least air and the largest shift are BL7C v1's um (2.16 um,
+    146 um^2, 2.16 um: 4, 500 and 4 voxels of 0.54 um). `align`: each
+    particle's rigid shift
     against energy `ref_ev`, measured in this run (Gauss-Newton, gain and
     offset nuisance) on its cell (inside particles) or its own voxels (cut
     ones); `per_energy` (the default, BL7C's method v1) moves each by its own
@@ -264,8 +273,8 @@ def correct(ctx: Context, p: CorrectParams) -> CorrectResult:
     resampling per energy; no whole-volume warp. The match's and the lines'
     constants are set on 0.54 um voxels and mean the same um on finer ones
     (shiftfit.per_bin4). `layer_held` is BL7C's method v2 step 0
-    (planeair.layer, planeair.held): the particle layer (the slices with 5 % of the peak's
-    labelled share and more) lies in the stack's full disk with the largest
+    (planeair.layer, planeair.held): the particle layer (5 % of its peak's
+    labelled share and more, along it) lies in the stack's full disk with the largest
     median z shift between energies and 3 slices of 0.54 um more to spare
     at both ends (`layer_margin_slices` against `layer_shift_slices`), as
     v2 asks, whatever `z_margin_um` and `full_disk` the map takes. Where it
@@ -294,18 +303,20 @@ def correct(ctx: Context, p: CorrectParams) -> CorrectResult:
     smax = p.max_shift_vox if p.max_shift_vox is not None else drift.MAX_SHIFT_UM / voxel_um
     fb = shiftfit.per_bin4(voxel_um)
     air = planeair.air_mask(lab, valid, gap, field) if p.plane_air else None
-    nz = lab.shape[0]
-    levels = np.zeros((len(E), nz), np.float32)
+    slope, said = planeair.FLAT, None
+    if air is not None:
+        slope, said = planeair.slope(lab, _read(path, keys[int(np.argmin(E))], p.median_px), air, least)
+    levels = np.zeros((len(E), planeair.heights(lab.shape, slope)), np.float32)
 
     def prepared(i: int) -> np.ndarray:
         v = _read(path, keys[i], p.median_px)
         if air is None:
             return v
         try:
-            v, levels[i] = planeair.zeroed(v, air, least)
+            v, levels[i] = planeair.zeroed(v, air, least, slope)
         except ValueError:
             raise Refused(
-                f"no slice of series {p.series}'s stack has more than {least} air voxels {gap} from every particle"
+                f"no slice of series {p.series}'s stack, or height along its layer, has more than {least} air voxels {gap} from every particle"
             ) from None
         return v
 
@@ -348,7 +359,7 @@ def correct(ctx: Context, p: CorrectParams) -> CorrectResult:
         stats = [np.flatnonzero(ok[i] & inside) for i in range(len(E))]
         medians = [tuple(float(x) for x in np.median(S[i, j], 0)) if j.size else None for i, j in enumerate(stats)]
         disk = valid_region(ctx.project, p.series, stack, voxel_um, 0.0, True)
-        lay = planeair.layer(lab, disk)
+        lay = planeair.layer(lab, disk, slope=slope)
         room = int(np.ceil(max((abs(m[0]) for m in medians if m is not None), default=0.0) - 1e-9))
         known = None not in medians
         held = planeair.held(lay["margin"] if lay else None, room, planeair.spare_slices(voxel_um), known, bool(disk.any()))
@@ -359,8 +370,10 @@ def correct(ctx: Context, p: CorrectParams) -> CorrectResult:
             energies_ev=E.tolist(),
             ref_ev=float(E[ir]) if p.align != "none" else None,
             plane_air=p.plane_air,
+            layer_slope=slope,
+            layer_air=said,
             air_step=float(np.median(levels[-1] - levels[0])) if p.plane_air else None,
-            thin_air_slices=planeair.thin_slices(air, lab, valid, least) if air is not None else None,
+            thin_air_slices=planeair.thin_slices(air, lab, valid, least, slope) if air is not None else None,
             air_gap_vox=gap,
             air_min_vox=least,
             max_shift_vox=float(smax),
@@ -448,15 +461,15 @@ class ShiftResult(Result):
     contact: dict[str, dict] = Field(default_factory=dict)
 
 
-def _to_shift(project: Project, p: ShiftParams) -> tuple[StackResult, Path, float, tuple[int, int] | None]:
+def _to_shift(project: Project, p: ShiftParams) -> tuple[StackResult, Path, float, tuple[int, int, planeair.Slope | None] | None]:
     """The stack chem.shift maps, its path, the table's voxel and the air
-    rule (air_gap_vox, air_min_vox) chem.correct took on it; None for the
-    plain stack."""
+    rule (air_gap_vox, air_min_vox, layer_slope) chem.correct took on it, the
+    slope None where it left the air as it was; None for the plain stack."""
     stack, path = stacked(project, p.series)
     air = None
     if p.corrected:
         r, path = corrected(project, p.series)
-        air = r.air_gap_vox, r.air_min_vox
+        air = r.air_gap_vox, r.air_min_vox, r.layer_slope if r.plane_air else None
         if list(r.table) != list(_stamp(Path(p.table))):
             raise Refused(
                 f"series {p.series}'s corrected stack moved the particles of another table than {Path(p.table).name}: "
@@ -608,10 +621,11 @@ def shift(ctx: Context, p: ShiftParams) -> ShiftResult:
         V[i] = v[m]
         if i == 0:
             first = v
-    # Density: the first energy's grey with each slice's air at 0, by chem.correct's air rule on its stack.
-    gap, least = air or (planeair.gap_vox(voxel_um), planeair.min_vox(voxel_um))
+    # Density: the first energy's grey with the air at 0, by chem.correct's air rule on its stack.
+    gap, least, lean = air or (planeair.gap_vox(voxel_um), planeair.min_vox(voxel_um), None)
+    around = planeair.air_mask(lab, valid, gap, field)
     try:
-        rho_grey = planeair.zeroed(first, planeair.air_mask(lab, valid, gap, field), least)[0][m]
+        rho_grey = planeair.zeroed(first, around, least, planeair.slope(lab, first, around, least)[0] if lean is None else lean)[0][m]
     except ValueError:
         rho_grey = first[m]
     del first
