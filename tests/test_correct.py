@@ -829,6 +829,15 @@ def test_the_stack_is_corrected_and_mapped_in_the_valid_region_alone(stacked, ru
 
 
 @pytest.mark.slow
+def test_with_no_alignment_the_layer_is_not_called_held(stacked, run_job):  # noqa: F811
+    # align none measures no z shift: the room the layer needs is unknown, not 0.
+    project, box = stacked
+    table, _ = _table(project, box)
+    r = run_job(project, "chem.correct", {"series": "s", "table": table, "z_margin_um": 0.0, "align": "none"})
+    assert r.layer_margin_slices is not None and (r.layer_shift_slices, r.layer_held) == (None, None)
+
+
+@pytest.mark.slow
 def test_a_planted_shift_of_one_energy_is_moved_back(stacked, run_job):  # noqa: F811
     # The whole stack of one energy 1 voxel down in z: chem.correct measures it on every particle
     # and writes that energy as it writes the unshifted stack's.

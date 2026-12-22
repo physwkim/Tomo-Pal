@@ -81,7 +81,7 @@ class CorrectResult(Result):
     shift_median_vox: list[tuple[float, float, float]]
     layer_slices: tuple[int, int] | None = None  # the particle layer: first and last slice with 5 % of its peak's labelled share and more
     layer_margin_slices: tuple[int, int] | None = None  # valid slices beyond it, below and above; negative: the valid region cuts the layer
-    layer_shift_slices: int | None = None  # the largest median z shift between energies, rounded up: the room the layer needs
+    layer_shift_slices: int | None = None  # the largest median z shift between energies, rounded up: the room the layer needs; None unmeasured (align none)
     layer_held: bool | None = None  # both margins that and more (BL7C v2, step 0: the stack holds the whole particle layer)
 
 
@@ -262,6 +262,7 @@ def correct(ctx: Context, p: CorrectParams) -> CorrectResult:
     that shift + 3 slices of 0.54 um inside the stack, and those 3 are the
     valid region's own `z_margin_um`. Where it is false the stack is too
     thin: stack a thicker z range (energy.stack) before any map is read.
+    With `align` none no shift is measured: both are None.
     Written in energy.stack's layout, which chem.fit (`corrected`) and
     chem.shift read, with the air levels, the measured and applied shifts and
     where each came from."""
@@ -334,7 +335,7 @@ def correct(ctx: Context, p: CorrectParams) -> CorrectResult:
         stats = [np.flatnonzero(ok[i] & inside) for i in range(len(E))]
         medians = [tuple(float(x) for x in np.median(S[i, j], 0)) if j.size else (0.0, 0.0, 0.0) for i, j in enumerate(stats)]
         lay = planeair.layer(lab, valid)
-        room = int(np.ceil(max(abs(m[0]) for m in medians) - 1e-9)) if p.align != "none" else 0
+        room = int(np.ceil(max(abs(m[0]) for m in medians) - 1e-9)) if p.align != "none" else None
         res = CorrectResult(
             series=p.series,
             stack=_stamp(path),
@@ -357,7 +358,7 @@ def correct(ctx: Context, p: CorrectParams) -> CorrectResult:
             layer_slices=lay["slices"] if lay else None,
             layer_margin_slices=lay["margin"] if lay else None,
             layer_shift_slices=room if lay else None,
-            layer_held=bool(min(lay["margin"]) >= room) if lay else None,
+            layer_held=bool(min(lay["margin"]) >= room) if lay and room is not None else None,
             artifacts=[str(dest)],
         )
         for k, a in dict(plane_air=levels, measured=S, measured_ok=ok.astype(np.uint8), shift=L, source=src,
