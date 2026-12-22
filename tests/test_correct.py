@@ -337,6 +337,21 @@ def test_per_energy_calls_a_particle_left_unmoved_at_an_energy_none():
     assert (src[3:7] == drift.NONE).all() and not L[3, 3:7].any()
 
 
+def test_per_energy_fills_off_the_layer_by_its_plane_and_never_past_the_matchs_bound():
+    # A layer of particles is too thin for a z term: one fitted on it read a particle 20 voxels below at -1.16 for 0.5.
+    pos = np.array([[np.nan] * 3, [30, 100, 100], [31, 900, 120], [29.5, 500, 880], [30.6, 880, 860], [10, 500, 500], [30, 5000, 500]])
+    S = np.zeros((2, 7, 3), np.float32)
+    S[0, 1:5, 0] = [0.50, 0.60, 0.45, 0.55]
+    ok = np.zeros((2, 7), bool)
+    ok[0, 1:5] = ok[1, 1:] = True
+    L, src = drift.regularised(S, ok, [1, 2, 3, 4], [5, 6], 1, pos, 0.54, "per_energy")
+    assert src[5] == drift.AFFINE and L[0, 5, 0] == pytest.approx(0.525, abs=0.05)
+    # A fit no match could read (smax and more) fills nothing.
+    S[0, 1:5, 0] = [0.0, 1.0, 0.0, 1.0]
+    L, src = drift.regularised(S, ok, [1, 2, 3, 4], [5, 6], 1, pos, 0.54, "per_energy")
+    assert src[5] == drift.AFFINE and src[6] == drift.NONE and not L[:, 6].any()
+
+
 def test_the_field_moves_a_particle_and_its_cell_back(ph):
     s = np.zeros((len(E), len(ph.C), 3))
     s[0, :, 0] = 0.4
