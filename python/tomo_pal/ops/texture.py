@@ -654,15 +654,15 @@ def _bind_texture(p: TextureParams, project: Project) -> TextureParams:
 
 def _asked(base: Path) -> dict[str, Any]:
     """The params fit `base` was asked, as chem.texture's `fit` takes them."""
-    return fit_params(base).model_dump(mode="json", exclude={"series", "dichroism", "overwrite"})
+    return fit_params(base).model_dump(mode="json", exclude={"series", "dichroism", "corrected", "overwrite"})
 
 
 def _texture_fit(p: TextureParams) -> FitParams | None:
-    """The chem.fit chem.texture runs: `fit` with the dichroism out; None
-    without `fit`."""
+    """The chem.fit chem.texture runs: `fit` with the dichroism out, of
+    energy.stack's stack as its base is (`_base_fit`); None without `fit`."""
     if p.fit is None:
         return None
-    return FitParams.model_validate({**p.fit, "series": p.series, "dichroism": True, "overwrite": True})
+    return FitParams.model_validate({**p.fit, "series": p.series, "dichroism": True, "corrected": False, "overwrite": True})
 
 
 def _texture_writes(p: TextureParams, project: Project) -> tuple[list[str], list[Path]]:
