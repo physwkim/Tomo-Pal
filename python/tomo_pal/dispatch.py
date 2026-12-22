@@ -18,7 +18,7 @@ from typing import IO, Any, Callable, Iterator, Literal
 
 from pydantic import BaseModel, ValidationError
 
-from tomo_pal import Exists, Refused, TomoPalError, _core, calls, gpus, locks, remote
+from tomo_pal import Exists, Refused, TomoPalError, _core, calls, gpus, locks, remote, scans
 from tomo_pal.ops.registry import REGISTRY, Op, Params, Result, _In, _Out
 from tomo_pal.project import Project, ProjectFile, is_under
 
@@ -352,7 +352,8 @@ def validate(op: Op, params: dict[str, Any] | Params, project: Project) -> Param
     output that exists is refused without overwrite, and one that is a scan's
     file or final volume unless `op` writes that scan or makes that final.
     The scan `op` writes, and what its `also_writes` names, is refused
-    without overwrite too, wherever its file is."""
+    without overwrite too, wherever its file is, and with it while another
+    scan's frames were made from it (`scans.refuse_made_from`)."""
     p = resolve(op, params, project)
     overwrite = getattr(p, "overwrite", False)
     mine = getattr(p, op.writes_scan) if op.writes_scan else None
@@ -365,6 +366,9 @@ def validate(op: Op, params: dict[str, Any] | Params, project: Project) -> Param
             raise Exists(str(path), k)
         refuse_record(project, k, path, writes, final)
     f = project.reload()
+    for t in [*([mine] if mine else []), *tags]:
+        if f.find_scan(t):
+            scans.refuse_made_from(project, t)
     if mine and f.find_scan(mine) and not overwrite:
         raise Exists(f"scan {mine}", op.writes_scan)
     for t in tags:

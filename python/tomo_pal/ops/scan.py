@@ -17,6 +17,7 @@ from tomo_pal.dispatch import Context, import_lock_path, refuse_record
 from tomo_pal.ops.registry import InPath, OptOutPath, OutputParams, Params, Result, op
 from tomo_pal.project import Group, ProjectFile, Scan, Tag, is_under
 from tomo_pal.scans import file as scan_file
+from tomo_pal.scans import refuse_made_from
 
 
 class RawScan(BaseModel):
@@ -281,12 +282,19 @@ def adopt(ctx: Context, p: AdoptParams) -> AdoptResult:
     stated: `bin` and `kind` must agree with the file's /tomo_pal attributes
     when it has them. An existing tag is replaced only with `overwrite`.
     Refused while a job writes `h5`: it would record the file that job
-    replaces; and under the raw root: ops write a scan's file in place."""
+    replaces; and under the raw root: ops write a scan's file in place. A
+    tag another scan's frames were made from keeps its file."""
     from tomo_pal import jobs
 
     if is_under(Path(p.h5), ctx.project.raw_root):
         raise Refused(f"h5: {p.h5} is under the raw root {ctx.project.raw_root}, which no call writes: adopt a copy")
-    with jobs.claimed(ctx.project, f"scan.adopt ({ctx.caller})", {p.h5}, set()):
+    old = ctx.project.reload().find_scan(p.tag)
+    was = {str((ctx.project.work_dir / old.h5).resolve())} if old and p.overwrite else set()
+    was -= {str(Path(p.h5).resolve())}
+    # Claimed as written: no job reads it to make a scan from it meanwhile.
+    with jobs.claimed(ctx.project, f"scan.adopt ({ctx.caller})", {p.h5}, was):
+        if was:
+            refuse_made_from(ctx.project, p.tag)
         with h5py.File(p.h5, "r") as f:
             data, theta = f.get("exchange/data"), f.get("exchange/theta")
             if data is None or theta is None:

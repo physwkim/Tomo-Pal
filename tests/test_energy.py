@@ -1,5 +1,6 @@
 import json
 import os
+import shutil
 import time
 import tomllib
 import tracemalloc
@@ -244,6 +245,29 @@ def test_an_energy_is_written_at_the_references_magnification_about_the_optical_
     with pytest.raises(Refused, match="scan hi_m is already moved: use the scan it was made from, hi"):
         curve = _curve(p, "hi_m", 60.5, *[np.zeros(4)] * 2)
         run_job(p, "align.curve_apply", {"tag": "hi_m", "curve": curve, "new_tag": "x"})
+
+
+def test_no_op_writes_over_a_scan_another_scan_was_moved_from(energies, run_job):
+    # hi_m reads hi's frames again to be moved again: written over with another scan's, overwrite or not, it would move those.
+    p = energies
+    run(p, "energy.optics", magnification=25.0, optical_axis_px=(70.5, 30.5))
+    run(p, "energy.reference", ref_ev=6000.0)
+    run_job(p, "energy.apply", {"tag": "hi", "new_tag": "hi_m"})
+    frames = scans.find(p, "hi")[1].read_bytes()
+    curve = _curve(p, "lo", 60.5, *[np.zeros(4)] * 2)
+    for overwrite in (False, True):
+        with pytest.raises(Refused, match="scan hi keeps the frames hi_m was made from: name another scan"):
+            run_job(p, "align.curve_apply", {"tag": "lo", "curve": curve, "new_tag": "hi", "overwrite": overwrite})
+    (hi, path), other = scans.find(p, "hi"), p.work_dir / "other.h5"
+    shutil.copy(scans.find(p, "lo")[1], other)
+    with pytest.raises(Refused, match="scan hi keeps the frames hi_m was made from: name another scan"):
+        run(p, "scan.adopt", tag="hi", h5=str(other), bin=hi.bin, kind=hi.kind, overwrite=True)
+    assert scans.find(p, "hi")[1] == path
+    # Adopted again from its own file, hi keeps its frames.
+    run(p, "scan.adopt", tag="hi", h5=str(path), bin=hi.bin, kind=hi.kind, overwrite=True)
+    assert scans.find(p, "hi")[1].read_bytes() == frames
+    # Moving hi_m again from hi writes hi_m, which no scan was moved from.
+    assert run_job(p, "energy.apply", {"tag": "hi_m", "new_tag": "hi_m", "overwrite": True}).source == "hi"
 
 
 def test_a_curves_axis_is_the_new_scans_center_and_at_the_reference_it_is_curve_apply(energies, run_job):
