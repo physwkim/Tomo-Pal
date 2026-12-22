@@ -421,9 +421,11 @@ the energies of one run (bottom and top surfaces read opposite edge
 shifts). After `particles_table` of the stack:
 1. `chem_correct(series, table)`: each slice's air at 0 per energy, every
    particle moved back onto the reference energy. `thin_air_slices` should
-   be 0 and `layer_held` true: false, stack a thicker z range; None, a
-   shift went unmeasured (`shift_median_vox` None at an energy, or `align`
-   "none"), so the room the layer needs is unknown. The default
+   be 0 and `layer_held` true: false, stack a thicker z range (with
+   `layer_margin_slices` None, no slice is in the full disk, and no stack of
+   this scan holds the layer); None, a shift went unmeasured
+   (`shift_median_vox` None at an energy, or `align` "none"), so the room
+   the layer needs is unknown. The default
    `align` "per_energy" keeps only about half of a real top/bottom
    gradient: give top/bottom differences as lower bounds.
 2. `chem_shift(series, table)`: dE per voxel by one template moved along

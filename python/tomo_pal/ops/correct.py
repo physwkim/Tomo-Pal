@@ -265,7 +265,9 @@ def correct(ctx: Context, p: CorrectParams) -> CorrectResult:
     at both ends (`layer_margin_slices` against `layer_shift_slices`), as
     v2 asks, whatever `z_margin_um` and `full_disk` the map takes. Where it
     is false the stack is too thin: stack a thicker z range (energy.stack)
-    before any map is read.
+    before any map is read. With no slice of the stack in the full disk it
+    is false whatever the stack: the scan's detector is too short for its
+    tilt.
     Where an energy has no inside particle's shift measured (with `align`
     none, any), the room is unknown: both are None.
     Written in energy.stack's layout, which chem.fit (`corrected`) and
@@ -339,8 +341,15 @@ def correct(ctx: Context, p: CorrectParams) -> CorrectResult:
         out["energies"] = E
         stats = [np.flatnonzero(ok[i] & inside) for i in range(len(E))]
         medians = [tuple(float(x) for x in np.median(S[i, j], 0)) if j.size else None for i, j in enumerate(stats)]
-        lay = planeair.layer(lab, valid_region(ctx.project, p.series, stack, voxel_um, 0.0, True))
+        disk = valid_region(ctx.project, p.series, stack, voxel_um, 0.0, True)
+        lay = planeair.layer(lab, disk)
         room = None if None in medians else int(np.ceil(max(abs(m[0]) for m in medians) - 1e-9))
+        if not disk.any():
+            held = False
+        elif lay is None or room is None:
+            held = None
+        else:
+            held = bool(min(lay["margin"]) >= room + planeair.spare_slices(voxel_um))
         res = CorrectResult(
             series=p.series,
             stack=_stamp(path),
@@ -362,8 +371,8 @@ def correct(ctx: Context, p: CorrectParams) -> CorrectResult:
             shift_median_vox=medians,
             layer_slices=lay["slices"] if lay else None,
             layer_margin_slices=lay["margin"] if lay else None,
-            layer_shift_slices=room if lay else None,
-            layer_held=bool(min(lay["margin"]) >= room + planeair.spare_slices(voxel_um)) if lay and room is not None else None,
+            layer_shift_slices=room,
+            layer_held=held,
             artifacts=[str(dest)],
         )
         for k, a in dict(plane_air=levels, measured=S, measured_ok=ok.astype(np.uint8), shift=L, source=src,

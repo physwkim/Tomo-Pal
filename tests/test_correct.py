@@ -17,7 +17,7 @@ from test_chem import EV, FIT, _model, _mu, stacked  # noqa: F401  (stacked: the
 
 from tomo_pal import Refused, dispatch
 from tomo_pal.artifacts import save_h5
-from tomo_pal.ops import drift, planeair, shiftfit, texture
+from tomo_pal.ops import correct, drift, planeair, shiftfit, texture
 from tomo_pal.ops.chem import fit_holds
 from tomo_pal.ops.registry import REGISTRY
 from tomo_pal.ops.correct import CorrectParams, ShiftParams, _raw_slope, corrected_path, valid_region
@@ -899,6 +899,17 @@ def test_the_layer_is_held_with_3_slices_to_spare_in_the_full_disk_whatever_the_
         r = run_job(project, "chem.correct", {"series": "s", "table": str(table), "z_margin_um": zm, "overwrite": True})
         assert r.inside == 1 and r.layer_margin_slices[0] == 3 and r.layer_shift_slices <= 1, zm
         assert r.layer_held is False, zm
+
+
+@pytest.mark.slow
+def test_a_stack_with_no_slice_in_the_full_disk_does_not_hold_the_layer(stacked, run_job, monkeypatch):  # noqa: F811
+    # A detector too short for its tilt: no slice's disk is the widest, and step 0 asks the layer inside the full disk.
+    project, box = stacked
+    table, _ = _table(project, box)
+    seen = correct._seen
+    monkeypatch.setattr(correct, "_seen", lambda *a: (*seen(*a)[:-1], np.minimum(seen(*a)[-1], seen(*a)[-2] - 1)))
+    r = run_job(project, "chem.correct", {"series": "s", "table": table, "z_margin_um": 0.0, "full_disk": False})
+    assert (r.layer_margin_slices, r.layer_held) == (None, False) and r.layer_shift_slices is not None
 
 
 @pytest.mark.slow
