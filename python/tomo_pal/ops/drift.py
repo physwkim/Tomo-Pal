@@ -24,10 +24,8 @@ to another run leave +0.001..+0.128 eV; its own -0.013..+0.046 eV):
    region); the gain g and offset o are nuisance terms, so the contrast may
    change across the edge;
 2. `per_energy` (BL7C's method v1): each particle's own shift at each
-   energy, where it failed the energy's robust affine fit of the others'
-   over (y, x) at its centre (a layer of particles is too thin for a z
-   term: it read a particle off the layer at many voxels), not past the
-   match's own bound; `line`: per particle a straight line over the energies in
+   energy, where it failed the energy's robust affine fit of the others' at
+   its centre, not past the match's own bound; `line`: per particle a straight line over the energies in
    measurement order (outliers out), then the median of the lines of the
    particles within 15 um (for a creep coherent and linear in time);
 3. every particle moves, also those cut by the valid region or the volume
@@ -250,7 +248,7 @@ def regularised(
       particles within `reach_um` (FILL_NEAR of them), else the nearest's.
     - per_energy: each particle's own shift where measured; else, at that
       energy, the robust affine fit of the inside particles' measured shifts
-      over (y, x), at its centre; with fewer than 4 of them, or a fit of
+      over position, at its centre; with fewer than 4 of them, or a fit of
       `smax` or more (no match reads that far), none (it stays there, and
       its source is NONE).
     `scale` (shiftfit.per_bin4): LINE_OFF_VOX and SHIFT_SLACK_VOX times it."""
@@ -284,7 +282,7 @@ def regularised(
                 src[j] = how_o[j]
         return L, src
     L = np.zeros(S.shape, np.float32)
-    ctr = np.nanmax(pos_vox, 0)[1:] / 2 if np.isfinite(pos_vox).any() else np.zeros(2)
+    ctr = np.nanmax(pos_vox, 0) / 2 if np.isfinite(pos_vox).any() else np.zeros(3)
     every = np.array([j for j in inside + others if np.isfinite(pos_vox[j]).all()], int)
     held = np.zeros((nE, n), bool)  # its shift there is known: measured, or filled
     held[ref] = True  # no particle moves there
@@ -293,8 +291,8 @@ def regularised(
             continue
         j = np.array([q for q in inside if ok[i, q] and np.isfinite(S[i, q]).all()], int)
         if j.size >= 4:
-            X = np.c_[np.ones(j.size), pos_vox[j, 1:] - ctr]
-            Xa = np.c_[np.ones(every.size), pos_vox[every, 1:] - ctr]
+            X = np.c_[np.ones(j.size), pos_vox[j] - ctr]
+            Xa = np.c_[np.ones(every.size), pos_vox[every] - ctr]
             fit = np.stack([Xa @ _robust(X, S[i, j, q].astype(float)) for q in range(3)], 1)
             near = np.abs(fit).max(1) < smax
             L[i, every[near]] = fit[near]

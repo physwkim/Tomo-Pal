@@ -337,19 +337,18 @@ def test_per_energy_calls_a_particle_left_unmoved_at_an_energy_none():
     assert (src[3:7] == drift.NONE).all() and not L[3, 3:7].any()
 
 
-def test_per_energy_fills_off_the_layer_by_its_plane_and_never_past_the_matchs_bound():
-    # A layer of particles is too thin for a z term: one fitted on it read a particle 20 voxels below at -1.16 for 0.5.
-    pos = np.array([[np.nan] * 3, [30, 100, 100], [31, 900, 120], [29.5, 500, 880], [30.6, 880, 860], [10, 500, 500], [30, 5000, 500]])
-    S = np.zeros((2, 7, 3), np.float32)
-    S[0, 1:5, 0] = [0.50, 0.60, 0.45, 0.55]
-    ok = np.zeros((2, 7), bool)
-    ok[0, 1:5] = ok[1, 1:] = True
-    L, src = drift.regularised(S, ok, [1, 2, 3, 4], [5, 6], 1, pos, 0.54, "per_energy")
-    assert src[5] == drift.AFFINE and L[0, 5, 0] == pytest.approx(0.525, abs=0.05)
-    # A fit no match could read (smax and more) fills nothing.
-    S[0, 1:5, 0] = [0.0, 1.0, 0.0, 1.0]
-    L, src = drift.regularised(S, ok, [1, 2, 3, 4], [5, 6], 1, pos, 0.54, "per_energy")
-    assert src[5] == drift.AFFINE and src[6] == drift.NONE and not L[:, 6].any()
+def test_per_energy_fills_by_depth_too_and_never_past_the_matchs_bound():
+    # The layer is 64 slices deep and shrinks in z over a run: a fill over (y, x) alone read a particle near its top at the
+    # layer's mean shift. A fill no match could read (smax and more) fills nothing.
+    rng = np.random.default_rng(5)
+    pos = np.r_[[[np.nan] * 3], np.c_[rng.uniform(-30, 30, 10), rng.uniform(0, 1000, 10), rng.uniform(0, 1000, 10)], [[28, 500, 500], [0, 5000, 500]]]
+    S = np.zeros((2, 13, 3), np.float32)
+    S[0, :, 0] = 0.5 - 0.025 * pos[:, 0] + 0.001 * (pos[:, 1] - 500)
+    ok = np.zeros((2, 13), bool)
+    ok[0, 1:11] = ok[1, 1:] = True
+    L, src = drift.regularised(S, ok, range(1, 11), [11, 12], 1, pos, 0.54, "per_energy")
+    assert src[11] == drift.AFFINE and L[0, 11, 0] == pytest.approx(-0.2, abs=1e-3)
+    assert src[12] == drift.NONE and not L[:, 12].any()
 
 
 def test_the_field_moves_a_particle_and_its_cell_back(ph):
