@@ -33,6 +33,7 @@ from tomo_pal.dispatch import Context
 from tomo_pal.ops.energy import StackParams, StackResult, _stack_reads, _stamp, registered_volumes, stack_keys, stack_path, stacked
 from tomo_pal.ops.export import _within
 from tomo_pal.ops.registry import InPath, OptOutPath, OutputParams, Result, ZRange, op
+from tomo_pal.ops.shiftfit import on_edge
 from tomo_pal.ops.volume import data
 from tomo_pal.project import Project, Tag
 
@@ -495,6 +496,7 @@ class TableResult(Result):
     particles: int
     ncm: int  # flagged ok (enough core voxels, enough Ni, a sane index)
     not_ncm: int  # little Ni
+    cut: int = 0  # on the edge of the segmentation's disc or slices: they go on past it (`field`)
     overlap: float  # of the segmentation's particles with the stack's, after registration
     turn_deg: float
     index_median: float | None
@@ -513,8 +515,9 @@ def _table_reads(p: TableParams, project: Project) -> list[str]:
 
 def labels_on(
     seg: dict, arrays: dict, target: np.ndarray, at: tuple[int, int], ratio: int, turn_max: float, ctx: Context | None
-) -> tuple[np.ndarray, np.ndarray, dict]:
-    """A segmentation's labels and solid mask sampled on the grid of mask
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict]:
+    """A segmentation's labels, solid mask and field (where it looked for
+    particles: its disc, over its slices) sampled on the grid of mask
     `target`, `ratio` segmentation voxels per target voxel; `at` is the
     (y, x) of the target's first voxel in the volume it was cut from."""
     lab, sol = arrays["labels"], arrays["solid"].astype(np.float32)
@@ -530,8 +533,9 @@ def labels_on(
     q[0] = np.clip(q[0], 0, lab.shape[0] - 1)
     lab_t = np.where(inside, ndimage.map_coordinates(lab, q, order=0, cval=0), 0).astype(np.int32)
     sol_t = (ndimage.map_coordinates(sol, q, order=1, cval=0) >= 0.5) & (lab_t > 0)
+    field_t = inside & (ndimage.map_coordinates(arrays["field"].astype(np.uint8), q[1:], order=0, cval=0) > 0)
     reg.pop("coords")
-    return lab_t, sol_t, reg
+    return lab_t, sol_t, field_t, reg
 
 
 def _segmentation(path: str) -> None:
@@ -567,7 +571,10 @@ def table(ctx: Context, p: TableParams) -> TableResult:
     `edge_min` the object has little Ni and is flagged not NCM). The segmentation is
     registered onto the stack by its particle mask (turn within
     `turn_max_deg`, shift, planes). Writes the table, the labels and solid
-    mask on the stack grid and the stack's particle mask."""
+    mask on the stack grid, the stack's particle mask and `field`, where the
+    segmentation looked for particles (its `field_frac` disc over its
+    slices): past it a particle has no label, and one on its edge (`cut`)
+    is labelled in part."""
     ctx.project.reload()
     stack, path = stacked(ctx.project, p.series)
     stamp = _stamp(path)
@@ -579,7 +586,7 @@ def table(ctx: Context, p: TableParams) -> TableResult:
     ctx.progress(0.05, "stack")
     E, C, ncm, valid = corrected_stack(path, p.median_px, p.bg_um, p.voxel_um)
     ctx.progress(0.3, "registering the segmentation")
-    lab, sol, reg = labels_on(meta, arr, ncm, (stack.box[1][0], stack.box[2][0]), ratio, p.turn_max_deg, ctx)
+    lab, sol, field, reg = labels_on(meta, arr, ncm, (stack.box[1][0], stack.box[2][0]), ratio, p.turn_max_deg, ctx)
     labs = np.unique(lab)
     labs = labs[labs > 0]
     if labs.size == 0:
@@ -590,13 +597,15 @@ def table(ctx: Context, p: TableParams) -> TableResult:
     ok = (sp["n_core"] >= 3) & (sp["edge"] >= p.edge_min) & (sp["index"] > 0) & (sp["index"] < 1.6)
     cz, cy, cx = (np.array(c) for c in zip(*ndimage.center_of_mass(np.ones_like(lab, np.uint8), lab, labs)))
     res = TableResult(series=p.series, stack=stamp, particles=int(labs.size), ncm=int(ok.sum()), not_ncm=int((sp["edge"] < p.edge_min).sum()),
+                      cut=int(on_edge(lab, field)[labs].sum()),
                       overlap=reg["overlap"][1], turn_deg=reg["turn_deg"],
                       index_median=float(np.nanmedian(sp["index"][ok])) if ok.any() else None,
                       e05_median_ev=float(np.nanmedian(sp["e05"][ok])) if ok.any() else None, artifacts=[p.out])
     save_h5(p.out, res.model_dump(mode="json", exclude={"artifacts"}) | {"voxel_um": p.voxel_um, "registration": reg, "energies": E.tolist(),
                                                                          "segmentation": str(p.segmentation), "params": p.model_dump(mode="json")},
             label=labs, d_eq=d_eq, z=cz, y=cy, x=cx, n_core=sp["n_core"], jump=sp["jump"], edge=sp["edge"], index=sp["index"],
-            e05=sp["e05"], e08=sp["e08"], ok=ok, labels=lab, solid=sol.astype(np.uint8), ncm=ncm.astype(np.uint8), valid=valid.astype(np.uint8))
+            e05=sp["e05"], e08=sp["e08"], ok=ok, labels=lab, solid=sol.astype(np.uint8), ncm=ncm.astype(np.uint8), valid=valid.astype(np.uint8),
+            field=field.astype(np.uint8))
     return res
 
 

@@ -99,9 +99,12 @@ def test_a_segmentation_is_read_where_the_stacks_box_lies_in_its_volume():
     far, near = [(12, 62, 60), (12, 80, 84), (12, 64, 82)], [(12, 14, 30), (12, 34, 12), (12, 30, 36)]
     lab = ndimage.label(_balls((24, 96, 96), far + near, [7, 6, 5, 6, 7, 5]))[0].astype(np.int32)
     box = (slice(None), slice(48, 96), slice(48, 96))
-    got, solid, reg = P.labels_on({}, {"labels": lab, "solid": lab > 0}, lab[box] > 0, (48, 48), 1, 0.2, None)
+    field = np.zeros(lab.shape[1:], np.uint8)
+    field[:, :78] = 1  # the segmentation looked for particles to x 78 of its volume, 30 of the box
+    got, solid, looked, reg = P.labels_on({}, {"labels": lab, "solid": lab > 0, "field": field}, lab[box] > 0, (48, 48), 1, 0.2, None)
     assert reg["overlap"][1] > 0.95 and (got == lab[box]).mean() > 0.99
     np.testing.assert_array_equal(solid, got > 0)
+    assert looked[:, 2:-2, 2:29].all() and not looked[:, :, 32:].any()
 
 
 def test_the_edge_is_read_against_the_particles_own_contrast():
@@ -176,6 +179,7 @@ def test_the_ops_follow_the_particles_of_a_series_into_itself(stacked, run_job):
         dispatch.validate(REGISTRY["particles.table"], {"series": "s", "segmentation": tab.artifacts[0], "voxel_um": VX, "overwrite": True}, p)
     with h5py.File(tab.artifacts[0], "r") as f:
         assert f["labels"].shape == f["ncm"].shape and set(np.unique(f["labels"][()])) == {0, 1, 2}
+        assert f["field"].shape == f["labels"].shape and f["field"][()].any() and not f["field"][()].all()  # the disc leaves the corners out
     pr = run_job(p, "particles.pair", {"table": tab.artifacts[0], "series_b": "s", "turn_max_deg": 0.5})
     assert pr.same_region and pr.particles == tab.ncm and pr.artifacts == [str(p.work_dir / "artifacts/s_s_pair.h5")]
     old = p.work_dir / "artifacts/s_particles.h5"

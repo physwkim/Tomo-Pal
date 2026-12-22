@@ -121,15 +121,19 @@ def _checked_table(project: Project, series: str, table: str, shape: tuple[int, 
     with h5py.File(table, "r") as f:
         if "labels" not in f:
             raise Refused(f"{Path(table).name} holds no labels")
+        if "field" not in f:
+            raise Refused(f"{Path(table).name} does not say where its segmentation looked for particles: table it again with particles.table")
         got = f["labels"].shape
     if got != tuple(shape):
         raise Refused(f"{Path(table).name}'s labels are {got}, the stack {tuple(shape)}: table it again with particles.table")
     return float(meta["voxel_um"]), _stamp(Path(table))
 
 
-def _labels(table: str) -> np.ndarray:
+def _labels(table: str) -> tuple[np.ndarray, np.ndarray]:
+    """particles.table `table`'s labels on its stack, and where its
+    segmentation looked for particles: past that a particle has no label."""
     with h5py.File(table, "r") as f:
-        return f["labels"][()].astype(np.int32)
+        return f["labels"][()].astype(np.int32), f["field"][()].astype(bool)
 
 
 def table_ncm(table: str, n: int) -> np.ndarray:
@@ -237,7 +241,8 @@ def correct(ctx: Context, p: CorrectParams) -> CorrectResult:
     stack; every label on the stack is moved, the valid region decides which
     are matched on their cells). First, with `median_px`, each slice's median.
     `plane_air`: per slice and energy, the median of the air (`air_gap_vox` from
-    every particle, in the valid region) subtracted: the missing cone loses each
+    every particle, in the valid region and as far inside where the table's
+    segmentation looked for particles) subtracted: the missing cone loses each
     slice's mean, so the air reads an upside-down particle spectrum and
     low-density voxels read reduced; a slice with too little air takes its
     neighbours' level, and `thin_air_slices` counts those with particles
@@ -276,19 +281,19 @@ def correct(ctx: Context, p: CorrectParams) -> CorrectResult:
     where each came from."""
     ctx.project.reload()
     stack, path, voxel_um, tstamp, ir = _to_correct(ctx.project, p)
-    lab = _labels(p.table)
+    lab, field = _labels(p.table)
     E, keys = _energies(path)
-    valid = valid_region(ctx.project, p.series, stack, voxel_um, p.z_margin_um, p.full_disk)
+    valid = valid_region(ctx.project, p.series, stack, voxel_um, p.z_margin_um, p.full_disk) & field
     n = int(lab.max()) + 1
     present = np.bincount(lab.ravel(), minlength=n) > 0
     present[0] = False
-    inside = shiftfit.whole_inside(lab, valid)
+    inside = shiftfit.whole_inside(lab, valid, field)
     cut = present & ~inside
     gap = p.air_gap_vox if p.air_gap_vox is not None else planeair.gap_vox(voxel_um)
     least = p.air_min_vox if p.air_min_vox is not None else planeair.min_vox(voxel_um)
     smax = p.max_shift_vox if p.max_shift_vox is not None else drift.MAX_SHIFT_UM / voxel_um
     fb = shiftfit.per_bin4(voxel_um)
-    air = planeair.air_mask(lab, valid, gap) if p.plane_air else None
+    air = planeair.air_mask(lab, valid, gap, field) if p.plane_air else None
     nz = lab.shape[0]
     levels = np.zeros((len(E), nz), np.float32)
 
@@ -546,7 +551,8 @@ def shift(ctx: Context, p: ShiftParams) -> ShiftResult:
     one's origin in the result). Mapped and counted are the
     particles whole in the valid region (volume.valid_fov's disk less
     `z_margin_um` at the stack's ends and, with `full_disk`, the narrower
-    slices); the cut ones are left out whole and counted. Per particle: dE of
+    slices) and off the edge of the segmentation's own disc and slices; the
+    cut ones are left out whole and counted. Per particle: dE of
     the mean spectrum of all, the interior (1.5 voxels deep and more), the
     rim and the deep voxels. The checks, on the big particles (`big_um`),
     BL7C's order before any pattern inside particles is called dichroism:
@@ -580,14 +586,14 @@ def shift(ctx: Context, p: ShiftParams) -> ShiftResult:
     every voxel's own depth, the particle table and the checks."""
     ctx.project.reload()
     stack, path, voxel_um, air = _to_shift(ctx.project, p)
-    lab = _labels(p.table)
+    lab, field = _labels(p.table)
     stamp = _stamp(path)
     E, keys = _energies(path)
-    valid = valid_region(ctx.project, p.series, stack, voxel_um, p.z_margin_um, p.full_disk)
+    valid = valid_region(ctx.project, p.series, stack, voxel_um, p.z_margin_um, p.full_disk) & field
     n = int(lab.max()) + 1
     present = np.bincount(lab.ravel(), minlength=n) > 0
     present[0] = False
-    inside = shiftfit.whole_inside(lab, valid)
+    inside = shiftfit.whole_inside(lab, valid, field)
     deq = shiftfit.d_eq(lab, voxel_um)
     ctx.progress(0.02, "geometry")
     g = shiftfit.geometry(lab)
@@ -605,7 +611,7 @@ def shift(ctx: Context, p: ShiftParams) -> ShiftResult:
     # Density: the first energy's grey with each slice's air at 0, by chem.correct's air rule on its stack.
     gap, least = air or (planeair.gap_vox(voxel_um), planeair.min_vox(voxel_um))
     try:
-        rho_grey = planeair.zeroed(first, planeair.air_mask(lab, valid, gap), least)[0][m]
+        rho_grey = planeair.zeroed(first, planeair.air_mask(lab, valid, gap, field), least)[0][m]
     except ValueError:
         rho_grey = first[m]
     del first

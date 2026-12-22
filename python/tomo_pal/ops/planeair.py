@@ -53,10 +53,16 @@ def min_vox(voxel_um: float) -> int:
     return max(1, int(round(MIN_AREA_UM2 / voxel_um**2)))
 
 
-def air_mask(labels: np.ndarray, valid: np.ndarray, gap: int = GAP_VOX) -> np.ndarray:
+def air_mask(labels: np.ndarray, valid: np.ndarray, gap: int = GAP_VOX, field: np.ndarray | None = None) -> np.ndarray:
     """The air of the label volume `labels` (0: no particle): `gap` voxels
-    and more from every particle, inside `valid`."""
+    and more from every particle, inside `valid`; with `field`, where the
+    segmentation looked for particles, as far from the rest, which may hold
+    particles without a label (BL7C core-shell powder: 27 % of the air lay
+    past the disc, and put the air's zero 3-4.5 % of the particles' level
+    too high)."""
     solid = labels > 0
+    if field is not None:
+        solid = solid | ~field
     return ~solid & (ndimage.distance_transform_edt(~solid) >= gap) & valid
 
 

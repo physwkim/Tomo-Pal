@@ -223,6 +223,33 @@ def test_a_label_on_the_stacks_face_is_cut_where_the_valid_region_reaches_it():
     assert list(inside) == [False, True, False, False, False]
 
 
+def test_a_label_its_segmentations_disc_cut_is_not_whole_and_nothing_past_the_disc_is_air():
+    # particles.segment looks for particles in a disc inside what every projection saw (field_frac): one on the
+    # disc's edge is labelled in part, and past it particles have no label.
+    lab = np.zeros((10, 40, 40), np.int32)
+    lab[3:7, 10:16, 4:10] = 1
+    lab[3:7, 10:16, 24:30] = 2  # its particle goes on to x 36
+    lab[8:10, 24:30, 4:10] = 3  # on the segmentation's last slice
+    field = np.ones(lab.shape, bool)
+    field[:, :, 30:] = False
+    valid = np.ones(lab.shape, bool)
+    assert list(shiftfit.on_edge(lab, field)) == [False, False, True, False]
+    assert list(shiftfit.whole_inside(lab, valid, field)) == [False, True, False, False]
+    assert shiftfit.whole_inside(lab, valid)[2]  # as it read before the table said where its segmentation looked
+    slices = np.ones((14, 40, 40), bool)
+    slices[10:] = False
+    assert list(shiftfit.on_edge(np.pad(lab, ((0, 4), (0, 0), (0, 0))), slices)) == [False, False, False, True]
+    v = np.zeros(lab.shape, np.float32)
+    v[lab > 0] = 1.0
+    v[:, :, 30:] = 1.0  # particles nobody labelled fill the space past the disc
+    v[:, 20:, 30:] = 0.4
+    v += np.linspace(0, 0.02, lab.shape[1], dtype=np.float32)[None, :, None]
+    air = planeair.air_mask(lab, valid, 3, field)
+    assert not air[:, :, 28:].any() and air[0, 30, 20] and planeair.air_mask(lab, valid, 3)[:, :, 33:].all()
+    assert np.abs(planeair.plane_air(v, air, 100)).max() < 0.02
+    assert np.abs(planeair.plane_air(v, planeair.air_mask(lab, valid, 3), 100)).max() > 0.01
+
+
 def test_a_label_on_no_material_or_flagged_not_ncm_is_not_counted():
     """A segmentation labels faint objects too: a label with no grey under it
     has no spectrum and a ratio to its own grey no bound."""
@@ -758,7 +785,7 @@ def _table(project, box, voxel_um=0.54, series="s"):
     st = stack.stat()
     path = project.work_dir / "artifacts/s_particle_table.h5"
     save_h5(path, {"series": series, "stack": [st.st_mtime_ns, st.st_size], "energies": EV, "voxel_um": voxel_um},
-            labels=lab, ok=np.ones(3, bool))
+            labels=lab, ok=np.ones(3, bool), field=np.ones(lab.shape, np.uint8))
     return str(path), lab
 
 
@@ -903,7 +930,8 @@ def test_the_layer_is_held_with_3_slices_to_spare_in_the_full_disk_whatever_the_
     lab = (np.sqrt((z - disk[0] - 5) ** 2 + (y - 32) ** 2 + (x - 32) ** 2) <= 3).astype(np.int32)
     st = path.stat()
     table = project.work_dir / "artifacts/bead_table.h5"
-    save_h5(table, {"series": "s", "stack": [st.st_mtime_ns, st.st_size], "energies": EV, "voxel_um": 0.54}, labels=lab, ok=np.ones(1, bool))
+    save_h5(table, {"series": "s", "stack": [st.st_mtime_ns, st.st_size], "energies": EV, "voxel_um": 0.54},
+            labels=lab, ok=np.ones(1, bool), field=np.ones(lab.shape, np.uint8))
     for zm in (0.0, 1.62):
         r = run_job(project, "chem.correct", {"series": "s", "table": str(table), "z_margin_um": zm, "overwrite": True})
         assert r.inside == 1 and r.layer_margin_slices[0] == 3 and r.layer_shift_slices <= 1, zm

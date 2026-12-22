@@ -144,15 +144,29 @@ def fitted(d: np.ndarray) -> np.ndarray:
     return d
 
 
-def whole_inside(labels: np.ndarray, valid: np.ndarray) -> np.ndarray:
+def on_edge(labels: np.ndarray, field: np.ndarray) -> np.ndarray:
+    """[n] which labels touch the space outside `field`, where their
+    segmentation looked for particles: it cut them, and they go on past it."""
+    n = int(labels.max()) + 1
+    out = np.bincount(labels[ndimage.binary_dilation(~field, ndimage.generate_binary_structure(3, 3))].ravel(), minlength=n) > 0
+    out[0] = False
+    return out
+
+
+def whole_inside(labels: np.ndarray, valid: np.ndarray, field: np.ndarray | None = None) -> np.ndarray:
     """[n] which labels lie wholly inside `valid` (0 never) and off the
     array's faces: the stack is a box of the volumes, and a label on its
-    face may go on past it."""
+    face may go on past it. So may one on the edge of `field`, where the
+    segmentation looked for particles (`on_edge`): cut by its disc,
+    such a label shows a flat face inside the particle as its surface (BL7C
+    core-shell powder: 107 of 599)."""
     n = int(labels.max()) + 1
     off = ~valid
     off[[0, -1]] = off[:, [0, -1]] = off[:, :, [0, -1]] = True
     out = np.bincount(labels[off].ravel(), minlength=n) == 0
     out &= np.bincount(labels.ravel(), minlength=n) > 0
+    if field is not None:
+        out &= ~on_edge(labels, field)
     out[0] = False
     return out
 
