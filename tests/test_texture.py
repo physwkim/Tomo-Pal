@@ -214,7 +214,7 @@ def test_no_out_is_named_as_a_series_file(project, run_job, monkeypatch):
     # Of a series to come too, t: it reads its files by these names.
     for name in ("s_register", "s_stack", "s_particles", "s_texture_spectrum", "s_chem_fit_wl_kernel", "t_stack"):
         for op, params in (("particles.segment", seg), ("export.mip", mip)):
-            with pytest.raises(Refused, match=rf"out: .*/artifacts/{name}\.h5 is named as .*'s file of a series"):
+            with pytest.raises(Refused, match=rf"out: .*[\\/]artifacts[\\/]{name}\.h5 is named as .*'s file of a series"):
                 dispatch.validate(REGISTRY[op], {**params, "out": f"artifacts/{name}.h5"}, project)
     assert dispatch.validate(REGISTRY["export.mip"], {**mip, "out": "s_stack.h5"}, project).out == str(project.work_dir / "s_stack.h5")
     # Where names are one in any case, as on Windows, one in another case is the same file.
