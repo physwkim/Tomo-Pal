@@ -193,6 +193,31 @@ def test_the_particles_are_those_of_the_references_volume_as_it_stands(fitted, r
         T._parts(p, "s")
 
 
+def test_no_out_is_named_as_a_series_file(project, run_job):
+    # particles.segment of a volume named as series s wrote its default out at artifacts/s_particles.h5,
+    # chem.particles' file of s, of another layout: each was refused as existing, or replaced the other.
+    run(project, "project.workflow", kind="lamino", xanes=True)
+    for t in ("lo", "hi"):
+        _frames(project, t, np.stack([_blob((24, 20), (30, 64))] * 4))
+    run(project, "scan.assign_group", tags=["lo", "hi"], group="g")
+    run(project, "energy.series", tags=["lo", "hi"], series="s", energies_ev=[8300.0, 8350.0])
+    run(project, "energy.reference", ref_ev=8350.0)
+    _decided(project)
+    _final(project, "lo", _ball().astype("f4"))
+    _final(project, "hi", _ball().astype("f4"), name="s.h5")
+    found = run_job(project, "chem.particles", {"series": "s"})
+    seg = {"volume": "s.h5", "voxel_um": 0.5, "z": (0, SHAPE[0]), "field_frac": 1.0}
+    assert run_job(project, "particles.segment", seg).artifacts != found.artifacts
+    assert T._parts(project, "s").meta.model_dump(exclude={"artifacts"}) == found.model_dump(exclude={"artifacts"})
+    mip = {"volume": "s.h5", "z": (0, 4)}
+    # Of a series to come too, t: it reads its files by these names.
+    for name in ("s_register", "s_stack", "s_particles", "s_texture_spectrum", "s_chem_fit_wl_kernel", "t_stack"):
+        for op, params in (("particles.segment", seg), ("export.mip", mip)):
+            with pytest.raises(Refused, match=rf"out: .*/artifacts/{name}\.h5 is named as .*'s file of a series"):
+                dispatch.validate(REGISTRY[op], {**params, "out": f"artifacts/{name}.h5"}, project)
+    assert dispatch.validate(REGISTRY["export.mip"], {**mip, "out": "s_stack.h5"}, project).out == str(project.work_dir / "s_stack.h5")
+
+
 @pytest.mark.slow
 def test_the_texture_spectrum_is_refused_frames_not_at_the_references_magnification(fitted):
     p = fitted

@@ -21,7 +21,7 @@ from tomo_pal.artifacts import load_h5, written
 from tomo_pal.dispatch import Context
 from tomo_pal.ops import cap
 from tomo_pal.ops.energy import StackParams, _stack_reads, _stamp, registered_volumes, stack_keys, stack_path, stacked
-from tomo_pal.ops.registry import OutputParams, Result, op
+from tomo_pal.ops.registry import OutputParams, Result, op, series_file
 from tomo_pal.ops.volume import seen
 from tomo_pal.project import Project, Tag
 
@@ -104,12 +104,12 @@ def fit_path(project: Project, p: FitParams) -> Path:
     again under other params of the same name replaces it."""
     how = f"quad{p.points}" if p.wl == "quadratic" else "kernel"
     box = "" if p.box is None else "".join(f"_{k}{a}-{b}" for k, (a, b) in zip("zyx", p.box))
-    return project.work_dir / f"artifacts/{p.series}_chem_fit_wl_{how}{box}{'_tex' if p.dichroism else ''}.h5"
+    return series_file(project, p.series, f"chem_fit_wl_{how}{box}{'_tex' if p.dichroism else ''}")
 
 
 def spectrum_path(project: Project, series: str) -> Path:
     """Where chem.texture_spectrum leaves series `series`' coefficients."""
-    return project.work_dir / f"artifacts/{series}_texture_spectrum.h5"
+    return series_file(project, series, "texture_spectrum")
 
 
 def _fit_reads(p: FitParams, project: Project) -> list[str]:

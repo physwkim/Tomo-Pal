@@ -29,7 +29,7 @@ from tomo_pal.dispatch import Context, validate
 from tomo_pal.ops.chem import Box, FitParams, _fit_reads, fit_holds, fit_params, fit_path, fits, spectrum_path
 from tomo_pal.ops.curve import _refuse_part, _within
 from tomo_pal.ops.energy import _stamp, off_reference, stacked
-from tomo_pal.ops.registry import REGISTRY, OptInPath, OutputParams, Result, ZRange, op
+from tomo_pal.ops.registry import REGISTRY, OptInPath, OutputParams, Result, ZRange, op, series_file
 from tomo_pal.ops.volume import provenance, seen, tilt_of
 from tomo_pal.project import Project, Scan, Tag
 
@@ -94,7 +94,7 @@ class ParticlesResult(Result):
 def particles_path(project: Project, series: str) -> Path:
     """Where chem.particles leaves series `series`' particles: their one
     place, where the ops after it read them."""
-    return project.work_dir / f"artifacts/{series}_particles.h5"
+    return series_file(project, series, "particles")
 
 
 def _series_scans(p: Any, project: Project) -> list[str]:

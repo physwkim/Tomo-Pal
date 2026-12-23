@@ -19,7 +19,7 @@ from typing import IO, Any, Callable, Iterator, Literal
 from pydantic import BaseModel, ValidationError
 
 from tomo_pal import Exists, Refused, TomoPalError, _core, calls, gpus, locks, remote
-from tomo_pal.ops.registry import REGISTRY, Op, Params, Result, _In, _Out
+from tomo_pal.ops.registry import REGISTRY, Op, Params, Result, _In, _Out, series_file_of
 from tomo_pal.project import Project, ProjectFile, is_under
 
 # "agent": an agent's press in the GUI, which the GUI runs and shows as its
@@ -398,8 +398,9 @@ def refuse_record(project: Project, field: str | None, path: Path, writes: set[s
 
 def resolve(op: Op, params: dict[str, Any] | Params, project: Project) -> Params:
     """`params` checked against `op`, with its paths resolved and checked, an
-    output that exists allowed but for the program's own records. Refused in
-    a project `op` is not for."""
+    output that exists allowed but for the program's own records, and none
+    named as a series' file (`SERIES_FILES`). Refused in a project `op` is
+    not for."""
     why = op.refusal(project.data)
     if why is not None:
         raise Refused(why)
@@ -477,8 +478,11 @@ def _resolve_outputs(op: Op, p: Params, project: Project) -> Params:
     if unset:
         names = op.default_out(p, project)
         p = p.model_copy(update={k: names[k] for k in unset})
-    upd = {k: str(write_target(project, getattr(p, k), k)) for k in op.path_fields(_Out)}
-    return p.model_copy(update=upd)
+    upd = {k: write_target(project, getattr(p, k), k) for k in op.path_fields(_Out)}
+    for k, path in upd.items():
+        if (by := series_file_of(project, path)) is not None:
+            raise Refused(f"{k}: {path} is named as {by}'s file of a series: give another {k}")
+    return p.model_copy(update={k: str(path) for k, path in upd.items()})
 
 
 @cache

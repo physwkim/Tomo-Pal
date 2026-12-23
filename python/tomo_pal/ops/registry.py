@@ -10,12 +10,13 @@ import importlib
 import pkgutil
 import re
 from dataclasses import dataclass
+from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Annotated, Any, Callable, Iterable, Literal, get_args, get_origin
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, PrivateAttr
 
-from tomo_pal.project import Kind, ProjectFile
+from tomo_pal.project import Kind, Project, ProjectFile
 
 Cost = Literal["instant", "interactive", "job"]
 # The geometries an op runs in (`Geometry.kind`).
@@ -40,8 +41,9 @@ class _Housekeeping:
 
 
 # Resolved against the work directory; the dispatcher refuses one outside it,
-# under the raw root, existing without `overwrite`, or a scan's file or final
-# volume the op does not write (`writes_scan`, `records_final`).
+# under the raw root, existing without `overwrite`, a scan's file or final
+# volume the op does not write (`writes_scan`, `records_final`), or one named
+# as a series' file (`SERIES_FILES`).
 OutPath = Annotated[str, _Out]
 # An `OutPath` the caller may omit (`= None`); the op's `default_out` names it.
 # Not `OutPath | None`: pydantic drops a marker inside a Union arm, which
@@ -51,6 +53,34 @@ OptOutPath = Annotated[str | None, _Out]
 InPath = Annotated[str, _In]
 # An `InPath` the caller may omit (`= None`): the op does without it.
 OptInPath = Annotated[str | None, _In]
+
+
+# By name, glob-style, the files an op keeps for a series at one place,
+# artifacts/<series>_<name>.h5 (`series_file`), where the ops after it find
+# them by the series' name alone; and that op. A series named later finds
+# its files by these names too.
+SERIES_FILES = {
+    "register": "energy.register",
+    "stack": "energy.stack",
+    "particles": "chem.particles",
+    "texture_spectrum": "chem.texture_spectrum",
+    "chem_fit_wl_*": "chem.fit",
+}
+
+
+def series_file(project: Project, series: str, name: str) -> Path:
+    """Series `series`' file `name`, a name of `SERIES_FILES`."""
+    if not any(fnmatchcase(name, k) for k in SERIES_FILES):
+        raise ValueError(f"{name} is no name of SERIES_FILES")
+    return project.work_dir / f"artifacts/{series}_{name}.h5"
+
+
+def series_file_of(project: Project, path: Path) -> str | None:
+    """The op whose file of some series real path `path` is named as
+    (`SERIES_FILES`); None for a path named as none."""
+    if path.parent != (project.work_dir / "artifacts").resolve():
+        return None
+    return next((by for k, by in SERIES_FILES.items() if fnmatchcase(path.name, f"*_{k}.h5")), None)
 
 
 def _range(z: tuple[int, int]) -> tuple[int, int]:
