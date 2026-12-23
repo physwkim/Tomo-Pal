@@ -419,8 +419,8 @@ class ChemistryTab(Tab):
             if name in ENERGIES:  # set once: one picked in its controls stays from slice to slice and fit to fit
                 layer.colormap = colormaps.MAP
                 for event in (layer.events.colormap, layer.events.gamma):
-                    event.connect(lambda _: self._redraw_3d())
-                self._redraw_3d()  # made again after its user deleted it: as it is made
+                    event.connect(lambda _, name=name: self._redraw_3d(name))
+                self._redraw_3d(name)  # made again after its user deleted it: as it is made
         span = self._span(name)
         if span is not None:
             layer.contrast_limits = span
@@ -440,9 +440,9 @@ class ChemistryTab(Tab):
             return None
         return (*span, layers[name].colormap.name, float(layers[name].gamma)) if name in layers else (*span, colormaps.MAP, 1.0)
 
-    def _redraw_3d(self) -> None:
+    def _redraw_3d(self, name: str) -> None:
         if self.volume is not None:
-            self.volume.draw()
+            self.volume.changed(name)
 
     def _set_span(self, name: str, lo: float, hi: float) -> None:
         if name == "White-line energy":
@@ -452,7 +452,7 @@ class ChemistryTab(Tab):
             self.e50 = (lo, hi)
         self.view.model.layers[name].contrast_limits = (lo, hi)
         self._say_range()
-        self._redraw_3d()
+        self._redraw_3d(name)
 
     def _limits(self, name: str) -> None:
         """An energy layer's contrast set in its controls is its range."""
@@ -568,7 +568,7 @@ class ChemistryTab(Tab):
         if self.path is not None and event["label"] != "split":
             self.view.model.layers["White-line energy"].contrast_limits = (self.marks[0], self.marks[2])
             self._say_range()
-            self._redraw_3d()
+            self._redraw_3d("White-line energy")
 
     def _said_split(self) -> None:
         cum = np.concatenate([[0], np.cumsum(self.counts)])

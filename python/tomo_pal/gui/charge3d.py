@@ -132,6 +132,11 @@ class Charge3D(qt.QWidget):
         self.said.setText(f"{shown}; the stack's {box}{binned}. Drag turns, the wheel zooms.")
         self.canvas.update()
 
+    def changed(self, name: str) -> None:
+        """Map `name`'s look changed: drawn again if it is the one shown."""
+        if name == self.map.currentText():
+            self.draw()
+
     def _cut_changed(self) -> None:
         axis = CUTS[self.cut.currentText()]
         self.at.setVisible(axis is not None)

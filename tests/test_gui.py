@@ -1224,8 +1224,8 @@ def test_chemistry_shows_a_fits_box_in_3d_coloured_as_its_map(app, chem_win):
         assert drawn[inside] == pytest.approx(want, abs=1e-5)
         assert v.said.text().startswith(f"{name}, {cmap} from {lo:.1f} to {hi:.1f} eV")
 
-    def drawn_as_the_marks():
-        drawn_as("White-line energy", "peak_energies", ch.marks[0], ch.marks[2])
+    def drawn_as_the_marks(gamma=1.0):
+        drawn_as("White-line energy", "peak_energies", ch.marks[0], ch.marks[2], gamma=gamma)
 
     drawn_as_the_marks()
     # The white line's range, dragged on the histogram or set on its layer, is the 3D view's.
@@ -1278,6 +1278,15 @@ def test_chemistry_shows_a_fits_box_in_3d_coloured_as_its_map(app, chem_win):
     drawn_as("e50", "e50", *ch.e50)
     v.map.setCurrentText("White-line energy")
     drawn_as_the_marks()
+    # A change to the map not shown draws nothing; one to the map shown draws it.
+    draws = []
+    v.draw = lambda draw=v.draw: draws.append(1) or draw()
+    ch.view.model.layers["e50"].contrast_limits = (ch.e50[0] - 2, ch.e50[1] + 2)
+    ch.view.model.layers["e50"].gamma = 0.7
+    assert draws == []
+    ch.view.model.layers["White-line energy"].gamma = 0.7
+    assert draws == [1]
+    drawn_as_the_marks(gamma=0.7)
     # A second view takes the first one's place.
     by_hand(ch.view3d)
     pump(app, 0.2)
