@@ -1386,7 +1386,6 @@ def test_a_3d_view_pressed_while_one_closes_is_the_one_the_tab_keeps(app, win, t
     qt.QTimer.singleShot(0, busy)
     pump(app, 0.3)
     del v
-    gc.collect()
     assert held() is None and open_views() == [ch.volume]
 
 
@@ -1499,11 +1498,20 @@ def test_escape_in_the_3d_view_closes_its_window(app, win, tmp_path):
     ch.path, ch.marks = _fit_of(tmp_path / "fit.h5", ((0, 4), (0, 4), (0, 4)), (4, 4, 4)), [8340.0, 8350.0, 8360.0]
     by_hand(ch.view3d)
     pump(app, 0.2)
+    import weakref
+
+    import PySide6.QtTest
+
     v = ch.volume
-    qt.QApplication.sendEvent(v.canvas.native, qt.QKeyEvent(qt.QEvent.KeyPress, qt.Qt.Key_Escape, qt.Qt.NoModifier))
+    held = weakref.ref(v.maps["e50"])
+    v.activateWindow()
+    v.canvas.native.setFocus()
+    PySide6.QtTest.QTest.keyClick(v.canvas.native, qt.Qt.Key_Escape)
     app.sendPostedEvents(None, qt.QEvent.Type.DeferredDelete)
     pump(app, 0.2)
     assert ch.volume is None and not shiboken6.isValid(v)
+    del v
+    assert held() is None  # with no collection: nothing of the window's kept in a cycle
 
 
 def test_a_3d_view_let_go_as_its_save_dialog_returns_saves_nothing(app, win, tmp_path, monkeypatch):

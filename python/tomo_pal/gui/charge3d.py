@@ -62,9 +62,10 @@ class Charge3D(qt.QWidget):
         self._data: tuple | None = None  # the map and the range the volume's data was made of
         colormaps.register()
 
-        # Not "interactive": its Escape closes the canvas alone, leaving the window open and blank.
-        keys = {"escape": self.close, "F11": lambda: setattr(self.canvas, "fullscreen", not self.canvas.fullscreen)}
-        self.canvas = scene.SceneCanvas(keys=keys, bgcolor="black", size=(720, 720))
+        # No keys of vispy's: its Escape closes the canvas alone, leaving the window open and blank, and a
+        # callable of this window kept by the canvas would keep the maps past the window's deletion.
+        self.canvas = scene.SceneCanvas(keys=None, bgcolor="black", size=(720, 720))
+        qt.QShortcut(qt.QKeySequence(qt.Qt.Key_Escape), self).activated.connect(self.close)
         view = self.canvas.central_widget.add_view()
         view.camera = scene.TurntableCamera(fov=30, elevation=15, azimuth=-60)
         # Each side as long as it is, in cubes.
