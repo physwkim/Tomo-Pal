@@ -3,7 +3,9 @@ the plane-mean loss and the particles' motion between energies
 (chem.correct), and the edge shift of every voxel and particle in the valid
 region with the checks it is read by (chem.shift).
 
-Order (the BL7C rules of 2026-12-17): the slice median if asked, the plane's
+Order (the BL7C rules of 2026-12-17): on energy.stack's stack, or on the
+average of its repeats (`source`; chem.repeats), the slice median if asked,
+the plane's
 air to 0 (`planeair`), each particle moved back onto the reference energy
 (`drift`), then the fit; maps and every number over the valid region only,
 particles cut by its boundary left out whole (they are still moved: a cut
@@ -23,10 +25,11 @@ from scipy import ndimage
 from tomo_pal import Refused
 from tomo_pal.artifacts import written
 from tomo_pal.dispatch import Context
-from tomo_pal.ops import drift, planeair, shiftfit
-from tomo_pal.ops.energy import StackParams, StackResult, _stack_reads, _stamp, registered_volumes, stack_keys, stack_path, stacked
+from tomo_pal.ops import drift, planeair, shiftfit, source
+from tomo_pal.ops.energy import StackResult, _stamp, registered_volumes, stack_keys, stacked
 from tomo_pal.ops.particles import _table
 from tomo_pal.ops.registry import LAMINO, InPath, OutputParams, Result, op
+from tomo_pal.ops.source import Step
 from tomo_pal.ops.volume import _seen
 from tomo_pal.project import Project, Tag
 
@@ -43,6 +46,7 @@ class ValidParams(OutputParams):
 class CorrectParams(ValidParams):
     series: Tag
     table: InPath  # particles.table of the series' stack: its particles' labels on the stack's voxels
+    source: Step = "stack"  # the stack corrected: energy.stack's, or chem.repeats' average of it on this table
     median_px: int = Field(0, ge=0)  # first of all, each energy's slices under a square median of this many px, odd; 0 or 1: none
     plane_air: bool = True  # the air's median to 0, per energy and height along the particle layer (per slice, where it lies along them)
     air_gap_vox: int | None = Field(None, ge=1)  # air: this far from every particle; default 2.16 um (4 voxels of 0.54 um)
@@ -62,14 +66,17 @@ class CorrectParams(ValidParams):
 
 class CorrectResult(Result):
     series: str
-    stack: tuple[int, int]  # the stack file's mtime_ns and size as read
+    stack: tuple[int, int]  # energy.stack's file's mtime_ns and size as read
     table: tuple[int, int]
+    source: str = "stack"  # the step whose stack was corrected
+    source_stamp: tuple[int, int] | None = None  # its file's; None: of before other steps could be named, energy.stack's
+    chain: list[str] = ["stack"]  # the steps that stack went through, in order, this one's not among them
     energies_ev: list[float]
     ref_ev: float | None  # None: nothing moved
     plane_air: bool
     layer_slope: tuple[float, float] = planeair.FLAT  # dz/dy and dz/dx of the particle layer, along which the air was brought to 0; (0, 0): slice by slice, or not asked
     # What the air said of the plane through the particles' centres (planeair.slope): its slope (`plane`), how far off 0 the air lies by a level
-    # `per_slice` and by levels `along` it. None: not asked.
+    # `per_slice` and by levels `along` it. None: not asked, as where the slope is that of the step before.
     layer_air: dict | None = None
     air_step: float | None  # median over the heights of the last energy's air level less the first's: what the layer's planes lost
     thin_air_slices: int | None  # slices, or heights along the layer, with particles and no more than air_min_vox air voxels: their level is their neighbours' (BL7C v1: none)
@@ -96,8 +103,9 @@ def corrected_path(project: Project, series: str) -> Path:
 
 def corrected(project: Project, series: str) -> tuple[CorrectResult, Path]:
     """Series `series`' corrected stack and its path; refused while there is
-    none, or it was made from another stack than the one that holds or from
-    its particle table as that was before it was made again."""
+    none, or it was made from another stack than the one that holds, from
+    its particle table as that was before it was made again, or from a
+    step's stack (`source`) that was made again or no longer holds."""
     _, stack = stacked(project, series)
     path = corrected_path(project, series)
     if not path.is_file():
@@ -109,6 +117,10 @@ def corrected(project: Project, series: str) -> tuple[CorrectResult, Path]:
         raise Refused(f"series {series}'s corrected stack is of an earlier stack: correct it again with chem.correct")
     if not table.is_file() or _stamp(table) != r.table:
         raise Refused(f"series {series}'s corrected stack is of an earlier particle table {table.name}: correct it again with chem.correct")
+    if r.source_stamp is not None:
+        src, _ = source.source(project, series, r.source, r.table)
+        if _stamp(src) != r.source_stamp:
+            raise Refused(f"series {series}'s corrected stack was made from {src.name} as it was before: correct it again with chem.correct")
     return r, path
 
 
@@ -174,16 +186,22 @@ def valid_region(project: Project, series: str, stack: StackResult, voxel_um: fl
     return valid
 
 
-def _reads(p, project: Project) -> list[str]:
-    s = StackParams(series=p.series)
-    # chem.shift reads chem.correct's measured shifts for its motion check even when it maps the plain stack
-    take = getattr(p, "corrected", False) or (hasattr(p, "edge_ev") and corrected_path(project, p.series).is_file())
-    more = [str(corrected_path(project, p.series))] if take else []
+def corrected_reads(project: Project, series: str) -> list[str]:
+    """The files that reading series `series`' corrected stack reads or holds
+    its record against."""
+    path = corrected_path(project, series)
+    step = source.meta_of(path).get("source", "stack") if path.is_file() else "stack"
+    return [*source.reads(project, series, step), str(path)]
+
+
+def _shift_reads(p: ShiftParams, project: Project) -> list[str]:
+    out = source.reads(project, p.series)
+    # chem.correct's measured shifts for the motion check, even where the plain stack is mapped
+    if p.corrected or corrected_path(project, p.series).is_file():
+        out = corrected_reads(project, p.series)
     # ... and, mapping the corrected one, the plain stack's map for v1's 5 % rule (_raw_slope)
     raw = shift_path(project, p.series, False)
-    if hasattr(p, "edge_ev") and getattr(p, "corrected", False) and raw.is_file():
-        more.append(str(raw))
-    return [*_stack_reads(s, project), str(stack_path(project, s.series)), *more]
+    return [*out, str(raw)] if p.corrected and raw.is_file() else out
 
 
 def shift_path(project: Project, series: str, corrected: bool) -> Path:
@@ -206,13 +224,16 @@ def _ref_index(project: Project, stack: StackResult, E: np.ndarray, ref_ev: floa
     return i
 
 
-def _to_correct(project: Project, p: CorrectParams) -> tuple[StackResult, Path, float, tuple[int, int], int]:
-    stack, path = stacked(project, p.series)
-    E, keys = _energies(path)
-    with h5py.File(path, "r") as h:
+def _to_correct(project: Project, p: CorrectParams) -> tuple[StackResult, Path, tuple[str, ...], float, tuple[int, int], int]:
+    """The series' stack, the file corrected and the steps it went through,
+    the table's voxel and stamp and the reference energy's index."""
+    stack, grid = stacked(project, p.series)
+    E, keys = _energies(grid)
+    with h5py.File(grid, "r") as h:
         shape = h[f"reconstructions/{keys[0]}"].shape
     voxel_um, tstamp = _checked_table(project, p.series, p.table, shape)
-    return stack, path, voxel_um, tstamp, _ref_index(project, stack, E, p.ref_ev)
+    path, chain = source.source(project, p.series, p.source, tstamp)
+    return stack, path, chain, voxel_um, tstamp, _ref_index(project, stack, E, p.ref_ev)
 
 
 def _bind_correct(p: CorrectParams, project: Project) -> CorrectParams:
@@ -236,14 +257,18 @@ def _read(path: Path, key: str, median_px: int) -> np.ndarray:
     bind=_bind_correct,
     kinds=LAMINO,
     xanes=True,
-    reads=_reads,
+    reads=lambda p, project: source.reads(project, p.series, p.source),
     scans=(),
 )
 def correct(ctx: Context, p: CorrectParams) -> CorrectResult:
     """Series `series`' stack corrected for what laminography 3D-XANES adds
     before any fit, on the particles of `table` (particles.table of this
     stack; every label on the stack is moved, the valid region decides which
-    are matched on their cells). First, with `median_px`, each slice's median.
+    are matched on their cells). `source` names the stack corrected:
+    energy.stack's, or chem.repeats' average of it and its repeats, refused
+    unless it and every step before it was
+    made of this stack and table as they are now; the result's `chain` tells
+    them. First, with `median_px`, each slice's median.
     `plane_air`: per energy and height along the particle layer, the median of
     the air (`air_gap_vox` from every particle, in the valid region and as far
     inside where the table's segmentation looked for particles) subtracted: the
@@ -251,9 +276,9 @@ def correct(ctx: Context, p: CorrectParams) -> CorrectResult:
     upside-down particle spectrum and low-density voxels read reduced. How the
     layer lies (`layer_slope`, planeair.slope) is the plane through the
     particles' centres where levels along it bring the lowest energy's air
-    closer to 0 than a level per slice does (`layer_air` has both); else a
-    height is a slice. One with too little air takes its neighbours' level,
-    and `thin_air_slices` counts those with
+    closer to 0 than a level per slice does (`layer_air` has both), or what
+    the step before took; else a height is a slice. One with too little air
+    takes its neighbours' level, and `thin_air_slices` counts those with
     particles (BL7C's method v1 asks for none). Unless given, the air's gap,
     a height's least air and the largest shift are BL7C v1's um (2.16 um,
     146 um^2, 2.16 um: 4, 500 and 4 voxels of 0.54 um). `align`: each
@@ -289,7 +314,7 @@ def correct(ctx: Context, p: CorrectParams) -> CorrectResult:
     chem.shift read, with the air levels, the measured and applied shifts and
     where each came from."""
     ctx.project.reload()
-    stack, path, voxel_um, tstamp, ir = _to_correct(ctx.project, p)
+    stack, path, chain, voxel_um, tstamp, ir = _to_correct(ctx.project, p)
     lab, field = _labels(p.table)
     E, keys = _energies(path)
     valid = valid_region(ctx.project, p.series, stack, voxel_um, p.z_margin_um, p.full_disk) & field
@@ -304,7 +329,9 @@ def correct(ctx: Context, p: CorrectParams) -> CorrectResult:
     fb = shiftfit.per_bin4(voxel_um)
     air = planeair.air_mask(lab, valid, gap, field) if p.plane_air else None
     slope, said = planeair.FLAT, None
-    if air is not None:
+    if p.source != "stack":
+        slope = source.layer_slope(path)
+    elif air is not None:
         slope, said = planeair.slope(lab, _read(path, keys[int(np.argmin(E))], p.median_px), air, least)
     levels = np.zeros((len(E), planeair.heights(lab.shape, slope)), np.float32)
 
@@ -365,8 +392,11 @@ def correct(ctx: Context, p: CorrectParams) -> CorrectResult:
         held = planeair.held(lay["margin"] if lay else None, room, planeair.spare_slices(voxel_um), known, bool(disk.any()))
         res = CorrectResult(
             series=p.series,
-            stack=_stamp(path),
+            stack=_stamp(source.step_path(ctx.project, p.series, "stack")),
             table=tstamp,
+            source=p.source,
+            source_stamp=_stamp(path),
+            chain=list(chain),
             energies_ev=E.tolist(),
             ref_ev=float(E[ir]) if p.align != "none" else None,
             plane_air=p.plane_air,
@@ -466,12 +496,13 @@ class ShiftResult(Result):
 def _to_shift(project: Project, p: ShiftParams) -> tuple[StackResult, Path, float, tuple[int, int, planeair.Slope | None] | None]:
     """The stack chem.shift maps, its path, the table's voxel and the air
     rule (air_gap_vox, air_min_vox, layer_slope) chem.correct took on it, the
-    slope None where it left the air as it was; None for the plain stack."""
+    slope None where it had none to take: energy.stack's stack, its air left
+    as it was; None for the plain stack."""
     stack, path = stacked(project, p.series)
     air = None
     if p.corrected:
         r, path = corrected(project, p.series)
-        air = r.air_gap_vox, r.air_min_vox, r.layer_slope if r.plane_air else None
+        air = r.air_gap_vox, r.air_min_vox, r.layer_slope if r.plane_air or r.source != "stack" else None
         if list(r.table) != list(_stamp(Path(p.table))):
             raise Refused(
                 f"series {p.series}'s corrected stack moved the particles of another table than {Path(p.table).name}: "
@@ -550,7 +581,7 @@ def _measured(project: Project, series: str, table: str, E: np.ndarray, n: int) 
     bind=_bind_shift,
     kinds=LAMINO,
     xanes=True,
-    reads=_reads,
+    reads=_shift_reads,
     scans=(),
 )
 def shift(ctx: Context, p: ShiftParams) -> ShiftResult:

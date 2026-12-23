@@ -118,7 +118,8 @@ def _fit_reads(p: FitParams, project: Project) -> list[str]:
     coefficients where they are used; its corrected stack where that is fitted."""
     s = StackParams(series=p.series)
     more = [str(spectrum_path(project, p.series))] if p.dichroism else []
-    more += [str(correct.corrected_path(project, p.series))] if p.corrected else []
+    if p.corrected:
+        return [*correct.corrected_reads(project, p.series), *more]
     return [*_stack_reads(s, project), str(stack_path(project, s.series)), *more]
 
 

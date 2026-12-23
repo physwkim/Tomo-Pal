@@ -6,6 +6,7 @@ from __future__ import annotations
 import itertools
 import json
 import math
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any, Literal
@@ -399,6 +400,7 @@ REGISTERING = 4  # energies registered at a time
 BLOCK = 32  # cubes a side of the blocks whose shifts fit the stretch
 BLOCKS = 256  # of them at most
 LOWPASS = 0.16  # cycles a cube a block's correlation is low-passed at
+ROUNDS = 3  # times the blocks' shifts are fitted between two volumes of one energy
 
 Matrix = tuple[tuple[float, float, float], tuple[float, float, float], tuple[float, float, float]]
 UNIT: Matrix = ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
@@ -718,6 +720,48 @@ class _Reference:
         return e.model_copy(
             update=dict(shift_vox=tuple(float(k) for k in moved), residual_vox=res, residual_by=by)
         ), field
+
+    def again(self, d: h5py.Dataset, e: Registered, whose: str) -> Registered:
+        """`e` with the transform that carries the reference's voxels onto
+        those of `d`, the same object measured again at the same energy: the
+        shift the phases of the whole band find, then ROUNDS times the
+        magnification, small turn and shift its blocks' still fit
+        (`_stretch`). The two hold the same values, so nothing is matched by
+        outlines and no field bends: what single particles moved by is left.
+        Its residual is the RMS of the shifts the blocks held out of the fit
+        still find; None of an object that cuts into none, which is only
+        shifted."""
+        f, v = self.f, _block(d, self.f, self.box)
+        _top(v, whose)
+        n = v.shape
+        w, k = np.ix_(*(np.hanning(a) for a in n)), np.ix_(sfft.fftfreq(n[0]), sfft.fftfreq(n[1]), sfft.rfftfreq(n[2]))
+        window = (w[0] * w[1] * w[2]).astype(np.float32)
+        low = np.exp(-sum(x * x for x in k) / (4 * LOWPASS**2)).astype(np.float32)
+        none = np.zeros((3, 1, 1, 1), np.float32)
+
+        def through(e: Registered, S: np.ndarray, s: np.ndarray) -> Registered:
+            """`e` read at S o + s, both (z, y, x)."""
+            m, o = np.array(e.matrix).reshape(3, 3), np.array(e.offset)
+            return e.model_copy(
+                update=dict(matrix=tuple(float(a) for a in (m @ S[::-1, ::-1]).ravel()), offset=tuple(float(a) for a in m @ s[::-1] + o))
+            )
+
+        e = through(e, np.eye(3), f * _shift(_white(self.v, window, low), _white(v, window, low)))
+        for _ in range(ROUNDS if self.blocks else 0):
+            e = through(e, *self._stretch(self._moved(self.blocks, self._seen(e, none, v))))
+        left = self._moved(self.checks, self._seen(e, none, v)) if self.checks else None
+        m = np.array(e.matrix).reshape(3, 3)
+        scale = float(np.cbrt(np.linalg.det(m)))
+        mid = [np.array([(a + b) / 2]) for a, b in self.lattice]
+        return e.model_copy(
+            update=dict(
+                scale=scale,
+                turn_deg=float(np.degrees(np.arccos(np.clip((np.trace(m) / scale - 1) / 2, -1, 1)))),
+                shift_vox=tuple(float(a) for a in (_carried(e, self.lattice, none, mid)[:, 0] - np.concatenate(mid))[::-1]),
+                residual_vox=None if left is None else float(np.sqrt(np.mean(np.sum(np.square(left), 1)))),
+                residual_by=None if left is None else "blocks",
+            )
+        )
 
 
 def _light(project: Project, scan: Scan) -> tuple[float, float] | None:
@@ -1064,27 +1108,35 @@ def stack(ctx: Context, p: StackParams) -> StackResult:
 
 
 def _resampled(e: Registered, lattice, field: np.ndarray, d: h5py.Dataset, rows: list[tuple[int, int]]) -> np.ndarray:
-    """Energy `e`'s volume `d` at the reference's voxels `rows`, (z, y, x)
+    """Energy `e`'s volume `d` at the reference's voxels `rows`."""
+    return read_at(d, rows, lambda p: _carried(e, lattice, field, p))
+
+
+def slabs_of(rows: list[tuple[int, int]]) -> Iterator[tuple[slice, list[np.ndarray]]]:
+    """The voxels `rows`, (z, y, x) [start, stop), STACK_VOXELS at a time:
+    each slab's slices of them and its voxels' (z, y, x) arrays."""
+    grid = [np.arange(*k) for k in rows]
+    per = max(1, STACK_VOXELS // (len(grid[1]) * len(grid[2])))
+    for i in range(0, len(grid[0]), per):
+        yield slice(i, i + per), np.meshgrid(grid[0][i : i + per], *grid[1:], indexing="ij")
+
+
+def read_at(d: h5py.Dataset, rows: list[tuple[int, int]], carry: Callable[[list[np.ndarray]], np.ndarray]) -> np.ndarray:
+    """Volume `d` where `carry` puts the voxels `rows`, (z, y, x)
     [start, stop), by one cubic spline over what they reach and HALO more.
     Their coordinates are made STACK_VOXELS at a time, once for the reach
     and again to read at: each voxel reads as it does with all of them at once."""
-    grid = [np.arange(*k) for k in rows]
-    per = max(1, STACK_VOXELS // (len(grid[1]) * len(grid[2])))
-    slabs = [slice(i, i + per) for i in range(0, len(grid[0]), per)]
-
-    def at(s: slice) -> np.ndarray:
-        return _carried(e, lattice, field, np.meshgrid(grid[0][s], *grid[1:], indexing="ij"))
 
     lo, hi = np.full(3, np.inf), np.full(3, -np.inf)
-    for s in slabs:
-        q = at(s).reshape(3, -1)
+    for _, p in slabs_of(rows):
+        q = carry(p).reshape(3, -1)
         lo, hi = np.minimum(lo, q.min(1)), np.maximum(hi, q.max(1))
     read = [(int(np.floor(a)) - HALO, int(np.ceil(b)) + HALO + 1) for a, b in zip(lo, hi)]
     # map_coordinates' own prefilter, which pads by 12 as the nearest and adds 12 to the coordinates.
     coeffs = ndimage.spline_filter(np.pad(_block(d, 1, read), 12, mode="edge"), 3, output=np.float64, mode="nearest")
-    out = np.empty([len(k) for k in grid], np.float32)
-    for s in slabs:
-        q = at(s)
+    out = np.empty([b - a for a, b in rows], np.float32)
+    for s, p in slabs_of(rows):
+        q = carry(p)
         q -= np.array([k for k, _ in read]).reshape(3, 1, 1, 1)
         q += 12
         out[s] = ndimage.map_coordinates(coeffs, q, np.float32, order=3, mode="nearest", prefilter=False)

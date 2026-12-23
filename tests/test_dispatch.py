@@ -226,6 +226,8 @@ def test_an_op_of_one_kind_is_refused_in_a_project_of_the_other(project, monkeyp
         "align.roll_apply",
         "align.roll_scan",
         "align.geometry_loop",
+        "chem.place",
+        "chem.repeats",
         "chem.correct",
         "chem.shift",
     }
