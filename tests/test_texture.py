@@ -1,3 +1,4 @@
+import os
 from dataclasses import replace
 
 import h5py
@@ -193,7 +194,7 @@ def test_the_particles_are_those_of_the_references_volume_as_it_stands(fitted, r
         T._parts(p, "s")
 
 
-def test_no_out_is_named_as_a_series_file(project, run_job):
+def test_no_out_is_named_as_a_series_file(project, run_job, monkeypatch):
     # particles.segment of a volume named as series s wrote its default out at artifacts/s_particles.h5,
     # chem.particles' file of s, of another layout: each was refused as existing, or replaced the other.
     run(project, "project.workflow", kind="lamino", xanes=True)
@@ -216,6 +217,12 @@ def test_no_out_is_named_as_a_series_file(project, run_job):
             with pytest.raises(Refused, match=rf"out: .*/artifacts/{name}\.h5 is named as .*'s file of a series"):
                 dispatch.validate(REGISTRY[op], {**params, "out": f"artifacts/{name}.h5"}, project)
     assert dispatch.validate(REGISTRY["export.mip"], {**mip, "out": "s_stack.h5"}, project).out == str(project.work_dir / "s_stack.h5")
+    # Where names are one in any case, as on Windows, one in another case is the same file.
+    assert dispatch.validate(REGISTRY["export.mip"], {**mip, "out": "artifacts/s_Stack.H5"}, project)
+    with monkeypatch.context() as m:
+        m.setattr(os.path, "normcase", lambda s: os.fspath(s).lower())
+        with pytest.raises(Refused, match=r"s_Stack\.H5 is named as energy\.stack's file of a series"):
+            dispatch.validate(REGISTRY["export.mip"], {**mip, "out": "artifacts/s_Stack.H5"}, project)
     # Named so through a link, or a link so named that leads elsewhere: stack_path reads through it all the same.
     try:
         (project.work_dir / "arts").symlink_to(project.work_dir / "artifacts", target_is_directory=True)

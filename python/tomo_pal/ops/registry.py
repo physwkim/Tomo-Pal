@@ -11,7 +11,7 @@ import os
 import pkgutil
 import re
 from dataclasses import dataclass
-from fnmatch import fnmatchcase
+from fnmatch import fnmatch, fnmatchcase
 from pathlib import Path
 from typing import Annotated, Any, Callable, Iterable, Literal, get_args, get_origin
 
@@ -78,13 +78,14 @@ def series_file(project: Project, series: str, name: str) -> Path:
 
 def series_file_of(project: Project, path: Path) -> str | None:
     """The op whose file of some series `path` is named as (`SERIES_FILES`),
-    as named or where its links lead; None for a path named as none."""
+    as named or where its links lead, the names compared as the file system
+    compares them; None for a path named as none."""
     art = project.work_dir / "artifacts"
-    dirs = {Path(os.path.abspath(art)), art.resolve()}
+    dirs = {os.path.normcase(a) for a in (os.path.abspath(art), art.resolve())}
     named = Path(os.path.abspath(path))
     for at in (named, named.parent.resolve() / named.name, named.resolve()):
-        by = next((by for k, by in SERIES_FILES.items() if fnmatchcase(at.name, f"*_{k}.h5")), None)
-        if at.parent in dirs and by is not None:
+        by = next((by for k, by in SERIES_FILES.items() if fnmatch(at.name, f"*_{k}.h5")), None)
+        if os.path.normcase(at.parent) in dirs and by is not None:
             return by
     return None
 
