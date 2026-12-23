@@ -1,6 +1,6 @@
 """Two tests for test_jobs.py to run, in this order, in a pytest of their
-own: the first returns with its job's reaper held, and the second patches
-what the reaper calls, then lets it go."""
+own: the first returns with its job's reaper held, and the second finds it
+ended, as it would otherwise call what the second patched."""
 
 import sys
 import threading
@@ -30,11 +30,6 @@ def test_a_job_whose_reaper_is_held(project, monkeypatch):
     assert entered.wait(10)
 
 
-def test_the_next_test_is_not_called_by_it(monkeypatch):
-    assert reapers and not any(t.is_alive() for t in reapers)
-    opened = []
-    monkeypatch.setattr(jobs, "Project", opened.append)
+def test_the_next_test_finds_it_ended():
     release.set()
-    for t in reapers:
-        t.join(10)
-    assert opened == []
+    assert reapers and not any(t.is_alive() for t in reapers)

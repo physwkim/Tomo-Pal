@@ -420,7 +420,7 @@ def test_a_tidy_that_fails_after_a_stopped_job_leaves_the_jobs_end_and_raises_no
     assert opened == [project.path] * 2
 
 
-def test_a_jobs_reaper_calls_nothing_the_next_test_patched(tmp_path):
+def test_a_jobs_reaper_ends_with_the_test_that_started_it(tmp_path):
     r = subprocess.run(
         [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", f"--basetemp={tmp_path / 'run'}",
          str(Path(__file__).with_name("late_reaper.py"))],
