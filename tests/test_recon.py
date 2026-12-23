@@ -4,6 +4,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import h5py
@@ -14,6 +15,7 @@ from pydantic import ValidationError
 
 from tomo_pal import Refused, TomoPalError, _core, dispatch, jobs, scans
 from tomo_pal.artifacts import load_h5
+from tomo_pal.cli import main as cli_main
 from tomo_pal.ops import REGISTRY, align, recon
 from tomo_pal.project import RECIPE, ZBand
 
@@ -494,6 +496,76 @@ def test_only_a_run_of_every_slice_and_frame_is_recorded_as_the_scans_final(proj
     assert final() == "elsewhere/v.h5"
     with h5py.File(project.work_dir / "elsewhere/v.h5") as f:
         assert json.loads(f["tomo_pal/provenance"].attrs["exclude_deg"]) == [[0.0, 30.0]]
+
+
+def _held_cli(tmp_path, monkeypatch, end=""):
+    """The tomoxide CLI job processes find in their cache: FAKE_RECON, which
+    waits between its last row and its file for `go`, then does `end`."""
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    arch = _core.cuda_arch().replace(";", "_") or "default"
+    at = tmp_path / "cache/tomo-pal" / _core.tomoxide_rev() / f"sm_{arch}"
+    at.mkdir(parents=True)
+    go = tmp_path / "go"
+    wait = f"import os, time\nwhile not os.path.exists({str(go)!r}):\n    time.sleep(0.02)\n{end}\nwith h5py"
+    _fake_cli(at, FAKE_RECON.replace("with h5py", wait))
+    return go
+
+
+def _rows_done(project, id_):
+    deadline = time.monotonic() + JOB_S
+    while (st := jobs.get(project, id_)).message != "row 8/8":
+        assert st.status in jobs.ACTIVE and time.monotonic() < deadline, st
+        time.sleep(0.05)
+
+
+@pytest.mark.gpu
+@pytest.mark.skipif(os.name == "nt", reason="the job finds its fake CLI in the cache as a script")
+@pytest.mark.parametrize("status", ["done", "failed", "cancelled"])
+def test_a_job_told_not_to_record_a_final_never_writes_the_project(project, run_job, tmp_path, monkeypatch, status):
+    _scan(project, "s")
+    _decide(project, "s", center_px=64.5, tilt_deg=20.0)
+    with monkeypatch.context() as m:
+        m.setattr(recon, "tomoxide_cli", lambda: _fake_cli(tmp_path, FAKE_RECON))
+        first = Path(run_job(project, "recon.run", {"tag": "s"}).artifacts[0])
+    before, volume = project.path.read_bytes(), first.read_bytes()
+    assert project.reload().find_scan("s").final == first.name
+    go = _held_cli(tmp_path, monkeypatch, "sys.exit(3)" if status == "failed" else "")
+    st = jobs.submit(project, "recon.run", {"tag": "s", "record_final": False}, "mcp")
+    _rows_done(project, st.id)
+    assert project.path.read_bytes() == before
+    if status == "cancelled":
+        jobs.cancel(project, st.id)
+    else:
+        go.touch()
+    st = jobs.wait(project, st.id, JOB_S)
+    assert st.status == status, st.error
+    assert project.path.read_bytes() == before and first.read_bytes() == volume
+    second = Path(st.params["out"])
+    assert second.name == first.name.replace("final_", "volume_") and second.exists() == (status == "done")
+
+
+@pytest.mark.gpu
+@pytest.mark.skipif(os.name == "nt", reason="the job finds its fake CLI in the cache as a script")
+def test_the_cli_takes_record_final_and_a_run_without_it_records_its_volume(project, tmp_path, monkeypatch):
+    _scan(project, "s")
+    _decide(project, "s", center_px=64.5, tilt_deg=20.0)
+    _held_cli(tmp_path, monkeypatch).touch()
+    params = tmp_path / "p.json"
+    for given, final in (({"record_final": False}, None), ({}, "final_s_bin2_c64p5_t20_fourierrec_parzen.h5")):
+        params.write_text(json.dumps({"tag": "s", "recipe": {"algorithm": "fourierrec"}, **given}))
+        assert cli_main(["run", "--project", str(project.path), "recon.run", str(params)]) == 0
+        assert project.reload().find_scan("s").final == final
+
+
+def test_a_run_told_not_to_record_a_final_may_not_write_over_the_final(project):
+    _scan(project, "s")
+    _decide(project, "s", center_px=64.5, tilt_deg=20.0)
+    v = _volume(project, "x.h5", tag="s", bin=2)
+    run(project, "recon.adopt", tag="s", volume=str(v))
+    params = {"tag": "s", "out": "x.h5", "overwrite": True}
+    dispatch.validate(REGISTRY["recon.run"], params, project)
+    with pytest.raises(Refused, match="is scan s's final volume"):
+        dispatch.validate(REGISTRY["recon.run"], {**params, "record_final": False}, project)
 
 
 def _volume(project, name, data=np.zeros((8, 4, 4), "f4"), **prov):
