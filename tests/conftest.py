@@ -164,8 +164,9 @@ def jobs_threads(monkeypatch):
 
     monkeypatch.setattr(jobs, "threading", SimpleNamespace(**{**vars(threading), "Thread": Thread}))
     yield
+    end = time.monotonic() + JOB_S
     for t in started:
-        t.join(JOB_S)
+        t.join(max(0.0, end - time.monotonic()))
     alive = [t.name for t in started if t.is_alive()]
     assert not alive, f"{', '.join(alive)} still run {JOB_S} s after the test"
 
