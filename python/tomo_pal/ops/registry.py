@@ -89,7 +89,16 @@ def series_file_of(project: Project, path: Path) -> str | None:
         if str(at.parent).casefold() == str(art).casefold() and (by := _series_op(at.name)) is not None:
             return by
     links = (e for e in art.iterdir() if e.is_symlink()) if art.is_dir() else ()
-    return next((by for e in links if (by := _series_op(e.name)) is not None and str(e.resolve()).casefold() == str(real).casefold()), None)
+    return next((by for e in links if (by := _series_op(e.name)) is not None and _opens(e, real)), None)
+
+
+def _opens(link: Path, real: Path) -> bool:
+    """Whether `link` opens file `real`, in any case; one that loops or
+    leads nowhere reachable opens none."""
+    try:
+        return str(link.resolve()).casefold() == str(real).casefold()
+    except (OSError, RuntimeError):  # RuntimeError: a loop, on Python 3.12
+        return False
 
 
 def _series_op(name: str) -> str | None:

@@ -226,11 +226,14 @@ def test_no_out_is_named_as_a_series_file(project, run_job):
         (project.work_dir / "arts").symlink_to(project.work_dir / "artifacts", target_is_directory=True)
         (project.work_dir / "artifacts/u_stack.h5").symlink_to(project.work_dir / "big/u_stack.h5")
         (project.work_dir / "x2.h5").symlink_to(project.work_dir / "artifacts/w_stack.h5")
+        (project.work_dir / "artifacts/z_stack.h5").symlink_to(project.work_dir / "artifacts/z_stack.h5")
     except OSError:
         pytest.skip("no links here")
     for out in ("arts/v_stack.h5", "arts/u_stack.h5", "artifacts/u_stack.h5", "big/u_stack.h5", "x2.h5"):
         with pytest.raises(Refused, match=r"is where energy\.stack keeps a series' file"):
             dispatch.validate(REGISTRY["export.mip"], {**mip, "out": out}, project)
+    # A link that loops, which opens no file, refuses nothing else.
+    assert dispatch.validate(REGISTRY["export.mip"], {**mip, "out": "plain.h5"}, project)
 
 
 @pytest.mark.slow
