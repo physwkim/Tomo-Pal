@@ -333,6 +333,17 @@ def test_only_a_step_that_reads_energy_stacks_stack_asks_how_the_layer_lies(stac
 
 
 @pytest.mark.slow
+def test_a_label_with_nothing_under_it_counts_toward_no_same_place_share(stacked, run_job, monkeypatch):  # noqa: F811
+    # No particle is big: the share is read on every particle with material under it, never on faint smear that seldom finds itself.
+    project, box = stacked
+    table, _ = _table(project, box, fourth="smear")
+    _measured_again(project, "again", LAYER, BEAD)
+    monkeypatch.setattr(repeats, "BIG_UM", 1e3)
+    r = run_job(project, "chem.place", {"series": "s", "table": table, "z_margin_um": 0.0, "repeat": "again"})
+    assert [e.matched for e in r.scans] == [1.0] * len(EV)
+
+
+@pytest.mark.slow
 def test_three_measurements_agree_and_one_reconstructed_at_another_grey_does_not(stacked, run_job, monkeypatch):  # noqa: F811
     project, box = stacked
     table, lab = _table(project, box)

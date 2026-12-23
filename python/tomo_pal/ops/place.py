@@ -237,8 +237,9 @@ def place(ctx: Context, p: PlaceParams) -> PlaceResult:
     zones = own + rest
     fb = shiftfit.per_bin4(s.voxel_um)
     smax = p.max_shift_vox if p.max_shift_vox is not None else drift.MAX_SHIFT_UM / s.voxel_um
-    big = present & s.filled & (d_um >= repeats.BIG_UM)
-    big = big if big.any() else present
+    solid = present & s.filled
+    big = solid & (d_um >= repeats.BIG_UM)
+    big = big if big.any() else solid
     workers = max(1, min(PLACING, PLACING * PLACING_VOXELS // s.lab.size))
 
     def measured(i: int) -> tuple[_Energy, dict[str, np.ndarray]]:
