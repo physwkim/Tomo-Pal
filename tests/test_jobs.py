@@ -420,6 +420,15 @@ def test_a_tidy_that_fails_after_a_stopped_job_leaves_the_jobs_end_and_raises_no
     assert opened == [project.path] * 2
 
 
+def test_a_jobs_reaper_calls_nothing_the_next_test_patched(tmp_path):
+    r = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", f"--basetemp={tmp_path / 'run'}",
+         str(Path(__file__).with_name("late_reaper.py"))],
+        capture_output=True, text=True,
+    )
+    assert r.returncode == 0, r.stdout
+
+
 def test_cancel_refuses_a_pid_that_is_not_the_jobs(project, sleeper):
     st = jobs.submit(project, "test.steps", {"n": 1, "dt": 60}, "cli")
     until(lambda: jobs.get(project, st.id).status == "running")
