@@ -166,7 +166,8 @@ def jobs_threads(monkeypatch):
     yield
     for t in started:
         t.join(JOB_S)
-        assert not t.is_alive(), f"{t.name} still runs {JOB_S} s after its test"
+    alive = [t.name for t in started if t.is_alive()]
+    assert not alive, f"{', '.join(alive)} still run {JOB_S} s after the test"
 
 
 @pytest.fixture(autouse=True)
