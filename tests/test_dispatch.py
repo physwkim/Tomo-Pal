@@ -16,6 +16,7 @@ from pydantic import ValidationError
 from test_jobs import until
 
 from tomo_pal import Refused, TomoPalError, _core, artifacts, calls, dispatch, gpus, locks, remote
+from tomo_pal.ops import registry
 from tomo_pal.ops.registry import (
     LAMINO,
     REGISTRY,
@@ -144,10 +145,96 @@ def test_omitted_output_path_takes_the_default_name(project, monkeypatch):
         dispatch.run("test.named", {"tag": "a"}, project=project, caller="mcp")
     with pytest.raises(Refused, match="outside"):
         dispatch.run("test.named", {"tag": "../x"}, project=project, caller="mcp")
-    with pytest.raises(Refused, match=r"out: .* is where energy\.stack keeps a series' file: give another out"):
+    with pytest.raises(Refused, match=r"out: .* is named, case aside, as energy\.stack's file of a series: give another out"):
         dispatch.run("test.named", {"tag": "artifacts/x_stack"}, project=project, caller="mcp")
     r = dispatch.run("test.named", {"tag": "a", "out": "b.h5"}, project=project, caller="mcp")
     assert r.path == str(project.work_dir / "b.h5")
+
+
+# The trees series_file_of is checked on: each item one thing in a work dir, made or not.
+TREE = {
+    "arts": lambda w: (w / "arts").symlink_to(w / "artifacts", target_is_directory=True),
+    "a": lambda w: (w / "artifacts/a_stack.h5").write_bytes(b"a"),
+    "b": lambda w: (w / "artifacts/b_stack.h5").symlink_to(w / "out/b.h5"),
+    "b there": lambda w: (w / "out/b.h5").write_bytes(b"b"),
+    "loop": lambda w: (w / "artifacts/c_stack.h5").symlink_to(w / "artifacts/c_stack.h5"),
+    "notes": lambda w: (w / "artifacts/notes.h5").symlink_to(w / "out/n.h5"),
+    "x": lambda w: (w / "x.h5").symlink_to(w / "artifacts/d_stack.h5"),
+    "hard": lambda w: os.link(w / "artifacts/a_stack.h5", w / "out/h.h5") if (w / "artifacts/a_stack.h5").exists() else None,
+}
+OUTS = ("plain.h5", "artifacts/new_stack.h5", "artifacts/notes2.h5", "arts/e_stack.h5", "out/b.h5", "out/n.h5", "x.h5",
+        "artifacts/a_stack.h5", "out/h.h5", "artifacts/c_stack.h5", "artifacts/s_Stack.H5", "ARTIFACTS/f_stack.h5")
+# Unrelated to any series' file in every tree: never refused.
+FREE = {"plain.h5", "artifacts/notes2.h5", "out/n.h5"}
+
+
+def _series_names(w: Path) -> set[str]:
+    return {e.name for e in (w / "artifacts").iterdir() if registry._series_op(e.name) is not None}
+
+
+def _read(path: Path) -> bytes | None:
+    try:
+        return path.read_bytes()
+    except OSError:
+        return None
+
+
+def _lands_on_a_series_file(w: Path, out: str) -> bool:
+    """Whether writing `out` as artifacts.written does, onto where its links
+    lead, changes what a series' name in w/artifacts opens: the reference
+    series_file_of is checked against, by doing it."""
+    target = Path(os.path.realpath(w / out))
+    target.parent.mkdir(parents=True, exist_ok=True)
+    names = _series_names(w) | ({target.name} if os.path.samefile(target.parent, w / "artifacts") and registry._series_op(target.name) else set())
+    before = {n: _read(w / "artifacts" / n) for n in names}
+    part = target.with_name(f".{target.name}.part")
+    part.write_bytes(b"marker")
+    os.replace(part, target)
+    return any(_read(w / "artifacts" / n) != before[n] for n in names)
+
+
+def test_series_file_of_refuses_every_write_that_lands_on_a_series_file(tmp_path):
+    try:
+        os.symlink(tmp_path, tmp_path / "probe")
+    except OSError:
+        pytest.skip("no links here")
+    import itertools
+    import shutil
+
+    def built(w: Path, tree: list[str]) -> Path:
+        (w / "artifacts").mkdir(parents=True)
+        (w / "out").mkdir()
+        for name in tree:
+            TREE[name](w)
+        return w
+
+    for made in itertools.product((False, True), repeat=len(TREE)):
+        tree = [name for name, on in zip(TREE, made) if on]
+        w = built(tmp_path / "said", tree)
+        for out in OUTS:
+            said = registry.series_file_of(SimpleNamespace(work_dir=w), w / out)
+            lands = _lands_on_a_series_file(built(tmp_path / "done", tree), out)
+            shutil.rmtree(tmp_path / "done")
+            assert said is not None or not lands, f"{out} in {tree} lands on a series' file, unrefused"
+            assert said is None or out not in FREE, f"{out} in {tree} refused as {said}"
+        shutil.rmtree(w)
+
+
+def test_series_file_of_takes_an_artifacts_that_loops_as_holding_none(tmp_path):
+    (tmp_path / "artifacts").symlink_to(tmp_path / "artifacts")
+    assert registry.series_file_why(SimpleNamespace(work_dir=tmp_path), tmp_path / "plain.h5") is None
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="a mode refuses no listing here")
+def test_an_artifacts_not_to_be_listed_refuses_every_out(tmp_path):
+    art = tmp_path / "artifacts"
+    art.mkdir()
+    art.chmod(0o300)
+    try:
+        why = registry.series_file_why(SimpleNamespace(work_dir=tmp_path), tmp_path / "out/y.h5")
+    finally:
+        art.chmod(0o700)
+    assert why == f"{tmp_path / 'out/y.h5'} cannot be told from a series' file: artifacts/ could not be listed (Permission denied)"
 
 
 class BoundParams(OutputParams):

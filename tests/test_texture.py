@@ -213,13 +213,18 @@ def test_no_out_is_named_as_a_series_file(project, run_job):
     # Of a series to come too, t: it reads its files by these names.
     for name in ("s_register", "s_stack", "s_particles", "s_texture_spectrum", "s_chem_fit_wl_kernel", "t_stack"):
         for op, params in (("particles.segment", seg), ("export.mip", mip)):
-            with pytest.raises(Refused, match=rf"out: .*[\\/]artifacts[\\/]{name}\.h5 is where .* keeps a series' file"):
+            with pytest.raises(Refused, match=rf"out: .*[\\/]artifacts[\\/]{name}\.h5 is named, case aside, as .*'s file of a series"):
                 dispatch.validate(REGISTRY[op], {**params, "out": f"artifacts/{name}.h5"}, project)
     assert dispatch.validate(REGISTRY["export.mip"], {**mip, "out": "s_stack.h5"}, project).out == str(project.work_dir / "s_stack.h5")
-    # In any case: a file system that takes one case for another opens the stack by it.
-    for out in ("artifacts/s_Stack.H5", "ARTIFACTS/s_stack.h5"):
-        with pytest.raises(Refused, match=r"is where energy\.stack keeps a series' file"):
-            dispatch.validate(REGISTRY["export.mip"], {**mip, "out": out}, project)
+    # Its name in any case: a file system that takes one case for another opens the stack by it. The
+    # directory in another case is artifacts/ where the file system says so.
+    with pytest.raises(Refused, match=r"is named, case aside, as energy\.stack's file of a series"):
+        dispatch.validate(REGISTRY["export.mip"], {**mip, "out": "artifacts/s_Stack.H5"}, project)
+    if (project.work_dir / "ARTIFACTS").exists():
+        with pytest.raises(Refused, match=r"named, case aside, as energy\.stack's file of a series"):
+            dispatch.validate(REGISTRY["export.mip"], {**mip, "out": "ARTIFACTS/s_stack.h5"}, project)
+    else:
+        assert dispatch.validate(REGISTRY["export.mip"], {**mip, "out": "ARTIFACTS/s_stack.h5"}, project)
     # Named so through a link, or a link so named that leads elsewhere, or the file that link opens by its
     # own name: stack_path reads it all the same.
     try:
@@ -231,14 +236,14 @@ def test_no_out_is_named_as_a_series_file(project, run_job):
     except OSError:
         pytest.skip("no links here")
     for out in ("arts/v_stack.h5", "arts/u_stack.h5", "artifacts/u_stack.h5", "big/u_stack.h5", "x2.h5", "big/y.h5", "BIG/y.h5"):
-        with pytest.raises(Refused, match=r"where energy\.stack keeps a series' file"):
+        with pytest.raises(Refused, match=r"named, case aside, as energy\.stack's file of a series"):
             dispatch.validate(REGISTRY["export.mip"], {**mip, "out": out}, project)
     # Said by the series' file, which the path given may not name.
     art = project.work_dir / "artifacts"
     for out, at in (("big/u_stack.h5", art / "u_stack.h5"), ("x2.h5", art / "w_stack.h5"), ("arts/v_stack.h5", art / "v_stack.h5")):
         with pytest.raises(Refused) as e:
             dispatch.validate(REGISTRY["export.mip"], {**mip, "out": out}, project)
-        assert str(e.value) == f"out: {project.work_dir / out} is {at}, where energy.stack keeps a series' file: give another out"
+        assert str(e.value) == f"out: {project.work_dir / out} is {at}, named, case aside, as energy.stack's file of a series: give another out"
     # A link that loops, which opens no file, refuses nothing else.
     assert dispatch.validate(REGISTRY["export.mip"], {**mip, "out": "plain.h5"}, project)
 

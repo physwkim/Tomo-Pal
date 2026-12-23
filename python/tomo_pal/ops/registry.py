@@ -6,6 +6,7 @@ through `tomo_pal.dispatch`.
 
 from __future__ import annotations
 
+import errno
 import importlib
 import os
 import pkgutil
@@ -78,40 +79,53 @@ def series_file(project: Project, series: str, name: str) -> Path:
 
 def series_file_why(project: Project, path: Path) -> str | None:
     """Why no op but a series op writes `path` (`series_file_of`); None: any may."""
-    if (found := series_file_of(project, path)) is None:
+    named = Path(os.path.abspath(path))
+    try:
+        found = series_file_of(project, path)
+    except OSError as e:
+        return f"{named} cannot be told from a series' file: artifacts/ could not be listed ({e.strerror})"
+    if found is None:
         return None
-    (by, at), named = found, Path(os.path.abspath(path))
-    return f"{named} is {'' if at == named else f'{at}, '}where {by} keeps a series' file"
+    by, at = found
+    return f"{named} is {'' if at == named else f'{at}, '}named, case aside, as {by}'s file of a series"
 
 
 def series_file_of(project: Project, path: Path) -> tuple[str, Path] | None:
-    """The op whose file of some series `path` is, now or once written, and
-    the path its series name is at: named as one (`SERIES_FILES`) where its
-    directories' links lead or all its links lead, or the file a link so
-    named opens. In any case: Windows', macOS' and a network share's file
-    systems take one for another, whatever os.path.normcase says. None for a
-    path of none."""
-    art = (project.work_dir / "artifacts").resolve()
+    """The op whose file of some series a write to `path` makes, and that
+    file as artifacts/ names it: one in artifacts/, as the file system
+    tells through links, named as a series' file (`SERIES_FILES`) in any
+    case; or the file an entry of artifacts/ so named opens. None for a
+    path of none. OSError: artifacts/ is there but cannot be listed."""
+    art = project.work_dir / "artifacts"
     named = Path(os.path.abspath(path))
-    real = named.resolve()
-    for at in (named.parent.resolve() / named.name, real):
-        if str(at.parent).casefold() == str(art).casefold() and (by := _series_op(at.name)) is not None:
-            return by, at
+    real = Path(os.path.realpath(named))  # where the write lands: written() renames onto it
+    for at in (named, real):
+        if (by := _series_op(at.name)) is not None and _same(at.parent, art):
+            return by, art / at.name
     try:
-        with os.scandir(art) as entries:  # DirEntry knows a link without a stat of its own
-            links = [Path(e.path) for e in entries if e.is_symlink()]
-    except OSError:  # none yet, or not to be listed: no op writes in it either
-        links = []
-    return next(((by, e) for e in links if (by := _series_op(e.name)) is not None and _opens(e, real)), None)
+        with os.scandir(art) as it:
+            entries = [Path(e.path) for e in it if _series_op(e.name) is not None]
+    except OSError as e:
+        if e.errno in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP):  # nothing opens through it
+            return None
+        raise
+    return next(((by, e) for e in entries if _same(e, real) and (by := _series_op(e.name)) is not None), None)
 
 
-def _opens(link: Path, real: Path) -> bool:
-    """Whether `link` opens file `real`, in any case; one that loops or
-    leads nowhere reachable opens none."""
+def _same(a: Path, b: Path) -> bool:
+    """Whether `a` and `b` are one file or directory: by identity where both
+    are there, which no link, case or share hides; one there and one not are
+    two; neither there, by where their links lead, in any case, as writes
+    would make them."""
     try:
-        return str(link.resolve()).casefold() == str(real).casefold()
-    except (OSError, RuntimeError):  # RuntimeError: a loop, on Python 3.12
-        return False
+        return os.path.samefile(a, b)
+    except OSError:
+        if os.path.exists(a) or os.path.exists(b):
+            return False
+        try:
+            return os.path.realpath(a).casefold() == os.path.realpath(b).casefold()
+        except OSError:
+            return False
 
 
 def _series_op(name: str) -> str | None:
