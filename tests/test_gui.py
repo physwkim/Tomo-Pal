@@ -1311,6 +1311,9 @@ def test_chemistry_shows_a_fits_box_in_3d_coloured_as_its_map(app, chem_win):
         v.map.setCurrentText("e50")
         drawn_as("e50", "e50", *ch.e50)
         layers.remove(other)
+    put = ch.view.model.add_image(np.zeros((2, 2)), name="e50", colormap="coolwarm", gamma=0.5)
+    drawn_as("e50", "e50", *ch.e50, cmap="coolwarm", gamma=0.5)
+    layers.remove(put)
     layers["e50 before"].name = "e50"
     drawn_as("e50", "e50", *ch.e50, gamma=0.7)
     # A rename of no map's name draws nothing.
