@@ -140,7 +140,9 @@ class Charge3D(qt.QWidget):
     def let_go(self) -> None:
         """Taken off its tab: hidden now, closed from the event loop, as
         vispy's canvas close runs the events queued. Queued in Qt alone: a
-        Python callable queued behind a deletion its user asked is kept."""
+        Python callable queued behind a deletion its user asked is kept. A
+        save under way finds it closed."""
+        self._closed = True
         self.hide()
         qt.QMetaObject.invokeMethod(self, "close", qt.Qt.QueuedConnection)
 

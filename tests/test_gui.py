@@ -1494,6 +1494,22 @@ def test_a_dialog_of_the_3d_view_is_owned_by_the_window_the_view_closes_under(ap
     assert owners == [True, True] and ch.volume is None and kept.read_bytes() == b"the user's"
 
 
+def test_a_3d_view_let_go_as_its_save_dialog_returns_saves_nothing(app, win, tmp_path, monkeypatch):
+    ch, wd = win.tabs["Chemistry"], win.project.work_dir
+    ch.path, ch.marks = _fit_of(tmp_path / "fit.h5", ((0, 4), (0, 4), (0, 4)), (4, 4, 4)), [8340.0, 8350.0, 8360.0]
+    by_hand(ch.view3d)
+    pump(app, 0.2)
+
+    def up(parent, *a):
+        # The dialog's last pass: another fit shown (a job's end, an agent's press), then its user's Save.
+        ch._show(None)
+        return (str(wd / "shot"), "")
+
+    monkeypatch.setattr(qt.QFileDialog, "getSaveFileName", up)
+    ch.volume._save()
+    assert ch.volume is None and not (wd / "shot.png").exists()
+
+
 def test_a_3d_view_closed_by_the_tab_or_its_user_is_deleted_with_its_maps(app, win, tmp_path):
     from tomo_pal.gui.charge3d import Charge3D
 
