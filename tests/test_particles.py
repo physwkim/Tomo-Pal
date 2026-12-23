@@ -260,7 +260,8 @@ def test_the_ops_follow_the_particles_of_a_series_into_itself(stacked, run_job, 
     # Two particles in the volume: their level read from Otsu's mask, and the stack's particle mask starts from it too.
     assert seg.by_otsu
     started, stack = [], P.corrected_stack
-    monkeypatch.setattr(P, "corrected_stack", lambda *a: started.append(a[-1]) or stack(*a))
+    took = lambda *a, **k: k["by_otsu"] if "by_otsu" in k else a[4] if len(a) > 4 else False  # noqa: E731
+    monkeypatch.setattr(P, "corrected_stack", lambda *a, **k: started.append(took(*a, **k)) or stack(*a, **k))
     tab = run_job(p, "particles.table", {"series": "s", "segmentation": seg.artifacts[0], "voxel_um": VX, "bg_um": 3.0})
     assert tab.by_otsu and started == [True]
     # The bead, thirty core voxels, shows the ball's edge.
@@ -276,7 +277,7 @@ def test_the_ops_follow_the_particles_of_a_series_into_itself(stacked, run_job, 
         assert f["labels"].shape == f["ncm"].shape and set(np.unique(f["labels"][()])) == {0, 1, 2}
         assert f["field"].shape == f["labels"].shape and f["field"][()].any() and not f["field"][()].all()  # the disc leaves the corners out
     pr = run_job(p, "particles.pair", {"table": tab.artifacts[0], "series_b": "s", "turn_max_deg": 0.5})
-    assert started[1:] and all(started)
+    assert len(started) > 1 and all(x is True for x in started)
     assert pr.same_region and pr.particles == tab.ncm and pr.artifacts == [str(p.work_dir / "artifacts/s_s_pair.h5")]
     old = p.work_dir / "artifacts/s_particles.h5"
     shutil.copy(tab.artifacts[0], old)
