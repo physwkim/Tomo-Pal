@@ -1290,6 +1290,20 @@ def test_chemistry_shows_a_fits_box_in_3d_coloured_as_its_map(app, chem_win):
     drawn_as_the_marks(gamma=0.7)
     v.map.setCurrentText("e50")
     drawn_as("e50", "e50", *ch.e50, gamma=0.7)
+    # The layer the map's name is on now: renamed away, none; another layer renamed so, that one, of any kind.
+    layers = ch.view.model.layers
+    layers["e50"].name = "e50 before"
+    drawn_as("e50", "e50", *ch.e50)
+    layers["Edge jump"].name = "e50"
+    drawn_as("e50", "e50", *ch.e50, cmap="gray")
+    layers["e50"].colormap = "coolwarm"
+    drawn_as("e50", "e50", *ch.e50, cmap="coolwarm")
+    layers["e50"].name = "Edge jump"
+    points = ch.view.model.add_points(np.zeros((1, 2)), name="e50")
+    drawn_as("e50", "e50", *ch.e50)
+    layers.remove(points)
+    layers["e50 before"].name = "e50"
+    drawn_as("e50", "e50", *ch.e50, gamma=0.7)
     # A second view takes the first one's place.
     by_hand(ch.view3d)
     pump(app, 0.2)
