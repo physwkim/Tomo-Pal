@@ -4315,7 +4315,7 @@ def test_an_agent_saves_only_to_a_new_file_and_answers_what_exists_within_its_pr
     else:
         with prompts.answering(["artifacts/u_stack.h5"], win.project) as asked:
             assert prompts.save_file(win, "Save results", str(win.project.work_dir), "*.h5") == ""
-        assert asked[0]["declined"] == f"{real} is where energy.stack keeps a series' file"
+        assert asked[0]["declined"] == f"{real} is {link}, where energy.stack keeps a series' file"
         link.unlink()
     # An output that exists is asked about in the press, which answers it.
     monkeypatch.setattr(qt.QMessageBox, "question", lambda *a: pytest.fail("a dialog opened"))

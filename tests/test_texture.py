@@ -230,8 +230,14 @@ def test_no_out_is_named_as_a_series_file(project, run_job):
     except OSError:
         pytest.skip("no links here")
     for out in ("arts/v_stack.h5", "arts/u_stack.h5", "artifacts/u_stack.h5", "big/u_stack.h5", "x2.h5"):
-        with pytest.raises(Refused, match=r"is where energy\.stack keeps a series' file"):
+        with pytest.raises(Refused, match=r"where energy\.stack keeps a series' file"):
             dispatch.validate(REGISTRY["export.mip"], {**mip, "out": out}, project)
+    # Said by the series' file, which the path given may not name.
+    art = project.work_dir / "artifacts"
+    for out, at in (("big/u_stack.h5", art / "u_stack.h5"), ("x2.h5", art / "w_stack.h5"), ("arts/v_stack.h5", art / "v_stack.h5")):
+        with pytest.raises(Refused) as e:
+            dispatch.validate(REGISTRY["export.mip"], {**mip, "out": out}, project)
+        assert str(e.value) == f"out: {project.work_dir / out} is {at}, where energy.stack keeps a series' file: give another out"
     # A link that loops, which opens no file, refuses nothing else.
     assert dispatch.validate(REGISTRY["export.mip"], {**mip, "out": "plain.h5"}, project)
 

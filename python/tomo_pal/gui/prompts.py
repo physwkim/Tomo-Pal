@@ -16,7 +16,7 @@ from silx.gui import qt
 from tomo_pal import TomoPalError
 from tomo_pal.dispatch import message
 from tomo_pal.gui.text import as_is
-from tomo_pal.ops.registry import series_file_of
+from tomo_pal.ops.registry import series_file_why
 from tomo_pal.project import Project, is_under
 
 T = TypeVar("T")
@@ -138,9 +138,7 @@ def save_file(parent: qt.QWidget, title: str, start: str, filter: str, suffix: s
             why = f"{final} is outside the work directory {wd}"
         elif is_under(Path(final), raw):
             why = f"{final} is under the raw root {raw}"
-        elif (by := series_file_of(_project, Path(final))) is not None:
-            why = f"{final} is where {by} keeps a series' file"
-        else:
+        elif (why := series_file_why(_project, Path(final))) is None:
             return final
         _asked[-1].update(answer=None, declined=why)
         return ""

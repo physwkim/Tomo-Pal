@@ -19,7 +19,7 @@ from typing import IO, Any, Callable, Iterator, Literal
 from pydantic import BaseModel, ValidationError
 
 from tomo_pal import Exists, Refused, TomoPalError, _core, calls, gpus, locks, remote
-from tomo_pal.ops.registry import REGISTRY, Op, Params, Result, _In, _Out, series_file_of
+from tomo_pal.ops.registry import REGISTRY, Op, Params, Result, _In, _Out, series_file_why
 from tomo_pal.project import Project, ProjectFile, is_under
 
 # "agent": an agent's press in the GUI, which the GUI runs and shows as its
@@ -480,9 +480,8 @@ def _resolve_outputs(op: Op, p: Params, project: Project) -> Params:
         p = p.model_copy(update={k: names[k] for k in unset})
     upd = {k: write_target(project, getattr(p, k), k) for k in op.path_fields(_Out)}
     for k in upd:
-        named = project.work_dir / getattr(p, k)
-        if (by := series_file_of(project, named)) is not None:
-            raise Refused(f"{k}: {os.path.abspath(named)} is where {by} keeps a series' file: give another {k}")
+        if (why := series_file_why(project, project.work_dir / getattr(p, k))) is not None:
+            raise Refused(f"{k}: {why}: give another {k}")
     return p.model_copy(update={k: str(path) for k, path in upd.items()})
 
 

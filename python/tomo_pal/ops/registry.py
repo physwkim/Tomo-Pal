@@ -76,24 +76,33 @@ def series_file(project: Project, series: str, name: str) -> Path:
     return project.work_dir / f"artifacts/{series}_{name}.h5"
 
 
-def series_file_of(project: Project, path: Path) -> str | None:
-    """The op whose file of some series `path` is, now or once written: named
-    as one (`SERIES_FILES`) where its directories' links lead or all its
-    links lead, or the file a link so named opens. In any case: Windows',
-    macOS' and a network share's file systems take one for another, whatever
-    os.path.normcase says. None for a path of none."""
+def series_file_why(project: Project, path: Path) -> str | None:
+    """Why no op but a series op writes `path` (`series_file_of`); None: any may."""
+    if (found := series_file_of(project, path)) is None:
+        return None
+    (by, at), named = found, Path(os.path.abspath(path))
+    return f"{named} is {'' if at == named else f'{at}, '}where {by} keeps a series' file"
+
+
+def series_file_of(project: Project, path: Path) -> tuple[str, Path] | None:
+    """The op whose file of some series `path` is, now or once written, and
+    the path its series name is at: named as one (`SERIES_FILES`) where its
+    directories' links lead or all its links lead, or the file a link so
+    named opens. In any case: Windows', macOS' and a network share's file
+    systems take one for another, whatever os.path.normcase says. None for a
+    path of none."""
     art = (project.work_dir / "artifacts").resolve()
     named = Path(os.path.abspath(path))
     real = named.resolve()
     for at in (named.parent.resolve() / named.name, real):
         if str(at.parent).casefold() == str(art).casefold() and (by := _series_op(at.name)) is not None:
-            return by
+            return by, at
     try:
         with os.scandir(art) as entries:  # DirEntry knows a link without a stat of its own
             links = [Path(e.path) for e in entries if e.is_symlink()]
     except OSError:  # none yet, or not to be listed: no op writes in it either
         links = []
-    return next((by for e in links if (by := _series_op(e.name)) is not None and _opens(e, real)), None)
+    return next(((by, e) for e in links if (by := _series_op(e.name)) is not None and _opens(e, real)), None)
 
 
 def _opens(link: Path, real: Path) -> bool:
