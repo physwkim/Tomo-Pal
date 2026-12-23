@@ -45,7 +45,7 @@ MIN_VOX = 500  # a height's air median needs more voxels than this; the others t
 GAP_UM = 2.16  # = GAP_VOX x 0.54 um
 MIN_AREA_UM2 = MIN_VOX * 0.54**2  # a height's air area: 500 voxels at bin 4, 2000 at bin 2
 LAYER_FRAC = 0.02  # a height "with particles": more than this share of its valid voxels labelled
-LAYER_LEVEL = 0.05  # the particle layer: the slices whose labelled share is this much of its peak and more (BL7C v2, step 0)
+LAYER_LEVEL = 0.05  # the particle layer: the slices, or heights along it, whose labelled share is this much of its peak and more (BL7C v2, step 0)
 LAYER_SPARE_UM = 1.62  # and the full disk holds it, its z shift and 3 slices of 0.54 um more at each end (BL7C v2, step 0)
 SLOPE_RISE = 1.0  # a slope that lifts the layer less than this many slices from the middle to a corner is none
 SLOPE_MOST = 0.27  # steeper (15 degrees), the layer's normal nears the side of the missing cone

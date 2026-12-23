@@ -85,8 +85,8 @@ class CorrectResult(Result):
     max_shift_vox: float
     align: str
     particles: int  # labels on the stack
-    inside: int  # whole in the valid region: matched on their cells
-    cut: int  # cut by its boundary or the stack's: matched on their own voxels, moved, not mapped
+    inside: int  # whole in the valid region (within the segmentation's disc too): matched on their cells
+    cut: int  # cut by its boundary, the segmentation's disc or the stack's: matched on their own voxels, moved, not mapped
     sources: dict[str, int]  # what moved the particles (drift.SOURCES)
     shift_rms_vox: list[tuple[float, float, float] | None]  # per energy, (z, y, x) over the inside particles' measured shifts; None: none measured
     shift_median_vox: list[tuple[float, float, float] | None]
@@ -498,15 +498,15 @@ class ShiftResult(Result):
     template: list[float]  # at the stack's energies
     own_template: bool  # made from this run's big particles' deep voxels
     template_from: str | None = None  # a given template's origin as told (`template_from`); "own" for the run's own
-    voxels: int  # mapped: of the particles whole in the valid region
+    voxels: int  # mapped: of the particles whole in the valid region with material under them
     failed: float  # share of the mapped voxels whose fit stuck at a bound
     particles: int  # the mapped ones
-    dropped_particles: int  # cut by the region's boundary or the stack's: not mapped, not counted
+    dropped_particles: int  # cut by the region's boundary, the segmentation's disc or the stack's: not mapped, not counted
     dropped_voxels: int  # theirs
     voxel_dE_ev: tuple[float, float, float] | None  # 1st percentile, median, 99th of the map
     big: int  # particles of big_um and more, whole and counted: the checks' and the particle numbers'
     not_counted: int = 0  # whole labels left out of the template and the checks: not NCM by the table, or nothing under them (shiftfit.counted)
-    empty: int = 0  # of those, the ones with nothing under them (shiftfit.filled): air, not mapped. The others are
+    empty: int = 0  # of those, the ones with nothing under them (shiftfit.filled): air, not mapped; the others are mapped
     empty_voxels: int = 0  # theirs
     interior_dE_ev: float | None  # median over the big particles of their interior's dE
     interior_sd_ev: float | None  # spread between them
