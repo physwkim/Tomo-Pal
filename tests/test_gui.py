@@ -1722,6 +1722,15 @@ def test_a_tree_name_too_long_for_the_dock_is_cut_in_its_middle_and_whole_in_its
     assert items and all(i.toolTip(0) == i.text(0) for i in items)
 
 
+def test_the_tree_lists_the_artifacts_in_a_series_folder_too(win):
+    art = win.project.work_dir / "artifacts"
+    (art / "s_repeats").mkdir(parents=True, exist_ok=True)
+    for path in (art / "a.h5", art / "s_repeats" / "s_repeat_b.h5"):
+        h5py.File(path, "w").close()
+    win.tree.refresh()
+    assert {"artifacts/a.h5", "artifacts/s_repeats/s_repeat_b.h5"} <= set(win.tree.keys("artifact"))
+
+
 def test_an_agent_is_refused_a_viewer_or_graph_that_shows_nothing(app, win):
     with pytest.raises(TomoPalError, match="^Align's viewer align shows nothing yet$"):
         _remote(app, win, "view", tab="Align", viewer="align", zoom=2.0)
