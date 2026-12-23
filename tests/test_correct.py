@@ -355,6 +355,14 @@ def test_the_plane_through_the_particles_centres():
     assert planeair.left(v, half, 100) == pytest.approx((1 / 7) ** 0.5)
 
 
+def test_a_corner_a_hair_under_the_first_height_takes_its_level():
+    shape, slope = (6, 9, 5), (0.250000000001, 0.0)
+    up = planeair._spare(shape, slope) - planeair._rise(shape, slope)
+    assert up.min() < 0
+    out = planeair.spread(np.arange(planeair.heights(shape, slope), dtype=np.float32), shape, slope)
+    np.testing.assert_allclose(out, up[None] + np.arange(shape[0])[:, None, None], atol=1e-5)
+
+
 def test_levels_along_a_leaning_layer_come_off_and_go_back():
     shape, s = (20, 41, 61), (0.1, -0.05)
     z, y, x = np.indices(shape)

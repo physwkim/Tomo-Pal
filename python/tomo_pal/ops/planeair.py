@@ -222,7 +222,7 @@ def spread(levels: np.ndarray, shape: tuple[int, ...], slope: Slope = FLAT) -> n
     if slope == FLAT:
         return np.broadcast_to(levels[:, None, None], shape)
     up = _spare(shape, slope) - _rise(shape, slope)
-    low = np.floor(up).astype(np.intp)
+    low = np.maximum(np.floor(up), 0).astype(np.intp)  # _spare's 1e-9 leaves a corner a hair under height 0, which take() would wrap
     f = (up - low).astype(np.float32)
     g = 1 - f
     ends = np.append(levels, levels[-1])  # past the last height, its own
