@@ -4300,6 +4300,11 @@ def test_an_agent_saves_only_to_a_new_file_and_answers_what_exists_within_its_pr
     with prompts.answering([str(kept)], win.project) as asked:
         assert prompts.save_file(win, "Save results", str(win.project.work_dir), "*.h5") == ""
     assert asked[0]["declined"] == f"{kept} exists, and an agent saves only to a new file" and kept.read_bytes() == b"old"
+    # Nor where an op writes no file: one of a series' files, which its ops find by name.
+    fit = win.project.work_dir / "artifacts/t_chem_fit_wl_kernel.h5"
+    with prompts.answering(["artifacts/t_chem_fit_wl_kernel.h5"], win.project) as asked:
+        assert prompts.save_file(win, "Save results", str(win.project.work_dir), "*.h5") == ""
+    assert asked[0]["declined"] == f"{fit} is named as chem.fit's file of a series"
     # An output that exists is asked about in the press, which answers it.
     monkeypatch.setattr(qt.QMessageBox, "question", lambda *a: pytest.fail("a dialog opened"))
     o = build("test.put", cost="instant", params=_Put, result=Result, fn=_put)
