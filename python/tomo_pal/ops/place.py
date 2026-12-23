@@ -237,7 +237,7 @@ def place(ctx: Context, p: PlaceParams) -> PlaceResult:
     zones = own + rest
     fb = shiftfit.per_bin4(s.voxel_um)
     smax = p.max_shift_vox if p.max_shift_vox is not None else drift.MAX_SHIFT_UM / s.voxel_um
-    big = present & (d_um >= repeats.BIG_UM)
+    big = present & s.filled & (d_um >= repeats.BIG_UM)
     big = big if big.any() else present
     workers = max(1, min(PLACING, PLACING * PLACING_VOXELS // s.lab.size))
 
@@ -379,7 +379,7 @@ def average(ctx: Context, p: RepeatsParams) -> RepeatsResult:
         with h5py.File(f, "r") as h:
             covered.append(h["covered"][()].astype(bool))
     airs = [s.air if c is None else s.air & c for c in covered]
-    m = s.lab > 0
+    m = s.filled[s.lab]
     use = s.whole[s.lab] & s.valid
     for c in covered[1:]:
         use &= c  # the checks read what every measurement holds

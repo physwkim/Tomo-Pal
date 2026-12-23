@@ -82,7 +82,8 @@ class Setup:
             filled = np.bincount(self.lab.ravel(), minlength=n) > 0
             filled[0] = False
         counted = filled & ncm
-        # A label with nothing under it is air, as in chem.shift: no part of the depth below the particles' surface.
+        # A label with nothing under it is air, as in chem.shift: no particle the checks read, no part of the depth below the particles' surface.
+        self.filled = filled
         self.depth = ndimage.distance_transform_edt(filled[self.lab]).astype(np.float32)
         self.whole = inside & counted
         self.left_out = int((inside & ~counted).sum())
