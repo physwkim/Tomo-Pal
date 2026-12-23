@@ -432,8 +432,8 @@ angles); register, stack and table only the first, then for every other run
 repeats: [...])`; `chem_correct(..., source: "repeats")` goes on from the
 average. Read
 `residual_vox` and `left_rms_vox` of chem_place (under about 0.4 voxel on
-BL7C's thick sample) and its `grey` (1 to a few per cent: else the runs were
-not measured or reconstructed alike), `sharp` and `agrees` of chem_repeats: not
+BL7C's thick sample) and its `grey` (within a few per cent of 1: else the
+runs were not measured or reconstructed alike), `sharp` and `agrees` of chem_repeats: not
 `sharp`, the runs are not on one grid; not `agrees`, one stands out: look at
 which (`held_out`) and at its `grey`. Measure the energies of a repeat in another order
 than the first run's, so that what drifts in time does not follow the energy
