@@ -1264,12 +1264,16 @@ def test_step_0_reads_no_label_with_nothing_under_it(stacked, run_job, monkeypat
     layer, plane, filled = planeair.layer, planeair.plane, correct._filled
     monkeypatch.setattr(planeair, "layer", lambda labels, *a, **k: seen.append(np.unique(labels).tolist()) or layer(labels, *a, **k))
     monkeypatch.setattr(planeair, "plane", lambda labels: planes.append(np.unique(labels).tolist()) or plane(labels))
-    monkeypatch.setattr(correct, "_filled", lambda lab, first, *a: firsts.append(first.copy()) or filled(lab, first, *a))
+    leans = []
+    monkeypatch.setattr(correct, "_filled", lambda lab, first, air, least, lean, ncm: firsts.append(first.copy()) or leans.append(lean) or filled(lab, first, air, least, lean, ncm))
     run_job(project, "chem.correct", {"series": "s", "table": table, "z_margin_um": 0.0})
     assert seen == [[0, 1, 2, 3]] and planes[-1] == [0, 1, 2, 3]
     # The first energy as chem.shift reads it: moved back, as the corrected stack holds it.
     with h5py.File(corrected_path(project, "s"), "r") as f:
         assert np.array_equal(firsts[0], f[f"reconstructions/{f['energies'][0]:.2f}"][()])
+    # Along the slope chem.shift lays the air on: the one taken where the air was zeroed; where it was left, what the air takes itself.
+    run_job(project, "chem.correct", {"series": "s", "table": table, "z_margin_um": 0.0, "plane_air": False, "overwrite": True})
+    assert leans == [planeair.FLAT, None]
 
 
 @pytest.mark.slow

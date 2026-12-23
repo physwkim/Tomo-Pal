@@ -152,6 +152,13 @@ def _labels(table: str) -> tuple[np.ndarray, np.ndarray]:
         return f["labels"][()].astype(np.int32), f["field"][()].astype(bool)
 
 
+def _lean(plane_air: bool, source: str, slope: planeair.Slope) -> planeair.Slope | None:
+    """The slope chem.shift lays the air's levels along on a corrected stack:
+    the one chem.correct took where it zeroed the air or read a step's, else
+    None, and chem.shift asks the air itself (planeair.slope)."""
+    return slope if plane_air or source != "stack" else None
+
+
 def _filled(lab: np.ndarray, first: np.ndarray, air: np.ndarray, least: int, lean: planeair.Slope | None, ncm: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """[n] the labels of `lab` with material under them (shiftfit.filled),
     and the grey they are read on: the first energy `first` with its `air`
@@ -428,7 +435,7 @@ def correct(ctx: Context, p: CorrectParams) -> CorrectResult:
         # smear beside the layer into it. And along the layer's shape, not the air's verdict on it: by the slices a leaning layer's corners
         # fall under 5 % and the margins grow.
         around = air if air is not None else planeair.air_mask(lab, valid, gap, field)
-        filled, _ = _filled(lab, first, around, least, slope if p.plane_air or p.source != "stack" else None, table_ncm(p.table, n))
+        filled, _ = _filled(lab, first, around, least, _lean(p.plane_air, p.source, slope), table_ncm(p.table, n))
         del first
         solid = np.where(filled[lab], lab, 0)
         lay = planeair.layer(solid, disk, slope=planeair.plane(solid))
@@ -549,7 +556,7 @@ def _to_shift(project: Project, p: ShiftParams) -> tuple[StackResult, Path, floa
     air = None
     if p.corrected:
         r, path = corrected(project, p.series)
-        air = r.air_gap_vox, r.air_min_vox, r.layer_slope if r.plane_air or r.source != "stack" else None
+        air = r.air_gap_vox, r.air_min_vox, _lean(r.plane_air, r.source, r.layer_slope)
         if list(r.table) != list(_stamp(Path(p.table))):
             raise Refused(
                 f"series {p.series}'s corrected stack moved the particles of another table than {Path(p.table).name}: "
