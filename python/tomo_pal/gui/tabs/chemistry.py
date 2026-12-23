@@ -209,7 +209,7 @@ class ChemistryTab(Tab):
         res = self.section("Results", "chem.fit")
         tip = "a copy of the fit shown: peak_energies, concentration, e50, edge_jump, mask, energies, histogram"
         res.addRow(button("Save results h5", self.save, tip))
-        tip = "the fit shown in 3D, in a window of its own: its box, coloured as the white-line map is"
+        tip = "the fit shown in 3D, in a window of its own: its box, each map coloured as its layer is"
         res.addRow(button("3D view", self.view3d, tip))
         tex = self.section("Texture", "chem.texture")
         tip = (
@@ -709,7 +709,7 @@ class ChemistryTab(Tab):
             self.volume = None
 
     def _deleted_3d(self, v: Charge3D) -> None:
-        """3D view `v` closed by its user: no range is set on it after."""
+        """3D view `v` closed by its user: the tab draws on it no more."""
         if self.volume is v:
             self.volume = None
 
