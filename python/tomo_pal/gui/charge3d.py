@@ -137,6 +137,13 @@ class Charge3D(qt.QWidget):
         self.said.setText(f"{shown}; the stack's {box}{binned}. Drag turns, the wheel zooms.")
         self.canvas.update()
 
+    def let_go(self) -> None:
+        """Taken off its tab: hidden now, closed from the event loop, as
+        vispy's canvas close runs the events queued. Queued in Qt alone: a
+        Python callable queued behind a deletion its user asked is kept."""
+        self.hide()
+        qt.QMetaObject.invokeMethod(self, "close", qt.Qt.QueuedConnection)
+
     def changed(self, name: str) -> None:
         """Map `name`'s look changed: drawn again if it is the one shown."""
         if name == self.map.currentText():

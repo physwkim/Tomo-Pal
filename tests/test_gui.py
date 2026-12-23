@@ -1370,6 +1370,24 @@ def test_a_3d_view_pressed_while_one_closes_is_the_one_the_tab_keeps(app, win, t
     ch._show(None)
     pump(app, 0.3)
     assert open_views() == [] and ch.volume is None
+    # Closed by its user, and let go in the same pass, before Qt deletes it: deleted, with its maps.
+    import weakref
+
+    ch.path = _fit_of(tmp_path / "fit.h5", ((0, 4), (0, 4), (0, 4)), (4, 4, 4))
+    by_hand(ch.view3d)
+    pump(app, 0.2)
+    v = ch.volume
+    held = weakref.ref(v.maps["e50"])
+
+    def busy():
+        v.close()
+        by_hand(ch.view3d)
+
+    qt.QTimer.singleShot(0, busy)
+    pump(app, 0.3)
+    del v
+    gc.collect()
+    assert held() is None and open_views() == [ch.volume]
 
 
 def _fit_of(path, box, shape):

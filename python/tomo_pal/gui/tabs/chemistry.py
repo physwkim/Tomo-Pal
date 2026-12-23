@@ -724,13 +724,12 @@ class ChemistryTab(Tab):
         self.volume.show()
 
     def _close_3d(self) -> None:
-        """The 3D view off the tab, and closed once the event loop is back:
-        its canvas's close runs queued events, a press of 3D view among them,
+        """The 3D view off the tab before it closes (Charge3D.let_go): its
+        canvas's close runs queued events, a press of 3D view among them,
         which must find the tab with no view, not between two."""
         v, self.volume = self.volume, None
         if v is not None:
-            v.hide()
-            qt.QTimer.singleShot(0, v, v.close)
+            v.let_go()
 
     def _deleted_3d(self, v: Charge3D) -> None:
         """3D view `v` closed by its user: the tab draws on it no more."""
