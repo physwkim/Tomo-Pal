@@ -245,7 +245,7 @@ def test_even_odd_and_excluded_frames(tmp_path):
 
 
 @pytest.mark.slow
-def test_the_ops_follow_the_particles_of_a_series_into_itself(stacked, run_job):
+def test_the_ops_follow_the_particles_of_a_series_into_itself(stacked, run_job, monkeypatch):
     """The test stack's ball and bead: segmented, tabled, and paired with the
     same series: the same region, no change, no motion. The speck not every
     projection saw is left out of the structure."""
@@ -257,7 +257,12 @@ def test_the_ops_follow_the_particles_of_a_series_into_itself(stacked, run_job):
         f["exchange/data"] = density.astype("f4")
     seg = run_job(p, "particles.segment", {"volume": str(src), "voxel_um": VX, "z": (0, density.shape[0]), "field_frac": 1.0, "pore_min_d_um": 3.0})
     assert seg.particles == 2 and seg.hollow == 1
+    # Two particles in the volume: their level read from Otsu's mask, and the stack's particle mask starts from it too.
+    assert seg.by_otsu
+    started, stack = [], P.corrected_stack
+    monkeypatch.setattr(P, "corrected_stack", lambda *a: started.append(a[-1]) or stack(*a))
     tab = run_job(p, "particles.table", {"series": "s", "segmentation": seg.artifacts[0], "voxel_um": VX, "bg_um": 3.0})
+    assert tab.by_otsu and started == [True]
     # The bead, thirty core voxels, shows the ball's edge.
     assert tab.particles == tab.ncm == 2 and tab.overlap > 0.8
     # Not s_particles.h5, which is chem.particles'.
@@ -271,6 +276,7 @@ def test_the_ops_follow_the_particles_of_a_series_into_itself(stacked, run_job):
         assert f["labels"].shape == f["ncm"].shape and set(np.unique(f["labels"][()])) == {0, 1, 2}
         assert f["field"].shape == f["labels"].shape and f["field"][()].any() and not f["field"][()].all()  # the disc leaves the corners out
     pr = run_job(p, "particles.pair", {"table": tab.artifacts[0], "series_b": "s", "turn_max_deg": 0.5})
+    assert started[1:] and all(started)
     assert pr.same_region and pr.particles == tab.ncm and pr.artifacts == [str(p.work_dir / "artifacts/s_s_pair.h5")]
     old = p.work_dir / "artifacts/s_particles.h5"
     shutil.copy(tab.artifacts[0], old)
