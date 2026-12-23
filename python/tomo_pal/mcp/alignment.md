@@ -445,8 +445,9 @@ the energies of one run (bottom and top surfaces read opposite edge
 shifts). After `particles_table` of the stack, and the steps above:
 1. `chem_correct(series, table, source)`: the air at 0 per energy and height
    along the layer (`layer_slope`: the plane through the particles, where it
-   brings the air closer to 0 than a level per slice does; 0, 0: per slice;
-   `layer_air` has that plane and what either leaves of the air),
+   brings the air closer to 0 than a level per slice does; 0, 0: per slice,
+   or with `plane_air: false` not asked, and chem_shift then asks the air
+   itself; `layer_air` has that plane and what either leaves of the air),
    every particle moved back onto the reference energy. `source` names the
    stack corrected: `"stack"` (energy_stack's, the default) or `"repeats"`
    (chem_repeats' average); a step made again asks for those after it.

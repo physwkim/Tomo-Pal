@@ -688,7 +688,8 @@ Chemistry의 피팅이 온다.
      중심들도 우연히 기울어 보인다. 그 평면과 두 가지로 남은 공기 값은 결과의
      `layer_air`에 있다. `chem.place`와 `chem.repeats`도 같은 규칙으로 공기를 0에
      놓으며, 기울기는 energy.stack의 stack을 읽는 단계가 정하고 그 결과를 읽는 단계는
-     그것을 따른다. 그리고 입자마다 기준 E
+     그것을 따른다(`plane_air`를 끈 chem.correct는 정하지 않으므로, 그 stack의
+     chem.shift는 공기에 직접 묻는다). 그리고 입자마다 기준 E
      대비 강체 이동을 그 run에서 재서 모든 입자를 되돌린다. 기본 `per_energy`는
      심은 움직임을 99 % 지우지만 진짜 위아래 화학 차이도 절반쯤 지우므로 위아래
      차이는 하한값이다. 출력은 energy.stack 배치라
