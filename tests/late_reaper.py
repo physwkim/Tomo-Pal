@@ -31,6 +31,7 @@ def test_a_job_whose_reaper_is_held(project, monkeypatch):
 
 
 def test_the_next_test_is_not_called_by_it(monkeypatch):
+    assert reapers and not any(t.is_alive() for t in reapers)
     opened = []
     monkeypatch.setattr(jobs, "Project", opened.append)
     release.set()
