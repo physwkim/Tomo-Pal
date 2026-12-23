@@ -1233,6 +1233,15 @@ def test_chemistry_shows_a_fits_box_in_3d_coloured_as_its_map(app, chem_win):
     ch.hist.sigPlotSignal.emit(prepareMarkerSignal("markerMoved", "left", "start", "marker", True, False, (lo, 0)))
     assert ch.marks[0] == lo
     drawn_as_the_marks()
+    wl = ch.view.model.layers["White-line energy"]
+    ch.view.model.layers.selection.active = wl
+    ch.range.setText(f"{lo - 1:.2f}, {ch.marks[2]:.2f}")
+    ch.range.editingFinished.emit()
+    assert ch.marks[0] == pytest.approx(lo - 1)
+    drawn_as_the_marks()
+    wl.contrast_limits = (lo, ch.marks[2])
+    assert ch.marks[0] == lo
+    drawn_as_the_marks()
     # Close together the lines' names would overlap on the plot: the title names them by color.
     assert [m.getText() for m in ch.hist.getItems() if isinstance(m, MarkerBase)] == [""] * 3
     assert ch.hist.getGraphTitle() == "start and stop (blue), split (black)"
