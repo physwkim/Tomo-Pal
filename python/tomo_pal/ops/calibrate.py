@@ -73,17 +73,20 @@ class Setup:
         lowest = int(np.argmin(self.E))
         self.slope, self.said = planeair.slope(self.lab, self.read(lowest), self.air, self.least) if step == "stack" else (source.layer_slope(self.src), None)
         self.heights = planeair.heights(self.lab.shape, self.slope)
-        self.depth = ndimage.distance_transform_edt(self.lab > 0).astype(np.float32)
         self.series, self.step = p.series, step
         # The particles a calibration is estimated and checked on: whole in the valid region, NCM by the table and with grey under the label.
         self.inside = inside = shiftfit.whole_inside(self.lab, self.valid, field)
         n = len(inside)
         m = self.lab > 0
+        ncm = table_ncm(p.table, n)
         try:
-            grey = self.zeroed(lowest)[0][m]
-            counted = shiftfit.counted(self.lab[m], grey, n, table_ncm(p.table, n))
-        except Refused:  # no air to set the grey against: the table's flag alone
-            counted = table_ncm(p.table, n)
+            filled = shiftfit.filled(self.lab[m], self.zeroed(lowest)[0][m], n, ncm)
+        except Refused:  # no air to set the grey against: every label holds material, the table's flag alone counts
+            filled = np.bincount(self.lab.ravel(), minlength=n) > 0
+            filled[0] = False
+        counted = filled & ncm
+        # A label with nothing under it is air, as in chem.shift: no part of the depth below the particles' surface.
+        self.depth = ndimage.distance_transform_edt(filled[self.lab]).astype(np.float32)
         self.whole = inside & counted
         self.left_out = int((inside & ~counted).sum())
 

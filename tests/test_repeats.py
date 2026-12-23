@@ -16,6 +16,7 @@ from test_energy import _blob, _final, _frames, run
 
 from tomo_pal import Refused, dispatch
 from tomo_pal.ops import place, planeair, repeats, shiftfit, source
+from tomo_pal.ops.calibrate import CalParams, Setup
 from tomo_pal.ops.correct import CorrectParams, ShiftParams, _to_shift, corrected, valid_region
 from tomo_pal.ops.curve import LIGHT
 from tomo_pal.ops.energy import Registered, _carried, _Reference, _stamp, register_path, stack_path
@@ -408,3 +409,11 @@ def test_no_repeat_file_is_another_series_file(project):
         source.repeat_path(project, "a", "b_stack_repeats"): source.step_path(project, "a_repeat_b", "repeats"),
     }
     assert all(a != b for a, b in named.items())
+
+
+@pytest.mark.slow
+def test_a_label_with_nothing_under_it_is_no_part_of_the_depth_below_the_particles(stacked):  # noqa: F811
+    project, box = stacked
+    plain, smear = (Setup(project, CalParams(series="s", table=_table(project, box, fourth=k)[0], z_margin_um=0.0), "stack") for k in ("", "smear"))
+    assert np.array_equal(plain.depth, smear.depth)
+    assert np.array_equal(plain.whole, smear.whole[:4]) and not smear.whole[4]
