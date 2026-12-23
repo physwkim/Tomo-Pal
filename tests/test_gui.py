@@ -1288,6 +1288,8 @@ def test_chemistry_shows_a_fits_box_in_3d_coloured_as_its_map(app, chem_win):
     ch.view.model.layers["White-line energy"].gamma = 0.7
     assert draws == [1]
     drawn_as_the_marks(gamma=0.7)
+    v.map.setCurrentText("e50")
+    drawn_as("e50", "e50", *ch.e50, gamma=0.7)
     # A second view takes the first one's place.
     by_hand(ch.view3d)
     pump(app, 0.2)
