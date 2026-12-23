@@ -415,6 +415,15 @@ then register and stack. `energy_series(tags: [tag], series, energies_ev:
 gate: true, strict: true)` counts a loop only when both updates are under
 the limit.
 
+Segment before any step that takes `table`: a table made again asks for
+every step after it. The maps hold the particles that lie whole in the disc
+`particles_segment` looked in, `field_frac` of the half width (default 0.84):
+where `volume_valid_fov`'s `r_lateral` is wider, segment with `field_frac` =
+`r_lateral` over the half width (0.95 on BL7C's 2 mm scans: 644 whole
+particles for 493). Look at its labels over the volume: where faint smear is
+labelled too, as a sparse powder's can be, segment with `by_otsu: true`; where
+only grains brighter than the particles are, with `false`.
+
 A place measured more than once without taking the sample off is averaged
 voxel by voxel. Tag each run as its own series (the same energies to 0.1 eV,
 the same light taken off, reconstructed by the same recipe from as many
@@ -433,14 +442,7 @@ in both; then give chem_place `line: false`.
 The missing cone takes the mean of the layer's planes (the air reads minus
 their mean spectrum, low-density voxels read reduced), and particles move between
 the energies of one run (bottom and top surfaces read opposite edge
-shifts). The maps hold the particles that lie whole in the disc
-`particles_segment` looked in, `field_frac` of the half width (default 0.84):
-where `volume_valid_fov`'s `r_lateral` is wider, segment with `field_frac` =
-`r_lateral` over the half width (0.95 on BL7C's 2 mm scans: 644 whole
-particles for 493). Look at its labels over the volume: where faint smear is
-labelled too, as a sparse powder's can be, segment with `by_otsu: true`; where
-only grains brighter than the particles are, with `false`. After
-`particles_table` of the stack, and the steps above:
+shifts). After `particles_table` of the stack, and the steps above:
 1. `chem_correct(series, table, source)`: the air at 0 per energy and height
    along the layer (`layer_slope`: the plane through the particles, where it
    brings the air closer to 0 than a level per slice does; 0, 0: per slice;
