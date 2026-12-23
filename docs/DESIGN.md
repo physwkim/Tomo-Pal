@@ -54,6 +54,8 @@ tomoxide `docs/LAMINOGRAPHY_ALIGNMENT.md`.
 | E별 최종 볼륨을 기준 E 볼륨에 3D 정합 | `energy.register` | job | sitk-rs (`register_volume`) |
 | 정합된 E별 볼륨 stack(`final_recon.py` 출력) | `energy.stack` | job | Python |
 | voxel별 edge jump, e50, white line, 농도(`xanes_fit.py`) | `chem.fit` | job | Python |
+| 라미노 3D-XANES: 같은 자리를 다시 잰 series를 입자마다 이 series의 grid로 옮기기 | `chem.place` | job | Python |
+| 라미노 3D-XANES: 여러 번 잰 series의 voxel 가중 평균 | `chem.repeats` | job | Python |
 | 라미노 3D-XANES: 층의 평균 손실(공기를 0으로)과 E 사이 입자 이동을 고친 stack | `chem.correct` | job | Python |
 | 라미노 3D-XANES: 템플릿 이동 dE(voxel·입자), 유효 영역 안만, 이색성이라 부르기 전의 점검 | `chem.shift` | job | Python |
 | 기준 E 볼륨을 입자로 나누기 | `chem.particles` | job | Python (scikit-image watershed) |
@@ -177,7 +179,7 @@ dispatcher 안에 있으므로 어떤 op도 로그를 건너뛸 수 없다. job 
 경로(`OptOutPath`)는 op의 `default_out`이 params로 이름을 짓고(예: §5의
 `final_…` 규칙), 그 이름도 같은 경로 검사를 거친다. 다음 op가 series 이름으로 찾아
 읽는 파일(energy.register, energy.stack, chem.particles, chem.texture_spectrum,
-chem.fit, chem.correct, chem.shift의 결과)은 `out`을 받지 않고 `also_writes`가 정한
+chem.fit, chem.place, chem.repeats, chem.correct, chem.shift의 결과)은 `out`을 받지 않고 `also_writes`가 정한
 한 자리에만 쓴다. 다른 이름으로 쓰면 다음 op가 그 자리에 남은 이전 파일을 읽었다. project가 정하는 기본값(group의
 center와 tilt, `[recon]`)은 op의 `bind`가 검증 때 params에 채운다. 그래서 job은
 제출된 값으로 돌고, 이름도 그 값으로 짓는다.
@@ -684,15 +686,22 @@ Chemistry의 피팅이 온다.
      입자 중심에 맞춘 평면에서 얻고(`layer_slope`), 그것을 따른 0이 slice마다의 0보다
      공기를 0에 더 가깝게 할 때만 쓴다(`planeair.slope`): 입자가 적으면 평평한 층의
      중심들도 우연히 기울어 보인다. 그 평면과 두 가지로 남은 공기 값은 결과의
-     `layer_air`에 있다. 그리고 입자마다 기준 E 대비 강체 이동을 그
-     run에서 재서 모든 입자를 되돌린다. 기본 `per_energy`는 심은 움직임을 99 %
-     지우지만 진짜 위아래 화학 차이도 절반쯤
-     지우므로 위아래 차이는 하한값이다. 출력은 energy.stack 배치라
+     `layer_air`에 있다. `chem.place`와 `chem.repeats`도 같은 규칙으로 공기를 0에
+     놓으며, 기울기는 energy.stack의 stack을 읽는 단계가 정하고 그 결과를 읽는 단계는
+     그것을 따른다. 그리고 입자마다 기준 E
+     대비 강체 이동을 그 run에서 재서 모든 입자를 되돌린다. 기본 `per_energy`는
+     심은 움직임을 99 % 지우지만 진짜 위아래 화학 차이도 절반쯤 지우므로 위아래
+     차이는 하한값이다. 출력은 energy.stack 배치라
      `chem.fit`(`corrected`)과 `chem.shift`가 읽고, stack이나 입자 표가 바뀌면
      거절된다. `chem.shift`는 voxel마다 μ(E) = a T(E − dE) + b를 맞춘다(T는 주어진
      것이거나 run 자신의 큰 입자 깊은 voxel 중앙 스펙트럼). 유효 영역 안의 온전한
      입자만 지도와 수에 쓰고, bottom − top, 겉 깊이별 대칭 S·반대칭 A, 무늬 vs 입자
      이동, 같은 깊이 밀도 기울기와 BL7C 방법 v1의 판정(`v1_checks`)을 낸다.
+     `particles.segment`가 입자를 찾은 원판이 자른 label은 온전한 입자로 세지 않고,
+     그 원판 밖은 공기로 읽지 않는다(표의 `field`): 밖에는 label 없는 입자가 있다.
+     지도에 드는 것은 그 원판 안의 온전한 입자이므로, `volume.valid_fov`의 `r_lateral`이
+     기본 원판(`field_frac` 0.84)보다 넓으면 `field_frac`을 `r_lateral` / 반폭으로 준다
+     (BL7C 2 mm scan에서 0.95: 온전한 입자가 493개에서 644개로).
      아래에 아무것도 없는 label(pre-edge 회색이 NCM label 중앙값의 1/4보다 낮은 것,
      `empty`)은 맞춤이 잡음이라 공기로 본다: 지도에 없고, 이웃도 아니고, 겉면 깊이에도
      들지 않는다. 표에서 NCM이 아닌 label은 template과 점검에서만 빠지고(`not_counted`)
@@ -710,7 +719,19 @@ Chemistry의 피팅이 온다.
      정한다(BL7C 2 mm의 0.002는 가장 어두운 화소에서 얻은 한계값). 템플릿은 빛을
      뺀 데이터로 만든다. 지도는 `hsv_r2g`(HSV 0 → 0.33, 낮은 끝 = 빨강 = 환원)로
      열리고(BL7C 2026-12-21), layer에서 coolwarm이나 `hsv_r2b`로 바꾸면 slice를 옮겨도
-     그대로다.
+     그대로다. Chemistry 탭이 여는 것은 `chem.fit`의 지도이고, `chem.shift`의 지도는
+     op의 그림이 같은 색으로 보인다(slice, z로 평균한 위 그림, xz plane; 지도의
+     중앙값 ± 1 eV, 다른 입자를 보는 표면은 회색).
+   - 라미노 3D-XANES의 반복 측정(BL7C 2026-12-22). 같은 자리를 여러 번 재면(시료를
+     떼지 않고) `chem.place`가 반복 series의 E마다 최종 볼륨을 같은 E(0.1 eV 안)의 볼륨에
+     맞추고(전체의 이동·회전·배율, 그다음 입자마다 강체 이동, 보간은 한 번; recipe가
+     다르면 거절하고 밝기 비 `grey`를 낸다), `chem.repeats`가 공기 잡음의 1/σ²로
+     voxel을 평균한다. 입자 평균은 내지 않는다. 순서는 energy.light → 재구성 →
+     energy.register → energy.stack → particles.segment → particles.table → (반복:
+     chem.place → chem.repeats) → chem.correct(`source`) → chem.shift다. 단계는 파일이 아니라 앞 단계의
+     이름(`source`)으로 고른다. 각 파일의 기록에 읽은 파일들의 mtime과 크기가 있어, 앞
+     단계나 입자 표, 반복의 최종 볼륨이 바뀌면 뒤 단계가 거절되고 다시 만들 op를
+     말한다.
 5. **Preview**
    - algorithm/filter/stripe/phase로 단일 slice와 ortho를 미리 본다. algorithm은
      CUDA laminography가 받는 fourierrec, fbp, linerec 셋뿐이다.
@@ -810,7 +831,7 @@ log에 `invalid`로 남는다. 고정 tool로 `project_open`, `project_info`,
 - 구조화 결과(JSON)에 artifact 경로를 담는다. 배열은 넘기지 않고 경로/ID만
   주고받는다.
 - 판단이 눈에 달린 op(rings, center_sweep, tilt_scan, center_compare,
-  preview, compare, split, focus_by_z, slice, ortho, mip)는 PNG를
+  preview, compare, split, focus_by_z, slice, ortho, mip, chem.shift)는 PNG를
   `ImageContent`로 같이 돌려준다. 긴 변 ≤ 1568 px, 8-bit이고, window 값과
   panel 라벨은 캡션 텍스트로 붙인다. 원본 해상도는 artifact로 남는다.
 - slice 여러 장을 눈으로 견주는 그림(center_sweep, tilt_scan, center_compare)은

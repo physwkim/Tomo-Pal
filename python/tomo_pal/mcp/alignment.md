@@ -415,18 +415,40 @@ then register and stack. `energy_series(tags: [tag], series, energies_ev:
 gate: true, strict: true)` counts a loop only when both updates are under
 the limit.
 
+A place measured more than once without taking the sample off is averaged
+voxel by voxel. Tag each run as its own series (the same energies to 0.1 eV,
+the same light taken off, reconstructed by the same recipe from as many
+angles); register, stack and table only the first, then for every other run
+`chem_place(series, table, repeat)`, and once `chem_repeats(series, table,
+repeats: [...])`; `chem_correct(..., source: "repeats")` goes on from the
+average. Read
+`residual_vox` and `left_rms_vox` of chem_place (under about 0.4 voxel on
+BL7C's thick sample) and its `grey` (1 to a few per cent: else the runs were
+not measured or reconstructed alike), `sharp` and `agrees` of chem_repeats: not
+`sharp`, the runs are not on one grid; not `agrees`, one stands out: look at
+which (`held_out`) and at its `grey`. Measure the energies of a repeat in another order
+than the first run's, so that what drifts in time does not follow the energy
+in both; then give chem_place `line: false`.
+
 The missing cone takes the mean of the layer's planes (the air reads minus
 their mean spectrum, low-density voxels read reduced), and particles move between
 the energies of one run (bottom and top surfaces read opposite edge
-shifts). Look at `particles_segment`'s labels over the volume: where faint
-smear is labelled too, as a sparse powder's can be, segment with `by_otsu:
-true`; where only grains brighter than the particles are, with `false`. After
-`particles_table` of the stack:
-1. `chem_correct(series, table)`: the air at 0 per energy and height along
-   the layer (`layer_slope`: the plane through the particles, where it brings
-   the air closer to 0 than a level per slice does; 0, 0: per slice;
-   `layer_air` has that plane and what either leaves of the air), every
-   particle moved back onto the reference energy. `thin_air_slices` should
+shifts). The maps hold the particles that lie whole in the disc
+`particles_segment` looked in, `field_frac` of the half width (default 0.84):
+where `volume_valid_fov`'s `r_lateral` is wider, segment with `field_frac` =
+`r_lateral` over the half width (0.95 on BL7C's 2 mm scans: 644 whole
+particles for 493). Look at its labels over the volume: where faint smear is
+labelled too, as a sparse powder's can be, segment with `by_otsu: true`; where
+only grains brighter than the particles are, with `false`. After
+`particles_table` of the stack, and the steps above:
+1. `chem_correct(series, table, source)`: the air at 0 per energy and height
+   along the layer (`layer_slope`: the plane through the particles, where it
+   brings the air closer to 0 than a level per slice does; 0, 0: per slice;
+   `layer_air` has that plane and what either leaves of the air),
+   every particle moved back onto the reference energy. `source` names the
+   stack corrected: `"stack"` (energy_stack's, the default) or `"repeats"`
+   (chem_repeats' average); a step made again asks for those after it.
+   `thin_air_slices` should
    be 0 and `layer_held` true: false, stack a thicker z range (with
    `layer_margin_slices` None, the stack has no slice in the full disk:
    stack a z range inside it, where the volume has one); None, a shift went
