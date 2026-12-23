@@ -686,8 +686,8 @@ Chemistry의 피팅이 온다.
      입자 중심에 맞춘 평면에서 얻고(`layer_slope`), 그것을 따른 0이 slice마다의 0보다
      공기를 0에 더 가깝게 할 때만 쓴다(`planeair.slope`): 입자가 적으면 평평한 층의
      중심들도 우연히 기울어 보인다. 그 평면과 두 가지로 남은 공기 값은 결과의
-     `layer_air`에 있다. `chem.place`와 `chem.repeats`도 같은 규칙으로 공기를 0에
-     놓으며, 기울기는 energy.stack의 stack을 읽는 단계가 정하고 그 결과를 읽는 단계는
+     `layer_air`에 있다. `chem.place`는 맞출 때, `chem.repeats`는 쓰는 평균에도 같은
+     규칙으로 공기를 0에 놓으며(`chem.place`가 쓰는 파일은 재구성된 그대로다), 기울기는 energy.stack의 stack을 읽는 단계가 정하고 그 결과를 읽는 단계는
      그것을 따른다(energy.stack의 stack을 `plane_air`를 끄고 고친 chem.correct는
      정하지 않으므로, 그 stack의 chem.shift는 공기에 직접 묻는다). 그리고 입자마다 기준 E
      대비 강체 이동을 그 run에서 재서 모든 입자를 되돌린다. 기본 `per_energy`는
@@ -712,7 +712,8 @@ Chemistry의 피팅이 온다.
      입자가 드문 분말에서는 그 20 %가 거의 공기와 옅은 얼룩이라 두 번으로는 입자의
      밝기까지 오르지 못한다: 입자가 부피의 5 %인 BL7C 분말에서 label된 voxel의 절반이
      입자 밖에 있었다. 그래서 두 번째에도 25 % 넘게 오르고, 멈출 때까지 이어 간 값이
-     Otsu가 가른 mask에서 읽은 값과 맞으면 그 mask에서 시작한다(결과의 `by_otsu`;
+     Otsu가 가른 mask에서 읽은 값과 맞으면 그 mask에서 시작한다. 가장 밝은 20 %로는
+     밝기를 아예 읽지 못하는 부피(입자가 아주 빽빽한 것)도 그렇다(결과의 `by_otsu`;
      `particles.table`과 `particles.pair`도 따른다). 얼룩의 밝기가 고르면 알아채지
      못하므로, label을 부피 위에 놓고 보아 얼룩까지 잡혔으면 `by_otsu` true를 준다.
      `dichroism`과 `cap`은 그대로이고 순서는 chem.correct → 맞춤 → cap이다. 두꺼운
