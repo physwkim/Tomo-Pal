@@ -72,6 +72,8 @@ def source(project: Project, series: str, step: str, table: tuple[int, int]) -> 
     through, energy.stack's first; refused while there is none, or it or one
     before it was made from another file than the one that is there now or on
     another particle table than the one of stamp `table`."""
+    if step not in OP:  # a record of a build with other steps (BL7C's own chem.radial, chem.face)
+        raise Refused(f"series {series} has no step {step} in this build: make again what was made from its stack")
     _, grid = stacked(project, series)
     if step == "stack":
         return grid, ("stack",)

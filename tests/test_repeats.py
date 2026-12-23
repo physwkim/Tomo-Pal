@@ -417,3 +417,8 @@ def test_a_label_with_nothing_under_it_is_no_part_of_the_depth_below_the_particl
     plain, smear = (Setup(project, CalParams(series="s", table=_table(project, box, fourth=k)[0], z_margin_um=0.0), "stack") for k in ("", "smear"))
     assert np.array_equal(plain.depth, smear.depth)
     assert np.array_equal(plain.whole, smear.whole[:4]) and not smear.whole[4]
+
+
+def test_a_record_of_a_step_this_build_lacks_is_refused(project):
+    with pytest.raises(Refused, match="^series s has no step face in this build: make again what was made from its stack$"):
+        source.source(project, "s", "face", (0, 0))
