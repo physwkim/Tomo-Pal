@@ -418,6 +418,8 @@ def correct(ctx: Context, p: CorrectParams) -> CorrectResult:
             if p.align != "none" and i != ir:
                 v = drift.warp(v, drift.field(own, rest, L[i]))
             g.create_dataset(k, data=v, compression="lzf", chunks=True)
+            if i == 0:
+                first = v  # moved, as chem.shift reads it of this stack: unmoved, a small particle lies off its label
         out["energies"] = E
         stats = [np.flatnonzero(ok[i] & inside) for i in range(len(E))]
         medians = [tuple(float(x) for x in np.median(S[i, j], 0)) if j.size else None for i, j in enumerate(stats)]
@@ -426,7 +428,8 @@ def correct(ctx: Context, p: CorrectParams) -> CorrectResult:
         # smear beside the layer into it. And along the layer's shape, not the air's verdict on it: by the slices a leaning layer's corners
         # fall under 5 % and the margins grow.
         around = air if air is not None else planeair.air_mask(lab, valid, gap, field)
-        filled, _ = _filled(lab, _read(path, keys[0], 0), around, least, slope if p.plane_air or p.source != "stack" else None, table_ncm(p.table, n))
+        filled, _ = _filled(lab, first, around, least, slope if p.plane_air or p.source != "stack" else None, table_ncm(p.table, n))
+        del first
         solid = np.where(filled[lab], lab, 0)
         lay = planeair.layer(solid, disk, slope=planeair.plane(solid))
         room = int(np.ceil(max((abs(m[0]) for m in medians if m is not None), default=0.0) - 1e-9))
