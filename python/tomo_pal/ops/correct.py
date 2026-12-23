@@ -74,7 +74,7 @@ class CorrectResult(Result):
     energies_ev: list[float]
     ref_ev: float | None  # None: nothing moved
     plane_air: bool
-    layer_slope: tuple[float, float] = planeair.FLAT  # dz/dy and dz/dx of the particle layer, along which the air was brought to 0; (0, 0): slice by slice, or not asked
+    layer_slope: tuple[float, float] = planeair.FLAT  # dz/dy and dz/dx of the particle layer, along which the air was brought to 0, or the repeats' chem.repeats took; (0, 0): slice by slice, or not asked (plane_air false on energy.stack's stack)
     # What the air said of the plane through the particles' centres (planeair.slope): its slope (`plane`), how far off 0 the air lies by a level
     # `per_slice` and by levels `along` it. None: not asked, as where the slope is that of the step before.
     layer_air: dict | None = None
