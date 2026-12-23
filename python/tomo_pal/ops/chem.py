@@ -17,11 +17,11 @@ from scipy import ndimage, signal
 from scipy.interpolate import CubicSpline
 
 from tomo_pal import Refused, _core
-from tomo_pal.artifacts import load_h5, written
+from tomo_pal.artifacts import written
 from tomo_pal.dispatch import Context
 from tomo_pal.ops import cap
 from tomo_pal.ops.energy import StackParams, _stack_reads, _stamp, registered_volumes, stack_keys, stack_path, stacked
-from tomo_pal.ops.registry import OutputParams, Result, op, series_file
+from tomo_pal.ops.registry import OutputParams, Result, op, series_file, series_meta
 from tomo_pal.ops.volume import seen
 from tomo_pal.project import Project, Tag
 
@@ -123,11 +123,12 @@ def _fit_reads(p: FitParams, project: Project) -> list[str]:
 def _coefficients(project: Project, series: str, E: np.ndarray) -> np.ndarray:
     """The dichroism's coefficient at each of the stack's energies `E`, as
     chem.texture_spectrum left them."""
-    path = spectrum_path(project, series)
-    if not path.is_file():
+    from tomo_pal.ops.texture import SpectrumResult  # it imports this module
+
+    got = series_meta(project, series, "texture_spectrum", SpectrumResult)
+    if got is None:
         raise Refused(f"series {series} has no texture spectrum: read it with chem.texture_spectrum")
-    meta = load_h5(path)[0]
-    at, g = np.array(meta["energies_ev"]), np.array(meta["coefficient"])
+    at, g = np.array(got[0].energies_ev), np.array(got[0].coefficient)
     if len(at) != len(E) or not np.allclose(at, E, atol=0.005):
         raise Refused(f"series {series}'s texture spectrum is of other energies than its stack: read it again")
     if len(E) < 4 or not g.any():
@@ -581,7 +582,14 @@ def fits(
     """Series `series`' fits, newest first; with `dichroism`, those that took
     it out, or those that left it in; with `box`, those asked for that box,
     None the whole stack."""
-    found = (project.work_dir / "artifacts").glob(f"{series}_chem_fit_wl_*.h5")
+    head, found = f"{series}_chem_fit_wl_", []
+    for q in (project.work_dir / "artifacts").glob(f"{head}*.h5"):
+        # Another series' or a tag's files can be named <series>_chem_fit_wl_<more> too.
+        try:
+            if series_meta(project, series, f"chem_fit_wl_{q.name[len(head) : -3]}", FitResult) is not None:
+                found.append(q)
+        except Refused:
+            pass
     found = sorted(found, key=lambda q: q.stat().st_mtime_ns, reverse=True)
     asked = {q: fit_params(q) for q in found}
     return [

@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import time
 import tomllib
 import tracemalloc
@@ -566,6 +567,51 @@ def test_a_file_the_next_ops_read_by_its_series_has_one_place(energies, run_job)
     with pytest.raises(Exists):
         dispatch.validate(REGISTRY["energy.register"], {"series": "s"}, p)
     dispatch.validate(REGISTRY["energy.register"], {"series": "s", "overwrite": True}, p)
+
+
+def _foreign(path, mine, other, **arrays):
+    """At `path` in turn, each file that is not series s' `mine`: series t's
+    copied there, another op's `other`, both with `arrays`, an HDF5 file with
+    no meta and no HDF5 file."""
+    for meta in (mine.model_copy(update={"series": "t"}), other):
+        save_h5(path, meta.model_dump(mode="json", exclude={"artifacts"}), **arrays)
+        yield
+    with h5py.File(path, "w") as f:
+        f["data"] = np.zeros(3)
+    yield
+    path.write_bytes(b"not an HDF5 file")
+    yield
+
+
+def _refused(path, op):
+    said = f"{path} is not {op}'s file of series s: move it away, then make it again"
+    return pytest.raises(Refused, match=f"^{re.escape(said)}$")
+
+
+def test_a_file_at_a_series_name_is_read_as_its_registration_or_stack_only_when_it_is_one(energies, monkeypatch):
+    p = energies
+    reg, stack = energy_ops.register_path(p, "s"), energy_ops.stack_path(p, "s")
+    box = ((0, 9), (0, 9), (0, 9))
+    registered = energy_ops.RegisterResult(series="s", reference="lo", z=(0, 8), lattice=box, scans=[])
+    stack_r = energy_ops.StackResult(series="s", reference="lo", box=box, registration=(0, 0), scans=[])
+    for _ in _foreign(reg, registered, stack_r):
+        with _refused(reg, "energy.register"):
+            registration(p, "s")
+        with _refused(reg, "energy.register"):
+            energy_ops.registered_volumes(p, "s")
+    save_h5(reg, registered.model_dump(mode="json", exclude={"artifacts"}))
+    assert registration(p, "s") == (registered, set()) and energy_ops.registered_volumes(p, "s") == {}
+    for _ in _foreign(stack, stack_r, registered):
+        with _refused(stack, "energy.stack"):
+            energy_ops.stacked(p, "s")
+
+    # One the OS does not let it open is not called another's.
+    def denied(path, mode):
+        raise PermissionError(13, "Permission denied", str(path))
+
+    monkeypatch.setattr(h5py, "File", denied)
+    with pytest.raises(PermissionError):
+        registration(p, "s")
 
 
 def _stack(path):

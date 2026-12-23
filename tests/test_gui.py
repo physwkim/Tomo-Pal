@@ -39,7 +39,7 @@ from silx.gui import qt
 from silx.gui.plot import Plot1D
 from silx.gui.plot.items import MarkerBase, Shape
 from silx.gui.plot.PlotEvents import prepareMarkerSignal
-from test_chem import EV, FIT, _dichroism, stacked  # noqa: F401  # stacked: a fixture
+from test_chem import EV, FIT, _dichroism, _spectrum, stacked  # noqa: F401  # stacked: a fixture
 from test_energy import _final, _sample
 from test_recon import _scan
 from test_scan import _frames
@@ -47,7 +47,7 @@ from vispy.app.canvas import MouseEvent
 from vispy.gloo.gl import _gl2
 
 from tomo_pal import Exists, TomoPalError, _core, dispatch, gpus, jobs, launch, remote, scans
-from tomo_pal.artifacts import load_h5, save_h5
+from tomo_pal.artifacts import save_h5
 from tomo_pal.gui import prompts, status
 from tomo_pal.gui.actions import ACTIONS, RunOpDialog
 from tomo_pal.gui.form import ParamsForm
@@ -55,7 +55,6 @@ from tomo_pal.gui.prompts import by_hand
 from tomo_pal.gui.runner import Runner
 from tomo_pal.gui.table import fill
 from tomo_pal.gui.tabs.base import BAD, WARN
-from tomo_pal.ops.chem import spectrum_path
 from tomo_pal.gui.tabs.batch import COLUMNS
 from tomo_pal.gui.tabs.data import COLUMNS as DATA_COLUMNS
 from tomo_pal.gui.tabs.energy import COLUMNS as ENERGY_COLUMNS
@@ -994,7 +993,7 @@ def test_chemistry_fits_a_series_and_shows_its_maps_a_clicked_spectrum_and_the_w
     # Show before / after goes between the fit with the dichroism in and the one with it out.
     by_hand(ch.swap)
     assert says() == "Chemistry: series s has no texture correction: Run texture correction first"
-    save_h5(spectrum_path(p, "s"), {"energies_ev": EV, "coefficient": _dichroism(EV).tolist()})
+    _spectrum(p, EV, _dichroism(EV))
     ended.clear()
     ch.submit("chem.fit", {**FIT, "dichroism": True})
     assert pump(app, 120, lambda: ended) and ended[0].status == "done", ended and ended[0].error
@@ -1125,20 +1124,27 @@ def test_a_scan_file_a_tab_refuses_is_said_and_the_tabs_after_it_are_told(app, w
 
 
 def test_an_artifact_that_does_not_read_is_said_by_its_tab_and_the_rest_are_told(app, chem_win, monkeypatch):
+    from tomo_pal.ops.chem import FitParams, FitResult
+
     win = chem_win
     p, g, says = win.project, win.project.data.group[0], win.statusBar().currentMessage
     win.on_project()
     heard = []
     for name in ("Volume", "Export"):
         monkeypatch.setattr(win.tabs[name], "on_project", lambda name=name: heard.append(name))
+    # A fit cut short: what it was asked and found, none of its maps.
     bad = p.work_dir / "artifacts" / "s_chem_fit_wl_quad5.h5"
-    bad.write_bytes(b"cut short")
+    meta = FitResult(series="s", energies_ev=EV, stack=(0, 0), voxels=0, objects=0, white_line_ev=None, e50_ev=None)
+    asked = FitParams(**FIT).model_dump_json(exclude={"overwrite"})
+    with h5py.File(bad, "w") as h:
+        h.attrs.update(meta=meta.model_dump_json(exclude={"artifacts"}), params=asked)
     # No fit that holds, to the status; the tab that shows fits says why, the tabs after it hear.
     assert not status.fitted(p, g)
     win.on_project()
-    assert says().startswith("Chemistry: OSError: ") and heard == ["Volume", "Export"]
+    assert says().startswith("Chemistry: KeyError: ") and heard == ["Volume", "Export"]
     assert win.shown("Export") and win.tabs["Chemistry"].path is None
-    monkeypatch.setattr(status, "registration", lambda *a: load_h5(bad))
+    # Nor a registration that is a fit, to the status.
+    (p.work_dir / "artifacts" / "s_register.h5").write_bytes(bad.read_bytes())
     assert not status.registered(p, g)
     # Each of a tab's hooks alike.
     told = {"on_context": (), "on_job": (_job("recon.run", {}, {}),), "on_turn": (None,)}

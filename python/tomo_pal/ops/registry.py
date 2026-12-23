@@ -13,10 +13,12 @@ import re
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
 from pathlib import Path
-from typing import Annotated, Any, Callable, Iterable, Literal, get_args, get_origin
+from typing import Annotated, Any, Callable, Iterable, Literal, TypeVar, get_args, get_origin
 
+import h5py
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, PrivateAttr
 
+from tomo_pal import Refused
 from tomo_pal.project import Kind, Project, ProjectFile
 
 Cost = Literal["instant", "interactive", "job"]
@@ -74,6 +76,36 @@ def series_file(project: Project, series: str, name: str) -> Path:
     if not any(fnmatchcase(name, k) for k in SERIES_FILES):
         raise ValueError(f"{name} is no name of SERIES_FILES")
     return project.work_dir / f"artifacts/{series}_{name}.h5"
+
+
+R = TypeVar("R", bound="Result")
+
+
+def series_meta(
+    project: Project, series: str, name: str, model: type[R], holds: tuple[str, ...] = ()
+) -> tuple[R, Path] | None:
+    """Series `series`' file `name` (`series_file`): its meta, validated by
+    `model`, the result of the op that writes it, and its path; None while
+    there is no file. Refused for a file there that is not it: no HDF5 file,
+    no meta, a meta of another layout or of another series, or one without
+    the datasets `holds`."""
+    path = series_file(project, series, name)
+    if not path.is_file():
+        return None
+    try:
+        with h5py.File(path, "r") as f:
+            meta = model.model_validate_json(f.attrs["meta"])
+            ours = meta.series == series and all(k in f for k in holds)
+    except OSError as e:
+        if e.errno is not None:  # the OS refused the open: that tells nothing of what the file is
+            raise
+        ours = False
+    except (KeyError, ValueError):
+        ours = False
+    if not ours:
+        by = next(by for k, by in SERIES_FILES.items() if fnmatchcase(name, k))
+        raise Refused(f"{path} is not {by}'s file of series {series}: move it away, then make it again")
+    return meta, path
 
 
 def series_file_why(project: Project, path: Path) -> str | None:

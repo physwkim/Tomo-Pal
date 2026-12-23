@@ -1,27 +1,32 @@
+import os
 from pathlib import Path
 
 import h5py
 import numpy as np
 import pytest
 from pydantic import ValidationError
-from test_energy import _blob, _decided, _final, _frames, run
+from test_energy import _blob, _decided, _final, _foreign, _frames, _refused, run
 
 from tomo_pal import Refused, _core, dispatch
 from tomo_pal.artifacts import save_h5
 from tomo_pal.ops import REGISTRY
 from tomo_pal.ops.chem import (
     FitParams,
+    FitResult,
+    _coefficients,
     _smoothed,
     _spectra,
     _within,
     dichroic_part,
     e50,
     fit_holds,
+    fit_path,
     fits,
     spectrum_path,
     took_dichroism,
     white_line_quadratic,
 )
+from tomo_pal.ops.texture import SpectrumResult
 
 EV = [8300.0, 8320.0, *np.arange(8336.0, 8365.0, 2.0), 8380.0, 8420.0, 8460.0]
 SHAPE = (32, 64, 64)
@@ -341,6 +346,53 @@ def _dichroism(e):
     return np.where((e > 8334) & (e < 8370), -0.4 * np.exp(-(((e - 8354) / 5.0) ** 2)), 0.0)
 
 
+def _spectrum_result(ev, coefficient):
+    return SpectrumResult(series="s", energies_ev=list(ev), coefficient=list(coefficient), lines=[1.0], angles=1)
+
+
+def _spectrum(project, ev, coefficient):
+    """Series s' texture spectrum of `coefficient` at energies `ev`, as chem.texture_spectrum writes one."""
+    meta = _spectrum_result(ev, coefficient).model_dump(mode="json", exclude={"artifacts"})
+    save_h5(spectrum_path(project, "s"), meta)
+
+
+def _fit_result(series):
+    return FitResult(series=series, energies_ev=EV, stack=(0, 0), voxels=0, objects=0, white_line_ev=None, e50_ev=None)
+
+
+def test_a_texture_spectrum_file_is_read_as_the_series_spectrum_only_when_it_is_one(project):
+    path, E = spectrum_path(project, "s"), np.array(EV)
+    for _ in _foreign(path, _spectrum_result(EV, _dichroism(E)), _fit_result("s")):
+        with _refused(path, "chem.texture_spectrum"):
+            _coefficients(project, "s", E)
+    _spectrum(project, EV, _dichroism(E))
+    np.testing.assert_array_equal(_coefficients(project, "s", E), _dichroism(E))
+
+
+def test_a_series_fits_are_its_chem_fit_files_alone(project):
+    # The glob of their names matches more: a fit of series s_chem_fit_wl_a, and tag s_chem_fit_wl_x's curve loop.
+    art = project.work_dir / "artifacts"
+    art.mkdir()
+
+    def fit(series, **asked):
+        p = FitParams(**{**FIT, "series": series, **asked})
+        meta = _fit_result(series).model_dump_json(exclude={"artifacts"})
+        with h5py.File(fit_path(project, p), "w") as h:
+            h.attrs.update(meta=meta, params=p.model_dump_json(exclude={"overwrite"}))
+        return fit_path(project, p)
+
+    quad5, kernel, a = fit("s"), fit("s", wl="kernel"), fit("s_chem_fit_wl_a")
+    os.utime(quad5, ns=(0, 10**9))
+    os.utime(kernel, ns=(0, 2 * 10**9))
+    save_h5(art / "s_chem_fit_wl_x_rounds.h5", {"new_tag": "s_chem_fit_wl_x"}, layer=np.zeros((2, 2), "f4"))
+    # Series t's fit copied to a name of s'.
+    tex = art / "s_chem_fit_wl_quad5_tex.h5"
+    os.replace(fit("t", dichroism=True), tex)
+    assert fits(project, "s") == [kernel, quad5] and fits(project, "s_chem_fit_wl_a") == [a]
+    for _ in _foreign(tex, _fit_result("s"), _spectrum_result(EV, [0.0] * len(EV))):
+        assert fits(project, "s") == [kernel, quad5]
+
+
 def test_a_spectrums_dichroic_part_is_what_follows_the_coefficients_and_a_moved_white_line_has_none():
     E = np.array(EV)
     mean, g = _mu(E, 8350.0) - _mu(E[0], 8350.0), _dichroism(E)
@@ -357,13 +409,13 @@ def test_the_fit_takes_each_voxels_dichroism_out_by_the_texture_spectrum(stacked
     op = REGISTRY["chem.fit"]
     with pytest.raises(Refused, match="series s has no texture spectrum: read it with chem.texture_spectrum"):
         dispatch.validate(op, {**FIT, "dichroism": True}, p)
-    save_h5(spectrum_path(p, "s"), {"energies_ev": EV[:-1], "coefficient": [0.0] * (len(EV) - 1)})
+    _spectrum(p, EV[:-1], [0.0] * (len(EV) - 1))
     with pytest.raises(Refused, match="series s's texture spectrum is of other energies than its stack"):
         dispatch.validate(op, {**FIT, "dichroism": True}, p)
-    save_h5(spectrum_path(p, "s"), {"energies_ev": EV, "coefficient": [0.0] * len(EV)})
+    _spectrum(p, EV, [0.0] * len(EV))
     with pytest.raises(Refused, match="series s's texture spectrum names no dichroism to take out of 20 energies"):
         dispatch.validate(op, {**FIT, "dichroism": True}, p)
-    save_h5(spectrum_path(p, "s"), {"energies_ev": EV, "coefficient": _dichroism(EV).tolist()})
+    _spectrum(p, EV, _dichroism(EV))
     # A ball of one white line, the dichroism of its upper half the reverse of its lower's: none in the mean.
     z = np.indices(SHAPE)[0]
     r, _, density, _ = _model()

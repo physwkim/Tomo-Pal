@@ -20,7 +20,7 @@ from tomo_pal import Exists, Refused, _core, dxchange, scans, units
 from tomo_pal.artifacts import load_h5, save_h5, staged, written
 from tomo_pal.dispatch import Context, refuse_record
 from tomo_pal.ops.curve import CORRECTED, _apply_out, _centered, _moved_from, _refuse_corrected, _shifts, _write_moved
-from tomo_pal.ops.registry import OptInPath, OptOutPath, OutputParams, Params, Result, op, series_file
+from tomo_pal.ops.registry import OptInPath, OptOutPath, OutputParams, Params, Result, op, series_file, series_meta
 from tomo_pal.ops.scan import _import_lock, _put, _relative
 from tomo_pal.ops.volume import provenance, tilt_of
 from tomo_pal.project import Project, ProjectFile, Scan, Tag
@@ -437,13 +437,12 @@ def _register_reads(p: RegisterParams, project: Project) -> list[str]:
 
 def registered_volumes(project: Project, series: str) -> dict[str, Path]:
     """By tag, the final volumes series `series`' registration file names:
-    those a stack of it is made of; none while there is no file."""
-    path = register_path(project, series)
-    if not path.is_file():
+    those a stack of it is made of; none while there is no file, refused for
+    one that is not its registration (`series_meta`)."""
+    got = series_meta(project, series, "register", RegisterResult)
+    if got is None:
         return {}
-    with h5py.File(path, "r") as h:
-        r = RegisterResult.model_validate_json(h.attrs["meta"])
-    return {e.tag: project.work_dir / e.volume for e in r.scans}
+    return {e.tag: project.work_dir / e.volume for e in got[0].scans}
 
 
 def _stamp(path: Path) -> tuple[int, int]:
@@ -834,11 +833,11 @@ def registration(project: Project, series: str) -> tuple[RegisterResult, set[str
     scan changed or its group's z band reads other slices than were
     registered; one that left the series or changed energy, whose final
     volume is now another file, or whose volume was rewritten since. None
-    while there is none."""
-    path = register_path(project, series)
-    if not path.is_file():
+    while there is none; refused for a file that is not it (`series_meta`)."""
+    got = series_meta(project, series, "register", RegisterResult)
+    if got is None:
         return None
-    r = RegisterResult.model_validate(load_h5(path)[0])
+    r = got[0]
     f = project.data
     now = {s.tag: s for s in f.scan if s.series == series}
     ref_ev = None if f.energy is None else f.energy.ref_ev
@@ -1044,14 +1043,14 @@ def _resampled(e: Registered, lattice, field: np.ndarray, d: h5py.Dataset, rows:
 
 def stacked(project: Project, series: str) -> tuple[StackResult, Path]:
     """Series `series`' stack as `energy.stack` last wrote it, and its path;
-    refused while there is none, the registration does not hold, or the
-    stack was written from another registration file."""
-    path = stack_path(project, series)
-    if not path.is_file():
+    refused while there is none, the file there is not it (`series_meta`),
+    the registration does not hold, or the stack was written from another
+    registration file."""
+    got = series_meta(project, series, "stack", StackResult)
+    if got is None:
         raise Refused(f"series {series} has no stack: stack it with energy.stack")
+    s, path = got
     _, stamp = _held(project, series)
-    with h5py.File(path, "r") as h:
-        s = StackResult.model_validate_json(h.attrs["meta"])
     if s.registration != stamp:
         raise Refused(f"series {series}'s stack is of an earlier registration: stack it again with energy.stack")
     return s, path

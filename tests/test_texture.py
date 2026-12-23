@@ -1,16 +1,18 @@
 from dataclasses import replace
+from pathlib import Path
 
 import h5py
 import numpy as np
 import pytest
-from test_chem import EV, FIT, SHAPE, _mu
-from test_energy import _blob, _decided, _final, _frames, run
+from test_chem import EV, FIT, SHAPE, _mu, _spectrum
+from test_energy import _blob, _decided, _final, _foreign, _frames, _refused, run
 
 from tomo_pal import Exists, Refused, dispatch, jobs, scans
 from tomo_pal.artifacts import save_h5
 from tomo_pal.ops import REGISTRY
 from tomo_pal.ops import texture as T
 from tomo_pal.ops.energy import stacked
+from tomo_pal.ops.particles import TableResult
 
 MIDDLE, RADIUS = (16, 32, 32), 13
 
@@ -158,9 +160,9 @@ def test_the_particles_are_those_of_the_references_volume_as_it_stands(fitted, r
     # A table particles.table left at this name by default, as it did.
     table = p.work_dir / "artifacts/s_particles.h5"
     save_h5(table, {"series": "s", "stack": [1, 2], "energies": EV}, ok=np.ones(2, bool), labels=np.zeros(SHAPE, "i4"))
-    with pytest.raises(Refused, match="s_particles.h5 is not chem.particles' file: move it away"):
+    with _refused(table, "chem.particles"):
         T.grains(p, "s")
-    with pytest.raises(Refused, match="s_particles.h5 is not chem.particles' file"):
+    with _refused(table, "chem.particles"):
         T._parts(p, "s")
     table.unlink()
     r = run_job(p, "chem.particles", {"series": "s"})
@@ -191,6 +193,37 @@ def test_the_particles_are_those_of_the_references_volume_as_it_stands(fitted, r
     _final(p, "e9", _ball().astype("f4"))
     with pytest.raises(Refused, match="series s's particles are of another reference volume: find them again"):
         T._parts(p, "s")
+
+
+def test_a_particles_file_is_read_as_the_series_particles_only_when_it_is_one(project):
+    run(project, "project.workflow", kind="lamino", xanes=True)
+    for t in ("lo", "hi"):
+        _frames(project, t, np.stack([_blob((24, 20), (30, 64))] * 4))
+    run(project, "energy.series", tags=["lo", "hi"], series="s", energies_ev=[8300.0, 8350.0])
+    run(project, "energy.reference", ref_ev=8350.0)
+    _decided(project)
+    vol = Path(_final(project, "hi", _ball().astype("f4")))
+    path = T.particles_path(project, "s")
+    mine = T.ParticlesResult(
+        series="s", reference="hi", volume=T._stamp(vol), bin=2, z=(0, SHAPE[0]), floor=0.1, particles=1,
+        radius_vox=(1.0, 1.0, 1.0),
+    )
+    table = TableResult(
+        series="s", stack=(1, 2), particles=1, ncm=1, not_ncm=0, overlap=1.0, turn_deg=0.0, index_median=None,
+        e05_median_ev=None,
+    )
+    center = np.zeros((1, 3), "f4")
+    for _ in _foreign(path, mine, table, center=center):
+        with _refused(path, "chem.particles"):
+            T._found(project, "s")
+        with _refused(path, "chem.particles"):
+            T._parts(project, "s")
+    # Its meta without the particles' middles.
+    save_h5(path, mine.model_dump(mode="json", exclude={"artifacts"}))
+    with _refused(path, "chem.particles"):
+        T._found(project, "s")
+    save_h5(path, mine.model_dump(mode="json", exclude={"artifacts"}), center=center)
+    assert T._found(project, "s")[3] == mine
 
 
 def test_no_out_is_named_as_a_series_file(project, run_job):
@@ -272,7 +305,7 @@ def test_the_correction_starts_from_the_newest_fit_that_left_the_dichroism_in(fi
     p = fitted
     plain = p.work_dir / "artifacts/s_chem_fit_wl_quad5.h5"
     assert T._base_fit(p, "s") == plain
-    save_h5(T.spectrum_path(p, "s"), {"energies_ev": EV, "coefficient": [0.0, 0.0, *[0.1] * 15, 0.0, 0.0, 0.0]})
+    _spectrum(p, EV, [0.0, 0.0, *[0.1] * 15, 0.0, 0.0, 0.0])
     out = run_job(p, "chem.fit", {**FIT, "dichroism": True})
     assert out.artifacts == [str(p.work_dir / "artifacts/s_chem_fit_wl_quad5_tex.h5")]
     assert T._base_fit(p, "s") == plain
