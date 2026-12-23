@@ -1364,6 +1364,7 @@ def test_a_3d_view_pressed_while_one_closes_is_the_one_the_tab_keeps(app, win, t
     # view opens, or as another fit is shown.
     qt.QTimer.singleShot(0, lambda: by_hand(ch.view3d))
     by_hand(ch.view3d)
+    assert open_views() == [ch.volume]  # the one let go hidden at once, before its close runs
     pump(app, 0.3)
     assert open_views() == [ch.volume]
     qt.QTimer.singleShot(0, lambda: by_hand(ch.view3d))
