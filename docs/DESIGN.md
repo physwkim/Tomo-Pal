@@ -792,8 +792,9 @@ Chemistry의 피팅이 온다.
      white line과 e50 layer의 색 범위는 range에 숫자로도 적고, layer의
      contrast limits로도 정한다. 셋은 한 값이다.
    - Results의 3D view는 fit의 box를 따로 뜨는 창(`gui/charge3d.py`, vispy)에
-     white line이나 e50 색으로 그린다. mask 밖은 투명하고, 색 범위, colormap, gamma는
-     그릴 때마다 탭의 그 map layer에서 읽으며(창에 따로 두지 않는다), 긴 변이
+     white line이나 e50 색으로 그린다. mask 밖은 투명하고, 그릴 때마다 색 범위는
+     탭의 것(white line은 histogram의 start와 stop, e50은 그 range)을, colormap과
+     gamma는 그 map 이름의 image layer의 것을 읽으며(창에 따로 두지 않는다), 긴 변이
      256 voxel을 넘으면 묶어서 그린다.
    - Save results h5는 fit을 복사하고 attr `input_file`을 새 위치 기준으로
      다시 쓴다.
