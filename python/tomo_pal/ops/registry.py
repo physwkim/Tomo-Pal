@@ -98,30 +98,35 @@ def series_file_of(project: Project, path: Path) -> tuple[str, Path] | None:
     art = project.work_dir / "artifacts"
     named = Path(os.path.abspath(path))
     real = Path(os.path.realpath(named))  # where the write lands: written() renames onto it
+    there = _where(art)
     for at in (named, real):
-        if (by := _series_op(at.name)) is not None and _same(at.parent, art):
+        if (by := _series_op(at.name)) is not None and _where(at.parent) == there:
             return by, art / at.name
     if not os.path.isdir(art):  # none, a file, or a link that loops: nothing opens through it
         return None
+    lands = _where(real)
     with os.scandir(art) as it:  # OSError: a directory not to be listed
-        entries = [Path(e.path) for e in it if _series_op(e.name) is not None]
-    return next(((by, e) for e in entries if _same(e, real) and (by := _series_op(e.name)) is not None), None)
+        # Not there yet, the file written is no file there now but where a link leads.
+        entries = [Path(e.path) for e in it if _series_op(e.name) is not None and (lands[1] == () or e.is_symlink())]
+    return next(((_series_op(e.name), e) for e in entries if _where(os.path.realpath(e)) == lands), None)
 
 
-def _same(a: Path, b: Path) -> bool:
-    """Whether `a` and `b` are one file or directory: by identity where both
-    are there, which no link, case or share hides; one there and one not are
-    two; neither there, by where their links lead, in any case, as writes
-    would make them."""
-    try:
-        return os.path.samefile(a, b)
-    except OSError:
-        if os.path.exists(a) or os.path.exists(b):
-            return False
+def _where(path: str | os.PathLike[str]) -> tuple:
+    """Where `path` is, or would be once made: the identity of its deepest
+    part that is there, links followed, which no link, case or share hides,
+    and the names of the parts past it, in any case. A volume that gives no
+    file its own id (st_ino 0) tells that part by its real path instead."""
+    at, rest = Path(os.path.abspath(path)), []
+    while True:
         try:
-            return os.path.realpath(a).casefold() == os.path.realpath(b).casefold()
-        except OSError:
-            return False
+            st = os.stat(at)
+        except OSError:  # not there, or a link that loops or leads nowhere
+            if at.parent == at:
+                return None, tuple(reversed(rest))
+            rest.append(at.name.casefold())
+            at = at.parent
+            continue
+        return (st.st_dev, st.st_ino) if st.st_ino else os.path.realpath(at).casefold(), tuple(reversed(rest))
 
 
 def _series_op(name: str) -> str | None:

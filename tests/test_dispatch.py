@@ -165,7 +165,7 @@ def test_omitted_output_path_takes_the_default_name(project, monkeypatch):
     assert r.path == str(project.work_dir / "b.h5")
 
 
-# The trees series_file_of is checked on: each item one thing in a work dir, made or not.
+# The trees no write may land on a series' file in: each item one thing in a work dir, made or not.
 TREE = {
     "arts": lambda w: (w / "arts").symlink_to(w / "artifacts", target_is_directory=True),
     "a": lambda w: (w / "artifacts/a_stack.h5").write_bytes(b"a"),
@@ -175,15 +175,32 @@ TREE = {
     "notes": lambda w: (w / "artifacts/notes.h5").symlink_to(w / "out/n.h5"),
     "x": lambda w: (w / "x.h5").symlink_to(w / "artifacts/d_stack.h5"),
     "hard": lambda w: os.link(w / "artifacts/a_stack.h5", w / "out/h.h5") if (w / "artifacts/a_stack.h5").exists() else None,
+    "outl": lambda w: ((w / "outl").symlink_to(w / "out", target_is_directory=True),
+                       (w / "artifacts/k_stack.h5").symlink_to(w / "outl/k.h5")),
+    "y": lambda w: ((w / "y.h5").symlink_to(w / "artifacts/q_stack.h5"), (w / "artifacts/q_stack.h5").symlink_to(w / "y.h5")),
 }
 OUTS = ("plain.h5", "artifacts/new_stack.h5", "artifacts/notes2.h5", "arts/e_stack.h5", "out/b.h5", "out/n.h5", "x.h5",
-        "artifacts/a_stack.h5", "out/h.h5", "artifacts/c_stack.h5", "artifacts/s_Stack.H5", "ARTIFACTS/f_stack.h5")
+        "artifacts/a_stack.h5", "out/h.h5", "artifacts/c_stack.h5", "artifacts/s_Stack.H5", "ARTIFACTS/f_stack.h5",
+        "out/k.h5", "y.h5")
 # Unrelated to any series' file in every tree: never refused.
 FREE = {"plain.h5", "artifacts/notes2.h5", "out/n.h5"}
 
 
-def _series_names(w: Path) -> set[str]:
-    return {e.name for e in (w / "artifacts").iterdir() if registry._series_op(e.name) is not None}
+def _built(w: Path, tree: list[str]) -> Path:
+    (w / "artifacts").mkdir(parents=True, exist_ok=True)
+    (w / "out").mkdir()
+    for name in tree:
+        TREE[name](w)
+    return w
+
+
+def _unbuilt(w: Path) -> None:
+    import shutil
+
+    for p in (w / "arts", w / "outl", w / "x.h5", w / "y.h5", *(w / "artifacts").iterdir()):
+        if p.is_symlink() or p.is_file():
+            p.unlink()
+    shutil.rmtree(w / "out")
 
 
 def _read(path: Path) -> bytes | None:
@@ -194,12 +211,14 @@ def _read(path: Path) -> bytes | None:
 
 
 def _lands_on_a_series_file(w: Path, out: str) -> bool:
-    """Whether writing `out` as artifacts.written does, onto where its links
-    lead, changes what a series' name in w/artifacts opens: the reference
-    series_file_of is checked against, by doing it."""
+    """Whether writing `out` as artifacts.written does, onto its real path,
+    changes what a series' name in w/artifacts opens: the reference the
+    dispatcher's refusals are checked against, by doing it."""
     target = Path(os.path.realpath(w / out))
     target.parent.mkdir(parents=True, exist_ok=True)
-    names = _series_names(w) | ({target.name} if os.path.samefile(target.parent, w / "artifacts") and registry._series_op(target.name) else set())
+    names = {e.name for e in (w / "artifacts").iterdir() if registry._series_op(e.name) is not None}
+    if os.path.samefile(target.parent, w / "artifacts") and registry._series_op(target.name):
+        names.add(target.name)
     before = {n: _read(w / "artifacts" / n) for n in names}
     part = target.with_name(f".{target.name}.part")
     part.write_bytes(b"marker")
@@ -207,31 +226,29 @@ def _lands_on_a_series_file(w: Path, out: str) -> bool:
     return any(_read(w / "artifacts" / n) != before[n] for n in names)
 
 
-def test_series_file_of_refuses_every_write_that_lands_on_a_series_file(tmp_path):
+def test_no_write_lands_on_a_series_file(project, tmp_path):
+    import itertools
+    import shutil
+
     try:
         os.symlink(tmp_path, tmp_path / "probe")
     except OSError:
         pytest.skip("no links here")
-    import itertools
-    import shutil
-
-    def built(w: Path, tree: list[str]) -> Path:
-        (w / "artifacts").mkdir(parents=True)
-        (w / "out").mkdir()
-        for name in tree:
-            TREE[name](w)
-        return w
-
+    wd = project.work_dir
     for made in itertools.product((False, True), repeat=len(TREE)):
         tree = [name for name, on in zip(TREE, made) if on]
-        w = built(tmp_path / "said", tree)
+        _built(wd, tree)
         for out in OUTS:
-            said = registry.series_file_of(SimpleNamespace(work_dir=w), w / out)
-            lands = _lands_on_a_series_file(built(tmp_path / "done", tree), out)
+            try:
+                dispatch.write_target(project, out, "out")
+                said = registry.series_file_of(project, wd / out)
+            except Refused as e:
+                said = str(e)
+            lands = _lands_on_a_series_file(_built(tmp_path / "done", tree), out)
             shutil.rmtree(tmp_path / "done")
             assert said is not None or not lands, f"{out} in {tree} lands on a series' file, unrefused"
-            assert said is None or out not in FREE, f"{out} in {tree} refused as {said}"
-        shutil.rmtree(w)
+            assert said is None or out not in FREE, f"{out} in {tree} refused: {said}"
+        _unbuilt(wd)
 
 
 def test_series_file_of_takes_an_artifacts_that_loops_as_holding_none(tmp_path):
