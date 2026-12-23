@@ -1346,6 +1346,29 @@ def test_chemistry_shows_a_fits_box_in_3d_coloured_as_its_map(app, chem_win):
     assert ch.volume is None and ch.marks[0] == lo - 1
 
 
+def test_a_3d_view_pressed_while_one_closes_is_the_one_the_tab_keeps(app, win, tmp_path):
+    from tomo_pal.gui.charge3d import Charge3D
+
+    ch = win.tabs["Chemistry"]
+    ch.path, ch.marks = _fit_of(tmp_path / "fit.h5", ((0, 4), (0, 4), (0, 4)), (4, 4, 4)), [8340.0, 8350.0, 8360.0]
+
+    def open_views():
+        return [v for v in ch.findChildren(Charge3D) if shiboken6.isValid(v) and v.isVisible()]
+
+    by_hand(ch.view3d)
+    pump(app, 0.2)
+    # Closing a view runs the events queued, as a press of 3D view made while the GUI was busy: as the next
+    # view opens, or as another fit is shown.
+    qt.QTimer.singleShot(0, lambda: by_hand(ch.view3d))
+    by_hand(ch.view3d)
+    pump(app, 0.3)
+    assert open_views() == [ch.volume]
+    qt.QTimer.singleShot(0, lambda: by_hand(ch.view3d))
+    ch._show(None)
+    pump(app, 0.3)
+    assert open_views() == [] and ch.volume is None
+
+
 def _fit_of(path, box, shape):
     """A chem.fit artifact of `box`, its white line 8350 eV everywhere."""
     from tomo_pal.ops.chem import FitResult
