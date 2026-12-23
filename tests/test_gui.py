@@ -1512,6 +1512,16 @@ def test_escape_in_the_3d_view_closes_its_window(app, win, tmp_path):
     assert ch.volume is None and not shiboken6.isValid(v)
     del v
     assert held() is None  # with no collection: nothing of the window's kept in a cycle
+    # Wherever the focus is in its window.
+    by_hand(ch.view3d)
+    pump(app, 0.2)
+    v = ch.volume
+    v.activateWindow()
+    v.opacity.setFocus()
+    PySide6.QtTest.QTest.keyClick(v.opacity, qt.Qt.Key_Escape)
+    app.sendPostedEvents(None, qt.QEvent.Type.DeferredDelete)
+    pump(app, 0.2)
+    assert ch.volume is None and not shiboken6.isValid(v)
 
 
 def test_a_3d_view_let_go_as_its_save_dialog_returns_saves_nothing(app, win, tmp_path, monkeypatch):
