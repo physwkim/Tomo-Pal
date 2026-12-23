@@ -1,8 +1,8 @@
 """The stacks of a laminography 3D-XANES series between energy.stack and
 chem.correct, each of one step and in its one place:
 artifacts/<series>_stack_<step>.h5 of chem.repeats, and
-artifacts/<series>_repeat_<repeat>.h5 of the repeats chem.place puts on its
-grid.
+artifacts/<series>_repeats/<series>_repeat_<repeat>.h5 of the repeats
+chem.place puts on its grid.
 
 Each says in its record what it was made from: the series' stack and the
 particle table (the grid and the labels) and the step it read, by the files'
@@ -35,8 +35,11 @@ def step_path(project: Project, series: str, step: str) -> Path:
 
 
 def repeat_path(project: Project, series: str, repeat: str) -> Path:
-    """Where chem.place leaves series `repeat`'s energies on series `series`' grid."""
-    return project.work_dir / f"artifacts/{series}_repeat_{repeat}.h5"
+    """Where chem.place leaves series `repeat`'s energies on series `series`'
+    grid: in a folder of the series', which no tag reaches (a tag holds no
+    '/'), as `a`'s repeat `b_stack` would otherwise be series `a_repeat_b`'s
+    stack."""
+    return project.work_dir / f"artifacts/{series}_repeats/{series}_repeat_{repeat}.h5"
 
 
 def meta_of(path: Path) -> dict:

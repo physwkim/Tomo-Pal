@@ -15,10 +15,10 @@ from test_correct import _table
 from test_energy import _blob, _final, _frames, run
 
 from tomo_pal import Refused, dispatch
-from tomo_pal.ops import place, planeair, repeats, shiftfit
+from tomo_pal.ops import place, planeair, repeats, shiftfit, source
 from tomo_pal.ops.correct import CorrectParams, ShiftParams, _to_shift, corrected, valid_region
 from tomo_pal.ops.curve import LIGHT
-from tomo_pal.ops.energy import Registered, _carried, _Reference, _stamp
+from tomo_pal.ops.energy import Registered, _carried, _Reference, _stamp, register_path, stack_path
 from tomo_pal.ops.energy import stacked as stacked_of
 from tomo_pal.ops.place import PlaceParams, RepeatsParams
 from tomo_pal.ops.registry import REGISTRY
@@ -247,7 +247,7 @@ def test_a_repeat_is_put_on_the_series_grid_particle_by_particle_and_averaged(st
     assert [p.split("\\")[-1].split("/")[-1] for p in submit("chem.place", repeat="again").finals.values()] == [os.path.basename(f) for f in finals]
 
     r = run_job(project, "chem.place", {**base, "repeat": "again"})
-    placed = art / "s_repeat_again.h5"
+    placed = art / "s_repeats" / "s_repeat_again.h5"
     assert r.artifacts == [str(placed)] and r.repeat == "again" and [e.tag for e in r.scans] == tags and r.energies_ev == EV
     assert r.breaks_ev == [] and all(e.matched == 1.0 and e.residual_vox is None for e in r.scans)  # an object that cuts into no blocks
     assert [e.grey for e in r.scans] == pytest.approx([1.0] * len(EV), abs=0.01)
@@ -342,7 +342,7 @@ def test_three_measurements_agree_and_one_reconstructed_at_another_grey_does_not
     assert [e.tag for e in r["c"].scans] == [f"c{i}" for i in range(len(EV))]
     # Without the line over the energies a particle keeps each energy's own shift.
     for t in "bc":
-        with h5py.File(project.work_dir / f"artifacts/s_repeat_{t}.h5", "r") as f:
+        with h5py.File(project.work_dir / f"artifacts/s_repeats/s_repeat_{t}.h5", "r") as f:
             measured, used = f["measured"][()], f["shift"][()]
         assert np.array_equal(used[:, 1:3], measured[:, 1:3]) == (t == "c")
     good = run_job(project, "chem.repeats", {**base, "repeats": ["b", "c"]})
@@ -399,3 +399,12 @@ def test_no_op_takes_a_stack_by_its_path_or_its_own_output():
     for model, k in more:
         with pytest.raises(ValidationError):
             model(series="s", table="t.h5", **k)
+
+
+def test_no_repeat_file_is_another_series_file(project):
+    named = {
+        source.repeat_path(project, "a", "b_stack"): stack_path(project, "a_repeat_b"),
+        source.repeat_path(project, "a", "b_register"): register_path(project, "a_repeat_b"),
+        source.repeat_path(project, "a", "b_stack_repeats"): source.step_path(project, "a_repeat_b", "repeats"),
+    }
+    assert all(a != b for a, b in named.items())
