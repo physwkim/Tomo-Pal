@@ -270,7 +270,7 @@ class MainWindow(qt.QMainWindow):
     def show_call(self, op: str, params: dict[str, Any], r: Result) -> bool:
         """Another process's result `r` of op `op` on `params` shown in its tab,
         on the volume or scan it was made from; False when no tab shows `op`."""
-        tab = self.tabs.get(ACTIONS[op])  # log.tail's place is the dialog only
+        tab = self.tabs.get(ACTIONS.get(op))  # log.tail's place is the dialog only; another build's op has none
         if tab is None or not (tab.shows(op) and self.shown(tab.NAME)):
             return False
         self._view(params)
@@ -283,7 +283,10 @@ class MainWindow(qt.QMainWindow):
         path = str((self.project.work_dir / rel).resolve())
         for st in reversed(jobs.list_(self.project)):
             if st.status == "done" and path in [str(Path(a).resolve()) for a in st.result.get("artifacts", [])]:
-                tab = self.tabs[ACTIONS[st.op]]
+                tab = self.tabs.get(ACTIONS.get(st.op))
+                if tab is None:  # a job of another build, of an op this one lacks (BL7C's own chem.radial, chem.face)
+                    self.statusBar().showMessage(f"{rel}: written by {st.op}, which this build has not", 20000)
+                    return
                 if not self.shown(tab.NAME):
                     why = f"tab {tab.NAME} is hidden: the project offers none of its ops"
                     self.statusBar().showMessage(f"{rel}: {why}", 20000)

@@ -3656,6 +3656,14 @@ def test_a_picked_artifact_is_told_to_its_tabs_on_pick_which_shows_it_as_a_jobs_
     assert heard == [st, "picked"]
 
 
+def test_an_artifact_of_an_op_this_build_lacks_is_said_so(win, monkeypatch):
+    st = _job("chem.face", {"series": "s"}, {"artifacts": [str(win.project.work_dir / "artifacts/s_stack_face.h5")]})
+    monkeypatch.setattr(jobs, "list_", lambda *a, **kw: [st])
+    win._artifact("artifacts/s_stack_face.h5")
+    assert win.statusBar().currentMessage() == "artifacts/s_stack_face.h5: written by chem.face, which this build has not"
+    assert not win.show_call("chem.face", {"series": "s"}, None)
+
+
 def test_save_the_view_says_why_it_saves_nothing(win):
     vt = win.tabs["Volume"]
     vt.snapshot()
