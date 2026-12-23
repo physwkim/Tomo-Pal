@@ -1136,6 +1136,7 @@ def test_the_stack_is_corrected_and_mapped_in_the_valid_region_alone(stacked, ru
     lean, other, asked, step0, layer = (0.05, -0.03), (-0.04, 0.02), [], [], planeair.layer
     said = {"plane": lean, "per_slice": 0.2, "along": 0.1}
     monkeypatch.setattr(planeair, "slope", lambda *a: asked.append(a) or (lean if len(asked) == 1 else other, said))
+    monkeypatch.setattr(planeair, "plane", lambda labels: lean)
     monkeypatch.setattr(planeair, "layer", lambda *a, slope: step0.append(slope) or layer(*a, slope=slope))
     lower = {"series": "s", "table": table, "z_margin_um": 0.0, "air_gap_vox": 6, "air_min_vox": 300, "overwrite": True}
     c = run_job(project, "chem.correct", lower)
@@ -1233,6 +1234,25 @@ def test_a_stack_with_no_slice_in_the_full_disk_does_not_hold_the_layer(stacked,
     monkeypatch.setattr(correct, "_seen", lambda *a: (*seen(*a)[:-1], np.minimum(seen(*a)[-1], seen(*a)[-2] - 1)))
     r = run_job(project, "chem.correct", {"series": "s", "table": table, "z_margin_um": 0.0, "full_disk": False})
     assert (r.layer_margin_slices, r.layer_held) == (None, False) and r.layer_shift_slices is not None
+
+
+@pytest.mark.slow
+def test_step_0_reads_the_layer_along_the_particles_plane_whatever_the_air_takes(stacked, run_job, monkeypatch):  # noqa: F811
+    # A leaning layer read by its slices loses its corners under 5 % of the peak (test_levels_along_a_leaning_layer_come_off_and_go_back),
+    # and its margins grow past the 3 slices to spare: step 0 takes the particles' plane, taken by the air or not.
+    project, box = stacked
+    table, lab = _table(project, box)
+    lean, step0, layer = (0.148, 0.0), [], planeair.layer
+    monkeypatch.setattr(planeair, "plane", lambda labels: lean)
+    monkeypatch.setattr(planeair, "layer", lambda *a, slope: step0.append(slope) or layer(*a, slope=slope))
+    base = {"series": "s", "table": table, "z_margin_um": 0.0, "overwrite": True}
+    runs, said = {}, {"plane": lean, "per_slice": 0.2, "along": 0.1}
+    for name, took, more in (("taken", lean, {}), ("refused", planeair.FLAT, {}), ("not asked", lean, {"plane_air": False})):
+        monkeypatch.setattr(planeair, "slope", lambda *a, took=took: (took, said))
+        runs[name] = run_job(project, "chem.correct", {**base, **more})
+    assert [r.layer_slope for r in runs.values()] == [lean, planeair.FLAT, planeair.FLAT] and step0 == [lean] * 3
+    along = layer(lab, valid_region(project, "s", stacked_of(project, "s")[0], 0.54, 0.0, True), slope=lean)
+    assert all((r.layer_slices, r.layer_margin_slices) == (along["slices"], along["margin"]) for r in runs.values())
 
 
 @pytest.mark.slow

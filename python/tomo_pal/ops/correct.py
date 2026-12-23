@@ -90,7 +90,7 @@ class CorrectResult(Result):
     sources: dict[str, int]  # what moved the particles (drift.SOURCES)
     shift_rms_vox: list[tuple[float, float, float] | None]  # per energy, (z, y, x) over the inside particles' measured shifts; None: none measured
     shift_median_vox: list[tuple[float, float, float] | None]
-    layer_slices: tuple[int, int] | None = None  # the first and last slice the particle layer (5 % of its peak's labelled share and more, along it) reaches
+    layer_slices: tuple[int, int] | None = None  # the first and last slice the particle layer (5 % of its peak's labelled share and more, along the plane through the particles) reaches
     layer_margin_slices: tuple[int, int] | None = None  # slices of the stack's full disk beyond it, below and above; negative: they cut the layer
     layer_shift_slices: int | None = None  # the largest median z shift between energies, rounded up: the room the layer needs; None: an energy unmeasured
     layer_held: bool | None = None  # planeair.held (BL7C v2, step 0: the stack holds the whole particle layer); None: only the unmeasured room would tell
@@ -320,7 +320,8 @@ def correct(ctx: Context, p: CorrectParams) -> CorrectResult:
     constants are set on 0.54 um voxels and mean the same um on finer ones
     (shiftfit.per_bin4). `layer_held` is BL7C's method v2 step 0
     (planeair.layer, planeair.held): the particle layer (5 % of its peak's
-    labelled share and more, along it) lies in the stack's full disk with the largest
+    labelled share and more, along the plane through the particles' centres,
+    whether or not the air was zeroed along it) lies in the stack's full disk with the largest
     median z shift between energies and 3 slices of 0.54 um more to spare
     at both ends (`layer_margin_slices` against `layer_shift_slices`), as
     v2 asks, whatever `z_margin_um` and `full_disk` the map takes. Where it
@@ -407,7 +408,8 @@ def correct(ctx: Context, p: CorrectParams) -> CorrectResult:
         stats = [np.flatnonzero(ok[i] & inside) for i in range(len(E))]
         medians = [tuple(float(x) for x in np.median(S[i, j], 0)) if j.size else None for i, j in enumerate(stats)]
         disk = valid_region(ctx.project, p.series, stack, voxel_um, 0.0, True)
-        lay = planeair.layer(lab, disk, slope=slope)
+        # The layer's shape, not the air's verdict on the plane: measured by the slices, a leaning layer's corners fall under 5 % and the margins grow.
+        lay = planeair.layer(lab, disk, slope=planeair.plane(lab))
         room = int(np.ceil(max((abs(m[0]) for m in medians if m is not None), default=0.0) - 1e-9))
         known = None not in medians
         held = planeair.held(lay["margin"] if lay else None, room, planeair.spare_slices(voxel_um), known, bool(disk.any()))

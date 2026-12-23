@@ -312,13 +312,14 @@ def test_only_a_step_that_reads_energy_stacks_stack_asks_how_the_layer_lies(stac
     _measured_again(project, "again", LAYER, BEAD)
     lean, asked, step0, layer = (0.05, -0.03), [], [], planeair.layer
     monkeypatch.setattr(planeair, "slope", lambda *a: asked.append(a) or (lean, {"plane": lean, "per_slice": 0.2, "along": 0.1}))
+    monkeypatch.setattr(planeair, "plane", lambda labels: lean)
     monkeypatch.setattr(planeair, "layer", lambda *a, slope: step0.append(slope) or layer(*a, slope=slope))
     took = lambda name, **k: run_job(project, name, {**base, **k})  # noqa: E731
     first = [took("chem.place", repeat="again"), took("chem.repeats", repeats=["again"])]
     assert len(asked) == 2 and all(r.layer_slope == lean and r.layer_air["plane"] == lean for r in first)
     after = took("chem.correct", source="repeats")
     assert after.chain == ["stack", "repeats"] and (after.layer_slope, after.layer_air) == (lean, None)
-    # With the air left as it is, the layer still lies as it was found to: for step 0, and for the density of chem.shift.
+    # With the air left as it is, the layer still lies as it was found to: for the density of chem.shift; step 0 reads the particles' plane.
     c = took("chem.correct", source="repeats", plane_air=False, align="none", overwrite=True)
     assert (c.plane_air, c.layer_slope, c.thin_air_slices) == (False, lean, None) and step0 == [lean, lean]
     assert _to_shift(project, ShiftParams(**base))[3][2] == lean
