@@ -276,7 +276,7 @@ def place(ctx: Context, p: PlaceParams) -> PlaceResult:
         spread = gain / np.sqrt(np.maximum(r2, 1e-6))
         used, src = np.zeros_like(S), np.zeros((nE, n), np.int8)
         for i in range(nE):
-            use, src[i] = repeats.settled(L[i], ok[i], r2[i], np.where(present, d_um, 0), com * s.voxel_um, p.reach_um, p.fit_min, fb)
+            use, src[i] = repeats.settled(L[i], ok[i], r2[i], np.where(solid, d_um, 0), com * s.voxel_um, p.reach_um, p.fit_min, fb)
             used[i] = use
         dest = source.repeat_path(ctx.project, p.series, p.repeat)
         covered = np.ones(s.lab.shape, bool)

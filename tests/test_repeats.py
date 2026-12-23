@@ -342,6 +342,9 @@ def test_a_label_with_nothing_under_it_counts_toward_no_same_place_share(stacked
     monkeypatch.setattr(repeats, "BIG_UM", 1e3)
     r = run_job(project, "chem.place", {"series": "s", "table": table, "z_margin_um": 0.0, "repeat": "again"})
     assert [e.matched for e in r.scans] == [1.0] * len(EV)
+    # Nor is it a particle that moves, or a neighbour another takes the median of.
+    with h5py.File(r.artifacts[0], "r") as f:
+        assert not f["source"][:, 4].any() and not f["shift"][:, 4].any()
 
 
 @pytest.mark.slow
