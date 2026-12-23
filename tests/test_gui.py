@@ -1494,6 +1494,18 @@ def test_a_dialog_of_the_3d_view_is_owned_by_the_window_the_view_closes_under(ap
     assert owners == [True, True] and ch.volume is None and kept.read_bytes() == b"the user's"
 
 
+def test_escape_in_the_3d_view_closes_its_window(app, win, tmp_path):
+    ch = win.tabs["Chemistry"]
+    ch.path, ch.marks = _fit_of(tmp_path / "fit.h5", ((0, 4), (0, 4), (0, 4)), (4, 4, 4)), [8340.0, 8350.0, 8360.0]
+    by_hand(ch.view3d)
+    pump(app, 0.2)
+    v = ch.volume
+    qt.QApplication.sendEvent(v.canvas.native, qt.QKeyEvent(qt.QEvent.KeyPress, qt.Qt.Key_Escape, qt.Qt.NoModifier))
+    app.sendPostedEvents(None, qt.QEvent.Type.DeferredDelete)
+    pump(app, 0.2)
+    assert ch.volume is None and not shiboken6.isValid(v)
+
+
 def test_a_3d_view_let_go_as_its_save_dialog_returns_saves_nothing(app, win, tmp_path, monkeypatch):
     ch, wd = win.tabs["Chemistry"], win.project.work_dir
     ch.path, ch.marks = _fit_of(tmp_path / "fit.h5", ((0, 4), (0, 4), (0, 4)), (4, 4, 4)), [8340.0, 8350.0, 8360.0]
