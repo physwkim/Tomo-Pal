@@ -302,6 +302,11 @@ def test_a_repeat_is_put_on_the_series_grid_particle_by_particle_and_averaged(st
     plain = run_job(project, "chem.correct", {**base, "table": other, "overwrite": True})
     assert (plain.source, plain.chain, plain.source_stamp) == ("stack", ["stack"], plain.stack)
     corrected(project, "s")
+    # The stack made again, and its table: the average of the one before is not this one's.
+    run_job(project, "energy.stack", {"series": "s", "overwrite": True})
+    table, _ = _table(project, box)
+    with pytest.raises(Refused, match="s_stack_repeats.h5 is of an earlier stack of series s: make it again with chem.repeats"):
+        submit("chem.correct", source="repeats", table=table, overwrite=True)
 
 
 @pytest.mark.slow
@@ -395,7 +400,6 @@ def test_no_op_takes_a_stack_by_its_path_or_its_own_output():
         (CorrectParams, {"stack": "x.h5"}),
         (CorrectParams, {"source": "corrected"}),
         (PlaceParams, {"repeat": "r", "stack": "x.h5"}),
-        (RepeatsParams, {"repeats": ["r"], "source": "repeats"}),
     )
     for model, k in more:
         with pytest.raises(ValidationError):
