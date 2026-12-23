@@ -1220,8 +1220,10 @@ def test_chemistry_shows_a_fits_box_in_3d_coloured_as_its_map(app, chem_win):
             e = h[key][8:20, 17:30, 43:56]
         inside = np.isfinite(e)
         assert drawn.shape == e.shape and inside.any() and not drawn[~inside].any()
-        want = 0.1 + 0.9 * np.clip((e[inside] - lo) / (hi - lo), 0, 1) ** gamma
+        want = 0.1 + 0.9 * np.clip((e[inside] - lo) / (hi - lo), 0, 1)
         assert drawn[inside] == pytest.approx(want, abs=1e-5)
+        # Gamma in the colormap: its colour u sits at u ** (1 / gamma) of the range.
+        assert np.asarray(v.volume.cmap._controls)[2:] == pytest.approx(0.1 + 0.9 * np.linspace(0, 1, 32) ** (1 / gamma))
         assert v.said.text().startswith(f"{name}, {cmap} from {lo:.1f} to {hi:.1f} eV")
 
     def drawn_as_the_marks(gamma=1.0):
@@ -1275,6 +1277,7 @@ def test_chemistry_shows_a_fits_box_in_3d_coloured_as_its_map(app, chem_win):
     assert v.volume._last_data is made  # a colormap or an opacity alone makes no data again
     ch.view.model.layers["e50"].gamma = 0.5
     drawn_as("e50", "e50", *ch.e50, cmap="coolwarm", gamma=0.5)
+    assert v.volume._last_data is made  # nor a gamma
     # Deleted in the layer list, and made again by the next slice: as it is made.
     ch.view.model.layers.remove("e50")
     drawn_as("e50", "e50", *ch.e50)

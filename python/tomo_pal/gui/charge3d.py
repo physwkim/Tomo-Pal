@@ -59,7 +59,7 @@ class Charge3D(qt.QWidget):
             self.bins = tuple(min(self.bin, b - a) for a, b in self.box)
             self.maps = {name: _binned(h[key][cut], self.bins) for name, key in MAPS.items()}
         self.look = look
-        self._data: tuple | None = None  # the map and the range and gamma the volume's data was made of
+        self._data: tuple | None = None  # the map and the range the volume's data was made of
         colormaps.register()
 
         self.canvas = scene.SceneCanvas(keys="interactive", bgcolor="black", size=(720, 720))
@@ -121,15 +121,16 @@ class Charge3D(qt.QWidget):
         look = self.look(name)
         lo, hi, cmap, gamma = look or (np.nan, np.nan, colormaps.MAP, 1.0)  # no range: every voxel clear
         colors = ensure_colormap(cmap)
-        data = (name, None if look is None else (lo, hi, gamma))
-        if data != self._data:  # a colormap or an opacity alone leaves the data as it is
-            t = np.clip((self.maps[name] - lo) / max(hi - lo, 1e-6), 0, 1) ** gamma
+        data = (name, None if look is None else (lo, hi))
+        if data != self._data:  # a colormap, gamma or opacity alone leaves the data as it is
+            t = np.clip((self.maps[name] - lo) / max(hi - lo, 1e-6), 0, 1)
             self.volume.set_data(np.where(np.isfinite(t), FLOOR + (1 - FLOOR) * np.nan_to_num(t), 0).astype(np.float32))
             self._data = data
         alpha = self.opacity.value() / 100
         steps = np.linspace(0, 1, 32)
         rgba = np.r_[[[0, 0, 0, 0]] * 2, [[*c[:3], alpha] for c in colors.map(steps)]]
-        self.volume.cmap = Colormap(rgba, controls=np.r_[0.0, FLOOR - 1e-3, FLOOR + (1 - FLOOR) * steps])
+        # Colour u at t = u ** (1 / gamma) of the range: the colour of t ** gamma there, as napari's 2D map.
+        self.volume.cmap = Colormap(rgba, controls=np.r_[0.0, FLOOR - 1e-3, FLOOR + (1 - FLOOR) * steps ** (1 / gamma)])
         box = ", ".join(f"{k} {a}-{b}" for k, (a, b) in zip("zyx", self.box))
         binned = f", drawn in cubes of {self.bin} voxels" if self.bin > 1 else ""
         shown = f"{name}, {colors.name} from {lo:.1f} to {hi:.1f} eV" if look is not None else f"{name}: no voxel of the fit has one"
