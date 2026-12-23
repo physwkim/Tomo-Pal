@@ -251,6 +251,46 @@ def test_no_write_lands_on_a_series_file(project, tmp_path):
         _unbuilt(wd)
 
 
+def test_no_write_lands_on_a_series_file_through_an_artifacts_not_made_yet(project, tmp_path):
+    # artifacts/ missing, or a link to a directory there or not made yet: a write makes it where it leads.
+    import shutil
+
+    def made(w: Path, art: str) -> Path:
+        w.mkdir(parents=True, exist_ok=True)
+        if os.path.islink(w / "artifacts"):
+            (w / "artifacts").unlink()
+        shutil.rmtree(w / "artifacts", ignore_errors=True)
+        shutil.rmtree(w / "store", ignore_errors=True)
+        if art != "missing":
+            (w / "artifacts").symlink_to("store", target_is_directory=True)
+        if art == "link":
+            (w / "store").mkdir()
+        return w
+
+    try:
+        os.symlink(tmp_path, tmp_path / "probe")
+    except OSError:
+        pytest.skip("no links here")
+    wd = project.work_dir
+    for art in ("missing", "link", "broken"):
+        made(wd, art)
+        for out in ("artifacts/s_stack.h5", "store/s_stack.h5", "ARTIFACTS/s_stack.h5", "plain.h5", "store/notes.h5"):
+            try:
+                dispatch.write_target(project, out, "out")
+                said = registry.series_file_of(project, wd / out)
+            except Refused as e:
+                said = str(e)
+            done = made(tmp_path / "done", art)
+            target = Path(os.path.realpath(done / out))
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(b"marker")
+            lands = os.path.isdir(done / "artifacts") and any(
+                registry._series_op(e.name) and _read(e) == b"marker" for e in (done / "artifacts").iterdir())
+            shutil.rmtree(done)
+            assert said is not None or not lands, f"{out} with artifacts/ {art} lands on a series' file, unrefused"
+            assert said is None or "s_stack" in out, f"{out} refused: {said}"
+
+
 def test_series_file_of_takes_an_artifacts_that_loops_as_holding_none(tmp_path):
     try:
         (tmp_path / "artifacts").symlink_to(tmp_path / "artifacts")

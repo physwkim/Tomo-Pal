@@ -113,10 +113,11 @@ def series_file_of(project: Project, path: Path) -> tuple[str, Path] | None:
 
 def _where(path: str | os.PathLike[str]) -> tuple:
     """Where `path` is, or would be once made: the identity of its deepest
-    part that is there, links followed, which no link, case or share hides,
-    and the names of the parts past it, in any case. A volume that gives no
-    file its own id (st_ino 0) tells that part by its real path instead."""
-    at, rest = Path(os.path.abspath(path)), []
+    part that is there, where its links lead (a broken one where its target
+    would be made), which no link, case or share hides, and the names of the
+    parts past it, in any case. A volume that gives no file its own id
+    (st_ino 0) tells that part by its real path instead."""
+    at, rest = Path(os.path.realpath(path)), []
     while True:
         try:
             st = os.stat(at)
