@@ -1028,6 +1028,13 @@ def test_chemistry_shows_a_fit_with_no_e50_and_says_why(app, chem_win):
     # No e50 to color: picked, the layer offers no range.
     ch.view.model.layers.selection.active = e50
     assert not ch.range.isVisible()
+    # A fit that has one shows it in the energy maps' colours.
+    ch.pre.setText("8334")
+    by_hand(ch.fit)
+    assert pump(app, 60, lambda: len(ended) == 2) and ended[1].status == "done", ended[1:] and ended[1].error
+    assert ended[1].result["e50_ev"] is not None
+    e50 = lambda: ch.view.model.layers["e50"]  # noqa: E731
+    assert pump(app, 5, lambda: not np.isnan(e50().data).all()) and e50().colormap.name == "hsv_r2g"
 
 
 def test_chemistry_steps_the_slice_median_through_sizes_the_fit_takes(app, chem_win):

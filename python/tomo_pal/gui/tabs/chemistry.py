@@ -34,6 +34,7 @@ colormaps.register()  # BL7C's two HSV ramps, beside napari's own, for the maps'
 ABSORBANCE = "Absorbance"
 MAPS = {"Edge jump": "edge_jump", "e50": "e50", "White-line energy": "peak_energies"}
 SHOWN = (ABSORBANCE, "White-line energy")  # at first; the rest are a click in the layer list
+ENERGIES = ("White-line energy", "e50")  # the layers in eV, in the energy maps' colours
 SPACE = {"Gaussian, 3D": "gaussian", "Median, 3D": "median"}
 SPECTRUM = {"None": "none", "Savitzky–Golay": "savgol", "Median": "median"}
 METRIC = {"White line, quadratic": "quadratic", "White line, Gaussian kernel": "kernel"}
@@ -415,10 +416,10 @@ class ChemistryTab(Tab):
         if made:
             layer.visible = name in SHOWN
             layer.events.contrast_limits.connect(lambda _, name=name: self._limits(name))
+            if name in ENERGIES:  # set once: one picked in its controls stays from slice to slice and fit to fit
+                layer.colormap = colormaps.MAP
         span = self._span(name)
         if span is not None:
-            if made:  # one picked in its controls stays from slice to slice
-                layer.colormap = colormaps.MAP
             layer.contrast_limits = span
         elif made or levels:
             layer.contrast_limits = window(a)
