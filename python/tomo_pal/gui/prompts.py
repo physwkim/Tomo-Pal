@@ -139,7 +139,7 @@ def save_file(parent: qt.QWidget, title: str, start: str, filter: str, suffix: s
         elif is_under(Path(final), raw):
             why = f"{final} is under the raw root {raw}"
         elif (by := series_file_of(_project, Path(final))) is not None:
-            why = f"{final} is named as {by}'s file of a series"
+            why = f"{final} is where {by} keeps a series' file"
         else:
             return final
         _asked[-1].update(answer=None, declined=why)

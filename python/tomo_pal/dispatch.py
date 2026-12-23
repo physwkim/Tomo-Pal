@@ -482,7 +482,7 @@ def _resolve_outputs(op: Op, p: Params, project: Project) -> Params:
     for k in upd:
         named = project.work_dir / getattr(p, k)
         if (by := series_file_of(project, named)) is not None:
-            raise Refused(f"{k}: {os.path.abspath(named)} is named as {by}'s file of a series: give another {k}")
+            raise Refused(f"{k}: {os.path.abspath(named)} is where {by} keeps a series' file: give another {k}")
     return p.model_copy(update={k: str(path) for k, path in upd.items()})
 
 

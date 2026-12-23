@@ -4304,7 +4304,19 @@ def test_an_agent_saves_only_to_a_new_file_and_answers_what_exists_within_its_pr
     fit = win.project.work_dir / "artifacts/t_chem_fit_wl_kernel.h5"
     with prompts.answering(["artifacts/t_chem_fit_wl_kernel.h5"], win.project) as asked:
         assert prompts.save_file(win, "Save results", str(win.project.work_dir), "*.h5") == ""
-    assert asked[0]["declined"] == f"{fit} is named as chem.fit's file of a series"
+    assert asked[0]["declined"] == f"{fit} is where chem.fit keeps a series' file"
+    # Nor the file a link so named opens, which the save would write by its real name.
+    link, real = win.project.work_dir / "artifacts/u_stack.h5", win.project.work_dir / "big/u_stack.h5"
+    link.parent.mkdir(exist_ok=True)
+    try:
+        link.symlink_to(real)
+    except OSError:  # no links here
+        pass
+    else:
+        with prompts.answering(["artifacts/u_stack.h5"], win.project) as asked:
+            assert prompts.save_file(win, "Save results", str(win.project.work_dir), "*.h5") == ""
+        assert asked[0]["declined"] == f"{real} is where energy.stack keeps a series' file"
+        link.unlink()
     # An output that exists is asked about in the press, which answers it.
     monkeypatch.setattr(qt.QMessageBox, "question", lambda *a: pytest.fail("a dialog opened"))
     o = build("test.put", cost="instant", params=_Put, result=Result, fn=_put)

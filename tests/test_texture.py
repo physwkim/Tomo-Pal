@@ -213,21 +213,22 @@ def test_no_out_is_named_as_a_series_file(project, run_job):
     # Of a series to come too, t: it reads its files by these names.
     for name in ("s_register", "s_stack", "s_particles", "s_texture_spectrum", "s_chem_fit_wl_kernel", "t_stack"):
         for op, params in (("particles.segment", seg), ("export.mip", mip)):
-            with pytest.raises(Refused, match=rf"out: .*[\\/]artifacts[\\/]{name}\.h5 is named as .*'s file of a series"):
+            with pytest.raises(Refused, match=rf"out: .*[\\/]artifacts[\\/]{name}\.h5 is where .* keeps a series' file"):
                 dispatch.validate(REGISTRY[op], {**params, "out": f"artifacts/{name}.h5"}, project)
     assert dispatch.validate(REGISTRY["export.mip"], {**mip, "out": "s_stack.h5"}, project).out == str(project.work_dir / "s_stack.h5")
     # In any case: a file system that takes one case for another opens the stack by it.
     for out in ("artifacts/s_Stack.H5", "ARTIFACTS/s_stack.h5"):
-        with pytest.raises(Refused, match=r"is named as energy\.stack's file of a series"):
+        with pytest.raises(Refused, match=r"is where energy\.stack keeps a series' file"):
             dispatch.validate(REGISTRY["export.mip"], {**mip, "out": out}, project)
-    # Named so through a link, or a link so named that leads elsewhere: stack_path reads through it all the same.
+    # Named so through a link, or a link so named that leads elsewhere, or the file that link opens by its
+    # own name: stack_path reads it all the same.
     try:
         (project.work_dir / "arts").symlink_to(project.work_dir / "artifacts", target_is_directory=True)
         (project.work_dir / "artifacts/u_stack.h5").symlink_to(project.work_dir / "big/u_stack.h5")
     except OSError:
         pytest.skip("no links here")
-    for out in ("arts/v_stack.h5", "arts/u_stack.h5", "artifacts/u_stack.h5"):
-        with pytest.raises(Refused, match=r"is named as energy\.stack's file of a series"):
+    for out in ("arts/v_stack.h5", "arts/u_stack.h5", "artifacts/u_stack.h5", "big/u_stack.h5"):
+        with pytest.raises(Refused, match=r"is where energy\.stack keeps a series' file"):
             dispatch.validate(REGISTRY["export.mip"], {**mip, "out": out}, project)
 
 

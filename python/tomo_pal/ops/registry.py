@@ -77,18 +77,24 @@ def series_file(project: Project, series: str, name: str) -> Path:
 
 
 def series_file_of(project: Project, path: Path) -> str | None:
-    """The op whose file of some series `path` is named as (`SERIES_FILES`),
-    as named or where its links lead, in any case: Windows', macOS' and a
-    network share's file systems take one for another, whatever
-    os.path.normcase says; None for a path named as none."""
-    art = project.work_dir / "artifacts"
-    dirs = {str(a).casefold() for a in (os.path.abspath(art), art.resolve())}
+    """The op whose file of some series `path` is, now or once written: named
+    as one (`SERIES_FILES`) where its directories' links lead or all its
+    links lead, or the file a link so named opens. In any case: Windows',
+    macOS' and a network share's file systems take one for another, whatever
+    os.path.normcase says. None for a path of none."""
+    art = (project.work_dir / "artifacts").resolve()
     named = Path(os.path.abspath(path))
-    for at in (named, named.parent.resolve() / named.name, named.resolve()):
-        by = next((by for k, by in SERIES_FILES.items() if fnmatchcase(at.name.casefold(), f"*_{k}.h5")), None)
-        if str(at.parent).casefold() in dirs and by is not None:
+    real = named.resolve()
+    for at in (named.parent.resolve() / named.name, real):
+        if str(at.parent).casefold() == str(art).casefold() and (by := _series_op(at.name)) is not None:
             return by
-    return None
+    links = (e for e in art.iterdir() if e.is_symlink()) if art.is_dir() else ()
+    return next((by for e in links if (by := _series_op(e.name)) is not None and str(e.resolve()).casefold() == str(real).casefold()), None)
+
+
+def _series_op(name: str) -> str | None:
+    """The op whose series file name `name` is, in any case."""
+    return next((by for k, by in SERIES_FILES.items() if fnmatchcase(name.casefold(), f"*_{k}.h5")), None)
 
 
 def _range(z: tuple[int, int]) -> tuple[int, int]:
