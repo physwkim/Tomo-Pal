@@ -27,7 +27,7 @@ from tomo_pal.ops.energy import _stamp, stack_keys, stacked
 from tomo_pal.ops.texture import grains
 from tomo_pal.render import opened, window
 
-colormaps.register()  # BL7C's two HSV ramps, beside napari's own, for the maps' layers
+colormaps.register()  # the maps' layers can take coolwarm and BL7C's two HSV ramps
 
 # The viewer's layers, bottom to top: the stack at one energy, then each map's
 # dataset in the fit.
