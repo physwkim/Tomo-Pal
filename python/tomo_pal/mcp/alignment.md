@@ -435,8 +435,10 @@ true`; where only grains brighter than the particles are, with `false`. After
    `align` "per_energy" keeps only about half of a real top/bottom
    gradient: give top/bottom differences as lower bounds.
 2. `chem_shift(series, table)`: dE per voxel by one template moved along
-   energy, in the valid region only. Read `bottom_minus_top_ev` first (about
-   0 before any rim, core or cap is read), then `cap_depth` (S, A),
+   energy, on the particles whole in the valid region (`dropped_particles`
+   were cut, `empty` labels have nothing under them). Read
+   `bottom_minus_top_ev` first (about 0 before any rim, core or cap is
+   read), then `cap_depth` (S, A),
    `motion_pattern` and `density_slope_ev`; `v1_checks` is BL7C's pass/fail,
    None where a slope is within its noise of 0 but not under its bound (or
    A_slope has no plain-stack slope: run `chem_shift(..., corrected=False)`

@@ -414,18 +414,26 @@ def test_a_label_its_segmentations_disc_cut_is_not_whole_and_nothing_past_the_di
 def test_a_label_on_no_material_or_flagged_not_ncm_is_not_counted():
     """A segmentation labels faint objects too: a label with no grey under it
     has no spectrum and a ratio to its own grey no bound."""
-    lab = np.zeros((6, 12, 60), np.int32)
+    lab = np.zeros((6, 12, 70), np.int32)
     grey = np.zeros(lab.shape, np.float32)
-    for k, g in enumerate((1.0, 0.9, 1.1, 0.0, 0.2, 1.0), start=1):  # 4: nothing under it; 5: a fifth of the others
+    # 4: nothing under it; 5: smear, a fifth of the others; 7: a hollow particle
+    for k, g in enumerate((1.0, 1.0, 1.1, 0.0, 0.15, 1.0, 0.4), start=1):
         lab[1:5, 2:10, 10 * (k - 1) + 1 : 10 * k - 1] = k
         grey[lab == k] = g
     grey += np.random.default_rng(0).normal(0, 0.02, lab.shape).astype(np.float32)
     m = lab > 0
-    ncm = np.ones(8, bool)  # the table holds a label 7 that is not on the stack
-    assert shiftfit.counted(lab[m], grey[m], 8, ncm).tolist() == [False, True, True, True, False, False, True, False]
+    ncm = np.ones(9, bool)  # the table holds a label 8 that is not on the stack
+    solid = [False, True, True, True, False, False, True, True, False]
+    assert shiftfit.counted(lab[m], grey[m], 9, ncm).tolist() == solid
     ncm[6] = False
-    assert shiftfit.counted(lab, grey, 8, ncm).tolist() == [False, True, True, True, False, False, False, False]
-    assert shiftfit.counted(lab, grey, 8).tolist() == [False, True, True, True, False, False, True, False]
+    assert shiftfit.counted(lab, grey, 9, ncm).tolist() == [k != 6 and s for k, s in enumerate(solid)]
+    assert shiftfit.counted(lab, grey, 9).tolist() == solid
+    # Material is under label 6 all the same, whatever the table calls it; where it calls none NCM, by every label's grey.
+    for flags in (ncm, np.zeros(9, bool), None):
+        assert shiftfit.filled(lab, grey, 9, flags).tolist() == solid
+    # The centres keep a label's row that is not on the volume.
+    a, b = shiftfit.geometry(np.where(lab == 7, 0, lab), 9), shiftfit.geometry(lab)
+    assert a["com"].shape == (9, 3) and np.isnan(a["com"][7:]).all() and np.array_equal(a["com"][1:7], b["com"][1:7])
     # The empty label alone moves the motion check: its fit is noise, the others' A is 0.
     rng = np.random.default_rng(1)
     lab = np.zeros((14, 14, 14 * 30), np.int32)
@@ -930,9 +938,10 @@ def test_the_params_are_checked():
         ShiftParams(series="s", table="t.h5", edge_ev=(8351.5, 8346.5))
 
 
-def _table(project, box, voxel_um=0.54, series="s"):
+def _table(project, box, voxel_um=0.54, series="s", fourth="", ncm=(True, True, True, True)):
     """A particles.table file of the stack: the model's ball, bead and speck
-    labelled on the stack's voxels."""
+    labelled on the stack's voxels and flagged `ncm`. A `fourth` label too:
+    "smear", the air against one side of the bead, or "half", the bead's."""
     r, _, _, _ = _model()
     z, y, x = np.indices(r.shape)
     rb = np.sqrt((z - 16) ** 2 + (y - 32) ** 2 + (x - 52) ** 2)
@@ -941,13 +950,61 @@ def _table(project, box, voxel_um=0.54, series="s"):
     lab[r <= 11] = 1
     lab[rb <= 3] = 2
     lab[speck <= 3] = 3
+    if fourth == "smear":
+        side = lab[14:19, 29:36, 44:52]
+        side[side == 0] = 4
+    elif fourth == "half":
+        lab[(rb <= 3) & (x < 52)] = 4
     lab = lab[tuple(slice(a, b) for a, b in box)]
+    ok = np.array(ncm[: 3 + bool(fourth)])
     stack = project.work_dir / "artifacts/s_stack.h5"
     st = stack.stat()
-    path = project.work_dir / "artifacts/s_particle_table.h5"
+    path = project.work_dir / f"artifacts/s_particle_table{'' if ok.all() else '_' + ''.join(str(int(k)) for k in ok)}{fourth and '_' + fourth}.h5"
     save_h5(path, {"series": series, "stack": [st.st_mtime_ns, st.st_size], "energies": EV, "voxel_um": voxel_um},
-            labels=lab, ok=np.ones(3, bool), field=np.ones(lab.shape, np.uint8))
+            labels=lab, ok=ok, field=np.ones(lab.shape, np.uint8))
     return str(path), lab
+
+
+@pytest.mark.slow
+def test_a_label_with_nothing_under_it_is_air_and_one_not_ncm_is_mapped_but_not_counted(stacked, run_job):  # noqa: F811
+    """Where particles are few a segmentation labels the faint smear beside
+    them too: its fit is noise, and a particle that touches it is free. A
+    particle the table does not call NCM is one all the same."""
+    project, box = stacked
+    mu = _mu(np.array(EV), 8350.0)
+    q = {"series": "s", "z_margin_um": 0.0, "template": ((mu - mu[0]) / (mu[-1] - mu[0])).tolist(), "big_um": 2.0, "corrected": False, "overwrite": True}
+    grids, rows = ("dE", "contact", "other_um", "own_depth_um"), ("label", "inside", "mapped", "dE_rim", "dE_interior")
+
+    def mapped(**kw):
+        table, lab = _table(project, box, **kw)
+        s = run_job(project, "chem.shift", {**q, "table": table})
+        assert s.voxels + s.dropped_voxels + s.empty_voxels == (lab > 0).sum()
+        with h5py.File(s.artifacts[0], "r") as f:
+            return s, lab, {k: f[k][()] for k in (*grids, *rows)}
+
+    one, lab, a = mapped()
+    s, lab4, b = mapped(fourth="smear")
+    air, bead = lab4 == 4, lab4 == 2
+    assert air.sum() > 100 and np.array_equal(lab4[~air], lab[~air])
+    # The smear would be a contact of the bead's, and part of the depth below its surface.
+    assert shiftfit.contact(lab4, 0.54)[0][bead].min() <= shiftfit.CONTACT_UM < a["other_um"][bead].min()
+    assert not np.array_equal(*(ndimage.distance_transform_edt(q > 0)[bead] for q in (lab4, lab)))
+    assert np.isfinite(a["dE"][bead]).all() and all(np.array_equal(a[k], b[k], equal_nan=True) for k in grids)
+    assert (s.particles, s.dropped_particles, s.big, s.voxels) == (one.particles, one.dropped_particles, one.big, one.voxels) == (1, 2, 1, bead.sum())
+    assert (s.empty, s.empty_voxels, s.not_counted) == (1, air.sum(), 1) and (one.empty, one.empty_voxels, one.not_counted) == (0, 0, 0)
+    assert all(json.dumps(getattr(s, k)) == json.dumps(getattr(one, k)) for k in ("every_dipole", "surface_ev", "contact_share", "contact"))
+    assert (list(b["label"]), list(b["inside"]), list(b["mapped"])) == ([1, 2, 3, 4], [0, 1, 0, 1], [0, 1, 0, 0])
+    assert all(np.array_equal(b[k][:3], a[k], equal_nan=True) and np.isnan(b[k][3]) for k in ("dE_rim", "dE_interior"))
+    # The bead in two halves: the one the table does not call NCM is mapped as before, and counted by no check.
+    s, lab4, b = mapped(fourth="half")
+    assert (s.particles, s.big, s.not_counted) == (2, 2, 0) and (b["other_um"][lab4 == 2] <= shiftfit.CONTACT_UM).any()
+    s, _, c = mapped(fourth="half", ncm=(True, True, True, False))
+    assert (s.particles, s.big, s.not_counted, s.empty) == (2, 1, 1, 0) and list(c["mapped"]) == [0, 1, 0, 1]
+    assert np.isfinite(c["dE"][lab4 == 4]).all() and all(np.array_equal(b[k], c[k], equal_nan=True) for k in (*grids, *rows))
+    # No whole label is NCM: the map holds each with material under it, the checks none.
+    s, lab4, c = mapped(fourth="smear", ncm=(True, False, True, False))
+    assert (s.particles, s.big, s.not_counted, s.empty, s.empty_voxels) == (1, 0, 2, 1, (lab4 == 4).sum())
+    assert list(c["mapped"]) == [0, 1, 0, 0] and np.array_equal(a["dE"], c["dE"], equal_nan=True)
 
 
 @pytest.mark.slow

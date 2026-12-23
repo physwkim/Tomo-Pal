@@ -171,28 +171,37 @@ def whole_inside(labels: np.ndarray, valid: np.ndarray, field: np.ndarray | None
     return out
 
 
-def counted(labels: np.ndarray, grey: np.ndarray, n: int, ncm: np.ndarray | None = None) -> np.ndarray:
-    """[n] the labels a calibration or a check may count: flagged NCM by
-    the particle table (`ncm` [n], None: every label) and with material
-    under them, the median of `grey` (the pre-edge volume with the air at 0,
-    on `labels`' voxels) GREY_MIN of the NCM labels' median and more. A
-    segmentation labels faint objects at the edge of the layer too; such a
-    label has no spectrum, its fit is noise and a ratio to its own grey has
-    no bound (BL7C core-shell powder, 599 labels: 11 not NCM and 4 more
-    without grey; one of them alone moved the motion check's slope from
-    -0.18 to -0.33 eV per voxel, two the face check's mean from +1.2 to
-    -2.4 %)."""
-    out = np.ones(n, bool) if ncm is None else np.asarray(ncm, bool).copy()
-    out[0] = False
+def filled(labels: np.ndarray, grey: np.ndarray, n: int, ncm: np.ndarray | None = None) -> np.ndarray:
+    """[n] the labels with material under them, of whatever kind: the median
+    of `grey` (the pre-edge volume with the air at 0, on `labels`' voxels)
+    a quarter (GREY_MIN) and more of the median of those flagged NCM by the
+    particle table (`ncm` [n]; None or none of them: of every label). A
+    segmentation labels faint smear too. A quarter leaves some of it in (24
+    of 99 labels on none of the final analysis's particles, two BL7C
+    powders); half would leave none, but takes hollow and dim particles with
+    it: in the cathode of a BL7C all-solid-state cell, segmented in two
+    states (4652 labels), 45 are under half and 3 under a quarter."""
     have = np.bincount(labels.ravel(), minlength=n) > 0
-    out &= have
-    if not out.any():
-        return out
+    have[0] = False
+    if not have.any():
+        return have
     med = np.zeros(n)
     idx = np.flatnonzero(have)
     med[idx] = ndimage.median(grey, labels, index=idx)
-    typical = float(np.median(med[out]))
-    return out & (med >= GREY_MIN * typical) if typical > 0 else out
+    of = have & np.asarray(ncm, bool) if ncm is not None else have
+    typical = float(np.median(med[of if of.any() else have]))
+    return have & (med >= GREY_MIN * typical) if typical > 0 else have
+
+
+def counted(labels: np.ndarray, grey: np.ndarray, n: int, ncm: np.ndarray | None = None) -> np.ndarray:
+    """[n] the labels a calibration or a check may count: flagged NCM by
+    the particle table (`ncm` [n], None: every label) and with material
+    under them (`filled`). A label without has no spectrum, its fit is noise
+    and a ratio to its own grey has no bound (BL7C core-shell powder: one
+    alone moved the motion check's slope from -0.18 to -0.33 eV per voxel,
+    two the face check's mean from +1.2 to -2.4 %)."""
+    out = filled(labels, grey, n, ncm)
+    return out if ncm is None else out & np.asarray(ncm, bool)
 
 
 def medians(values: np.ndarray, labels: np.ndarray, ids: np.ndarray, n: int) -> np.ndarray:
@@ -212,16 +221,18 @@ def d_eq(labels: np.ndarray, voxel_um: float) -> np.ndarray:
     return 2 * (3 * np.bincount(labels.ravel()) * voxel_um**3 / (4 * np.pi)) ** (1 / 3)
 
 
-def geometry(labels: np.ndarray) -> dict[str, np.ndarray]:
+def geometry(labels: np.ndarray, n: int | None = None) -> dict[str, np.ndarray]:
     """Per voxel of the particles (labels > 0, flat order): its label, cos phi
     of the direction from its particle's centre to z (+1 larger z, the bottom
     of an xz image) and its depth below the particles' surface (voxels, the
-    distance to the nearest voxel of no particle); the centres [n, 3]."""
+    distance to the nearest voxel of no particle); the centres [n, 3] (`n`:
+    the largest label and one)."""
     m = labels > 0
-    n = int(labels.max()) + 1
+    n = n or int(labels.max()) + 1
     com = np.full((n, 3), np.nan)
     if n > 1:
-        com[1:] = np.array(ndimage.center_of_mass(m, labels, np.arange(1, n)))
+        with np.errstate(invalid="ignore"):  # a label with no voxel: NaN
+            com[1:] = np.array(ndimage.center_of_mass(m, labels, np.arange(1, n)))
     lab = labels[m]
     z, y, x = (np.broadcast_to(a, labels.shape)[m].astype(np.float32) for a in np.ogrid[: labels.shape[0], : labels.shape[1], : labels.shape[2]])
     dz, dy, dx = z - com[lab, 0], y - com[lab, 1], x - com[lab, 2]

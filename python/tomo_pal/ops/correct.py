@@ -432,12 +432,14 @@ class ShiftResult(Result):
     template_from: str | None = None  # a given template's origin as told (`template_from`); "own" for the run's own
     voxels: int  # mapped: of the particles whole in the valid region
     failed: float  # share of the mapped voxels whose fit stuck at a bound
-    particles: int  # whole in the valid region
-    dropped_particles: int  # cut by its boundary or the stack's: not mapped, not counted
+    particles: int  # the mapped ones
+    dropped_particles: int  # cut by the region's boundary or the stack's: not mapped, not counted
     dropped_voxels: int  # theirs
     voxel_dE_ev: tuple[float, float, float] | None  # 1st percentile, median, 99th of the map
     big: int  # particles of big_um and more, whole and counted: the checks' and the particle numbers'
-    not_counted: int = 0  # whole labels left out of the template and the checks: not NCM by the table, or no grey under them (shiftfit.counted)
+    not_counted: int = 0  # whole labels left out of the template and the checks: not NCM by the table, or nothing under them (shiftfit.counted)
+    empty: int = 0  # of those, the ones with nothing under them (shiftfit.filled): air, not mapped. The others are
+    empty_voxels: int = 0  # theirs
     interior_dE_ev: float | None  # median over the big particles of their interior's dE
     interior_sd_ev: float | None  # spread between them
     rim_minus_deep_ev: float | None  # median over the big particles
@@ -565,7 +567,15 @@ def shift(ctx: Context, p: ShiftParams) -> ShiftResult:
     particles whole in the valid region (volume.valid_fov's disk less
     `z_margin_um` at the stack's ends and, with `full_disk`, the narrower
     slices) and off the edge of the segmentation's own disc and slices; the
-    cut ones are left out whole and counted. Per particle: dE of
+    cut ones are left out whole and counted. So are the labels with nothing
+    under them (`empty`: pre-edge grey under a quarter of the NCM labels'),
+    whose fit is noise: they are air here, no neighbour of a particle and no
+    part of the depth below its surface. The template and the checks take
+    only what the table calls NCM (`not_counted`: the rest), but the map
+    holds every particle: the table reads the stack before chem.correct
+    aligns each one, where a small particle that moves between the energies
+    has no spectrum of its own (BL7C core-shell powder: 29 of 204 whole ones
+    fail it, each a particle the final analysis maps). Per particle: dE of
     the mean spectrum of all, the interior (1.5 voxels deep and more), the
     rim and the deep voxels. The checks, on the big particles (`big_um`),
     BL7C's order before any pattern inside particles is called dichroism:
@@ -608,29 +618,35 @@ def shift(ctx: Context, p: ShiftParams) -> ShiftResult:
     present[0] = False
     inside = shiftfit.whole_inside(lab, valid, field)
     deq = shiftfit.d_eq(lab, voxel_um)
-    ctx.progress(0.02, "geometry")
-    g = shiftfit.geometry(lab)
-    m, labm, depth = g["mask"], g["lab"], g["depth"]
-    fb = shiftfit.per_bin4(voxel_um)
-    rim_vox, shell = shiftfit.RIM_VOX * fb, (shiftfit.SHELL_VOX[0] * fb, shiftfit.SHELL_VOX[1] * fb)
-    V = np.empty((len(E), int(m.sum())), np.float32)
-    first = None
-    for i, k in enumerate(keys):
-        ctx.progress(0.05 + 0.25 * i / len(E), f"reading {E[i]:g} eV")
-        v = _read(path, k, 0)
-        V[i] = v[m]
-        if i == 0:
-            first = v
+    size = np.bincount(lab.ravel(), minlength=n)
     # Density: the first energy's grey with the air at 0, by chem.correct's air rule on its stack.
+    first = _read(path, keys[0], 0)
     gap, least, lean = air or (planeair.gap_vox(voxel_um), planeair.min_vox(voxel_um), None)
     around = planeair.air_mask(lab, valid, gap, field)
     try:
-        rho_grey = planeair.zeroed(first, around, least, planeair.slope(lab, first, around, least)[0] if lean is None else lean)[0][m]
+        grey = planeair.zeroed(first, around, least, planeair.slope(lab, first, around, least)[0] if lean is None else lean)[0]
     except ValueError:
-        rho_grey = first[m]
-    del first
-    counted = shiftfit.counted(labm, rho_grey, n, table_ncm(p.table, n))
+        grey = first
+    ncm, on = table_ncm(p.table, n), lab > 0
+    filled = shiftfit.filled(lab[on], grey[on], n, ncm)
+    counted = filled & ncm
+    # A label with nothing under it is air from here on: not mapped, no neighbour, no part of the depth below the particles' surface.
+    shown = inside & filled
     big = inside & counted & (deq >= p.big_um)
+    lab = np.where(filled[lab], lab, 0)
+    ctx.progress(0.03, "geometry")
+    g = shiftfit.geometry(lab, n)
+    m, labm, depth = g["mask"], g["lab"], g["depth"]
+    rho_grey = grey[m]
+    del grey
+    fb = shiftfit.per_bin4(voxel_um)
+    rim_vox, shell = shiftfit.RIM_VOX * fb, (shiftfit.SHELL_VOX[0] * fb, shiftfit.SHELL_VOX[1] * fb)
+    V = np.empty((len(E), int(m.sum())), np.float32)
+    V[0] = first[m]
+    del first
+    for i, k in enumerate(keys[1:], start=1):
+        ctx.progress(0.05 + 0.25 * i / len(E), f"reading {E[i]:g} eV")
+        V[i] = _read(path, k, 0)[m]
     if p.template is not None:
         at = np.array(p.template_ev if p.template_ev is not None else E, float)
         T, _ = shiftfit.template(at, np.array(p.template, float)[:, None])
@@ -655,7 +671,7 @@ def shift(ctx: Context, p: ShiftParams) -> ShiftResult:
     del V
     ctx.progress(0.9, "checks")
     dip = shiftfit.surface_dipole(d, g, big, shell, interior=shiftfit.INTERIOR_VOX * fb)
-    every = shiftfit.every_dipole(d, g, present & (deq >= p.big_um), {"whole": inside, "cut": ~inside}, shell)
+    every = shiftfit.every_dipole(d, g, present & (deq >= p.big_um), {"whole": shown, "cut": filled & ~inside}, shell)
     df = shiftfit.fitted(d)
     ib = big[labm] & (depth >= rim_vox)
     medp = shiftfit.medians(rho_grey[ib], labm[ib], np.flatnonzero(big), n)
@@ -676,7 +692,7 @@ def shift(ctx: Context, p: ShiftParams) -> ShiftResult:
         pattern = shiftfit.motion_pattern(d, g, big, voxel_um, moved[0][..., 0], moved[1], edge)
     again = (lambda raw: shiftfit.motion_pattern(raw, g, big, voxel_um, moved[0][..., 0], moved[1], edge)) if pattern is not None else None  # noqa: E731
     raw_slope = _raw_slope(ctx.project, p.series, p.table, valid, m, again) if p.corrected else None
-    mapped = inside[labm]
+    mapped = shown[labm]
     ctx.progress(0.93, "contact")
     other, own_depth = shiftfit.contact(lab, voxel_um)
     om, wm = other[m], own_depth[m].astype(np.float32)
@@ -697,12 +713,14 @@ def shift(ctx: Context, p: ShiftParams) -> ShiftResult:
         template_from="own" if own else p.template_from,
         voxels=int(mapped.sum()),
         failed=float(shiftfit.failed(d[mapped]).mean()) if mapped.any() else 0.0,
-        particles=int(inside.sum()),
+        particles=int(shown.sum()),
         dropped_particles=int((present & ~inside).sum()),
-        dropped_voxels=int((~mapped).sum()),
+        dropped_voxels=int(size[present & ~inside].sum()),
         voxel_dE_ev=tuple(float(x) for x in np.percentile(good_d, (1, 50, 99))) if good_d.size else None,
         big=int(big.sum()),
         not_counted=int((inside & ~counted).sum()),
+        empty=int((inside & ~filled).sum()),
+        empty_voxels=int(size[inside & ~filled].sum()),
         interior_dE_ev=float(np.median(finite(it))) if finite(it).size else None,
         interior_sd_ev=float(np.std(finite(it))) if finite(it).size else None,
         rim_minus_deep_ev=float(np.median(finite(rim - deep_))) if finite(rim - deep_).size else None,
@@ -743,6 +761,7 @@ def shift(ctx: Context, p: ShiftParams) -> ShiftResult:
         out["label"] = labs
         out["d_eq"] = deq[labs]
         out["inside"] = inside[labs].astype(np.uint8)
+        out["mapped"] = shown[labs].astype(np.uint8)
         out["z"], out["y"], out["x"] = (g["com"][labs, q] for q in range(3))
         for k, x in parts.items():
             out[f"dE_{k}"] = x[labs]
