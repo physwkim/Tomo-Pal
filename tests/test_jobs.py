@@ -426,7 +426,7 @@ def test_a_jobs_reaper_calls_nothing_the_next_test_patched(tmp_path):
          str(Path(__file__).with_name("late_reaper.py"))],
         capture_output=True, text=True,
     )
-    assert r.returncode == 0, r.stdout
+    assert r.returncode == 0, r.stdout + r.stderr
 
 
 def test_cancel_refuses_a_pid_that_is_not_the_jobs(project, sleeper):
