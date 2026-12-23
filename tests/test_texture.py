@@ -227,9 +227,10 @@ def test_no_out_is_named_as_a_series_file(project, run_job):
         (project.work_dir / "artifacts/u_stack.h5").symlink_to(project.work_dir / "big/u_stack.h5")
         (project.work_dir / "x2.h5").symlink_to(project.work_dir / "artifacts/w_stack.h5")
         (project.work_dir / "artifacts/z_stack.h5").symlink_to(project.work_dir / "artifacts/z_stack.h5")
+        (project.work_dir / "artifacts/Y_STACK.h5").symlink_to(project.work_dir / "big/y.h5")
     except OSError:
         pytest.skip("no links here")
-    for out in ("arts/v_stack.h5", "arts/u_stack.h5", "artifacts/u_stack.h5", "big/u_stack.h5", "x2.h5"):
+    for out in ("arts/v_stack.h5", "arts/u_stack.h5", "artifacts/u_stack.h5", "big/u_stack.h5", "x2.h5", "big/y.h5", "BIG/y.h5"):
         with pytest.raises(Refused, match=r"where energy\.stack keeps a series' file"):
             dispatch.validate(REGISTRY["export.mip"], {**mip, "out": out}, project)
     # Said by the series' file, which the path given may not name.
