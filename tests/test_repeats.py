@@ -337,14 +337,17 @@ def test_only_a_step_that_reads_energy_stacks_stack_asks_how_the_layer_lies(stac
 def test_a_label_with_nothing_under_it_counts_toward_no_same_place_share(stacked, run_job, monkeypatch):  # noqa: F811
     # No particle is big: the share is read on every particle with material under it, never on faint smear that seldom finds itself.
     project, box = stacked
-    table, _ = _table(project, box, fourth="smear")
+    table, lab = _table(project, box, fourth="smear")
     _measured_again(project, "again", LAYER, BEAD)
     monkeypatch.setattr(repeats, "BIG_UM", 1e3)
     r = run_job(project, "chem.place", {"series": "s", "table": table, "z_margin_um": 0.0, "repeat": "again"})
     assert [e.matched for e in r.scans] == [1.0] * len(EV)
     # Nor is it a particle that moves, or a neighbour another takes the median of.
-    with h5py.File(r.artifacts[0], "r") as f:
+    with h5py.File(r.artifacts[0], "r") as f, h5py.File(project.work_dir / "artifacts/s_stack.h5", "r") as g:
         assert not f["source"][:, 4].any() and not f["shift"][:, 4].any()
+        # It owns no cell either: the bead's edge it touches moves with the bead, as without it.
+        k, m = f"{8350.0:.2f}", (lab == 4) & (f["covered"][()] > 0)
+        assert m.any() and np.sqrt(np.mean((g[f"reconstructions/{k}"][()] - f[f"reconstructions/{k}"][()])[m] ** 2)) < 0.035
 
 
 @pytest.mark.slow

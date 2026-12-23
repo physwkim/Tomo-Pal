@@ -229,15 +229,16 @@ def place(ctx: Context, p: PlaceParams) -> PlaceResult:
     d_um = shiftfit.d_eq(s.lab, s.voxel_um)
     present = np.bincount(s.lab.ravel(), minlength=n) > 0
     present[0] = False
-    ids = np.flatnonzero(present)
+    solid = present & s.filled
+    ids = np.flatnonzero(solid)
     com = np.full((n, 3), np.nan)
     if n > 1:
         com[1:] = np.array(ndimage.center_of_mass(s.lab > 0, s.lab, np.arange(1, n)))
-    own, rest = drift.cells(s.lab, s.inside, s.valid)
+    # A label with nothing under it is air: no cell of its own, which would keep the edge of the particle it touches where it was.
+    own, rest = drift.cells(np.where(solid[s.lab], s.lab, 0), s.inside, s.valid)
     zones = own + rest
     fb = shiftfit.per_bin4(s.voxel_um)
     smax = p.max_shift_vox if p.max_shift_vox is not None else drift.MAX_SHIFT_UM / s.voxel_um
-    solid = present & s.filled
     big = solid & (d_um >= repeats.BIG_UM)
     big = big if big.any() else solid
     workers = max(1, min(PLACING, PLACING * PLACING_VOXELS // s.lab.size))
