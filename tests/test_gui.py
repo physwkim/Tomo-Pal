@@ -1310,6 +1310,11 @@ def test_chemistry_shows_a_fits_box_in_3d_coloured_as_its_map(app, chem_win):
         layers.remove(other)
     layers["e50 before"].name = "e50"
     drawn_as("e50", "e50", *ch.e50, gamma=0.7)
+    # A rename of no map's name draws nothing.
+    n = len(draws)
+    layers["Edge jump"].name = "jump"
+    layers["jump"].name = "Edge jump"
+    assert len(draws) == n
     # A second view takes the first one's place.
     by_hand(ch.view3d)
     pump(app, 0.2)

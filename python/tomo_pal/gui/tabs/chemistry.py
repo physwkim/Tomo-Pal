@@ -450,7 +450,14 @@ class ChemistryTab(Tab):
             return
         for event in (layer.events.colormap, layer.events.gamma):
             event.connect(lambda _: self._redraw_3d(layer.name))
-        layer.events.name.connect(lambda _: [self._redraw_3d(n) for n in ENERGIES])
+        was = [layer.name]
+
+        def renamed(_) -> None:
+            for name in {was[0], layer.name}:
+                self._redraw_3d(name)
+            was[0] = layer.name
+
+        layer.events.name.connect(renamed)
         self._redraw_3d(layer.name)
 
     def _redraw_3d(self, name: str) -> None:
