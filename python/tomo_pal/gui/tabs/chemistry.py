@@ -419,6 +419,7 @@ class ChemistryTab(Tab):
             if name in ENERGIES:  # set once: one picked in its controls stays from slice to slice and fit to fit
                 layer.colormap = colormaps.MAP
                 layer.events.colormap.connect(lambda _: self._redraw_3d())
+                self._redraw_3d()  # made again after its user deleted it: as it is made
         span = self._span(name)
         if span is not None:
             layer.contrast_limits = span
