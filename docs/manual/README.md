@@ -44,7 +44,8 @@ agent가 `project_open`으로 같은 `project.toml`을 만들면 창이 닫히�
   `finals n/m`은 group의 scan 중 최종 volume이 있는 수이고, **Next: …** 버튼은
   다음에 할 탭으로 이동한다(center·tilt 미정이면 Align, 최종 volume이 없으면
   Batch, z band 미정이면 Volume, XANES에서 정합이 없으면 Energy, 피팅이 없으면
-  Chemistry, 다 되면 Export). 버튼 글자에는 그 탭에서 할
+  Chemistry, 다 되면 Export). 같은 자리를 다시 잰 series는 `chem.place`로 첫 측정에
+  올리고 나면 정합도 피팅도 묻지 않는다. 버튼 글자에는 그 탭에서 할
   일이 붙는다(`Next: Align — decide center and tilt`).
 - **탭**: Data → Raw → Align → Energy → Preview → Batch → Volume → Chemistry →
   Export 순서로 진행한다. Energy와 Chemistry는 XANES 프로젝트에만 보인다.

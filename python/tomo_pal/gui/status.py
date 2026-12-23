@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from tomo_pal import Refused
 from tomo_pal.ops.chem import fit_holds, fits
 from tomo_pal.ops.energy import registration
+from tomo_pal.ops.source import repeat_path
 from tomo_pal.project import TILTED, Decision, Geometry, Group, Project, Scan
 from tomo_pal.scans import final_of
 
@@ -49,11 +50,18 @@ def finals(project: Project, group: Group) -> tuple[int, int]:
     return done, len(members)
 
 
+def _series(project: Project, group: Group) -> set[str]:
+    """The energy series of the group's scans, but those placed on another of
+    them as a repeat (chem.place), which is neither registered nor fitted."""
+    names = {s.series for s in project.data.scan if s.group == group.name and s.series is not None}
+    return {t for t in names if not any(repeat_path(project, s, t).is_file() for s in names - {t})}
+
+
 def registered(project: Project, group: Group) -> bool:
-    """Whether every energy series of the group's scans is registered whole,
-    and its registration still holds."""
+    """Whether every energy series of the group's scans (`_series`) is
+    registered whole, and its registration still holds."""
     scans = project.data.scan
-    for series in {s.series for s in scans if s.group == group.name and s.series is not None}:
+    for series in _series(project, group):
         try:
             reg = registration(project, series)
         except (OSError, KeyError, ValueError):  # one that does not read is none
@@ -65,10 +73,9 @@ def registered(project: Project, group: Group) -> bool:
 
 
 def fitted(project: Project, group: Group) -> bool:
-    """Whether every energy series of the group's scans has a fit of its
-    stack as that stands."""
-    scans = project.data.scan
-    series = {s.series for s in scans if s.group == group.name and s.series is not None}
+    """Whether every energy series of the group's scans (`_series`) has a
+    fit of its stack as that stands."""
+    series = _series(project, group)
     try:
         return all(any(fit_holds(project, f) for f in fits(project, s)) for s in series)
     except (OSError, KeyError, ValueError):  # a fit that does not read holds for none
@@ -115,7 +122,7 @@ def status(project: Project, group: Group | None) -> GroupStatus:
     elif n < m:
         nxt = "Batch", "reconstruct the finals"
     elif energy is not None and not registered(project, group):
-        nxt = "Energy", "register the energies to the reference"
+        nxt = "Energy", "register the energies to the reference, or place a run measured again on the first (chem.place)"
     elif energy is not None and not fitted(project, group):
         nxt = "Chemistry", "fit the spectra"
     else:

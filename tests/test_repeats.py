@@ -344,6 +344,20 @@ def test_a_label_with_nothing_under_it_counts_toward_no_same_place_share(stacked
 
 
 @pytest.mark.slow
+def test_a_placed_repeat_asks_for_no_registration_of_its_own(stacked, run_job):  # noqa: F811
+    from tomo_pal.gui import status
+
+    project, box = stacked
+    table, _ = _table(project, box)
+    tags, _ = _measured_again(project, "again", LAYER, BEAD)
+    run(project, "scan.assign_group", tags=tags, group="g")
+    group = lambda: next(g for g in project.reload().group if g.name == "g")  # noqa: E731
+    assert not status.registered(project, group())
+    run_job(project, "chem.place", {"series": "s", "table": table, "z_margin_um": 0.0, "repeat": "again"})
+    assert status.registered(project, group())
+
+
+@pytest.mark.slow
 def test_three_measurements_agree_and_one_reconstructed_at_another_grey_does_not(stacked, run_job, monkeypatch):  # noqa: F811
     project, box = stacked
     table, lab = _table(project, box)
