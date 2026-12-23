@@ -786,7 +786,7 @@ def test_energy_registers_a_series_to_the_reference_and_shows_what_each_energy_m
     win.on_project()
     g = p.data.group[0]
     assert (status.status(p, g).next_tab, status.status(p, g).next_why) == (
-        "Energy", "register the energies to the reference, or place a run measured again on the first (chem.place)",
+        "Energy", "register the energies to the reference",
     )
     assert energy.register_all.text() == "Register all to 8333.00 eV"
     assert _control(_remote(app, win, "controls", scope="Energy"), "Register all to the reference")["kind"] == "button"

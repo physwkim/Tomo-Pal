@@ -23,6 +23,7 @@ from tomo_pal.ops.energy import Registered, _carried, _Reference, _stamp, regist
 from tomo_pal.ops.energy import stacked as stacked_of
 from tomo_pal.ops.place import PlaceParams, RepeatsParams
 from tomo_pal.ops.registry import REGISTRY
+from tomo_pal.project import ZBand
 
 
 def test_repeats_weigh_by_their_air_and_only_where_they_cover():
@@ -355,6 +356,14 @@ def test_a_placed_repeat_asks_for_no_registration_of_its_own(stacked, run_job): 
     assert not status.registered(project, group())
     run_job(project, "chem.place", {"series": "s", "table": table, "z_margin_um": 0.0, "repeat": "again"})
     assert status.registered(project, group())
+    # The first run placed on the repeat too: either may be the first, so both are asked for.
+    on = source.repeat_path(project, "again", "s")
+    on.parent.mkdir(parents=True, exist_ok=True)
+    on.write_bytes(b"")
+    assert not status.registered(project, group())
+    # A laminography group of two series: Energy names the other way for a run measured again (once the fixture's band is decided).
+    project.commit(lambda f: setattr(next(g for g in f.group if g.name == "g"), "z_band", ZBand(z=(4, 28), bin=2, tilt_deg=20.0, depth=32)))
+    assert status.status(project, group()).next_why.endswith(", or place a run measured again on the first (chem.place)")
 
 
 @pytest.mark.slow

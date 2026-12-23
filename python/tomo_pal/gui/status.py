@@ -52,9 +52,12 @@ def finals(project: Project, group: Group) -> tuple[int, int]:
 
 def _series(project: Project, group: Group) -> set[str]:
     """The energy series of the group's scans, but those placed on another of
-    them as a repeat (chem.place), which is neither registered nor fitted."""
+    them as a repeat (chem.place), which is neither registered nor fitted.
+    One that others are placed on is a first run however it was placed
+    itself: two placed each on the other are both asked for."""
     names = {s.series for s in project.data.scan if s.group == group.name and s.series is not None}
-    return {t for t in names if not any(repeat_path(project, s, t).is_file() for s in names - {t})}
+    placed = {(s, t) for s in names for t in names - {s} if repeat_path(project, s, t).is_file()}
+    return {t for t in names if not any(r == t for _, r in placed) or any(s == t for s, _ in placed)}
 
 
 def registered(project: Project, group: Group) -> bool:
@@ -122,7 +125,8 @@ def status(project: Project, group: Group | None) -> GroupStatus:
     elif n < m:
         nxt = "Batch", "reconstruct the finals"
     elif energy is not None and not registered(project, group):
-        nxt = "Energy", "register the energies to the reference, or place a run measured again on the first (chem.place)"
+        again = geo.kind in TILTED and len({s.series for s in mine if s.series is not None}) > 1
+        nxt = "Energy", "register the energies to the reference" + (", or place a run measured again on the first (chem.place)" if again else "")
     elif energy is not None and not fitted(project, group):
         nxt = "Chemistry", "fit the spectra"
     else:
