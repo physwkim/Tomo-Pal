@@ -48,7 +48,7 @@ from vispy.gloo.gl import _gl2
 
 from tomo_pal import Exists, TomoPalError, _core, dispatch, gpus, jobs, launch, remote, scans
 from tomo_pal.artifacts import load_h5, save_h5
-from tomo_pal.gui import prompts, status
+from tomo_pal.gui import colormaps, prompts, status
 from tomo_pal.gui.actions import ACTIONS, RunOpDialog
 from tomo_pal.gui.form import ParamsForm
 from tomo_pal.gui.prompts import by_hand
@@ -1720,6 +1720,14 @@ def test_a_tree_name_too_long_for_the_dock_is_cut_in_its_middle_and_whole_in_its
     assert win.treeProject.textElideMode() == qt.Qt.ElideMiddle
     items = [i for i in win.tree._items() if _key(i) is not None]
     assert items and all(i.toolTip(0) == i.text(0) for i in items)
+
+
+def test_coolwarm_is_among_the_colormaps_a_layer_can_take():
+    from napari.utils.colormaps import AVAILABLE_COLORMAPS
+
+    AVAILABLE_COLORMAPS.pop("coolwarm", None)  # napari makes it only when first asked for by name
+    colormaps.register()
+    assert {"coolwarm", "hsv_r2g", "hsv_r2b"} <= set(AVAILABLE_COLORMAPS)
 
 
 def test_the_tree_lists_the_artifacts_in_a_series_folder_too(win):
