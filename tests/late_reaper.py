@@ -1,6 +1,6 @@
 """Two tests for test_jobs.py to run, in this order, in a pytest of their
 own: the first returns with its job's reaper held, and the second finds it
-ended, as it would otherwise call what the second patched."""
+ended, as a reaper still running calls what the next test patched."""
 
 import sys
 import threading
@@ -31,5 +31,6 @@ def test_a_job_whose_reaper_is_held(project, monkeypatch):
 
 
 def test_the_next_test_finds_it_ended():
+    alive = [t for t in reapers if t.is_alive()]
     release.set()
-    assert reapers and not any(t.is_alive() for t in reapers)
+    assert reapers and not alive
