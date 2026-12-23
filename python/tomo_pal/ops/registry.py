@@ -88,7 +88,11 @@ def series_file_of(project: Project, path: Path) -> str | None:
     for at in (named.parent.resolve() / named.name, real):
         if str(at.parent).casefold() == str(art).casefold() and (by := _series_op(at.name)) is not None:
             return by
-    links = (e for e in art.iterdir() if e.is_symlink()) if art.is_dir() else ()
+    try:
+        with os.scandir(art) as entries:  # DirEntry knows a link without a stat of its own
+            links = [Path(e.path) for e in entries if e.is_symlink()]
+    except OSError:  # none yet, or not to be listed: no op writes in it either
+        links = []
     return next((by for e in links if (by := _series_op(e.name)) is not None and _opens(e, real)), None)
 
 
