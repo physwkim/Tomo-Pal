@@ -1256,6 +1256,17 @@ def test_step_0_reads_the_layer_along_the_particles_plane_whatever_the_air_takes
 
 
 @pytest.mark.slow
+def test_step_0_reads_no_label_with_nothing_under_it(stacked, run_job, monkeypatch):  # noqa: F811
+    # Faint smear labelled beside the layer is air, as chem.shift reads it: a plane through particles few enough to lean by chance takes it in.
+    project, box = stacked
+    table, _ = _table(project, box, fourth="smear")
+    seen, layer = [], planeair.layer
+    monkeypatch.setattr(planeair, "layer", lambda labels, *a, **k: seen.append(np.unique(labels).tolist()) or layer(labels, *a, **k))
+    run_job(project, "chem.correct", {"series": "s", "table": table, "z_margin_um": 0.0})
+    assert seen == [[0, 1, 2, 3]]
+
+
+@pytest.mark.slow
 def test_a_planted_shift_of_one_energy_is_moved_back(stacked, run_job):  # noqa: F811
     # The whole stack of one energy 1 voxel down in z: chem.correct measures it on every particle
     # and writes that energy as it writes the unshifted stack's.
