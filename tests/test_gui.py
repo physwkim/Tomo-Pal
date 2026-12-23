@@ -1214,21 +1214,24 @@ def test_chemistry_shows_a_fits_box_in_3d_coloured_as_its_map(app, chem_win):
     assert v.isVisible() and v.box == ((8, 20), (17, 30), (43, 56)) and v.bin == 1
     # The box alone, clear outside the mask and 0.1..1 across the tab's marks inside.
 
-    def drawn_as_the_marks():
+    def drawn_as(name, key, lo, hi, cmap="hsv_r2g"):
         drawn = np.asarray(v.volume._last_data)
         with h5py.File(ch.path, "r") as h:
-            wl = h["peak_energies"][8:20, 17:30, 43:56]
-        inside = np.isfinite(wl)
-        assert drawn.shape == wl.shape and inside.any() and not drawn[~inside].any()
-        want = 0.1 + 0.9 * np.clip((wl[inside] - ch.marks[0]) / (ch.marks[2] - ch.marks[0]), 0, 1)
+            e = h[key][8:20, 17:30, 43:56]
+        inside = np.isfinite(e)
+        assert drawn.shape == e.shape and inside.any() and not drawn[~inside].any()
+        want = 0.1 + 0.9 * np.clip((e[inside] - lo) / (hi - lo), 0, 1)
         assert drawn[inside] == pytest.approx(want, abs=1e-5)
-        assert v.said.text().startswith(f"White-line energy, hsv_r2g from {ch.marks[0]:.1f} to {ch.marks[2]:.1f} eV")
+        assert v.said.text().startswith(f"{name}, {cmap} from {lo:.1f} to {hi:.1f} eV")
+
+    def drawn_as_the_marks():
+        drawn_as("White-line energy", "peak_energies", ch.marks[0], ch.marks[2])
 
     drawn_as_the_marks()
     # The white line's range, dragged on the histogram or set on its layer, is the 3D view's.
     lo = (ch.marks[0] + ch.marks[2]) / 2
     ch.hist.sigPlotSignal.emit(prepareMarkerSignal("markerMoved", "left", "start", "marker", True, False, (lo, 0)))
-    assert (v.lo, v.hi) == (lo, ch.marks[2])
+    assert ch.marks[0] == lo
     drawn_as_the_marks()
     # Close together the lines' names would overlap on the plot: the title names them by color.
     assert [m.getText() for m in ch.hist.getItems() if isinstance(m, MarkerBase)] == [""] * 3
@@ -1238,7 +1241,8 @@ def test_chemistry_shows_a_fits_box_in_3d_coloured_as_its_map(app, chem_win):
     start = next(m for m in ch.hist.getItems() if isinstance(m, MarkerBase) and m.getName() == "start")
     assert start.getConstraint()(stop + 5, 0) == (pytest.approx(stop - 0.01), 0)
     ch.hist.sigPlotSignal.emit(prepareMarkerSignal("markerMoved", "left", "start", "marker", True, False, (stop + 5, 0)))
-    assert ch.marks[0] == pytest.approx(stop - 0.01) and (v.lo, v.hi) == (ch.marks[0], stop)
+    assert ch.marks[0] == pytest.approx(stop - 0.01) and ch.marks[2] == stop
+    drawn_as_the_marks()
     ch.hist.sigPlotSignal.emit(prepareMarkerSignal("markerMoved", "left", "stop", "marker", True, False, (lo - 5, 0)))
     assert ch.marks[2] == pytest.approx(ch.marks[0] + 0.01)
     assert tuple(win.tabs["Chemistry"].view.model.layers["White-line energy"].contrast_limits) == (ch.marks[0], ch.marks[2])
@@ -1247,32 +1251,41 @@ def test_chemistry_shows_a_fits_box_in_3d_coloured_as_its_map(app, chem_win):
     drawn_as_the_marks()
     v.cut.setCurrentText("above a z slice")
     assert v.at.value() == 14 and v.volume.clipping_planes.tolist() == [[[0.0, 0.0, 6.0], [0.0, 0.0, 1.0]]]
+    # e50 in its own layer's range and colours, not the white line's.
     v.map.setCurrentText("e50")
-    assert v.said.text().startswith("e50, ")
+    assert ch.e50 is not None and ch.e50[1] < ch.marks[0]
+    drawn_as("e50", "e50", *ch.e50)
+    ch.view.model.layers.selection.active = ch.view.model.layers["e50"]
+    ch.range.setText(f"{ch.e50[0] - 1:.2f}, {ch.e50[1] + 1:.2f}")
+    ch.range.editingFinished.emit()
+    drawn_as("e50", "e50", *ch.e50)
+    ch.view.model.layers["e50"].colormap = "coolwarm"
+    drawn_as("e50", "e50", *ch.e50, cmap="coolwarm")
+    v.map.setCurrentText("White-line energy")
+    drawn_as_the_marks()
     # A second view takes the first one's place.
     by_hand(ch.view3d)
     pump(app, 0.2)
     assert ch.volume is not v and ch.volume.isVisible() and not shiboken6.isValid(v)
-    # In the colours of the White-line layer, as it opens or as picked on it.
+    # In the colours of the White-line layer, as it opens or as picked on it while open.
     from napari.utils.colormaps import ensure_colormap
 
     top = lambda w: np.asarray(w.volume.cmap.colors.rgba)[-1, :3]  # noqa: E731
-    assert ch.volume.colors.name == "hsv_r2g" and top(ch.volume) == pytest.approx(colormaps.hsv_ramp(0.33)[-1, :3], abs=1e-3)
+    assert top(ch.volume) == pytest.approx(colormaps.hsv_ramp(0.33)[-1, :3], abs=1e-3)
     ch.view.model.layers["White-line energy"].colormap = "coolwarm"
-    by_hand(ch.view3d)
-    pump(app, 0.2)
-    assert ch.volume.colors.name == "coolwarm" and top(ch.volume) == pytest.approx(ensure_colormap("coolwarm").map(np.array([1.0]))[0, :3], abs=1e-3)
+    assert top(ch.volume) == pytest.approx(ensure_colormap("coolwarm").map(np.array([1.0]))[0, :3], abs=1e-3)
     # Another fit shown: the view of this one closes, and the new marks color no view.
     v, other = ch.volume, ch.path.with_name("s_chem_fit_wl_other.h5")
     other.write_bytes(ch.path.read_bytes())
     win.on_project()
     pump(app, 0.2)
     assert ch.path == other and ch.volume is None and not shiboken6.isValid(v)
-    was = (v.lo, v.hi)
     ch.hist.sigPlotSignal.emit(prepareMarkerSignal("markerMoved", "left", "start", "marker", True, False, (lo, 0)))
+    ch.view.model.layers.selection.active = ch.view.model.layers["White-line energy"]
     ch.range.setText(f"{lo - 1}, {lo + 1}")
     ch.range.editingFinished.emit()
-    assert (v.lo, v.hi) == was and ch.marks[0] == lo - 1
+    ch.view.model.layers["e50"].colormap = "hsv_r2b"
+    assert ch.volume is None and ch.marks[0] == lo - 1
 
 
 def _fit_of(path, box, shape):
@@ -1290,7 +1303,7 @@ def _fit_of(path, box, shape):
 def test_a_fits_box_thinner_than_its_3d_views_cubes_is_drawn_whole(app, tmp_path):
     from tomo_pal.gui.charge3d import Charge3D
 
-    v = Charge3D(_fit_of(tmp_path / "fit.h5", ((2, 3), (0, 600), (10, 610)), (4, 600, 610)), 8340.0, 8360.0)
+    v = Charge3D(_fit_of(tmp_path / "fit.h5", ((2, 3), (0, 600), (10, 610)), (4, 600, 610)), lambda _: (8340.0, 8360.0, "hsv_r2g"))
     v.show()
     pump(app, 0.2)
     # One slice, not binned away with the 600 either side of it.
@@ -1309,7 +1322,7 @@ def test_a_fits_box_thinner_than_its_3d_views_cubes_is_drawn_whole(app, tmp_path
 def test_the_3d_views_screenshot_is_a_png_whatever_its_name_and_a_failed_save_is_said(app, tmp_path, monkeypatch):
     from tomo_pal.gui.charge3d import Charge3D
 
-    v = Charge3D(_fit_of(tmp_path / "fit.h5", ((0, 2), (0, 2), (0, 2)), (2, 2, 2)), 8340.0, 8360.0)
+    v = Charge3D(_fit_of(tmp_path / "fit.h5", ((0, 2), (0, 2), (0, 2)), (2, 2, 2)), lambda _: (8340.0, 8360.0, "hsv_r2g"))
     v.show()
     pump(app, 0.2)
     for name in ("shot", "shot.v2"):
@@ -1331,7 +1344,7 @@ def test_a_screenshot_replaces_the_png_it_names_only_on_its_users_yes_and_an_age
     wd, asked = win.project.work_dir, []
     kept = wd / "kept.png"
     kept.write_bytes(b"the user's")
-    v = Charge3D(_fit_of(tmp_path / "fit.h5", ((0, 2), (0, 2), (0, 2)), (2, 2, 2)), 8340.0, 8360.0)
+    v = Charge3D(_fit_of(tmp_path / "fit.h5", ((0, 2), (0, 2), (0, 2)), (2, 2, 2)), lambda _: (8340.0, 8360.0, "hsv_r2g"))
     # The dialog asked of "kept", which does not exist; the png is what would be written.
     monkeypatch.setattr(qt.QFileDialog, "getSaveFileName", lambda *a: (str(wd / "kept"), ""))
     monkeypatch.setattr(qt.QMessageBox, "question", lambda parent, title, q: asked.append(q) or qt.QMessageBox.No)

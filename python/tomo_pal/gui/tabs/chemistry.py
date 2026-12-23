@@ -418,6 +418,7 @@ class ChemistryTab(Tab):
             layer.events.contrast_limits.connect(lambda _, name=name: self._limits(name))
             if name in ENERGIES:  # set once: one picked in its controls stays from slice to slice and fit to fit
                 layer.colormap = colormaps.MAP
+                layer.events.colormap.connect(lambda _: self._redraw_3d())
         span = self._span(name)
         if span is not None:
             layer.contrast_limits = span
@@ -430,16 +431,24 @@ class ChemistryTab(Tab):
             return self.marks[0], self.marks[2]
         return self.e50 if name == "e50" else None
 
+    def _look(self, name: str) -> tuple[float, float, str] | None:
+        """Energy layer `name`'s range and colormap, as the 3D view colours it."""
+        span, layers = self._span(name), self.view.model.layers
+        return None if span is None else (*span, layers[name].colormap.name if name in layers else colormaps.MAP)
+
+    def _redraw_3d(self) -> None:
+        if self.volume is not None:
+            self.volume.draw()
+
     def _set_span(self, name: str, lo: float, hi: float) -> None:
         if name == "White-line energy":
             self.marks[0], self.marks[2] = lo, hi
             self._draw_hist()
-            if self.volume is not None:
-                self.volume.set_range(lo, hi)
         else:
             self.e50 = (lo, hi)
         self.view.model.layers[name].contrast_limits = (lo, hi)
         self._say_range()
+        self._redraw_3d()
 
     def _limits(self, name: str) -> None:
         """An energy layer's contrast set in its controls is its range."""
@@ -555,8 +564,7 @@ class ChemistryTab(Tab):
         if self.path is not None and event["label"] != "split":
             self.view.model.layers["White-line energy"].contrast_limits = (self.marks[0], self.marks[2])
             self._say_range()
-            if self.volume is not None:
-                self.volume.set_range(self.marks[0], self.marks[2])
+            self._redraw_3d()
 
     def _said_split(self) -> None:
         cum = np.concatenate([[0], np.cumsum(self.counts)])
@@ -687,9 +695,7 @@ class ChemistryTab(Tab):
             return
         # The one window: a fit's box of a wide stack holds the GPU's memory twice over otherwise.
         self._close_3d()
-        layers = self.view.model.layers
-        colors = layers["White-line energy"].colormap.name if "White-line energy" in layers else colormaps.MAP
-        self.volume = Charge3D(self.path, self.marks[0], self.marks[2], colors, self)
+        self.volume = Charge3D(self.path, self._look, self)
         self.volume.destroyed.connect(partial(self._deleted_3d, self.volume))
         self.volume.show()
 
