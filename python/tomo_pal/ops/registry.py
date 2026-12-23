@@ -7,6 +7,7 @@ through `tomo_pal.dispatch`.
 from __future__ import annotations
 
 import importlib
+import os
 import pkgutil
 import re
 from dataclasses import dataclass
@@ -76,11 +77,16 @@ def series_file(project: Project, series: str, name: str) -> Path:
 
 
 def series_file_of(project: Project, path: Path) -> str | None:
-    """The op whose file of some series real path `path` is named as
-    (`SERIES_FILES`); None for a path named as none."""
-    if path.parent != (project.work_dir / "artifacts").resolve():
-        return None
-    return next((by for k, by in SERIES_FILES.items() if fnmatchcase(path.name, f"*_{k}.h5")), None)
+    """The op whose file of some series `path` is named as (`SERIES_FILES`),
+    as named or where its links lead; None for a path named as none."""
+    art = project.work_dir / "artifacts"
+    dirs = {Path(os.path.abspath(art)), art.resolve()}
+    named = Path(os.path.abspath(path))
+    for at in (named, named.parent.resolve() / named.name, named.resolve()):
+        by = next((by for k, by in SERIES_FILES.items() if fnmatchcase(at.name, f"*_{k}.h5")), None)
+        if at.parent in dirs and by is not None:
+            return by
+    return None
 
 
 def _range(z: tuple[int, int]) -> tuple[int, int]:

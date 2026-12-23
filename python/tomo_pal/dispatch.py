@@ -479,9 +479,10 @@ def _resolve_outputs(op: Op, p: Params, project: Project) -> Params:
         names = op.default_out(p, project)
         p = p.model_copy(update={k: names[k] for k in unset})
     upd = {k: write_target(project, getattr(p, k), k) for k in op.path_fields(_Out)}
-    for k, path in upd.items():
-        if (by := series_file_of(project, path)) is not None:
-            raise Refused(f"{k}: {path} is named as {by}'s file of a series: give another {k}")
+    for k in upd:
+        named = project.work_dir / getattr(p, k)
+        if (by := series_file_of(project, named)) is not None:
+            raise Refused(f"{k}: {os.path.abspath(named)} is named as {by}'s file of a series: give another {k}")
     return p.model_copy(update={k: str(path) for k, path in upd.items()})
 
 
