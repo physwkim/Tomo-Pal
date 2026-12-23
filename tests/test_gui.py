@@ -1272,8 +1272,9 @@ def test_chemistry_shows_a_fits_box_in_3d_coloured_as_its_map(app, chem_win):
     drawn_as("e50", "e50", *ch.e50, cmap="coolwarm")
     ch.view.model.layers["e50"].gamma = 0.5
     drawn_as("e50", "e50", *ch.e50, cmap="coolwarm", gamma=0.5)
-    # Deleted in the layer list and made again by the next slice: as it is made.
+    # Deleted in the layer list, and made again by the next slice: as it is made.
     ch.view.model.layers.remove("e50")
+    drawn_as("e50", "e50", *ch.e50)
     ch.z.setValue(ch.z.value() + 1)
     drawn_as("e50", "e50", *ch.e50)
     v.map.setCurrentText("White-line energy")

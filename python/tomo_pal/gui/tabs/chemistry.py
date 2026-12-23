@@ -72,6 +72,8 @@ class ChemistryTab(Tab):
         self.view = self.viewer("map")
         self.view.model.mouse_drag_callbacks.append(self._press)
         self.view.model.layers.selection.events.active.connect(lambda _: self._say_range())
+        # Deleted by its user, a map's layer gives the 3D view its look no more; made again, the same look.
+        self.view.model.layers.events.removed.connect(lambda e: self._redraw_3d(e.value.name))
         self.spectrum = self.graph(
             "spectrum", "energy (eV)", "μ normalized", empty="Run fit, then a click on its map, draws a spectrum here"
         )
@@ -420,7 +422,6 @@ class ChemistryTab(Tab):
                 layer.colormap = colormaps.MAP
                 for event in (layer.events.colormap, layer.events.gamma):
                     event.connect(lambda _, name=name: self._redraw_3d(name))
-                self._redraw_3d(name)  # made again after its user deleted it: as it is made
         span = self._span(name)
         if span is not None:
             layer.contrast_limits = span
