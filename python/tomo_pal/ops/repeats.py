@@ -2,8 +2,7 @@
 particles lie to the first measurement's (chem.place), and the voxel-weighted
 average of the placed repeats (chem.repeats). BL7C's local_reg and rep_avg of
 2026-12-17/18: repeats are averaged voxel by voxel, never as particle means,
-after each was placed on one grid, particle by particle, and calibrated the
-same way.
+after each was placed on one grid, particle by particle.
 
 Between two runs a powder's particles do not all move alike: on BL7C's thick
 core-shell sample they lay 0.13-0.25 voxel (z), 0.07-0.19 (y, x) rms about

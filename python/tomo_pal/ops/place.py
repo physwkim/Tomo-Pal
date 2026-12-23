@@ -133,7 +133,7 @@ def _again(project: Project, p: PlaceParams, energies_ev: list[float], tags: lis
 
 def _to_place(project: Project, p: PlaceParams) -> tuple[RegisterResult, list[Scan], list[Path]]:
     project.reload()
-    to_calibrate(project, p, "stack")
+    to_calibrate(project, p)
     r, _ = _held(project, p.series)
     return r, *_again(project, p, [e.energy_ev for e in r.scans], [e.tag for e in r.scans])
 
@@ -223,7 +223,7 @@ def place(ctx: Context, p: PlaceParams) -> PlaceResult:
     place. Written in energy.stack's layout under the series' energies, with
     `covered` (the voxels every projection of the repeat saw, at every energy)."""
     r, again, vols = _to_place(ctx.project, p)
-    s = Setup(ctx.project, p, "stack")
+    s = Setup(ctx.project, p)
     fields = load_h5(register_path(ctx.project, p.series))[1]["field"]
     nE, n = len(s.E), len(s.inside)
     d_um = shiftfit.d_eq(s.lab, s.voxel_um)
@@ -336,7 +336,7 @@ class RepeatsResult(CalResult):
 
 
 def _to_average(project: Project, p: RepeatsParams) -> list[tuple[Path, dict]]:
-    *_, tstamp = to_calibrate(project, p, "stack")
+    *_, tstamp = to_calibrate(project, p)
     return [source.repeat(project, p.series, t, tstamp) for t in p.repeats]
 
 
@@ -369,7 +369,7 @@ def average(ctx: Context, p: RepeatsParams) -> RepeatsResult:
     does (`held_out`; BL7C: 1.2-1.3 times, r 0.992-0.997); one that does was
     changed, moved or made otherwise."""
     ctx.project.reload()
-    s = Setup(ctx.project, p, "stack")
+    s = Setup(ctx.project, p)
     placed = [source.repeat(ctx.project, p.series, t, s.tstamp) for t in p.repeats]
     stamps = {t: _stamp(f) for t, (f, _) in zip(p.repeats, placed)}
     files: list[Path | None] = [None, *(f for f, _ in placed)]
@@ -394,7 +394,7 @@ def average(ctx: Context, p: RepeatsParams) -> RepeatsResult:
     wl, wl_level = ref, -np.inf
 
     def level(i: int, k: int) -> np.ndarray:
-        with h5py.File(files[k] or s.src, "r") as h:
+        with h5py.File(files[k] or s.grid, "r") as h:
             return s.level(np.nan_to_num(h[f"reconstructions/{s.keys[i]}"][()].astype(np.float32)), airs[k])[0]
 
     dest = source.step_path(ctx.project, p.series, "repeats")

@@ -414,7 +414,7 @@ def test_no_repeat_file_is_another_series_file(project):
 @pytest.mark.slow
 def test_a_label_with_nothing_under_it_is_no_part_of_the_depth_below_the_particles(stacked):  # noqa: F811
     project, box = stacked
-    plain, smear = (Setup(project, CalParams(series="s", table=_table(project, box, fourth=k)[0], z_margin_um=0.0), "stack") for k in ("", "smear"))
+    plain, smear = (Setup(project, CalParams(series="s", table=_table(project, box, fourth=k)[0], z_margin_um=0.0)) for k in ("", "smear"))
     assert np.array_equal(plain.depth, smear.depth)
     assert np.array_equal(plain.whole, smear.whole[:4]) and not smear.whole[4]
 
