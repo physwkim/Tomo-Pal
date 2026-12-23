@@ -1253,6 +1253,15 @@ def test_chemistry_shows_a_fits_box_in_3d_coloured_as_its_map(app, chem_win):
     by_hand(ch.view3d)
     pump(app, 0.2)
     assert ch.volume is not v and ch.volume.isVisible() and not shiboken6.isValid(v)
+    # In the colours of the White-line layer, as it opens or as picked on it.
+    from napari.utils.colormaps import ensure_colormap
+
+    top = lambda w: np.asarray(w.volume.cmap.colors.rgba)[-1, :3]  # noqa: E731
+    assert ch.volume.colors.name == "hsv_r2g" and top(ch.volume) == pytest.approx(colormaps.hsv_ramp(0.33)[-1, :3], abs=1e-3)
+    ch.view.model.layers["White-line energy"].colormap = "coolwarm"
+    by_hand(ch.view3d)
+    pump(app, 0.2)
+    assert ch.volume.colors.name == "coolwarm" and top(ch.volume) == pytest.approx(ensure_colormap("coolwarm").map(np.array([1.0]))[0, :3], abs=1e-3)
     # Another fit shown: the view of this one closes, and the new marks color no view.
     v, other = ch.volume, ch.path.with_name("s_chem_fit_wl_other.h5")
     other.write_bytes(ch.path.read_bytes())
