@@ -144,6 +144,8 @@ def test_omitted_output_path_takes_the_default_name(project, monkeypatch):
         dispatch.run("test.named", {"tag": "a"}, project=project, caller="mcp")
     with pytest.raises(Refused, match="outside"):
         dispatch.run("test.named", {"tag": "../x"}, project=project, caller="mcp")
+    with pytest.raises(Refused, match=r"out: .* is named as energy\.stack's file of a series: give another out"):
+        dispatch.run("test.named", {"tag": "artifacts/x_stack"}, project=project, caller="mcp")
     r = dispatch.run("test.named", {"tag": "a", "out": "b.h5"}, project=project, caller="mcp")
     assert r.path == str(project.work_dir / "b.h5")
 
