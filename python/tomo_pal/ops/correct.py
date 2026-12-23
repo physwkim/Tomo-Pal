@@ -152,17 +152,17 @@ def _labels(table: str) -> tuple[np.ndarray, np.ndarray]:
         return f["labels"][()].astype(np.int32), f["field"][()].astype(bool)
 
 
-def _solid(lab: np.ndarray, first: np.ndarray, air: np.ndarray, least: int, slope: planeair.Slope, table: str) -> np.ndarray:
-    """`lab` without the labels with nothing under them (shiftfit.filled, on
-    the lowest energy `first` with its `air` at 0 along `slope`), which
-    chem.shift reads as air: a plane through particles few enough to lean by
-    chance takes faint smear beside the layer into it."""
+def _filled(lab: np.ndarray, first: np.ndarray, air: np.ndarray, least: int, lean: planeair.Slope | None, ncm: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """[n] the labels of `lab` with material under them (shiftfit.filled),
+    and the grey they are read on: the first energy `first` with its `air`
+    at 0 along `lean`, or with None along what the air takes (planeair.slope).
+    chem.shift and chem.correct's step 0 read a label as air by it alike."""
     try:
-        grey = planeair.zeroed(first, air, least, slope)[0]
+        grey = planeair.zeroed(first, air, least, planeair.slope(lab, first, air, least)[0] if lean is None else lean)[0]
     except ValueError:
         grey = first
-    n, on = int(lab.max()) + 1, lab > 0
-    return np.where(shiftfit.filled(lab[on], grey[on], n, table_ncm(table, n))[lab], lab, 0)
+    on = lab > 0
+    return shiftfit.filled(lab[on], grey[on], len(ncm), ncm), grey
 
 
 def table_ncm(table: str, n: int) -> np.ndarray:
@@ -422,8 +422,12 @@ def correct(ctx: Context, p: CorrectParams) -> CorrectResult:
         stats = [np.flatnonzero(ok[i] & inside) for i in range(len(E))]
         medians = [tuple(float(x) for x in np.median(S[i, j], 0)) if j.size else None for i, j in enumerate(stats)]
         disk = valid_region(ctx.project, p.series, stack, voxel_um, 0.0, True)
-        solid = _solid(lab, _read(path, keys[int(np.argmin(E))], p.median_px), air if air is not None else planeair.air_mask(lab, valid, gap, field), least, slope, p.table)
-        # The layer's shape, not the air's verdict on the plane: measured by the slices, a leaning layer's corners fall under 5 % and the margins grow.
+        # Of the labels with material under them, as chem.shift reads them: a plane through particles few enough to lean by chance takes faint
+        # smear beside the layer into it. And along the layer's shape, not the air's verdict on it: by the slices a leaning layer's corners
+        # fall under 5 % and the margins grow.
+        around = air if air is not None else planeair.air_mask(lab, valid, gap, field)
+        filled, _ = _filled(lab, _read(path, keys[0], 0), around, least, slope if p.plane_air or p.source != "stack" else None, table_ncm(p.table, n))
+        solid = np.where(filled[lab], lab, 0)
         lay = planeair.layer(solid, disk, slope=planeair.plane(solid))
         room = int(np.ceil(max((abs(m[0]) for m in medians if m is not None), default=0.0) - 1e-9))
         known = None not in medians
@@ -696,12 +700,8 @@ def shift(ctx: Context, p: ShiftParams) -> ShiftResult:
     first = _read(path, keys[0], 0)
     gap, least, lean = air or (planeair.gap_vox(voxel_um), planeair.min_vox(voxel_um), None)
     around = planeair.air_mask(lab, valid, gap, field)
-    try:
-        grey = planeair.zeroed(first, around, least, planeair.slope(lab, first, around, least)[0] if lean is None else lean)[0]
-    except ValueError:
-        grey = first
-    ncm, on = table_ncm(p.table, n), lab > 0
-    filled = shiftfit.filled(lab[on], grey[on], n, ncm)
+    ncm = table_ncm(p.table, n)
+    filled, grey = _filled(lab, first, around, least, lean, ncm)
     counted = filled & ncm
     # A label with nothing under it is air from here on: not mapped, no neighbour, no part of the depth below the particles' surface.
     shown = inside & filled
