@@ -102,13 +102,16 @@ def _own(project: Project, path: Path) -> str | None:
 def write_target(project: Project, path: str | os.PathLike[str], field: str | None = None) -> Path:
     """The file a call writes or removes by `path`, named from the work
     directory: its real path, which a link in the work directory may lead
-    anywhere. Refused under the raw root, as one of the program's records,
+    anywhere. Refused where that is still a link, one that loops, which a
+    write would replace; under the raw root, as one of the program's records,
     and outside the work directory but for a file the project records as a
     scan's."""
     wd, raw = project.work_dir, project.raw_root
     named = Path(os.path.abspath(wd / path))
-    real = named.resolve()
-    if is_under(real, raw):
+    real = Path(os.path.realpath(named))
+    if os.path.islink(real):
+        why = "is a link that loops, which no call writes over"
+    elif is_under(real, raw):
         why = f"is under the raw root {raw}, which no call writes"
     elif what := _own(project, real):
         why = f"is {what}"

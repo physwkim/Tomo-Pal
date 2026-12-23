@@ -128,11 +128,11 @@ def save_file(parent: qt.QWidget, title: str, start: str, filter: str, suffix: s
     if not path:
         return ""
     if remote:
-        path = str((_project.work_dir / path).resolve())
+        path = os.path.realpath(_project.work_dir / path)
     final = path if path.lower().endswith(suffix) else path + suffix
     if remote:
         wd, raw = _project.work_dir, _project.raw_root
-        if os.path.exists(final):
+        if os.path.lexists(final):
             why = f"{final} exists, and an agent saves only to a new file"
         elif not is_under(Path(final), wd):
             why = f"{final} is outside the work directory {wd}"

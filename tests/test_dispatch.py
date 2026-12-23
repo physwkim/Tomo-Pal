@@ -128,6 +128,20 @@ class NamedParams(OutputParams):
     out: OptOutPath = None
 
 
+def test_no_out_is_a_link_that_loops(project, write_op):
+    # Its real path is still a link: the write would put a file in its place, and a series' name through the loop
+    # would open that file.
+    wd = project.work_dir
+    try:
+        (wd / "y.h5").symlink_to(wd / "artifacts/q_stack.h5")
+    except OSError:
+        pytest.skip("no links here")
+    (wd / "artifacts").mkdir(exist_ok=True)
+    (wd / "artifacts/q_stack.h5").symlink_to(wd / "y.h5")
+    with pytest.raises(Refused, match=r"out: .*y\.h5 is a link that loops, which no call writes over"):
+        dispatch.run("test.write", {"out": "y.h5"}, project=project, caller="mcp")
+
+
 def test_omitted_output_path_takes_the_default_name(project, monkeypatch):
     o = build(
         "test.named",
