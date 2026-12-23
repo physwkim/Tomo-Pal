@@ -6,7 +6,6 @@ through `tomo_pal.dispatch`.
 
 from __future__ import annotations
 
-import errno
 import importlib
 import os
 import pkgutil
@@ -102,13 +101,10 @@ def series_file_of(project: Project, path: Path) -> tuple[str, Path] | None:
     for at in (named, real):
         if (by := _series_op(at.name)) is not None and _same(at.parent, art):
             return by, art / at.name
-    try:
-        with os.scandir(art) as it:
-            entries = [Path(e.path) for e in it if _series_op(e.name) is not None]
-    except OSError as e:
-        if e.errno in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP):  # nothing opens through it
-            return None
-        raise
+    if not os.path.isdir(art):  # none, a file, or a link that loops: nothing opens through it
+        return None
+    with os.scandir(art) as it:  # OSError: a directory not to be listed
+        entries = [Path(e.path) for e in it if _series_op(e.name) is not None]
     return next(((by, e) for e in entries if _same(e, real) and (by := _series_op(e.name)) is not None), None)
 
 

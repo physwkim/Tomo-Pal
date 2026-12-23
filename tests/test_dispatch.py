@@ -235,7 +235,10 @@ def test_series_file_of_refuses_every_write_that_lands_on_a_series_file(tmp_path
 
 
 def test_series_file_of_takes_an_artifacts_that_loops_as_holding_none(tmp_path):
-    (tmp_path / "artifacts").symlink_to(tmp_path / "artifacts")
+    try:
+        (tmp_path / "artifacts").symlink_to(tmp_path / "artifacts")
+    except OSError:
+        pytest.skip("no links here")
     assert registry.series_file_why(SimpleNamespace(work_dir=tmp_path), tmp_path / "plain.h5") is None
 
 
