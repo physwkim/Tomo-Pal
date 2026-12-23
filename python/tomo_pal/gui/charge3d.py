@@ -59,6 +59,7 @@ class Charge3D(qt.QWidget):
             self.bins = tuple(min(self.bin, b - a) for a, b in self.box)
             self.maps = {name: _binned(h[key][cut], self.bins) for name, key in MAPS.items()}
         self.look = look
+        self._data: tuple | None = None  # the map and the range and gamma the volume's data was made of
         colormaps.register()
 
         self.canvas = scene.SceneCanvas(keys="interactive", bgcolor="black", size=(720, 720))
@@ -120,8 +121,11 @@ class Charge3D(qt.QWidget):
         look = self.look(name)
         lo, hi, cmap, gamma = look or (np.nan, np.nan, colormaps.MAP, 1.0)  # no range: every voxel clear
         colors = ensure_colormap(cmap)
-        t = np.clip((self.maps[name] - lo) / max(hi - lo, 1e-6), 0, 1) ** gamma
-        self.volume.set_data(np.where(np.isfinite(t), FLOOR + (1 - FLOOR) * np.nan_to_num(t), 0).astype(np.float32))
+        data = (name, None if look is None else (lo, hi, gamma))
+        if data != self._data:  # a colormap or an opacity alone leaves the data as it is
+            t = np.clip((self.maps[name] - lo) / max(hi - lo, 1e-6), 0, 1) ** gamma
+            self.volume.set_data(np.where(np.isfinite(t), FLOOR + (1 - FLOOR) * np.nan_to_num(t), 0).astype(np.float32))
+            self._data = data
         alpha = self.opacity.value() / 100
         steps = np.linspace(0, 1, 32)
         rgba = np.r_[[[0, 0, 0, 0]] * 2, [[*c[:3], alpha] for c in colors.map(steps)]]

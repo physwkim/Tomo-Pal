@@ -1268,8 +1268,11 @@ def test_chemistry_shows_a_fits_box_in_3d_coloured_as_its_map(app, chem_win):
     ch.range.setText(f"{ch.e50[0] - 1:.2f}, {ch.e50[1] + 1:.2f}")
     ch.range.editingFinished.emit()
     drawn_as("e50", "e50", *ch.e50)
+    made = v.volume._last_data
     ch.view.model.layers["e50"].colormap = "coolwarm"
     drawn_as("e50", "e50", *ch.e50, cmap="coolwarm")
+    v.opacity.setValue(30)
+    assert v.volume._last_data is made  # a colormap or an opacity alone makes no data again
     ch.view.model.layers["e50"].gamma = 0.5
     drawn_as("e50", "e50", *ch.e50, cmap="coolwarm", gamma=0.5)
     # Deleted in the layer list, and made again by the next slice: as it is made.
