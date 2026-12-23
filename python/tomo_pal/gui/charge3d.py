@@ -20,7 +20,7 @@ from tomo_pal.ops.chem import FitResult
 MAPS = {"White-line energy": "peak_energies", "e50": "e50"}
 CUTS = {"none": None, "above a z slice": 0, "in front of a y slice": 1, "left of an x slice": 2}
 SIDE = 256  # voxels the box's longest side is drawn with at most: binned to it
-Look = tuple[float, float, str]  # a map's colour range, eV, and napari colormap
+Look = tuple[float, float, str, float]  # a map's colour range, eV, napari colormap and gamma
 FLOOR = 0.1  # the drawn volume's least value in the mask; under it a voxel is clear
 
 
@@ -118,9 +118,9 @@ class Charge3D(qt.QWidget):
         """The map picked, as its look is now."""
         name = self.map.currentText()
         look = self.look(name)
-        lo, hi, cmap = look or (np.nan, np.nan, colormaps.MAP)  # no range: every voxel clear
+        lo, hi, cmap, gamma = look or (np.nan, np.nan, colormaps.MAP, 1.0)  # no range: every voxel clear
         colors = ensure_colormap(cmap)
-        t = np.clip((self.maps[name] - lo) / max(hi - lo, 1e-6), 0, 1)
+        t = np.clip((self.maps[name] - lo) / max(hi - lo, 1e-6), 0, 1) ** gamma
         self.volume.set_data(np.where(np.isfinite(t), FLOOR + (1 - FLOOR) * np.nan_to_num(t), 0).astype(np.float32))
         alpha = self.opacity.value() / 100
         steps = np.linspace(0, 1, 32)

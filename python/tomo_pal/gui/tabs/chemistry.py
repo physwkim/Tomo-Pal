@@ -418,7 +418,8 @@ class ChemistryTab(Tab):
             layer.events.contrast_limits.connect(lambda _, name=name: self._limits(name))
             if name in ENERGIES:  # set once: one picked in its controls stays from slice to slice and fit to fit
                 layer.colormap = colormaps.MAP
-                layer.events.colormap.connect(lambda _: self._redraw_3d())
+                for event in (layer.events.colormap, layer.events.gamma):
+                    event.connect(lambda _: self._redraw_3d())
                 self._redraw_3d()  # made again after its user deleted it: as it is made
         span = self._span(name)
         if span is not None:
@@ -432,10 +433,12 @@ class ChemistryTab(Tab):
             return self.marks[0], self.marks[2]
         return self.e50 if name == "e50" else None
 
-    def _look(self, name: str) -> tuple[float, float, str] | None:
-        """Energy layer `name`'s range and colormap, as the 3D view colours it."""
+    def _look(self, name: str) -> tuple[float, float, str, float] | None:
+        """Energy layer `name`'s range, colormap and gamma, as the 3D view colours it."""
         span, layers = self._span(name), self.view.model.layers
-        return None if span is None else (*span, layers[name].colormap.name if name in layers else colormaps.MAP)
+        if span is None:
+            return None
+        return (*span, layers[name].colormap.name, float(layers[name].gamma)) if name in layers else (*span, colormaps.MAP, 1.0)
 
     def _redraw_3d(self) -> None:
         if self.volume is not None:

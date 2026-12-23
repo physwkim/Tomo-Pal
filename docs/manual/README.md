@@ -569,10 +569,10 @@ stack or registration: Run fit again`(주황)이면 다시 돌려야 한다. 파
 concentration, e50, edge_jump, mask, energies, histogram).
 
 **3D view**는 보이는 fit의 box를 따로 뜨는 창에 3D로 그린다. voxel마다 white
-line(또는 **map**에서 e50)의 색이고 mask 밖은 투명하다. 색 범위와 색은 그
-map의 layer를 따른다: white line은 histogram의 start와 stop, e50은 e50 layer의
-**range**이고, 색은 각 layer controls에서 고른 colormap이다. 창을 연 채로 바꿔도
-바로 따라간다. **opacity**를 낮추면 속이 비쳐 보이고, **cut away**로
+line(또는 **map**에서 e50)의 색이고 mask 밖은 투명하다. 색 범위, colormap,
+gamma는 그 map의 layer를 따른다: 범위는 white line이 histogram의 start와 stop,
+e50이 e50 layer의 **range**이고, colormap과 gamma는 각 layer controls에서 고른
+것이다. 창을 연 채로 바꿔도 바로 따라간다. **opacity**를 낮추면 속이 비쳐 보이고, **cut away**로
 z, y, x 한 slice의 한쪽을 덜어내 단면을 본다. 끌면 돌고 휠로 확대한다.
 
 ### 8.4 Chemistry: 방향성(texture) 보정

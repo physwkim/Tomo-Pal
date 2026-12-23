@@ -1214,13 +1214,13 @@ def test_chemistry_shows_a_fits_box_in_3d_coloured_as_its_map(app, chem_win):
     assert v.isVisible() and v.box == ((8, 20), (17, 30), (43, 56)) and v.bin == 1
     # The box alone, clear outside the mask and 0.1..1 across the tab's marks inside.
 
-    def drawn_as(name, key, lo, hi, cmap="hsv_r2g"):
+    def drawn_as(name, key, lo, hi, cmap="hsv_r2g", gamma=1.0):
         drawn = np.asarray(v.volume._last_data)
         with h5py.File(ch.path, "r") as h:
             e = h[key][8:20, 17:30, 43:56]
         inside = np.isfinite(e)
         assert drawn.shape == e.shape and inside.any() and not drawn[~inside].any()
-        want = 0.1 + 0.9 * np.clip((e[inside] - lo) / (hi - lo), 0, 1)
+        want = 0.1 + 0.9 * np.clip((e[inside] - lo) / (hi - lo), 0, 1) ** gamma
         assert drawn[inside] == pytest.approx(want, abs=1e-5)
         assert v.said.text().startswith(f"{name}, {cmap} from {lo:.1f} to {hi:.1f} eV")
 
@@ -1261,6 +1261,8 @@ def test_chemistry_shows_a_fits_box_in_3d_coloured_as_its_map(app, chem_win):
     drawn_as("e50", "e50", *ch.e50)
     ch.view.model.layers["e50"].colormap = "coolwarm"
     drawn_as("e50", "e50", *ch.e50, cmap="coolwarm")
+    ch.view.model.layers["e50"].gamma = 0.5
+    drawn_as("e50", "e50", *ch.e50, cmap="coolwarm", gamma=0.5)
     # Deleted in the layer list and made again by the next slice: as it is made.
     ch.view.model.layers.remove("e50")
     ch.z.setValue(ch.z.value() + 1)
@@ -1307,7 +1309,7 @@ def _fit_of(path, box, shape):
 def test_a_fits_box_thinner_than_its_3d_views_cubes_is_drawn_whole(app, tmp_path):
     from tomo_pal.gui.charge3d import Charge3D
 
-    v = Charge3D(_fit_of(tmp_path / "fit.h5", ((2, 3), (0, 600), (10, 610)), (4, 600, 610)), lambda _: (8340.0, 8360.0, "hsv_r2g"))
+    v = Charge3D(_fit_of(tmp_path / "fit.h5", ((2, 3), (0, 600), (10, 610)), (4, 600, 610)), lambda _: (8340.0, 8360.0, "hsv_r2g", 1.0))
     v.show()
     pump(app, 0.2)
     # One slice, not binned away with the 600 either side of it.
@@ -1326,7 +1328,7 @@ def test_a_fits_box_thinner_than_its_3d_views_cubes_is_drawn_whole(app, tmp_path
 def test_the_3d_views_screenshot_is_a_png_whatever_its_name_and_a_failed_save_is_said(app, tmp_path, monkeypatch):
     from tomo_pal.gui.charge3d import Charge3D
 
-    v = Charge3D(_fit_of(tmp_path / "fit.h5", ((0, 2), (0, 2), (0, 2)), (2, 2, 2)), lambda _: (8340.0, 8360.0, "hsv_r2g"))
+    v = Charge3D(_fit_of(tmp_path / "fit.h5", ((0, 2), (0, 2), (0, 2)), (2, 2, 2)), lambda _: (8340.0, 8360.0, "hsv_r2g", 1.0))
     v.show()
     pump(app, 0.2)
     for name in ("shot", "shot.v2"):
@@ -1348,7 +1350,7 @@ def test_a_screenshot_replaces_the_png_it_names_only_on_its_users_yes_and_an_age
     wd, asked = win.project.work_dir, []
     kept = wd / "kept.png"
     kept.write_bytes(b"the user's")
-    v = Charge3D(_fit_of(tmp_path / "fit.h5", ((0, 2), (0, 2), (0, 2)), (2, 2, 2)), lambda _: (8340.0, 8360.0, "hsv_r2g"))
+    v = Charge3D(_fit_of(tmp_path / "fit.h5", ((0, 2), (0, 2), (0, 2)), (2, 2, 2)), lambda _: (8340.0, 8360.0, "hsv_r2g", 1.0))
     # The dialog asked of "kept", which does not exist; the png is what would be written.
     monkeypatch.setattr(qt.QFileDialog, "getSaveFileName", lambda *a: (str(wd / "kept"), ""))
     monkeypatch.setattr(qt.QMessageBox, "question", lambda parent, title, q: asked.append(q) or qt.QMessageBox.No)
