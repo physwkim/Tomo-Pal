@@ -11,7 +11,7 @@ from pathlib import Path
 
 import h5py
 import numpy as np
-from napari.layers import Points
+from napari.layers import Image, Points
 from silx.gui import qt
 
 from tomo_pal import Refused, artifacts
@@ -72,9 +72,9 @@ class ChemistryTab(Tab):
         self.view = self.viewer("map")
         self.view.model.mouse_drag_callbacks.append(self._press)
         self.view.model.layers.selection.events.active.connect(lambda _: self._say_range())
-        # The 3D view draws a map as the layer of its name now is (_look): whatever changes which layer that is, or its look, redraws it.
+        # The 3D view draws a map as the image layer of its name now is (_look): whatever changes which layer that is, or its look, redraws it.
         self.view.model.layers.events.inserted.connect(lambda e: self._heard(e.value))
-        self.view.model.layers.events.removed.connect(lambda e: self._redraw_3d(e.value.name))
+        self.view.model.layers.events.removed.connect(lambda e: self._redraw_3d(e.value.name) if isinstance(e.value, Image) else None)
         self.spectrum = self.graph(
             "spectrum", "energy (eV)", "μ normalized", empty="Run fit, then a click on its map, draws a spectrum here"
         )
@@ -439,14 +439,17 @@ class ChemistryTab(Tab):
         if span is None:
             return None
         layer = layers[name] if name in layers else None
-        cmap = getattr(layer, "colormap", None)  # another kind of layer renamed so has none
-        return (*span, colormaps.MAP, 1.0) if cmap is None else (*span, cmap.name, float(layer.gamma))
+        if not isinstance(layer, Image):  # none, or another kind renamed so: no map's
+            return (*span, colormaps.MAP, 1.0)
+        return (*span, layer.colormap.name, float(layer.gamma))
 
     def _heard(self, layer) -> None:
-        """Layer `layer`, put in the map's viewer: a change of its look or name redraws the 3D view if it is a map's."""
-        for key in ("colormap", "gamma"):
-            if (event := getattr(layer.events, key, None)) is not None:
-                event.connect(lambda _, layer=layer: self._redraw_3d(layer.name))
+        """Layer `layer`, put in the map's viewer: a change of its look or name redraws the 3D view if it is a map's;
+        no other kind than an image is one."""
+        if not isinstance(layer, Image):
+            return
+        for event in (layer.events.colormap, layer.events.gamma):
+            event.connect(lambda _: self._redraw_3d(layer.name))
         layer.events.name.connect(lambda _: [self._redraw_3d(n) for n in ENERGIES])
         self._redraw_3d(layer.name)
 

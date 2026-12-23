@@ -1299,9 +1299,15 @@ def test_chemistry_shows_a_fits_box_in_3d_coloured_as_its_map(app, chem_win):
     layers["e50"].colormap = "coolwarm"
     drawn_as("e50", "e50", *ch.e50, cmap="coolwarm")
     layers["e50"].name = "Edge jump"
-    points = ch.view.model.add_points(np.zeros((1, 2)), name="e50")
-    drawn_as("e50", "e50", *ch.e50)
-    layers.remove(points)
+    for add in (ch.view.model.add_points, ch.view.model.add_labels):
+        other = add(np.zeros((2, 2), int), name="e50")
+        drawn_as("e50", "e50", *ch.e50)
+        other.name = "e50 too"
+        other.name = "e50"
+        v.map.setCurrentText("White-line energy")
+        v.map.setCurrentText("e50")
+        drawn_as("e50", "e50", *ch.e50)
+        layers.remove(other)
     layers["e50 before"].name = "e50"
     drawn_as("e50", "e50", *ch.e50, gamma=0.7)
     # A second view takes the first one's place.
