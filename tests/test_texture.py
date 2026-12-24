@@ -17,6 +17,7 @@ from tomo_pal.ops import texture as T
 from tomo_pal.ops.chem import FitParams, FitResult, fit_path
 from tomo_pal.ops.energy import stack_path, stacked
 from tomo_pal.ops.particles import TableResult
+from tomo_pal.ops.registry import series_meta
 
 MIDDLE, RADIUS = (16, 32, 32), 13
 
@@ -199,7 +200,7 @@ def test_the_particles_are_those_of_the_references_volume_as_it_stands(fitted, r
         T._parts(p, "s")
 
 
-def test_a_particles_file_is_read_as_the_series_particles_only_when_it_is_one(project):
+def test_a_particles_file_is_read_as_the_series_particles_only_when_it_is_one(project, monkeypatch):
     run(project, "project.workflow", kind="lamino", xanes=True)
     for t in ("lo", "hi"):
         _frames(project, t, np.stack([_blob((24, 20), (30, 64))] * 4))
@@ -238,6 +239,26 @@ def test_a_particles_file_is_read_as_the_series_particles_only_when_it_is_one(pr
                 dispatch.validate(REGISTRY["chem.particles"], {"series": "s", "overwrite": True}, project)
     finally:
         path.chmod(0o644)
+
+    # One whose datasets h5py cannot look up, damaged, is no file of its either.
+    class Damaged:
+        attrs = {"meta": mine.model_dump_json(exclude={"artifacts"})}
+
+        def __init__(self, *_):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return False
+
+        def __contains__(self, _):
+            raise RuntimeError("Unable to synchronously check link existence (bad heap free list)")
+
+    monkeypatch.setattr(h5py, "File", Damaged)
+    with _refused(path, "chem.particles'"):
+        series_meta(project, "s", "particles", T.ParticlesResult)
 
 
 def test_a_base_fit_over_a_stack_that_is_not_the_series_says_what_the_stack_is(project, monkeypatch):

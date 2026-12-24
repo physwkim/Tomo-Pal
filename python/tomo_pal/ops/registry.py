@@ -101,7 +101,7 @@ def series_meta(project: Project, series: str, name: str, model: type[R]) -> tup
         if e.errno is not None:  # the OS refused the open: that tells nothing of what the file is
             raise
         ours = False
-    except (KeyError, ValueError):
+    except (KeyError, ValueError, RuntimeError):  # RuntimeError: h5py, in a damaged file
         ours = False
     if not ours:
         by = next(by for k, by in SERIES_FILES.items() if fnmatchcase(name, k))
