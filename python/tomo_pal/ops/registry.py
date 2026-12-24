@@ -140,10 +140,18 @@ def series_file_of(project: Project, path: Path) -> tuple[str, Path] | None:
     if not os.path.isdir(art):  # none, a file, or a link that loops: nothing opens through it
         return None
     lands = _where(real)
+    dev = there[0][0] if isinstance(there[0], tuple) else None
+
+    def opens(e: os.DirEntry) -> tuple:
+        # An entry that is no link is the file of its inode on artifacts/' volume: no stat where scandir tells it.
+        if dev is not None and not e.is_symlink() and e.inode():
+            return (dev, e.inode()), ()
+        return _where(os.path.realpath(e.path))
+
     with os.scandir(art) as it:  # OSError: a directory not to be listed
         # Not there yet, the file written is no file there now but where a link leads.
-        entries = [Path(e.path) for e in it if _series_op(e.name) is not None and (lands[1] == () or e.is_symlink())]
-    return next(((_series_op(e.name), e) for e in entries if _where(os.path.realpath(e)) == lands), None)
+        entries = [e for e in it if _series_op(e.name) is not None and (lands[1] == () or e.is_symlink())]
+        return next(((_series_op(e.name), Path(e.path)) for e in entries if opens(e) == lands), None)
 
 
 def _where(path: str | os.PathLike[str]) -> tuple:

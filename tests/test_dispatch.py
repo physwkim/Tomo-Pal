@@ -331,6 +331,21 @@ def test_no_write_lands_on_a_series_file_through_an_artifacts_not_made_yet(proje
             assert said is None or "s_stack" in out, f"{out} refused: {said}"
 
 
+def test_no_out_is_a_hard_link_of_a_series_file(project):
+    # A write in place, as h5py's "w", empties the file both names open.
+    art = project.work_dir / "artifacts"
+    art.mkdir(exist_ok=True)
+    (art / "s_stack.h5").write_bytes(b"stack")
+    try:
+        os.link(art / "s_stack.h5", project.work_dir / "h.h5")
+    except OSError:
+        pytest.skip("no hard links here")
+    said = (f"out: {project.work_dir / 'h.h5'} is {art / 's_stack.h5'}, named, case aside, as energy.stack's file of a series: "
+            "move away the link between them, or give another name")
+    with pytest.raises(Refused, match=f"^{re.escape(said)}$"):
+        dispatch.write_target(project, "h.h5", "out")
+
+
 def test_a_series_name_given_through_a_link_to_the_work_directory_is_told_as_a_name(project, tmp_path):
     # As /home/u/proj for /data/proj: no link to move away, but a name to give.
     try:
