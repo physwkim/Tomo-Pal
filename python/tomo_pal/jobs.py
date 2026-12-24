@@ -308,13 +308,12 @@ def busy(project: Project, states: list[JobState], reads: set[str], writes: set[
 
 def refuse_busy(project: Project, reads: set[str], writes: set[str]) -> None:
     """Refused when one of `writes` is a file no call writes
-    (`dispatch.write_target`; its series' files `validate` passed), when a
-    job is `busy` on `reads` or `writes` now, or a call that is no job has
-    `claimed` them. Every call's writes
+    (`dispatch.write_target`), when a job is `busy` on `reads` or `writes`
+    now, or a call that is no job has `claimed` them. Every call's writes
     come here before it writes: a job's at its submit, another's in
     `claimed`."""
     for w in sorted(writes - {None}):
-        dispatch.write_target(project, w, series=False)
+        dispatch.write_target(project, w)
     if b := busy(project, list_(project), reads, writes):
         raise Refused(f"job {b.job.id} is {b.doing} {b.path}")
     for what, theirs in _claims(project):

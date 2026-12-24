@@ -158,13 +158,15 @@ def test_no_file_an_op_writes_beside_its_outs_lands_on_a_series_file(project, mo
         (art / "l_rounds.h5").symlink_to(art / "s_stack.h5")
     except OSError:
         pytest.skip("no links here")
-    link = f"{art / 'l_rounds.h5'} is {art / 's_stack.h5'}, named, case aside, as energy.stack's file of a series: "
-    own = f"{art / 'a_chem_fit_wl_rounds.h5'} is named, case aside, as chem.fit's file of a series: give another name"
-    # Handed through write_target, as the curve ops hand theirs, or as named; or so named by its tag.
+    then = "move away any link to it, or give test.beside other names"
+    # Handed resolved, as the curve ops hand theirs, or as named; or so named by its tag.
     for beside, said in (
-        (lambda p, project: [dispatch.write_target(project, "artifacts/l_rounds.h5")], link + "move away the link between them, or give another name"),
-        (lambda p, project: [art / "l_rounds.h5"], link + "move away the link between them, or give another name"),
-        (lambda p, project: [dispatch.write_target(project, "artifacts/a_chem_fit_wl_rounds.h5")], own),
+        (lambda p, project: [dispatch.write_target(project, "artifacts/l_rounds.h5")],
+         f"{art / 's_stack.h5'} is named, case aside, as energy.stack's file of a series: {then}"),
+        (lambda p, project: [art / "l_rounds.h5"],
+         f"{art / 'l_rounds.h5'} is {art / 's_stack.h5'}, named, case aside, as energy.stack's file of a series: {then}"),
+        (lambda p, project: [dispatch.write_target(project, "artifacts/a_chem_fit_wl_rounds.h5")],
+         f"{art / 'a_chem_fit_wl_rounds.h5'} is named, case aside, as chem.fit's file of a series: {then}"),
     ):
         o = build("test.beside", cost="instant", params=WriteParams, result=WriteResult, fn=_write,
                   also_writes=lambda p, project, beside=beside: ([], beside(p, project)))
@@ -173,6 +175,13 @@ def test_no_file_an_op_writes_beside_its_outs_lands_on_a_series_file(project, mo
             with pytest.raises(Refused, match=f"^{re.escape(said)}$"):
                 dispatch.run("test.beside", {"out": "o.h5", "overwrite": overwrite}, project=project, caller="mcp")
     assert (art / "s_stack.h5").read_bytes() == b"stack" and not (art / "a_chem_fit_wl_rounds.h5").exists()
+    # A link made after its submit leaves a job's writes as they were, which the lock checks list on every submit.
+    o = build("test.beside", cost="instant", params=WriteParams, result=WriteResult, fn=_write,
+              also_writes=lambda p, project: ([], [dispatch.write_target(project, "artifacts/g_rounds.h5")]))
+    monkeypatch.setitem(REGISTRY, o.name, o)
+    p = dispatch.validate(o, {"out": "o2.h5"}, project)
+    (art / "z_stack.h5").symlink_to(art / "g_rounds.h5")
+    assert str((art / "g_rounds.h5").resolve()) in dispatch.writes(o, p, project)
 
 
 def test_omitted_output_path_takes_the_default_name(project, monkeypatch):
@@ -280,7 +289,7 @@ def test_no_write_lands_on_a_series_file(project, tmp_path):
         _built(wd, tree)
         for out in OUTS:
             try:
-                dispatch.write_target(project, out, "out")
+                dispatch.write_target(project, out, "out", series=True)
                 said = registry.series_file_of(project, wd / out)
             except Refused as e:
                 said = str(e)
@@ -316,7 +325,7 @@ def test_no_write_lands_on_a_series_file_through_an_artifacts_not_made_yet(proje
         made(wd, art)
         for out in ("artifacts/s_stack.h5", "store/s_stack.h5", "ARTIFACTS/s_stack.h5", "plain.h5", "store/notes.h5"):
             try:
-                dispatch.write_target(project, out, "out")
+                dispatch.write_target(project, out, "out", series=True)
                 said = registry.series_file_of(project, wd / out)
             except Refused as e:
                 said = str(e)
@@ -343,7 +352,7 @@ def test_no_out_is_a_hard_link_of_a_series_file(project):
     said = (f"out: {project.work_dir / 'h.h5'} is {art / 's_stack.h5'}, named, case aside, as energy.stack's file of a series: "
             "move away the link between them, or give another name")
     with pytest.raises(Refused, match=f"^{re.escape(said)}$"):
-        dispatch.write_target(project, "h.h5", "out")
+        dispatch.write_target(project, "h.h5", "out", series=True)
 
 
 def test_a_series_name_given_through_a_link_to_the_work_directory_is_told_as_a_name(project, tmp_path):
@@ -356,7 +365,7 @@ def test_a_series_name_given_through_a_link_to_the_work_directory_is_told_as_a_n
     out = tmp_path / "alias/artifacts/x_stack.h5"
     said = f"out: {out} is named, case aside, as energy.stack's file of a series: give another name"
     with pytest.raises(Refused, match=f"^{re.escape(said)}$"):
-        dispatch.write_target(project, out, "out")
+        dispatch.write_target(project, out, "out", series=True)
 
 
 def test_series_file_of_takes_an_artifacts_that_loops_as_holding_none(tmp_path, monkeypatch):

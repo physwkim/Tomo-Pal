@@ -100,17 +100,16 @@ def _own(project: Project, path: Path) -> str | None:
 
 
 def write_target(
-    project: Project, path: str | os.PathLike[str], field: str | None = None, series: bool = True
+    project: Project, path: str | os.PathLike[str], field: str | None = None, series: bool = False
 ) -> Path:
     """The file a call writes or removes by `path`, named from the work
     directory: its real path, which a link in the work directory may lead
     anywhere. Refused where that is, or is under, a link still, one that
     loops, which a write would replace or not get through; under the raw
     root, as one of the program's records, and outside the work directory
-    but for a file the project records as a scan's; with `series`, where
-    `path` makes a series' file (`series_file_why`), told by the name it is
-    given: False where a series op's own files are among those `validate`
-    passed."""
+    but for a file the project records as a scan's; with `series`, as an
+    out is, where `path` makes a series' file (`series_file_why`), told by
+    the name it is given."""
     wd, raw = project.work_dir, project.raw_root
     named = Path(os.path.abspath(wd / path))
     real = Path(os.path.realpath(named))
@@ -393,7 +392,8 @@ def validate(op: Op, params: dict[str, Any] | Params, project: Project) -> Param
             except OSError as e:
                 why = f"it could not be read ({os.strerror(e.errno)}): make it readable, or move it away"
                 raise Refused(f"{path} cannot be told to be {_whose(by)} file of series {series}: {why}") from e
-        elif (why := series_file_why(project, path)) is not None:
+        # The curve ops hand these resolved, so the advice is for a link and a name alike.
+        elif (why := series_file_why(project, path, f"move away any link to it, or give {op.name} other names")) is not None:
             raise Refused(why)
         if path.exists() and not overwrite:
             raise Exists(str(path))
@@ -502,7 +502,7 @@ def _resolve_outputs(op: Op, p: Params, project: Project) -> Params:
     if unset:
         names = op.default_out(p, project)
         p = p.model_copy(update={k: names[k] for k in unset})
-    upd = {k: write_target(project, getattr(p, k), k) for k in op.path_fields(_Out)}
+    upd = {k: write_target(project, getattr(p, k), k, series=True) for k in op.path_fields(_Out)}
     return p.model_copy(update={k: str(path) for k, path in upd.items()})
 
 
