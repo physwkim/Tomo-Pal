@@ -636,7 +636,7 @@ def test_a_series_op_replaces_its_file_only_where_the_file_there_is_its_own(ener
     reg.chmod(0)
     try:
         if not os.access(reg, os.R_OK):  # a mode refuses no read as root
-            said = f"{reg} cannot be told to be energy.register's file of series s: it could not be read (Permission denied)"
+            said = f"{reg} cannot be told to be energy.register's file of series s: it could not be read (Permission denied): make it readable, or move it away"
             for overwrite in (False, True):
                 with pytest.raises(Refused, match=f"^{re.escape(said)}$"):
                     dispatch.validate(REGISTRY["energy.register"], {"series": "s", "overwrite": overwrite}, p)

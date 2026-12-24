@@ -232,7 +232,7 @@ def test_a_particles_file_is_read_as_the_series_particles_only_when_it_is_one(pr
     path.chmod(0)
     try:
         if not os.access(path, os.R_OK):  # a mode refuses no read as root
-            said = f"{path} cannot be told to be chem.particles' file of series s: it could not be read (Permission denied)"
+            said = f"{path} cannot be told to be chem.particles' file of series s: it could not be read (Permission denied): make it readable, or move it away"
             with pytest.raises(Refused, match=f"^{re.escape(said)}$"):
                 dispatch.validate(REGISTRY["chem.particles"], {"series": "s", "overwrite": True}, project)
     finally:

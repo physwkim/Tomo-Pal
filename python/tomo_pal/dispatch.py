@@ -381,7 +381,7 @@ def validate(op: Op, params: dict[str, Any] | Params, project: Project) -> Param
             try:
                 series_meta(project, series, path.name[len(series) + 1 : -3], REGISTRY[by].result)
             except OSError as e:
-                why = f"it could not be read ({os.strerror(e.errno)})"
+                why = f"it could not be read ({os.strerror(e.errno)}): make it readable, or move it away"
                 raise Refused(f"{path} cannot be told to be {_whose(by)} file of series {series}: {why}") from e
         elif (why := series_file_why(project, path, f"move away the link {op.name} would write through")) is not None:
             # Not named so by the op, it is reached through a link; an op may hand its names resolved.
