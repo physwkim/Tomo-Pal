@@ -14,7 +14,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 import h5py
 import numpy as np
@@ -29,7 +29,7 @@ from tomo_pal.dispatch import Context, validate
 from tomo_pal.ops.chem import Box, FitParams, _fit_reads, fit_holds, fit_params, fit_path, fits, spectrum_path
 from tomo_pal.ops.curve import _refuse_part, _within
 from tomo_pal.ops.energy import _stamp, off_reference, stacked
-from tomo_pal.ops.registry import REGISTRY, OptInPath, OutputParams, Result, ZRange, op
+from tomo_pal.ops.registry import REGISTRY, OptInPath, OutputParams, Result, ZRange, op, series_file, series_meta
 from tomo_pal.ops.volume import provenance, seen, tilt_of
 from tomo_pal.project import Project, Scan, Tag
 
@@ -89,12 +89,13 @@ class ParticlesResult(Result):
     floor: float  # the density a particle's voxels exceed
     particles: int
     radius_vox: tuple[float, float, float]  # 10th percentile, median, 90th
+    holds: ClassVar[tuple[str, ...]] = ("center",)
 
 
 def particles_path(project: Project, series: str) -> Path:
     """Where chem.particles leaves series `series`' particles: their one
     place, where the ops after it read them."""
-    return project.work_dir / f"artifacts/{series}_particles.h5"
+    return series_file(project, series, "particles")
 
 
 def _series_scans(p: Any, project: Project) -> list[str]:
@@ -247,21 +248,20 @@ def particles(ctx: Context, p: ParticlesParams) -> ParticlesResult:
     return res
 
 
-def _found(project: Project, series: str, volume: str | None = None) -> tuple[Path, Scan, Path] | None:
-    """Series `series`' particles file, its reference scan and that one's
-    final volume, `volume` (`_reference`); None while there are no particles
-    of that volume as it stands. Refused where the file is another op's:
-    particles.table's default out had this name."""
-    path = particles_path(project, series)
+def _found(
+    project: Project, series: str, volume: str | None = None
+) -> tuple[Path, Scan, Path, ParticlesResult] | None:
+    """Series `series`' particles file, its reference scan, that one's final
+    volume, `volume` (`_reference`), and the file's meta; None while there
+    are no particles of that volume as it stands. Refused where the file is
+    not chem.particles' (`series_meta`): particles.table's default out had
+    this name."""
     ref, vol = _reference(project, series, volume)
-    if not path.is_file():
+    got = series_meta(project, series, "particles", ParticlesResult)
+    if got is None:
         return None
-    with h5py.File(path, "r") as f:
-        held = json.loads(f.attrs.get("meta", "{}"))
-        if not {"reference", "volume", "floor"} <= held.keys() or "center" not in f:
-            raise Refused(f"{path.name} is not chem.particles' file: move it away, then find the particles")
-        meta = ParticlesResult.model_validate(held)
-    return (path, ref, vol) if meta.volume == _stamp(vol) and meta.reference == ref.tag else None
+    meta, path = got
+    return (path, ref, vol, meta) if meta.volume == _stamp(vol) and meta.reference == ref.tag else None
 
 
 def grains(project: Project, series: str, count: int = 12) -> list[tuple[Box, int, float]] | None:
@@ -315,9 +315,8 @@ def _parts(project: Project, series: str, volume: str | None = None) -> _Parts:
     at = _found(project, series, volume)
     if at is None:
         raise Refused(f"series {series}'s particles are of another reference volume: find them again")
-    _, ref, vol = at
+    path, ref, vol, meta = at
     with h5py.File(path, "r") as f:
-        meta = ParticlesResult.model_validate_json(f.attrs["meta"])
         lab, center, radius = f["labels"][()], f["center"][()], f["radius"][()]
     prov = provenance(vol)
     with h5py.File(vol, "r") as h:
@@ -606,6 +605,7 @@ def _base_fit(project: Project, series: str, at: Path | None = None) -> Path:
     base = found[0] if at is None else next((q for q in found if q.resolve() == at.resolve()), None)
     if base is None:
         raise Refused(f"base: {at} is no fit of series {series}'s whole stack with the dichroism left in")
+    stacked(project, series)  # its refusal: why no fit holds
     if not fit_holds(project, base):
         raise Refused(f"series {series}'s fit {base.name} is of an earlier stack: fit it again")
     return base

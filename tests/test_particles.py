@@ -169,7 +169,7 @@ def test_the_ops_follow_the_particles_of_a_series_into_itself(stacked, run_job):
     assert tab.particles == tab.ncm == 2 and tab.overlap > 0.8
     # Not s_particles.h5, which is chem.particles'.
     assert tab.artifacts == [str(p.work_dir / "artifacts/s_particle_table.h5")]
-    with pytest.raises(Refused, match="structure_particles.h5 is not a table of particles.table"):
+    with pytest.raises(Refused, match="structure_segmentation.h5 is not a table of particles.table"):
         run_job(p, "particles.pair", {"table": seg.artifacts[0], "series_b": "s"})
     # A table holds voxel_um, labels and solid as a segmentation does; refused at its submit.
     with pytest.raises(Refused, match="s_particle_table.h5 is particles.table's file, not a segmentation of particles.segment"):
@@ -233,7 +233,7 @@ def test_a_table_and_a_pair_are_submitted_with_files_named_from_the_work_directo
     seg = run_job(p, "particles.segment", {"volume": str(src), "voxel_um": VX, "z": (0, density.shape[0]), "field_frac": 1.0, "pore_min_d_um": 3.0})
     tab = run_job(p, "particles.table", {"series": "s", "segmentation": seg.artifacts[0], "voxel_um": VX, "bg_um": 3.0}).artifacts[0]
     monkeypatch.chdir(tmp_path)
-    t = dispatch.validate(REGISTRY["particles.table"], {"series": "s", "segmentation": "artifacts/structure_particles.h5", "voxel_um": VX, "overwrite": True}, p)
+    t = dispatch.validate(REGISTRY["particles.table"], {"series": "s", "segmentation": "artifacts/structure_segmentation.h5", "voxel_um": VX, "overwrite": True}, p)
     assert t.segmentation == seg.artifacts[0]
     assert dispatch.validate(REGISTRY["particles.pair"], {"table": "artifacts/s_particle_table.h5", "series_b": "s"}, p).table == tab
 

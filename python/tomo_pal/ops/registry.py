@@ -7,15 +7,19 @@ through `tomo_pal.dispatch`.
 from __future__ import annotations
 
 import importlib
+import os
 import pkgutil
 import re
 from dataclasses import dataclass
+from fnmatch import fnmatchcase
 from pathlib import Path
-from typing import Annotated, Any, Callable, Iterable, Literal, get_args, get_origin
+from typing import Annotated, Any, Callable, ClassVar, Iterable, Literal, TypeVar, get_args, get_origin
 
+import h5py
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, PrivateAttr
 
-from tomo_pal.project import Kind, ProjectFile
+from tomo_pal import Refused
+from tomo_pal.project import Kind, Project, ProjectFile
 
 Cost = Literal["instant", "interactive", "job"]
 # The geometries an op runs in (`Geometry.kind`).
@@ -40,8 +44,9 @@ class _Housekeeping:
 
 
 # Resolved against the work directory; the dispatcher refuses one outside it,
-# under the raw root, existing without `overwrite`, or a scan's file or final
-# volume the op does not write (`writes_scan`, `records_final`).
+# under the raw root, existing without `overwrite`, a scan's file or final
+# volume the op does not write (`writes_scan`, `records_final`), or one named
+# as a series' file (`SERIES_FILES`).
 OutPath = Annotated[str, _Out]
 # An `OutPath` the caller may omit (`= None`); the op's `default_out` names it.
 # Not `OutPath | None`: pydantic drops a marker inside a Union arm, which
@@ -51,6 +56,155 @@ OptOutPath = Annotated[str | None, _Out]
 InPath = Annotated[str, _In]
 # An `InPath` the caller may omit (`= None`): the op does without it.
 OptInPath = Annotated[str | None, _In]
+
+
+# By name, glob-style, the files an op keeps for a series at one place,
+# artifacts/<series>_<name>.h5 (`series_file`), where the ops after it find
+# them by the series' name alone; and that op. A series named later finds
+# its files by these names too.
+SERIES_FILES = {
+    "register": "energy.register",
+    "stack": "energy.stack",
+    "particles": "chem.particles",
+    "texture_spectrum": "chem.texture_spectrum",
+    "chem_fit_wl_*": "chem.fit",
+}
+# What a name of theirs, casefolded, ends in or holds (`_series_like`): most names fail it before the patterns.
+_SERIES_ENDS = tuple(f"_{k}.h5" for k in SERIES_FILES if not re.search(r"[*?[]", k))
+_SERIES_HEAD = re.compile(
+    "|".join(re.escape(f"_{re.split(r'[*?[]', k)[0]}") for k in SERIES_FILES if re.search(r"[*?[]", k)) or "(?!)"
+)
+
+
+def series_file(project: Project, series: str, name: str) -> Path:
+    """Series `series`' file `name`, a name of `SERIES_FILES`."""
+    if not any(fnmatchcase(name, k) for k in SERIES_FILES):
+        raise ValueError(f"{name} is no name of SERIES_FILES")
+    return project.work_dir / f"artifacts/{series}_{name}.h5"
+
+
+R = TypeVar("R", bound="Result")
+
+
+def series_meta(project: Project, series: str, name: str, model: type[R]) -> tuple[R, Path] | None:
+    """Series `series`' file `name` (`series_file`): its meta, validated by
+    `model`, the result of the op that writes it, and its path; None while
+    there is no file. Refused for a file there that is not it: no HDF5 file,
+    no meta, a meta of another layout or of another series, or one without
+    the datasets `model.holds`."""
+    path = series_file(project, series, name)
+    if not path.is_file():
+        return None
+    try:
+        with h5py.File(path, "r") as f:
+            meta = model.model_validate_json(f.attrs["meta"])
+            ours = meta.series == series and all(k in f for k in model.holds)
+    except OSError as e:
+        if e.errno is not None:  # the OS refused the open: that tells nothing of what the file is
+            raise
+        ours = False
+    except (KeyError, ValueError, RuntimeError):  # RuntimeError: h5py, in a damaged file
+        ours = False
+    if not ours:
+        by = next(by for k, by in SERIES_FILES.items() if fnmatchcase(name, k))
+        raise Refused(f"{path} is not {_whose(by)} file of series {series}: move it away, then make it again")
+    return meta, path
+
+
+def series_file_why(project: Project, path: Path, then: str | None = None) -> str | None:
+    """Why no op but a series op writes `path` (`series_file_of`), and what to
+    do: `then`, else as told by the name given; None: any may."""
+    named = Path(os.path.abspath(path))
+    try:
+        found = series_file_of(project, path)
+    except OSError as e:
+        return f"{named} cannot be told from a series' file: artifacts/ could not be listed ({e.strerror}): make it listable"
+    if found is None:
+        return None
+    by, at, linked = found
+    if not linked:
+        said = "" if at == named else f"{at}, "
+        return f"{named} is {said}named, case aside, as {_whose(by)} file of a series: {then or 'give another name'}"
+    then = then or "move away the link between them, or give another name"
+    return f"{named} is {at}, named, case aside, as {_whose(by)} file of a series: {then}"
+
+
+def series_file_of(project: Project, path: Path) -> tuple[str, Path, bool] | None:
+    """The op whose file of some series a write to `path` makes, that file,
+    and whether a link leads between them: `path`, in artifacts/ as the file
+    system tells through links and named as a series' file (`SERIES_FILES`)
+    in any case; else as artifacts/ names it, where `path` leads there, or
+    where an entry of artifacts/ so named is a link to the file `path`
+    writes or another name of it (a hard link, a FAT or SMB short name).
+    None for a path of none. OSError: artifacts/ is there but cannot be
+    listed."""
+    art = project.work_dir / "artifacts"
+    named = Path(os.path.abspath(path))
+    real = Path(os.path.realpath(named))  # where the write lands: written() renames onto it
+    there = _where(art)
+    if (by := _series_op(named.name)) is not None and _where(named.parent) == there:
+        return by, named, False
+    if (by := _series_op(real.name)) is not None and _where(real.parent) == there:
+        # A name no folder link changes: so named through a link of its own, or a short name Windows expands.
+        return by, art / real.name, os.path.islink(named)
+    if not os.path.isdir(art):  # none, a file, or a link that loops: nothing opens through it
+        return None
+    lands = _where(real)
+    # Where the file written is there, a plain entry opens it as another name of it, of its inode on artifacts/'
+    # volume; on a volume that gives no inodes, the names above tell it.
+    inodes = isinstance(there[0], tuple) and isinstance(lands[0], tuple) and there[0][0] == lands[0][0]
+    ino = lands[0][1] if lands[1] == () and inodes else None
+    with os.scandir(art) as it:  # OSError: a directory not to be listed
+        for e in it:
+            if e.is_symlink():  # where it leads, the file written there or not yet
+                if (by := _series_op(e.name)) is not None and _where(os.path.realpath(e.path)) == lands:
+                    return by, Path(e.path), True
+            elif ino is not None and _series_like(e.name):  # its name first: Windows stats for inode()
+                try:
+                    same = e.inode() == ino
+                except OSError:  # gone since the listing
+                    same = False
+                if same and (by := _series_op(e.name)) is not None:
+                    return by, Path(e.path), False
+    return None
+
+
+def _where(path: str | os.PathLike[str]) -> tuple:
+    """Where `path` is, or would be once made: the identity of its deepest
+    part that is there, where its links lead (a broken one where its target
+    would be made), which no link, case or share hides, and the names of the
+    parts past it, in any case. A volume that gives no file its own id
+    (st_ino 0) tells that part by its real path instead."""
+    at, rest = Path(os.path.realpath(path)), []
+    while True:
+        try:
+            st = os.stat(at)
+        except OSError:  # not there, or a link that loops or leads nowhere
+            if at.parent == at:
+                return None, tuple(reversed(rest))
+            rest.append(at.name.casefold())
+            at = at.parent
+            continue
+        return (st.st_dev, st.st_ino) if st.st_ino else os.path.realpath(at).casefold(), tuple(reversed(rest))
+
+
+def _whose(op: str) -> str:
+    """`op`'s, as an op named in a plural is said: chem.particles'."""
+    return f"{op}'" if op.endswith("s") else f"{op}'s"
+
+
+def _series_like(name: str) -> bool:
+    """Whether `name` may be a series file's (`_series_op`): it ends in, or
+    holds, what each name of `SERIES_FILES` does, in any case."""
+    n = name.casefold()
+    return n.endswith(_SERIES_ENDS) or _SERIES_HEAD.search(n) is not None
+
+
+def _series_op(name: str) -> str | None:
+    """The op whose series file name `name` is, in any case."""
+    if not _series_like(name):
+        return None
+    return next((by for k, by in SERIES_FILES.items() if fnmatchcase(name.casefold(), f"*_{k}.h5")), None)
 
 
 def _range(z: tuple[int, int]) -> tuple[int, int]:
@@ -83,6 +237,9 @@ class Result(BaseModel):
 
     artifacts: list[str] = []
     _arrays: dict[str, Any] = PrivateAttr(default_factory=dict)
+    # Datasets every file it is the meta of holds: what tells that file from
+    # another of a meta alike, wherever it is read or replaced (`series_meta`).
+    holds: ClassVar[tuple[str, ...]] = ()
 
     @property
     def arrays(self) -> dict[str, Any]:

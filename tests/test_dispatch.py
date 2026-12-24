@@ -1,3 +1,5 @@
+import errno
+import fnmatch
 import json
 import os
 import re
@@ -16,6 +18,7 @@ from pydantic import ValidationError
 from test_jobs import until
 
 from tomo_pal import Refused, TomoPalError, _core, artifacts, calls, dispatch, gpus, locks, remote
+from tomo_pal.ops import registry
 from tomo_pal.ops.registry import (
     LAMINO,
     REGISTRY,
@@ -127,6 +130,60 @@ class NamedParams(OutputParams):
     out: OptOutPath = None
 
 
+def test_no_out_is_a_link_that_loops(project, write_op):
+    # Its real path is still a link: the write would put a file in its place, and a series' name through the loop
+    # would open that file.
+    wd = project.work_dir
+    try:
+        (wd / "y.h5").symlink_to(wd / "artifacts/q_stack.h5")
+    except OSError:
+        pytest.skip("no links here")
+    (wd / "artifacts").mkdir(exist_ok=True)
+    (wd / "artifacts/q_stack.h5").symlink_to(wd / "y.h5")
+    with pytest.raises(Refused, match=r"out: .*y\.h5 is a link that loops: no call writes over one$"):
+        dispatch.run("test.write", {"out": "y.h5"}, project=project, caller="mcp")
+    # Nor a file under one.
+    (wd / "d").symlink_to(wd / "d")
+    said = f"out: {wd / 'd/x.h5'} is under {wd / 'd'}, a link that loops: no call writes there"
+    with pytest.raises(Refused, match=f"^{re.escape(said)}$"):
+        dispatch.run("test.write", {"out": "d/x.h5"}, project=project, caller="mcp")
+
+
+def test_no_file_an_op_writes_beside_its_outs_lands_on_a_series_file(project, monkeypatch):
+    # align.curve_loop writes artifacts/<new_tag>_rounds.h5 beside its out, as the link there leads.
+    art = project.work_dir / "artifacts"
+    art.mkdir(exist_ok=True)
+    (art / "s_stack.h5").write_bytes(b"stack")
+    try:
+        (art / "l_rounds.h5").symlink_to(art / "s_stack.h5")
+    except OSError:
+        pytest.skip("no links here")
+    then = "move away any link to it, or give test.beside other names"
+    # Handed resolved, as the curve ops hand theirs, or as named; or so named by its tag.
+    for beside, said in (
+        (lambda p, project: [dispatch.write_target(project, "artifacts/l_rounds.h5")],
+         f"{art / 's_stack.h5'} is named, case aside, as energy.stack's file of a series: {then}"),
+        (lambda p, project: [art / "l_rounds.h5"],
+         f"{art / 'l_rounds.h5'} is {art / 's_stack.h5'}, named, case aside, as energy.stack's file of a series: {then}"),
+        (lambda p, project: [dispatch.write_target(project, "artifacts/a_chem_fit_wl_rounds.h5")],
+         f"{art / 'a_chem_fit_wl_rounds.h5'} is named, case aside, as chem.fit's file of a series: {then}"),
+    ):
+        o = build("test.beside", cost="instant", params=WriteParams, result=WriteResult, fn=_write,
+                  also_writes=lambda p, project, beside=beside: ([], beside(p, project)))
+        monkeypatch.setitem(REGISTRY, o.name, o)
+        for overwrite in (False, True):
+            with pytest.raises(Refused, match=f"^{re.escape(said)}$"):
+                dispatch.run("test.beside", {"out": "o.h5", "overwrite": overwrite}, project=project, caller="mcp")
+    assert (art / "s_stack.h5").read_bytes() == b"stack" and not (art / "a_chem_fit_wl_rounds.h5").exists()
+    # A link made after its submit leaves a job's writes as they were, which the lock checks list on every submit.
+    o = build("test.beside", cost="instant", params=WriteParams, result=WriteResult, fn=_write,
+              also_writes=lambda p, project: ([], [dispatch.write_target(project, "artifacts/g_rounds.h5")]))
+    monkeypatch.setitem(REGISTRY, o.name, o)
+    p = dispatch.validate(o, {"out": "o2.h5"}, project)
+    (art / "z_stack.h5").symlink_to(art / "g_rounds.h5")
+    assert str((art / "g_rounds.h5").resolve()) in dispatch.writes(o, p, project)
+
+
 def test_omitted_output_path_takes_the_default_name(project, monkeypatch):
     o = build(
         "test.named",
@@ -144,8 +201,249 @@ def test_omitted_output_path_takes_the_default_name(project, monkeypatch):
         dispatch.run("test.named", {"tag": "a"}, project=project, caller="mcp")
     with pytest.raises(Refused, match="outside"):
         dispatch.run("test.named", {"tag": "../x"}, project=project, caller="mcp")
+    with pytest.raises(Refused, match=r"out: .* is named, case aside, as energy\.stack's file of a series: give another name"):
+        dispatch.run("test.named", {"tag": "artifacts/x_stack"}, project=project, caller="mcp")
+    said = f"out: {project.work_dir / 'artifacts/x_particles.h5'} is named, case aside, as chem.particles' file of a series: give another name"
+    with pytest.raises(Refused, match=f"^{re.escape(said)}$"):
+        dispatch.run("test.named", {"tag": "artifacts/x_particles"}, project=project, caller="mcp")
     r = dispatch.run("test.named", {"tag": "a", "out": "b.h5"}, project=project, caller="mcp")
     assert r.path == str(project.work_dir / "b.h5")
+
+
+# The trees no write may land on a series' file in: each item one thing in a work dir, made or not.
+TREE = {
+    "arts": lambda w: (w / "arts").symlink_to(w / "artifacts", target_is_directory=True),
+    "a": lambda w: (w / "artifacts/a_stack.h5").write_bytes(b"a"),
+    "b": lambda w: (w / "artifacts/b_stack.h5").symlink_to(w / "out/b.h5"),
+    "b there": lambda w: (w / "out/b.h5").write_bytes(b"b"),
+    "loop": lambda w: (w / "artifacts/c_stack.h5").symlink_to(w / "artifacts/c_stack.h5"),
+    "notes": lambda w: (w / "artifacts/notes.h5").symlink_to(w / "out/n.h5"),
+    "x": lambda w: (w / "x.h5").symlink_to(w / "artifacts/d_stack.h5"),
+    "hard": lambda w: os.link(w / "artifacts/a_stack.h5", w / "out/h.h5") if (w / "artifacts/a_stack.h5").exists() else None,
+    "outl": lambda w: ((w / "outl").symlink_to(w / "out", target_is_directory=True),
+                       (w / "artifacts/k_stack.h5").symlink_to(w / "outl/k.h5")),
+    "y": lambda w: ((w / "y.h5").symlink_to(w / "artifacts/q_stack.h5"), (w / "artifacts/q_stack.h5").symlink_to(w / "y.h5")),
+}
+OUTS = ("plain.h5", "artifacts/new_stack.h5", "artifacts/notes2.h5", "arts/e_stack.h5", "out/b.h5", "out/n.h5", "x.h5",
+        "artifacts/a_stack.h5", "out/h.h5", "artifacts/c_stack.h5", "artifacts/s_Stack.H5", "ARTIFACTS/f_stack.h5",
+        "out/k.h5", "y.h5")
+# Unrelated to any series' file in every tree: never refused.
+FREE = {"plain.h5", "artifacts/notes2.h5", "out/n.h5"}
+
+
+def _built(w: Path, tree: list[str]) -> Path:
+    (w / "artifacts").mkdir(parents=True, exist_ok=True)
+    (w / "out").mkdir()
+    for name in tree:
+        TREE[name](w)
+    return w
+
+
+def _unbuilt(w: Path) -> None:
+    import shutil
+
+    for p in (w / "arts", w / "outl", w / "x.h5", w / "y.h5", *(w / "artifacts").iterdir()):
+        if p.is_symlink() or p.is_file():
+            p.unlink()
+    shutil.rmtree(w / "out")
+
+
+def _read(path: Path) -> bytes | None:
+    try:
+        return path.read_bytes()
+    except OSError:
+        return None
+
+
+# A series' file's name as the reference reads it, apart from the code it checks.
+_SERIES_NAME = re.compile("|".join(fnmatch.translate(f"*_{k}.h5") for k in registry.SERIES_FILES), re.IGNORECASE)
+
+
+def _lands_on_a_series_file(w: Path, out: str) -> bool:
+    """Whether writing `out` as artifacts.written does, onto its real path,
+    changes what a series' name in w/artifacts opens: the reference the
+    dispatcher's refusals are checked against, by doing it."""
+    target = Path(os.path.realpath(w / out))
+    target.parent.mkdir(parents=True, exist_ok=True)
+    names = {e.name for e in (w / "artifacts").iterdir() if _SERIES_NAME.match(e.name)}
+    if os.path.samefile(target.parent, w / "artifacts") and _SERIES_NAME.match(target.name):
+        names.add(target.name)
+    before = {n: _read(w / "artifacts" / n) for n in names}
+    part = target.with_name(f".{target.name}.part")
+    part.write_bytes(b"marker")
+    os.replace(part, target)
+    return any(_read(w / "artifacts" / n) != before[n] for n in names)
+
+
+def test_no_write_lands_on_a_series_file(project, tmp_path):
+    import itertools
+    import shutil
+
+    try:
+        os.symlink(tmp_path, tmp_path / "probe")
+    except OSError:
+        pytest.skip("no links here")
+    wd = project.work_dir
+    for made in itertools.product((False, True), repeat=len(TREE)):
+        tree = [name for name, on in zip(TREE, made) if on]
+        _built(wd, tree)
+        for out in OUTS:
+            try:
+                dispatch.write_target(project, out, "out", series=True)
+                said = registry.series_file_of(project, wd / out)
+            except Refused as e:
+                said = str(e)
+            lands = _lands_on_a_series_file(_built(tmp_path / "done", tree), out)
+            shutil.rmtree(tmp_path / "done")
+            assert said is not None or not lands, f"{out} in {tree} lands on a series' file, unrefused"
+            assert said is None or out not in FREE, f"{out} in {tree} refused: {said}"
+        _unbuilt(wd)
+
+
+def test_no_write_lands_on_a_series_file_through_an_artifacts_not_made_yet(project, tmp_path):
+    # artifacts/ missing, or a link to a directory there or not made yet: a write makes it where it leads.
+    import shutil
+
+    def made(w: Path, art: str) -> Path:
+        w.mkdir(parents=True, exist_ok=True)
+        if os.path.islink(w / "artifacts"):
+            (w / "artifacts").unlink()
+        shutil.rmtree(w / "artifacts", ignore_errors=True)
+        shutil.rmtree(w / "store", ignore_errors=True)
+        if art != "missing":
+            (w / "artifacts").symlink_to("store", target_is_directory=True)
+        if art == "link":
+            (w / "store").mkdir()
+        return w
+
+    try:
+        os.symlink(tmp_path, tmp_path / "probe")
+    except OSError:
+        pytest.skip("no links here")
+    wd = project.work_dir
+    for art in ("missing", "link", "broken"):
+        made(wd, art)
+        for out in ("artifacts/s_stack.h5", "store/s_stack.h5", "ARTIFACTS/s_stack.h5", "plain.h5", "store/notes.h5"):
+            try:
+                dispatch.write_target(project, out, "out", series=True)
+                said = registry.series_file_of(project, wd / out)
+            except Refused as e:
+                said = str(e)
+            done = made(tmp_path / "done", art)
+            target = Path(os.path.realpath(done / out))
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(b"marker")
+            lands = os.path.isdir(done / "artifacts") and any(
+                _SERIES_NAME.match(e.name) and _read(e) == b"marker" for e in (done / "artifacts").iterdir())
+            shutil.rmtree(done)
+            assert said is not None or not lands, f"{out} with artifacts/ {art} lands on a series' file, unrefused"
+            assert said is None or "s_stack" in out, f"{out} refused: {said}"
+
+
+def test_no_out_is_a_hard_link_of_a_series_file(project, monkeypatch):
+    # A write in place, as h5py's "w", empties the file both names open.
+    art = project.work_dir / "artifacts"
+    art.mkdir(exist_ok=True)
+    (art / "s_stack.h5").write_bytes(b"stack")
+    try:
+        os.link(art / "s_stack.h5", project.work_dir / "h.h5")
+    except OSError:
+        pytest.skip("no hard links here")
+    said = f"out: {project.work_dir / 'h.h5'} is {art / 's_stack.h5'}, named, case aside, as energy.stack's file of a series: give another name"
+    with pytest.raises(Refused, match=f"^{re.escape(said)}$"):
+        dispatch.write_target(project, "h.h5", "out", series=True)
+    # A short name (FAT, SMB) opens the file as one link: told by its inode, as st_nlink counts it not.
+    stat = os.stat
+
+    def one_link(path, *a, **k):
+        st = stat(path, *a, **k)
+        return SimpleNamespace(**{k: getattr(st, k) for k in dir(st) if k.startswith("st_")} | {"st_nlink": 1})
+
+    monkeypatch.setattr(os, "stat", one_link)
+    with pytest.raises(Refused, match=f"^{re.escape(said)}$"):
+        dispatch.write_target(project, "h.h5", "out", series=True)
+
+
+def test_an_artifacts_entry_gone_since_its_listing_opens_nothing(project, monkeypatch):
+    # Windows stats an entry in DirEntry.inode(): one removed since the listing raises there.
+    art = project.work_dir / "artifacts"
+    art.mkdir(exist_ok=True)
+    (project.work_dir / "o.h5").write_bytes(b"o")
+
+    class Gone:
+        name, path = "g_stack.h5", str(art / "g_stack.h5")
+
+        def is_symlink(self):
+            return False
+
+        def inode(self):
+            raise FileNotFoundError(2, "The system cannot find the file specified", self.path)
+
+    class Listing(list):
+        def __enter__(self):
+            return iter(self)
+
+        def __exit__(self, *_):
+            return False
+
+    listing = os.scandir
+    def scandir(path="."):
+        return Listing([Gone()]) if isinstance(path, (str, os.PathLike)) and Path(path) == art else listing(path)
+
+    monkeypatch.setattr(os, "scandir", scandir)
+    assert registry.series_file_why(project, project.work_dir / "o.h5") is None
+
+
+def test_a_short_name_windows_expands_to_a_series_file_is_told_as_a_name(project, monkeypatch):
+    # Its realpath gives artifacts\\S_STAC~1.H5 as the long name it is, which no link leads to.
+    art = project.work_dir / "artifacts"
+    art.mkdir(exist_ok=True)
+    (art / "s_stack.h5").write_bytes(b"stack")
+    short, realpath = art / "S_STAC~1.H5", os.path.realpath
+    monkeypatch.setattr(os.path, "realpath", lambda p, **k: str(art / "s_stack.h5") if Path(p) == short else realpath(p, **k))
+    said = f"{short} is {art / 's_stack.h5'}, named, case aside, as energy.stack's file of a series: give another name"
+    assert registry.series_file_why(project, short) == said
+
+
+def test_a_series_name_given_through_a_link_to_the_work_directory_is_told_as_a_name(project, tmp_path):
+    # As /home/u/proj for /data/proj: no link to move away, but a name to give.
+    try:
+        (tmp_path / "alias").symlink_to(project.work_dir, target_is_directory=True)
+    except OSError:
+        pytest.skip("no links here")
+    (project.work_dir / "artifacts").mkdir(exist_ok=True)
+    out = tmp_path / "alias/artifacts/x_stack.h5"
+    said = f"out: {out} is named, case aside, as energy.stack's file of a series: give another name"
+    with pytest.raises(Refused, match=f"^{re.escape(said)}$"):
+        dispatch.write_target(project, out, "out", series=True)
+
+
+def test_series_file_of_takes_an_artifacts_that_loops_as_holding_none(tmp_path, monkeypatch):
+    try:
+        (tmp_path / "artifacts").symlink_to(tmp_path / "artifacts")
+    except OSError:
+        pytest.skip("no links here")
+    listing = os.scandir
+
+    def as_windows(path="."):  # which tells the loop by EINVAL, not ELOOP
+        if isinstance(path, (str, os.PathLike)) and Path(path) == tmp_path / "artifacts":
+            raise OSError(errno.EINVAL, "Invalid argument", str(path))
+        return listing(path)
+
+    monkeypatch.setattr(os, "scandir", as_windows)
+    assert registry.series_file_why(SimpleNamespace(work_dir=tmp_path), tmp_path / "plain.h5") is None
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="a mode refuses no listing here")
+def test_an_artifacts_not_to_be_listed_refuses_every_out(tmp_path):
+    art = tmp_path / "artifacts"
+    art.mkdir()
+    art.chmod(0o300)
+    try:
+        why = registry.series_file_why(SimpleNamespace(work_dir=tmp_path), tmp_path / "out/y.h5")
+    finally:
+        art.chmod(0o700)
+    assert why == f"{tmp_path / 'out/y.h5'} cannot be told from a series' file: artifacts/ could not be listed (Permission denied): make it listable"
 
 
 class BoundParams(OutputParams):

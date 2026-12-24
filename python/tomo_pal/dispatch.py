@@ -19,7 +19,7 @@ from typing import IO, Any, Callable, Iterator, Literal
 from pydantic import BaseModel, ValidationError
 
 from tomo_pal import Exists, Refused, TomoPalError, _core, calls, gpus, locks, remote
-from tomo_pal.ops.registry import REGISTRY, Op, Params, Result, _In, _Out
+from tomo_pal.ops.registry import REGISTRY, Op, Params, Result, _In, _Out, _series_op, _whose, series_file_why, series_meta
 from tomo_pal.project import Project, ProjectFile, is_under
 
 # "agent": an agent's press in the GUI, which the GUI runs and shows as its
@@ -99,21 +99,33 @@ def _own(project: Project, path: Path) -> str | None:
     return next((f"in {what}" for d, what in dirs.items() if is_under(path, d)), None)
 
 
-def write_target(project: Project, path: str | os.PathLike[str], field: str | None = None) -> Path:
+def write_target(
+    project: Project, path: str | os.PathLike[str], field: str | None = None, series: bool = False
+) -> Path:
     """The file a call writes or removes by `path`, named from the work
     directory: its real path, which a link in the work directory may lead
-    anywhere. Refused under the raw root, as one of the program's records,
-    and outside the work directory but for a file the project records as a
-    scan's."""
+    anywhere. Refused where that is, or is under, a link still, one that
+    loops, which a write would replace or not get through; under the raw
+    root, as one of the program's records, and outside the work directory
+    but for a file the project records as a scan's; with `series`, as an
+    out is, where `path` makes a series' file (`series_file_why`), told by
+    the name it is given."""
     wd, raw = project.work_dir, project.raw_root
     named = Path(os.path.abspath(wd / path))
-    real = named.resolve()
-    if is_under(real, raw):
-        why = f"is under the raw root {raw}, which no call writes"
+    real = Path(os.path.realpath(named))
+    loop = next((q for q in (real, *real.parents) if os.path.islink(q)), None)
+    if loop == real:
+        why = "is a link that loops: no call writes over one"
+    elif loop is not None:
+        why = f"is under {loop}, a link that loops: no call writes there"
+    elif is_under(real, raw):
+        why = f"is under the raw root {raw}: no call writes there"
     elif what := _own(project, real):
         why = f"is {what}"
     elif not is_under(real, wd) and real not in {(wd / s.h5).resolve() for s in project.reload().scan}:
         why = f"is outside the work directory {wd}"
+    elif series and (said := series_file_why(project, named)) is not None:
+        raise Refused(f"{field}: {said}" if field else said)
     else:
         return real
     at = f"{field}: " if field else ""
@@ -352,11 +364,14 @@ def validate(op: Op, params: dict[str, Any] | Params, project: Project) -> Param
     output that exists is refused without overwrite, and one that is a scan's
     file or final volume unless `op` writes that scan or makes that final.
     The scan `op` writes, and what its `also_writes` names, is refused
-    without overwrite too, wherever its file is."""
+    without overwrite too, wherever its file is; a series' file there that
+    is not its op's (`series_meta`), even with it, and any other that lands
+    on a series' file (`series_file_why`)."""
     p = resolve(op, params, project)
     overwrite = getattr(p, "overwrite", False)
     mine = getattr(p, op.writes_scan) if op.writes_scan else None
     tags, files = op.also_writes(p, project) if op.also_writes is not None else ([], [])
+    series = getattr(p, "series", None)
     writes = {*([mine] if mine else []), *tags}
     final = op.records_final(p) if op.records_final else None
     for k in op.path_fields(_Out):
@@ -371,6 +386,15 @@ def validate(op: Op, params: dict[str, Any] | Params, project: Project) -> Param
         if f.find_scan(t) and not overwrite:
             raise Exists(f"scan {t}")
     for path in files:
+        if series is not None and path.name.startswith(f"{series}_") and (by := _series_op(path.name)) is not None:
+            try:
+                series_meta(project, series, path.name[len(series) + 1 : -3], REGISTRY[by].result)
+            except OSError as e:
+                why = f"it could not be read ({os.strerror(e.errno)}): make it readable, or move it away"
+                raise Refused(f"{path} cannot be told to be {_whose(by)} file of series {series}: {why}") from e
+        # The curve ops hand these resolved, so the advice is for a link and a name alike.
+        elif (why := series_file_why(project, path, f"move away any link to it, or give {op.name} other names")) is not None:
+            raise Refused(why)
         if path.exists() and not overwrite:
             raise Exists(str(path))
         refuse_record(project, None, path, writes, final)
@@ -398,8 +422,9 @@ def refuse_record(project: Project, field: str | None, path: Path, writes: set[s
 
 def resolve(op: Op, params: dict[str, Any] | Params, project: Project) -> Params:
     """`params` checked against `op`, with its paths resolved and checked, an
-    output that exists allowed but for the program's own records. Refused in
-    a project `op` is not for."""
+    output that exists allowed but for the program's own records, and none
+    named as a series' file (`SERIES_FILES`). Refused in a project `op` is
+    not for."""
     why = op.refusal(project.data)
     if why is not None:
         raise Refused(why)
@@ -477,8 +502,8 @@ def _resolve_outputs(op: Op, p: Params, project: Project) -> Params:
     if unset:
         names = op.default_out(p, project)
         p = p.model_copy(update={k: names[k] for k in unset})
-    upd = {k: str(write_target(project, getattr(p, k), k)) for k in op.path_fields(_Out)}
-    return p.model_copy(update=upd)
+    upd = {k: write_target(project, getattr(p, k), k, series=True) for k in op.path_fields(_Out)}
+    return p.model_copy(update={k: str(path) for k, path in upd.items()})
 
 
 @cache
