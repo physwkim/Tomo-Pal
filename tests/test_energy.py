@@ -614,6 +614,27 @@ def test_a_file_at_a_series_name_is_read_as_its_registration_or_stack_only_when_
         registration(p, "s")
 
 
+def test_a_series_op_replaces_its_file_only_where_the_file_there_is_its_own(energies):
+    # The Chemistry tab asks energy.stack with overwrite whenever the stack is refused, and Replace? on Exists.
+    p = energies
+    run(p, "energy.reference", ref_ev=6000.0)
+    _decided(p)
+    for i, t in enumerate(("lo", "hi")):
+        _final(p, t, _sample((0.5 * i, 0.0, 0.0), seed=i + 1))
+    reg = energy_ops.register_path(p, "s")
+    box = ((0, 9), (0, 9), (0, 9))
+    registered = energy_ops.RegisterResult(series="s", reference="lo", z=(0, 8), lattice=box, scans=[])
+    stack_r = energy_ops.StackResult(series="s", reference="lo", box=box, registration=(0, 0), scans=[])
+    for _ in _foreign(reg, registered, stack_r):
+        for overwrite in (False, True):
+            with _refused(reg, "energy.register"):
+                dispatch.validate(REGISTRY["energy.register"], {"series": "s", "overwrite": overwrite}, p)
+    save_h5(reg, registered.model_dump(mode="json", exclude={"artifacts"}))
+    with pytest.raises(Exists):
+        dispatch.validate(REGISTRY["energy.register"], {"series": "s"}, p)
+    dispatch.validate(REGISTRY["energy.register"], {"series": "s", "overwrite": True}, p)
+
+
 def _stack(path):
     with h5py.File(path, "r") as f:
         return f["energies"][()], {k: v[()] for k, v in f["reconstructions"].items()}

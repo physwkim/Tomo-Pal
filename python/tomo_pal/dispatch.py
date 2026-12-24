@@ -19,7 +19,7 @@ from typing import IO, Any, Callable, Iterator, Literal
 from pydantic import BaseModel, ValidationError
 
 from tomo_pal import Exists, Refused, TomoPalError, _core, calls, gpus, locks, remote
-from tomo_pal.ops.registry import REGISTRY, Op, Params, Result, _In, _Out, series_file_why
+from tomo_pal.ops.registry import REGISTRY, Op, Params, Result, _In, _Out, _series_op, series_file_why, series_meta
 from tomo_pal.project import Project, ProjectFile, is_under
 
 # "agent": an agent's press in the GUI, which the GUI runs and shows as its
@@ -355,11 +355,13 @@ def validate(op: Op, params: dict[str, Any] | Params, project: Project) -> Param
     output that exists is refused without overwrite, and one that is a scan's
     file or final volume unless `op` writes that scan or makes that final.
     The scan `op` writes, and what its `also_writes` names, is refused
-    without overwrite too, wherever its file is."""
+    without overwrite too, wherever its file is; a series' file there that
+    is not its op's (`series_meta`), even with it."""
     p = resolve(op, params, project)
     overwrite = getattr(p, "overwrite", False)
     mine = getattr(p, op.writes_scan) if op.writes_scan else None
     tags, files = op.also_writes(p, project) if op.also_writes is not None else ([], [])
+    series = getattr(p, "series", None)
     writes = {*([mine] if mine else []), *tags}
     final = op.records_final(p) if op.records_final else None
     for k in op.path_fields(_Out):
@@ -374,6 +376,8 @@ def validate(op: Op, params: dict[str, Any] | Params, project: Project) -> Param
         if f.find_scan(t) and not overwrite:
             raise Exists(f"scan {t}")
     for path in files:
+        if series is not None and path.name.startswith(f"{series}_") and (by := _series_op(path.name)) is not None:
+            series_meta(project, series, path.name[len(series) + 1 : -3], REGISTRY[by].result)
         if path.exists() and not overwrite:
             raise Exists(str(path))
         refuse_record(project, None, path, writes, final)
