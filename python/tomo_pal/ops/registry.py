@@ -116,28 +116,31 @@ def series_file_why(project: Project, path: Path, then: str | None = None) -> st
         return f"{named} cannot be told from a series' file: artifacts/ could not be listed ({e.strerror}): make it listable"
     if found is None:
         return None
-    by, at = found
-    if at == named:
-        return f"{named} is named, case aside, as {_whose(by)} file of a series: {then or 'give another name'}"
+    by, at, linked = found
+    if not linked:
+        said = "" if at == named else f"{at}, "
+        return f"{named} is {said}named, case aside, as {_whose(by)} file of a series: {then or 'give another name'}"
     then = then or "move away the link between them, or give another name"
     return f"{named} is {at}, named, case aside, as {_whose(by)} file of a series: {then}"
 
 
-def series_file_of(project: Project, path: Path) -> tuple[str, Path] | None:
-    """The op whose file of some series a write to `path` makes, and that
-    file: `path`, in artifacts/ as the file system tells through links and
-    named as a series' file (`SERIES_FILES`) in any case; else as artifacts/
-    names it, where `path` leads there, or where an entry of artifacts/ so
-    named opens the file `path` writes. None for a path of none. OSError:
-    artifacts/ is there but cannot be listed."""
+def series_file_of(project: Project, path: Path) -> tuple[str, Path, bool] | None:
+    """The op whose file of some series a write to `path` makes, that file,
+    and whether a link leads between them: `path`, in artifacts/ as the file
+    system tells through links and named as a series' file (`SERIES_FILES`)
+    in any case; else as artifacts/ names it, where `path` leads there, or
+    where an entry of artifacts/ so named is a link to the file `path`
+    writes or another name of it (a hard link, a FAT or SMB short name).
+    None for a path of none. OSError: artifacts/ is there but cannot be
+    listed."""
     art = project.work_dir / "artifacts"
     named = Path(os.path.abspath(path))
     real = Path(os.path.realpath(named))  # where the write lands: written() renames onto it
     there = _where(art)
     if (by := _series_op(named.name)) is not None and _where(named.parent) == there:
-        return by, named
+        return by, named, False
     if (by := _series_op(real.name)) is not None and _where(real.parent) == there:
-        return by, art / real.name
+        return by, art / real.name, True
     if not os.path.isdir(art):  # none, a file, or a link that loops: nothing opens through it
         return None
     lands = _where(real)
@@ -158,7 +161,7 @@ def series_file_of(project: Project, path: Path) -> tuple[str, Path] | None:
         # Not there yet, the file written is no file there now but where a link leads; there, a plain entry
         # that opens it is a hard link or a short name (FAT, SMB), told by its inode before its name is matched.
         entries = [e for e in it if (e.is_symlink() or lands[1] == () and opens(e) == lands) and _series_op(e.name) is not None]
-        return next(((_series_op(e.name), Path(e.path)) for e in entries if opens(e) == lands), None)
+        return next(((_series_op(e.name), Path(e.path), e.is_symlink()) for e in entries if opens(e) == lands), None)
 
 
 def _where(path: str | os.PathLike[str]) -> tuple:

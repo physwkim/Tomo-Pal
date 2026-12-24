@@ -349,8 +349,7 @@ def test_no_out_is_a_hard_link_of_a_series_file(project, monkeypatch):
         os.link(art / "s_stack.h5", project.work_dir / "h.h5")
     except OSError:
         pytest.skip("no hard links here")
-    said = (f"out: {project.work_dir / 'h.h5'} is {art / 's_stack.h5'}, named, case aside, as energy.stack's file of a series: "
-            "move away the link between them, or give another name")
+    said = f"out: {project.work_dir / 'h.h5'} is {art / 's_stack.h5'}, named, case aside, as energy.stack's file of a series: give another name"
     with pytest.raises(Refused, match=f"^{re.escape(said)}$"):
         dispatch.write_target(project, "h.h5", "out", series=True)
     # A short name (FAT, SMB) opens the file as one link: told by its inode, as st_nlink counts it not.
