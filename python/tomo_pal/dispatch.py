@@ -356,7 +356,8 @@ def validate(op: Op, params: dict[str, Any] | Params, project: Project) -> Param
     file or final volume unless `op` writes that scan or makes that final.
     The scan `op` writes, and what its `also_writes` names, is refused
     without overwrite too, wherever its file is; a series' file there that
-    is not its op's (`series_meta`), even with it."""
+    is not its op's (`series_meta`), even with it, and any other that lands
+    on a series' file (`series_file_why`)."""
     p = resolve(op, params, project)
     overwrite = getattr(p, "overwrite", False)
     mine = getattr(p, op.writes_scan) if op.writes_scan else None
@@ -382,6 +383,8 @@ def validate(op: Op, params: dict[str, Any] | Params, project: Project) -> Param
             except OSError as e:
                 why = f"it could not be read ({os.strerror(e.errno)})"
                 raise Refused(f"{path} cannot be told to be {_whose(by)} file of series {series}: {why}") from e
+        elif (why := series_file_why(project, path)) is not None:
+            raise Refused(why)
         if path.exists() and not overwrite:
             raise Exists(str(path))
         refuse_record(project, None, path, writes, final)

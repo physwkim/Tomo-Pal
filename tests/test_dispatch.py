@@ -144,6 +144,25 @@ def test_no_out_is_a_link_that_loops(project, write_op):
         dispatch.run("test.write", {"out": "y.h5"}, project=project, caller="mcp")
 
 
+def test_no_file_an_op_writes_beside_its_outs_lands_on_a_series_file(project, monkeypatch):
+    # align.curve_loop writes artifacts/<new_tag>_rounds.h5 beside its out, as the link there leads.
+    art = project.work_dir / "artifacts"
+    art.mkdir(exist_ok=True)
+    (art / "s_stack.h5").write_bytes(b"stack")
+    try:
+        (art / "l_rounds.h5").symlink_to(art / "s_stack.h5")
+    except OSError:
+        pytest.skip("no links here")
+    o = build("test.beside", cost="instant", params=WriteParams, result=WriteResult, fn=_write,
+              also_writes=lambda p, project: ([], [dispatch.write_target(project, "artifacts/l_rounds.h5")]))
+    monkeypatch.setitem(REGISTRY, o.name, o)
+    said = f"{art / 's_stack.h5'} is named, case aside, as energy.stack's file of a series: give another name"
+    for overwrite in (False, True):
+        with pytest.raises(Refused, match=f"^{re.escape(said)}$"):
+            dispatch.run("test.beside", {"out": "o.h5", "overwrite": overwrite}, project=project, caller="mcp")
+    assert (art / "s_stack.h5").read_bytes() == b"stack"
+
+
 def test_omitted_output_path_takes_the_default_name(project, monkeypatch):
     o = build(
         "test.named",
