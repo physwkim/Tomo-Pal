@@ -331,6 +331,19 @@ def test_no_write_lands_on_a_series_file_through_an_artifacts_not_made_yet(proje
             assert said is None or "s_stack" in out, f"{out} refused: {said}"
 
 
+def test_a_series_name_given_through_a_link_to_the_work_directory_is_told_as_a_name(project, tmp_path):
+    # As /home/u/proj for /data/proj: no link to move away, but a name to give.
+    try:
+        (tmp_path / "alias").symlink_to(project.work_dir, target_is_directory=True)
+    except OSError:
+        pytest.skip("no links here")
+    (project.work_dir / "artifacts").mkdir(exist_ok=True)
+    out = tmp_path / "alias/artifacts/x_stack.h5"
+    said = f"out: {out} is named, case aside, as energy.stack's file of a series: give another name"
+    with pytest.raises(Refused, match=f"^{re.escape(said)}$"):
+        dispatch.write_target(project, out, "out")
+
+
 def test_series_file_of_takes_an_artifacts_that_loops_as_holding_none(tmp_path, monkeypatch):
     try:
         (tmp_path / "artifacts").symlink_to(tmp_path / "artifacts")

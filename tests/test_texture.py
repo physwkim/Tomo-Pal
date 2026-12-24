@@ -304,11 +304,15 @@ def test_no_out_is_named_as_a_series_file(project, run_job):
             dispatch.validate(REGISTRY["export.mip"], {**mip, "out": out}, project)
     # Said by the series' file, which the path given may not name.
     art = project.work_dir / "artifacts"
-    for out, at in (("big/u_stack.h5", art / "u_stack.h5"), ("x2.h5", art / "w_stack.h5"), ("arts/v_stack.h5", art / "v_stack.h5")):
+    for out, at in (("big/u_stack.h5", art / "u_stack.h5"), ("x2.h5", art / "w_stack.h5")):
         with pytest.raises(Refused) as e:
             dispatch.validate(REGISTRY["export.mip"], {**mip, "out": out}, project)
         said = "move away the link between them, or give another name"
         assert str(e.value) == f"out: {project.work_dir / out} is {at}, named, case aside, as energy.stack's file of a series: {said}"
+    # Through a folder that is artifacts/, by the name it is given.
+    with pytest.raises(Refused) as e:
+        dispatch.validate(REGISTRY["export.mip"], {**mip, "out": "arts/v_stack.h5"}, project)
+    assert str(e.value) == f"out: {project.work_dir / 'arts/v_stack.h5'} is named, case aside, as energy.stack's file of a series: give another name"
     # A link that loops, which opens no file, refuses nothing else.
     assert dispatch.validate(REGISTRY["export.mip"], {**mip, "out": "plain.h5"}, project)
 

@@ -124,17 +124,19 @@ def series_file_why(project: Project, path: Path) -> str | None:
 
 def series_file_of(project: Project, path: Path) -> tuple[str, Path] | None:
     """The op whose file of some series a write to `path` makes, and that
-    file as artifacts/ names it: one in artifacts/, as the file system
-    tells through links, named as a series' file (`SERIES_FILES`) in any
-    case; or the file an entry of artifacts/ so named opens. None for a
-    path of none. OSError: artifacts/ is there but cannot be listed."""
+    file: `path`, in artifacts/ as the file system tells through links and
+    named as a series' file (`SERIES_FILES`) in any case; else as artifacts/
+    names it, where `path` leads there, or where an entry of artifacts/ so
+    named opens the file `path` writes. None for a path of none. OSError:
+    artifacts/ is there but cannot be listed."""
     art = project.work_dir / "artifacts"
     named = Path(os.path.abspath(path))
     real = Path(os.path.realpath(named))  # where the write lands: written() renames onto it
     there = _where(art)
-    for at in (named, real):
-        if (by := _series_op(at.name)) is not None and _where(at.parent) == there:
-            return by, art / at.name
+    if (by := _series_op(named.name)) is not None and _where(named.parent) == there:
+        return by, named
+    if (by := _series_op(real.name)) is not None and _where(real.parent) == there:
+        return by, art / real.name
     if not os.path.isdir(art):  # none, a file, or a link that loops: nothing opens through it
         return None
     lands = _where(real)
