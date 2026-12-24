@@ -115,7 +115,7 @@ def _as_bound(p: Any, project: Project) -> Any:
     if "scans" in type(p).model_fields and p.scans is None:
         now["scans"] = [s.tag for s in project.reload().scan if s.series == p.series]
     if "base" in type(p).model_fields:
-        base = p.base or next((str(q.resolve()) for q in fits(project, p.series, dichroism=False, box=None)), None)
+        base = p.base or next((str(q.resolve()) for q in fits(project, p.series, dichroism=False, box=None, corrected=False)), None)
         if base is not None:
             now["base"] = base
             if p.fit is None:
@@ -600,8 +600,13 @@ def spectrum(ctx: Context, p: SpectrumParams) -> SpectrumResult:
 def _base_fit(project: Project, series: str, at: Path | None = None) -> Path:
     """Series `series`' fit of its whole stack with its dichroism left in,
     `at` or else its newest, while it is of the stack as that stands."""
-    found = fits(project, series, dichroism=False, box=None)
+    found = fits(project, series, dichroism=False, box=None, corrected=False)
     if not found:
+        if fits(project, series, dichroism=False, box=None, corrected=True):
+            raise Refused(
+                f"series {series} has fits of chem.correct's stack only: "
+                "the texture builds on one of energy.stack's, chem.fit with corrected false"
+            )
         raise Refused(f"series {series} has no fit: fit it with chem.fit")
     base = found[0] if at is None else next((q for q in found if q.resolve() == at.resolve()), None)
     if base is None:
@@ -649,15 +654,15 @@ def _bind_texture(p: TextureParams, project: Project) -> TextureParams:
 
 def _asked(base: Path) -> dict[str, Any]:
     """The params fit `base` was asked, as chem.texture's `fit` takes them."""
-    return fit_params(base).model_dump(mode="json", exclude={"series", "dichroism", "overwrite"})
+    return fit_params(base).model_dump(mode="json", exclude={"series", "dichroism", "corrected", "overwrite"})
 
 
 def _texture_fit(p: TextureParams) -> FitParams | None:
-    """The chem.fit chem.texture runs: `fit` with the dichroism out; None
-    without `fit`."""
+    """The chem.fit chem.texture runs: `fit` with the dichroism out, of
+    energy.stack's stack as its base is (`_base_fit`); None without `fit`."""
     if p.fit is None:
         return None
-    return FitParams.model_validate({**p.fit, "series": p.series, "dichroism": True, "overwrite": True})
+    return FitParams.model_validate({**p.fit, "series": p.series, "dichroism": True, "corrected": False, "overwrite": True})
 
 
 def _texture_writes(p: TextureParams, project: Project) -> tuple[list[str], list[Path]]:

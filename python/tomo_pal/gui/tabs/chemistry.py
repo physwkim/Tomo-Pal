@@ -11,11 +11,11 @@ from pathlib import Path
 
 import h5py
 import numpy as np
-from napari.layers import Points
+from napari.layers import Image, Points
 from silx.gui import qt
 
 from tomo_pal import Refused, artifacts
-from tomo_pal.gui import prompts
+from tomo_pal.gui import colormaps, prompts
 from tomo_pal.gui.charge3d import Charge3D
 from tomo_pal.gui.filled import Filled
 from tomo_pal.gui.tabs.base import GOOD, WARN, Tab, badge, button, dspin, floats, refill, spin
@@ -27,11 +27,14 @@ from tomo_pal.ops.energy import _stamp, stack_keys, stacked
 from tomo_pal.ops.texture import grains
 from tomo_pal.render import opened, window
 
+colormaps.register()  # the maps' layers can take coolwarm and BL7C's two HSV ramps
+
 # The viewer's layers, bottom to top: the stack at one energy, then each map's
 # dataset in the fit.
 ABSORBANCE = "Absorbance"
 MAPS = {"Edge jump": "edge_jump", "e50": "e50", "White-line energy": "peak_energies"}
 SHOWN = (ABSORBANCE, "White-line energy")  # at first; the rest are a click in the layer list
+ENERGIES = ("White-line energy", "e50")  # the layers in eV, in the energy maps' colours
 SPACE = {"Gaussian, 3D": "gaussian", "Median, 3D": "median"}
 SPECTRUM = {"None": "none", "Savitzky–Golay": "savgol", "Median": "median"}
 METRIC = {"White line, quadratic": "quadratic", "White line, Gaussian kernel": "kernel"}
@@ -69,6 +72,9 @@ class ChemistryTab(Tab):
         self.view = self.viewer("map")
         self.view.model.mouse_drag_callbacks.append(self._press)
         self.view.model.layers.selection.events.active.connect(lambda _: self._say_range())
+        # The 3D view draws a map as the image layer of its name now is (_look): whatever changes which layer that is, or its look, redraws it.
+        self.view.model.layers.events.inserted.connect(lambda e: self._heard(e.value))
+        self.view.model.layers.events.removed.connect(lambda e: self._redraw_3d(e.value.name) if isinstance(e.value, Image) else None)
         self.spectrum = self.graph(
             "spectrum", "energy (eV)", "μ normalized", empty="Run fit, then a click on its map, draws a spectrum here"
         )
@@ -206,7 +212,7 @@ class ChemistryTab(Tab):
         res = self.section("Results", "chem.fit")
         tip = "a copy of the fit shown: peak_energies, concentration, e50, edge_jump, mask, energies, histogram"
         res.addRow(button("Save results h5", self.save, tip))
-        tip = "the fit shown in 3D, in a window of its own: its box, coloured as the white-line map is"
+        tip = "the fit shown in 3D, in a window of its own: its box, each map coloured as its layer is"
         res.addRow(button("3D view", self.view3d, tip))
         tex = self.section("Texture", "chem.texture")
         tip = (
@@ -413,9 +419,10 @@ class ChemistryTab(Tab):
         if made:
             layer.visible = name in SHOWN
             layer.events.contrast_limits.connect(lambda _, name=name: self._limits(name))
+            if name in ENERGIES:  # set once: one picked in its controls stays from slice to slice and fit to fit
+                layer.colormap = colormaps.MAP
         span = self._span(name)
         if span is not None:
-            layer.colormap = "coolwarm"
             layer.contrast_limits = span
         elif made or levels:
             layer.contrast_limits = window(a)
@@ -426,16 +433,46 @@ class ChemistryTab(Tab):
             return self.marks[0], self.marks[2]
         return self.e50 if name == "e50" else None
 
+    def _look(self, name: str) -> tuple[float, float, str, float] | None:
+        """Energy layer `name`'s range, colormap and gamma, as the 3D view colours it."""
+        span, layers = self._span(name), self.view.model.layers
+        if span is None:
+            return None
+        layer = layers[name] if name in layers else None
+        if not isinstance(layer, Image):  # none, or another kind renamed so: no map's
+            return (*span, colormaps.MAP, 1.0)
+        return (*span, layer.colormap.name, float(layer.gamma))
+
+    def _heard(self, layer) -> None:
+        """Layer `layer`, put in the map's viewer: a change of its look or name redraws the 3D view if it is a map's;
+        no other kind than an image is one."""
+        if not isinstance(layer, Image):
+            return
+        for event in (layer.events.colormap, layer.events.gamma):
+            event.connect(lambda _: self._redraw_3d(layer.name))
+        was = [layer.name]
+
+        def renamed(_) -> None:
+            for name in {was[0], layer.name}:
+                self._redraw_3d(name)
+            was[0] = layer.name
+
+        layer.events.name.connect(renamed)
+        self._redraw_3d(layer.name)
+
+    def _redraw_3d(self, name: str) -> None:
+        if self.volume is not None:
+            self.volume.changed(name)
+
     def _set_span(self, name: str, lo: float, hi: float) -> None:
         if name == "White-line energy":
             self.marks[0], self.marks[2] = lo, hi
             self._draw_hist()
-            if self.volume is not None:
-                self.volume.set_range(lo, hi)
         else:
             self.e50 = (lo, hi)
         self.view.model.layers[name].contrast_limits = (lo, hi)
         self._say_range()
+        self._redraw_3d(name)
 
     def _limits(self, name: str) -> None:
         """An energy layer's contrast set in its controls is its range."""
@@ -551,8 +588,7 @@ class ChemistryTab(Tab):
         if self.path is not None and event["label"] != "split":
             self.view.model.layers["White-line energy"].contrast_limits = (self.marks[0], self.marks[2])
             self._say_range()
-            if self.volume is not None:
-                self.volume.set_range(self.marks[0], self.marks[2])
+            self._redraw_3d("White-line energy")
 
     def _said_split(self) -> None:
         cum = np.concatenate([[0], np.cumsum(self.counts)])
@@ -670,7 +706,7 @@ class ChemistryTab(Tab):
             self.say(f"Chemistry: series {series} has no fit: Run fit first")
             return
         asked = fit_params(self.path)
-        found = fits(self.project, series, dichroism=not asked.dichroism, box=asked.box)
+        found = fits(self.project, series, dichroism=not asked.dichroism, box=asked.box, corrected=asked.corrected)
         if not found:
             self.say(f"Chemistry: series {series} has no texture correction: Run texture correction first")
             return
@@ -683,17 +719,20 @@ class ChemistryTab(Tab):
             return
         # The one window: a fit's box of a wide stack holds the GPU's memory twice over otherwise.
         self._close_3d()
-        self.volume = Charge3D(self.path, self.marks[0], self.marks[2], self)
+        self.volume = Charge3D(self.path, self._look, self)
         self.volume.destroyed.connect(partial(self._deleted_3d, self.volume))
         self.volume.show()
 
     def _close_3d(self) -> None:
-        if self.volume is not None:
-            self.volume.close()
-            self.volume = None
+        """The 3D view off the tab, then let go (Charge3D.let_go): hidden at
+        once and closed from the event loop, as its canvas's close runs the
+        events queued."""
+        v, self.volume = self.volume, None
+        if v is not None:
+            v.let_go()
 
     def _deleted_3d(self, v: Charge3D) -> None:
-        """3D view `v` closed by its user: no range is set on it after."""
+        """3D view `v` closed by its user: the tab draws on it no more."""
         if self.volume is v:
             self.volume = None
 

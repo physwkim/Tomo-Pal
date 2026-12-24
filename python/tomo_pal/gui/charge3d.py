@@ -4,21 +4,23 @@ its energy, the rest clear, the fit's box alone."""
 from __future__ import annotations
 
 import warnings
+from collections.abc import Callable
 from pathlib import Path
 
 import h5py
 import numpy as np
-from matplotlib import colormaps
+from napari.utils.colormaps import ensure_colormap
 from silx.gui import qt
 from vispy import scene
 from vispy.color import Colormap
 
-from tomo_pal.gui import prompts
+from tomo_pal.gui import colormaps, prompts
 from tomo_pal.ops.chem import FitResult
 
 MAPS = {"White-line energy": "peak_energies", "e50": "e50"}
 CUTS = {"none": None, "above a z slice": 0, "in front of a y slice": 1, "left of an x slice": 2}
 SIDE = 256  # voxels the box's longest side is drawn with at most: binned to it
+Look = tuple[float, float, str, float]  # a map's colour range, eV, napari colormap and gamma
 FLOOR = 0.1  # the drawn volume's least value in the mask; under it a voxel is clear
 
 
@@ -33,10 +35,11 @@ def _binned(a: np.ndarray, bins: tuple[int, int, int]) -> np.ndarray:
 
 
 class Charge3D(qt.QWidget):
-    """Fit `path` in a window of its own, coloured coolwarm across `lo`..`hi`
-    eV as the Chemistry tab's map is."""
+    """Fit `path` in a window of its own, each map coloured as `look` gives
+    it when drawn, the Chemistry tab's layer of it; None: the map has no
+    range, as e50 has none where no voxel has one."""
 
-    def __init__(self, path: Path, lo: float, hi: float, parent: qt.QWidget | None = None):
+    def __init__(self, path: Path, look: Callable[[str], Look | None], parent: qt.QWidget | None = None):
         super().__init__(parent, qt.Qt.Window)
         # Else each one closed stays its parent's child, with its maps.
         self.setAttribute(qt.Qt.WA_DeleteOnClose)
@@ -55,9 +58,14 @@ class Charge3D(qt.QWidget):
             # A side shorter than a cube is binned whole, not dropped.
             self.bins = tuple(min(self.bin, b - a) for a, b in self.box)
             self.maps = {name: _binned(h[key][cut], self.bins) for name, key in MAPS.items()}
-        self.lo, self.hi = lo, hi
+        self.look = look
+        self._data: tuple | None = None  # the map and the range the volume's data was made of
+        colormaps.register()
 
-        self.canvas = scene.SceneCanvas(keys="interactive", bgcolor="black", size=(720, 720))
+        # No keys of vispy's: its Escape closes the canvas alone, leaving the window open and blank, and a
+        # callable of this window kept by the canvas would keep the maps past the window's deletion.
+        self.canvas = scene.SceneCanvas(keys=None, bgcolor="black", size=(720, 720))
+        qt.QShortcut(qt.QKeySequence(qt.Qt.Key_Escape), self).activated.connect(self.close)
         view = self.canvas.central_widget.add_view()
         view.camera = scene.TurntableCamera(fov=30, elevation=15, azimuth=-60)
         # Each side as long as it is, in cubes.
@@ -79,12 +87,12 @@ class Charge3D(qt.QWidget):
 
         self.map = qt.QComboBox()
         self.map.addItems(list(MAPS))
-        self.map.currentTextChanged.connect(lambda _: self._draw())
+        self.map.currentTextChanged.connect(lambda _: self.draw())
         self.opacity = qt.QSlider(qt.Qt.Horizontal)
         self.opacity.setRange(1, 100)
         self.opacity.setValue(15)
         self.opacity.setToolTip("of each voxel drawn: low shows the inside through the surface")
-        self.opacity.valueChanged.connect(lambda _: self._draw())
+        self.opacity.valueChanged.connect(lambda _: self.draw())
         self.cut = qt.QComboBox()
         self.cut.addItems(list(CUTS))
         self.cut.setToolTip("the part of the volume left out, to see a section")
@@ -108,28 +116,43 @@ class Charge3D(qt.QWidget):
         layout.addWidget(self.said)
         self.resize(900, 900)
         self._cut_changed()
-        self._draw()
+        self.draw()
 
-    def set_range(self, lo: float, hi: float) -> None:
-        """Colour across `lo`..`hi` eV."""
-        self.lo, self.hi = lo, hi
-        self._draw()
-
-    def _draw(self) -> None:
-        m = self.maps[self.map.currentText()]
-        t = np.clip((m - self.lo) / max(self.hi - self.lo, 1e-6), 0, 1)
-        self.volume.set_data(np.where(np.isfinite(t), FLOOR + (1 - FLOOR) * np.nan_to_num(t), 0).astype(np.float32))
+    def draw(self) -> None:
+        """The map picked, as its look is now."""
+        name = self.map.currentText()
+        look = self.look(name)
+        lo, hi, cmap, gamma = look or (np.nan, np.nan, colormaps.MAP, 1.0)  # no range: every voxel clear
+        colors = ensure_colormap(cmap)
+        data = (name, None if look is None else (lo, hi))
+        if data != self._data:  # a colormap, gamma or opacity alone leaves the data as it is
+            t = np.clip((self.maps[name] - lo) / max(hi - lo, 1e-6), 0, 1)
+            self.volume.set_data(np.where(np.isfinite(t), FLOOR + (1 - FLOOR) * np.nan_to_num(t), 0).astype(np.float32))
+            self._data = data
         alpha = self.opacity.value() / 100
         steps = np.linspace(0, 1, 32)
-        colors = np.r_[[[0, 0, 0, 0]] * 2, [[*colormaps["coolwarm"](u)[:3], alpha] for u in steps]]
-        self.volume.cmap = Colormap(colors, controls=np.r_[0.0, FLOOR - 1e-3, FLOOR + (1 - FLOOR) * steps])
+        rgba = np.r_[[[0, 0, 0, 0]] * 2, [[*c[:3], alpha] for c in colors.map(steps)]]
+        # Colour u at t = u ** (1 / gamma) of the range: the colour of t ** gamma there, as napari's 2D map.
+        self.volume.cmap = Colormap(rgba, controls=np.r_[0.0, FLOOR - 1e-3, FLOOR + (1 - FLOOR) * steps ** (1 / gamma)])
         box = ", ".join(f"{k} {a}-{b}" for k, (a, b) in zip("zyx", self.box))
         binned = f", drawn in cubes of {self.bin} voxels" if self.bin > 1 else ""
-        self.said.setText(
-            f"{self.map.currentText()}, blue {self.lo:.1f} eV to red {self.hi:.1f} eV; "
-            f"the stack's {box}{binned}. Drag turns, the wheel zooms."
-        )
+        shown = f"{name}, {colors.name} from {lo:.1f} to {hi:.1f} eV" if look is not None else f"{name}: no voxel of the fit has one"
+        self.said.setText(f"{shown}; the stack's {box}{binned}. Drag turns, the wheel zooms.")
         self.canvas.update()
+
+    def let_go(self) -> None:
+        """Taken off its tab: hidden now, closed from the event loop, as
+        vispy's canvas close runs the events queued. Queued in Qt alone: a
+        Python callable queued behind a deletion its user asked is kept. A
+        save under way finds it closed."""
+        self._closed = True
+        self.hide()
+        qt.QMetaObject.invokeMethod(self, "close", qt.Qt.QueuedConnection)
+
+    def changed(self, name: str) -> None:
+        """Map `name`'s look changed: drawn again if it is the one shown."""
+        if name == self.map.currentText():
+            self.draw()
 
     def _cut_changed(self) -> None:
         axis = CUTS[self.cut.currentText()]

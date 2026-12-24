@@ -6,6 +6,7 @@ from __future__ import annotations
 import itertools
 import json
 import math
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any, Literal
@@ -19,7 +20,7 @@ from scipy import ndimage
 from tomo_pal import Exists, Refused, _core, dxchange, scans, units
 from tomo_pal.artifacts import load_h5, save_h5, staged, written
 from tomo_pal.dispatch import Context, refuse_record
-from tomo_pal.ops.curve import CORRECTED, _apply_out, _centered, _moved_from, _refuse_corrected, _shifts, _write_moved
+from tomo_pal.ops.curve import CORRECTED, LIGHT, _apply_out, _centered, _moved_from, _refuse_corrected, _refuse_rederived, _shifts, _write_moved
 from tomo_pal.ops.registry import OptInPath, OptOutPath, OutputParams, Params, Result, op
 from tomo_pal.ops.scan import _import_lock, _put, _relative
 from tomo_pal.ops.volume import provenance, tilt_of
@@ -30,10 +31,12 @@ class SeriesParams(Params):
     tags: list[str] = Field(min_length=1)
     series: Tag | None  # None takes the scans out of their series
     energies_ev: list[float] | None = None  # one per tag; default: each scan file's
+    replace: bool = False  # a scan of `series` at one of these energies leaves it, for the one put there at its energy
 
 
 class SeriesResult(Result):
     energies_ev: list[float] | None  # the scans', in `tags` order
+    replaced: list[str] = Field(default_factory=list)  # with `replace`, the scans that left the series for them
 
 
 def _recorded(ctx: Context, tags: list[str]) -> list[float]:
@@ -57,8 +60,12 @@ def _recorded(ctx: Context, tags: list[str]) -> list[float]:
 def series(ctx: Context, p: SeriesParams) -> SeriesResult:
     """Put the scans `tags` in energy series `series`, each at its
     `energies_ev`, by default the energy its import recorded: a step scan's
-    E0 setpoint, a fly scan's readback. A series holds each energy once.
-    `series` None takes the scans out of theirs."""
+    E0 setpoint, a fly scan's readback. A series holds each energy once:
+    with `replace`, a scan of the series at one of these energies (to 0.01 eV,
+    as a stack names them) leaves it and the scan put there takes its exact
+    energy, which is how a scan energy.apply or energy.light made is swapped
+    back for the one it was made from, the reference energy's too. `series`
+    None takes the scans out of theirs."""
     dup = sorted({t for t in p.tags if p.tags.count(t) > 1})
     if dup:
         raise Refused(f"tags: {dup} repeated")
@@ -71,16 +78,31 @@ def series(ctx: Context, p: SeriesParams) -> SeriesResult:
     elif len(energies) != len(p.tags):
         raise Refused(f"energies_ev: {len(energies)} for {len(p.tags)} tags")
 
+    replaced: list[str] = []
+    put: list[float] | None = None if energies is None else list(energies)
+
     def mutate(f: ProjectFile) -> None:
         missing = [t for t in p.tags if f.find_scan(t) is None]
         if missing:
             raise Refused(f"no scan {missing}")
+        replaced.clear()
+        at = None if energies is None else list(energies)
+        if p.replace and at is not None:
+            for i in range(len(p.tags)):
+                for s in f.scan:
+                    if s.tag not in p.tags and s.series == p.series and f"{s.energy_ev:.2f}" == f"{at[i]:.2f}":
+                        # Its place, at its energy: the reference, if it was, stays held.
+                        at[i] = s.energy_ev
+                        s.series = s.energy_ev = None
+                        replaced.append(s.tag)
         for i, t in enumerate(p.tags):
             s = f.find_scan(t)
-            s.series, s.energy_ev = p.series, None if energies is None else energies[i]
+            s.series, s.energy_ev = p.series, None if at is None else at[i]
+        if at is not None:
+            put[:] = at
 
     ctx.project.commit(mutate)
-    return SeriesResult(energies_ev=energies)
+    return SeriesResult(energies_ev=put, replaced=replaced)
 
 
 class ReferenceParams(Params):
@@ -216,6 +238,7 @@ def _source(project: Project, p: ApplyParams) -> tuple[ProjectFile, Scan, float,
     and the scan that keeps the original frames, by tag, entry and file."""
     f = project.reload()
     scan, path = scans.find(project, p.tag)
+    _refuse_rederived(path, p.tag)
     s = _scale(f, scan)
     source = _moved_from(path) or p.tag
     if p.new_tag == source:
@@ -265,27 +288,29 @@ def apply(ctx: Context, p: ApplyParams) -> ApplyResult:
     axis = mid if xy is None else np.array([units.center_for_scan(orig, xy[1]), units.center_for_scan(orig, xy[0])])
     c = (axis - mid) @ M + mid  # the optical axis in the turned frame
     d = np.zeros((n, 2))
-    if p.curve is not None:
-        meta, dy, dx = _shifts(orig, opath, p.curve)
-        d = np.stack([dy, dx], 1)
-        was = float(meta["next_center_px"])
-    else:
-        was = orig.center_px
 
     def carried(full: float) -> float:
         return units.center_full(orig, c[1] + (units.center_for_scan(orig, full) - c[1]) / s)
 
-    if was is None:
-        center = {}
-    elif p.curve is not None:
-        center = _centered(ctx, carried(was), p.curve)
-    else:
-        last = orig.decisions[-1:]
-        center = {
+    by_curve = None
+    if p.curve is not None:
+        meta, dy, dx = _shifts(orig, opath, p.curve)
+        d = np.stack([dy, dx], 1)
+        by_curve = _centered(ctx, carried(float(meta["next_center_px"])), p.curve)
+
+    def center_of(o: Scan) -> dict[str, Any]:
+        """The new scan's center from the curve, else from `o`, the scan the
+        frames are read from as the project holds it when they are committed."""
+        if by_curve is not None:
+            return by_curve
+        if o.center_px is None:
+            return {}
+        was = o.center_px
+        return {
             "center_px": carried(was),
             "decisions": [
                 x.model_copy(update={"value": carried(was), "note": f"scan {source}'s {was:g} px at scale {s:.6g}"})
-                for x in last
+                for x in o.decisions[-1:]
             ],
         }
     a = (s * M)[None]
@@ -331,24 +356,27 @@ def apply(ctx: Context, p: ApplyParams) -> ApplyResult:
                 lambda e, n: ctx.progress(e / n, f"{e}/{n} frames"),
             )
             h5 = _relative(ctx, p.out)
-            entry = Scan(
-                tag=p.new_tag,
-                kind=orig.kind,
-                raw=orig.raw,
-                h5=h5,
-                bin=orig.bin,
-                group=scan.group,
-                series=scan.series,
-                energy_ev=scan.energy_ev,
-                **center,
-            )
-
             def mutate(f: ProjectFile) -> None:
                 # Rechecked under the lock: the series could have changed while the frames were written.
                 cur = place(f)
+                # A center decided of the frames' scan meanwhile goes with them.
+                put.append(
+                    Scan(
+                        tag=p.new_tag,
+                        kind=orig.kind,
+                        raw=orig.raw,
+                        h5=h5,
+                        bin=orig.bin,
+                        group=cur.group,
+                        series=scan.series,
+                        energy_ev=scan.energy_ev,
+                        **center_of(f.find_scan(source) or orig),
+                    )
+                )
                 cur.series = cur.energy_ev = None
-                _put(f, entry, p.overwrite)
+                _put(f, put[-1], p.overwrite)
 
+            put: list[Scan] = []
             ctx.project.commit(mutate, {out: part})
     return ApplyResult(
         tag=p.new_tag,
@@ -357,7 +385,7 @@ def apply(ctx: Context, p: ApplyParams) -> ApplyResult:
         source=source,
         scale=s,
         roll_deg=p.roll_deg,
-        center_px=center.get("center_px"),
+        center_px=put[-1].center_px,
         artifacts=[p.out],
     )
 
@@ -372,6 +400,7 @@ REGISTERING = 4  # energies registered at a time
 BLOCK = 32  # cubes a side of the blocks whose shifts fit the stretch
 BLOCKS = 256  # of them at most
 LOWPASS = 0.16  # cycles a cube a block's correlation is low-passed at
+ROUNDS = 3  # times the blocks' shifts are fitted between two volumes of one energy
 
 Matrix = tuple[tuple[float, float, float], tuple[float, float, float], tuple[float, float, float]]
 UNIT: Matrix = ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
@@ -692,6 +721,69 @@ class _Reference:
             update=dict(shift_vox=tuple(float(k) for k in moved), residual_vox=res, residual_by=by)
         ), field
 
+    def again(self, d: h5py.Dataset, e: Registered, whose: str) -> Registered:
+        """`e` with the transform that carries the reference's voxels onto
+        those of `d`, the same object measured again at the same energy: the
+        shift the phases of the whole band find, then ROUNDS times the
+        magnification, small turn and shift its blocks' still fit
+        (`_stretch`). The two hold the same values, so nothing is matched by
+        outlines and no field bends: what single particles moved by is left.
+        Its residual is the RMS of the shifts the blocks held out of the fit
+        still find; None of an object that cuts into none, which is only
+        shifted."""
+        f, v = self.f, _block(d, self.f, self.box)
+        _top(v, whose)
+        n = v.shape
+        w, k = np.ix_(*(np.hanning(a) for a in n)), np.ix_(sfft.fftfreq(n[0]), sfft.fftfreq(n[1]), sfft.rfftfreq(n[2]))
+        window = (w[0] * w[1] * w[2]).astype(np.float32)
+        low = np.exp(-sum(x * x for x in k) / (4 * LOWPASS**2)).astype(np.float32)
+        none = np.zeros((3, 1, 1, 1), np.float32)
+
+        def through(e: Registered, S: np.ndarray, s: np.ndarray) -> Registered:
+            """`e` read at S o + s, both (z, y, x)."""
+            m, o = np.array(e.matrix).reshape(3, 3), np.array(e.offset)
+            return e.model_copy(
+                update=dict(matrix=tuple(float(a) for a in (m @ S[::-1, ::-1]).ravel()), offset=tuple(float(a) for a in m @ s[::-1] + o))
+            )
+
+        e = through(e, np.eye(3), f * _shift(_white(self.v, window, low), _white(v, window, low)))
+        for _ in range(ROUNDS if self.blocks else 0):
+            e = through(e, *self._stretch(self._moved(self.blocks, self._seen(e, none, v))))
+        left = self._moved(self.checks, self._seen(e, none, v)) if self.checks else None
+        m = np.array(e.matrix).reshape(3, 3)
+        scale = float(np.cbrt(np.linalg.det(m)))
+        mid = [np.array([(a + b) / 2]) for a, b in self.lattice]
+        return e.model_copy(
+            update=dict(
+                scale=scale,
+                turn_deg=float(np.degrees(np.arccos(np.clip((np.trace(m) / scale - 1) / 2, -1, 1)))),
+                shift_vox=tuple(float(a) for a in (_carried(e, self.lattice, none, mid)[:, 0] - np.concatenate(mid))[::-1]),
+                residual_vox=None if left is None else float(np.sqrt(np.mean(np.sum(np.square(left), 1)))),
+                residual_by=None if left is None else "blocks",
+            )
+        )
+
+
+def _light(project: Project, scan: Scan) -> tuple[float, float] | None:
+    """The fraction and keep energy.light took off scan `scan`'s frames;
+    None: no light was taken off them."""
+    with h5py.File(scans.find(project, scan.tag)[1], "r") as h:
+        mark = dxchange.attrs(h, LIGHT).get(LIGHT)
+    if mark is None:
+        return None
+    m = json.loads(mark)
+    return float(m["fraction"]), float(m["keep"])
+
+
+def _refuse_mixed_light(project: Project, series: str, members: list[Scan]) -> None:
+    """Refused unless every scan of series `series` had the same light taken
+    off (energy.light) or none did: a step on some energies alone moves their
+    white lines against the others' by as much as it corrects."""
+    took = {s.tag: _light(project, s) for s in members}
+    if len(set(took.values())) > 1:
+        said = ", ".join(f"{t} ({'none' if v is None else f'fraction {v[0]:g}, keep {v[1]:g}'})" for t, v in took.items())
+        raise Refused(f"series {series}'s scans differ in the light taken off them: {said}: take the same off every energy with energy.light")
+
 
 def _to_register(
     project: Project, series: str, finals: dict[str, str] | None
@@ -704,6 +796,7 @@ def _to_register(
     members = sorted((s for s in f.scan if s.series == series), key=lambda s: s.energy_ev)
     if not members:
         raise Refused(f"no series {series}")
+    _refuse_mixed_light(project, series, members)
     if f.energy is None or f.energy.ref_ev is None:
         raise Refused("the reference energy is undecided: decide it with energy.reference")
     ref = next((s for s in members if s.energy_ev == f.energy.ref_ev), None)
@@ -1015,27 +1108,35 @@ def stack(ctx: Context, p: StackParams) -> StackResult:
 
 
 def _resampled(e: Registered, lattice, field: np.ndarray, d: h5py.Dataset, rows: list[tuple[int, int]]) -> np.ndarray:
-    """Energy `e`'s volume `d` at the reference's voxels `rows`, (z, y, x)
+    """Energy `e`'s volume `d` at the reference's voxels `rows`."""
+    return read_at(d, rows, lambda p: _carried(e, lattice, field, p))
+
+
+def slabs_of(rows: list[tuple[int, int]]) -> Iterator[tuple[slice, list[np.ndarray]]]:
+    """The voxels `rows`, (z, y, x) [start, stop), STACK_VOXELS at a time:
+    each slab's slices of them and its voxels' (z, y, x) arrays."""
+    grid = [np.arange(*k) for k in rows]
+    per = max(1, STACK_VOXELS // (len(grid[1]) * len(grid[2])))
+    for i in range(0, len(grid[0]), per):
+        yield slice(i, i + per), np.meshgrid(grid[0][i : i + per], *grid[1:], indexing="ij")
+
+
+def read_at(d: h5py.Dataset, rows: list[tuple[int, int]], carry: Callable[[list[np.ndarray]], np.ndarray]) -> np.ndarray:
+    """Volume `d` where `carry` puts the voxels `rows`, (z, y, x)
     [start, stop), by one cubic spline over what they reach and HALO more.
     Their coordinates are made STACK_VOXELS at a time, once for the reach
     and again to read at: each voxel reads as it does with all of them at once."""
-    grid = [np.arange(*k) for k in rows]
-    per = max(1, STACK_VOXELS // (len(grid[1]) * len(grid[2])))
-    slabs = [slice(i, i + per) for i in range(0, len(grid[0]), per)]
-
-    def at(s: slice) -> np.ndarray:
-        return _carried(e, lattice, field, np.meshgrid(grid[0][s], *grid[1:], indexing="ij"))
 
     lo, hi = np.full(3, np.inf), np.full(3, -np.inf)
-    for s in slabs:
-        q = at(s).reshape(3, -1)
+    for _, p in slabs_of(rows):
+        q = carry(p).reshape(3, -1)
         lo, hi = np.minimum(lo, q.min(1)), np.maximum(hi, q.max(1))
     read = [(int(np.floor(a)) - HALO, int(np.ceil(b)) + HALO + 1) for a, b in zip(lo, hi)]
     # map_coordinates' own prefilter, which pads by 12 as the nearest and adds 12 to the coordinates.
     coeffs = ndimage.spline_filter(np.pad(_block(d, 1, read), 12, mode="edge"), 3, output=np.float64, mode="nearest")
-    out = np.empty([len(k) for k in grid], np.float32)
-    for s in slabs:
-        q = at(s)
+    out = np.empty([b - a for a, b in rows], np.float32)
+    for s, p in slabs_of(rows):
+        q = carry(p)
         q -= np.array([k for k, _ in read]).reshape(3, 1, 1, 1)
         q += 12
         out[s] = ndimage.map_coordinates(coeffs, q, np.float32, order=3, mode="nearest", prefilter=False)

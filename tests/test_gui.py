@@ -48,7 +48,7 @@ from vispy.gloo.gl import _gl2
 
 from tomo_pal import Exists, TomoPalError, _core, dispatch, gpus, jobs, launch, remote, scans
 from tomo_pal.artifacts import load_h5, save_h5
-from tomo_pal.gui import prompts, status
+from tomo_pal.gui import colormaps, prompts, status
 from tomo_pal.gui.actions import ACTIONS, RunOpDialog
 from tomo_pal.gui.form import ParamsForm
 from tomo_pal.gui.prompts import by_hand
@@ -898,7 +898,7 @@ def test_chemistry_fits_a_series_and_shows_its_maps_a_clicked_spectrum_and_the_w
         ("Absorbance", True), ("Edge jump", False), ("e50", False), ("White-line energy", True),
     ]
     np.testing.assert_array_equal(white.data, wl)
-    assert (white.colormap.name, white.contrast_limits, layers.selection.active) == ("coolwarm", [lo, hi], white)
+    assert (white.colormap.name, white.contrast_limits, layers.selection.active) == ("hsv_r2g", [lo, hi], white)
     # The split at the median halves the voxels; dragged, it counts off the histogram.
     cum = np.concatenate([[0], np.cumsum(counts)])
 
@@ -937,12 +937,14 @@ def test_chemistry_fits_a_series_and_shows_its_maps_a_clicked_spectrum_and_the_w
     assert ch.range.isHidden() and ch.span_label.isHidden()
     layers.selection.active = white
     assert ch.range.text() == "8350.00, 8353.00"
-    # Another slice refills the layers, each keeping its range and whether it shows.
+    # Another slice refills the layers, each keeping its range, its colours and whether it shows.
     layers["e50"].visible = True
+    white.colormap = "coolwarm"
     ch.z.setValue(z + 1)
     with h5py.File(fit, "r") as h:
         np.testing.assert_array_equal(layers["e50"].data, h["e50"][z + 1])
     assert layers["e50"].visible and layers["e50"].contrast_limits == [8340.0, 8342.25]
+    assert (white.colormap.name, layers["e50"].colormap.name) == ("coolwarm", "hsv_r2g")
     ch.z.setValue(z)
     # A click: the stack's spectrum about it, normalised by its own edge jump.
     assert ch.spectrum.caption.text() == "A click on the map draws the spectrum there"
@@ -1026,6 +1028,13 @@ def test_chemistry_shows_a_fit_with_no_e50_and_says_why(app, chem_win):
     # No e50 to color: picked, the layer offers no range.
     ch.view.model.layers.selection.active = e50
     assert not ch.range.isVisible()
+    # A fit that has one shows it in the energy maps' colours.
+    ch.pre.setText("8334")
+    by_hand(ch.fit)
+    assert pump(app, 60, lambda: len(ended) == 2) and ended[1].status == "done", ended[1:] and ended[1].error
+    assert ended[1].result["e50_ev"] is not None
+    e50 = lambda: ch.view.model.layers["e50"]  # noqa: E731
+    assert pump(app, 5, lambda: not np.isnan(e50().data).all()) and e50().colormap.name == "hsv_r2g"
 
 
 def test_chemistry_steps_the_slice_median_through_sizes_the_fit_takes(app, chem_win):
@@ -1205,21 +1214,35 @@ def test_chemistry_shows_a_fits_box_in_3d_coloured_as_its_map(app, chem_win):
     assert v.isVisible() and v.box == ((8, 20), (17, 30), (43, 56)) and v.bin == 1
     # The box alone, clear outside the mask and 0.1..1 across the tab's marks inside.
 
-    def drawn_as_the_marks():
+    def drawn_as(name, key, lo, hi, cmap="hsv_r2g", gamma=1.0):
         drawn = np.asarray(v.volume._last_data)
         with h5py.File(ch.path, "r") as h:
-            wl = h["peak_energies"][8:20, 17:30, 43:56]
-        inside = np.isfinite(wl)
-        assert drawn.shape == wl.shape and inside.any() and not drawn[~inside].any()
-        want = 0.1 + 0.9 * np.clip((wl[inside] - ch.marks[0]) / (ch.marks[2] - ch.marks[0]), 0, 1)
+            e = h[key][8:20, 17:30, 43:56]
+        inside = np.isfinite(e)
+        assert drawn.shape == e.shape and inside.any() and not drawn[~inside].any()
+        want = 0.1 + 0.9 * np.clip((e[inside] - lo) / (hi - lo), 0, 1)
         assert drawn[inside] == pytest.approx(want, abs=1e-5)
-        assert v.said.text().startswith(f"White-line energy, blue {ch.marks[0]:.1f} eV to red {ch.marks[2]:.1f} eV")
+        # Gamma in the colormap: its colour u sits at u ** (1 / gamma) of the range.
+        assert np.asarray(v.volume.cmap._controls)[2:] == pytest.approx(0.1 + 0.9 * np.linspace(0, 1, 32) ** (1 / gamma))
+        assert v.said.text().startswith(f"{name}, {cmap} from {lo:.1f} to {hi:.1f} eV")
+
+    def drawn_as_the_marks(gamma=1.0):
+        drawn_as("White-line energy", "peak_energies", ch.marks[0], ch.marks[2], gamma=gamma)
 
     drawn_as_the_marks()
     # The white line's range, dragged on the histogram or set on its layer, is the 3D view's.
     lo = (ch.marks[0] + ch.marks[2]) / 2
     ch.hist.sigPlotSignal.emit(prepareMarkerSignal("markerMoved", "left", "start", "marker", True, False, (lo, 0)))
-    assert (v.lo, v.hi) == (lo, ch.marks[2])
+    assert ch.marks[0] == lo
+    drawn_as_the_marks()
+    wl = ch.view.model.layers["White-line energy"]
+    ch.view.model.layers.selection.active = wl
+    ch.range.setText(f"{lo - 1:.2f}, {ch.marks[2]:.2f}")
+    ch.range.editingFinished.emit()
+    assert ch.marks[0] == pytest.approx(lo - 1)
+    drawn_as_the_marks()
+    wl.contrast_limits = (lo, ch.marks[2])
+    assert ch.marks[0] == lo
     drawn_as_the_marks()
     # Close together the lines' names would overlap on the plot: the title names them by color.
     assert [m.getText() for m in ch.hist.getItems() if isinstance(m, MarkerBase)] == [""] * 3
@@ -1229,7 +1252,8 @@ def test_chemistry_shows_a_fits_box_in_3d_coloured_as_its_map(app, chem_win):
     start = next(m for m in ch.hist.getItems() if isinstance(m, MarkerBase) and m.getName() == "start")
     assert start.getConstraint()(stop + 5, 0) == (pytest.approx(stop - 0.01), 0)
     ch.hist.sigPlotSignal.emit(prepareMarkerSignal("markerMoved", "left", "start", "marker", True, False, (stop + 5, 0)))
-    assert ch.marks[0] == pytest.approx(stop - 0.01) and (v.lo, v.hi) == (ch.marks[0], stop)
+    assert ch.marks[0] == pytest.approx(stop - 0.01) and ch.marks[2] == stop
+    drawn_as_the_marks()
     ch.hist.sigPlotSignal.emit(prepareMarkerSignal("markerMoved", "left", "stop", "marker", True, False, (lo - 5, 0)))
     assert ch.marks[2] == pytest.approx(ch.marks[0] + 0.01)
     assert tuple(win.tabs["Chemistry"].view.model.layers["White-line energy"].contrast_limits) == (ch.marks[0], ch.marks[2])
@@ -1238,23 +1262,133 @@ def test_chemistry_shows_a_fits_box_in_3d_coloured_as_its_map(app, chem_win):
     drawn_as_the_marks()
     v.cut.setCurrentText("above a z slice")
     assert v.at.value() == 14 and v.volume.clipping_planes.tolist() == [[[0.0, 0.0, 6.0], [0.0, 0.0, 1.0]]]
+    # e50 in its own layer's range and colours, not the white line's.
     v.map.setCurrentText("e50")
-    assert v.said.text().startswith("e50, ")
+    assert ch.e50 is not None and ch.e50[1] < ch.marks[0]
+    drawn_as("e50", "e50", *ch.e50)
+    ch.view.model.layers.selection.active = ch.view.model.layers["e50"]
+    ch.range.setText(f"{ch.e50[0] - 1:.2f}, {ch.e50[1] + 1:.2f}")
+    ch.range.editingFinished.emit()
+    drawn_as("e50", "e50", *ch.e50)
+    made = v.volume._last_data
+    ch.view.model.layers["e50"].colormap = "coolwarm"
+    drawn_as("e50", "e50", *ch.e50, cmap="coolwarm")
+    v.opacity.setValue(30)
+    assert v.volume._last_data is made  # a colormap or an opacity alone makes no data again
+    ch.view.model.layers["e50"].gamma = 0.5
+    drawn_as("e50", "e50", *ch.e50, cmap="coolwarm", gamma=0.5)
+    assert v.volume._last_data is made  # nor a gamma
+    # Deleted in the layer list, and made again by the next slice: as it is made.
+    ch.view.model.layers.remove("e50")
+    drawn_as("e50", "e50", *ch.e50)
+    ch.z.setValue(ch.z.value() + 1)
+    drawn_as("e50", "e50", *ch.e50)
+    v.map.setCurrentText("White-line energy")
+    drawn_as_the_marks()
+    # A change to the map not shown draws nothing; one to the map shown draws it.
+    draws = []
+    v.draw = lambda draw=v.draw: draws.append(1) or draw()
+    ch.view.model.layers["e50"].contrast_limits = (ch.e50[0] - 2, ch.e50[1] + 2)
+    ch.view.model.layers["e50"].gamma = 0.7
+    assert draws == []
+    ch.view.model.layers["White-line energy"].gamma = 0.7
+    assert draws == [1]
+    drawn_as_the_marks(gamma=0.7)
+    v.map.setCurrentText("e50")
+    drawn_as("e50", "e50", *ch.e50, gamma=0.7)
+    # The image layer the map's name is on now: renamed away, none; another image renamed so, that one; any
+    # other kind of layer, none.
+    layers = ch.view.model.layers
+    layers["e50"].name = "e50 before"
+    drawn_as("e50", "e50", *ch.e50)
+    layers["Edge jump"].name = "e50"
+    drawn_as("e50", "e50", *ch.e50, cmap="gray")
+    layers["e50"].colormap = "coolwarm"
+    drawn_as("e50", "e50", *ch.e50, cmap="coolwarm")
+    layers["e50"].name = "Edge jump"
+    for add in (ch.view.model.add_points, ch.view.model.add_labels):
+        other = add(np.zeros((2, 2), int), name="e50")
+        drawn_as("e50", "e50", *ch.e50)
+        other.name = "e50 too"
+        other.name = "e50"
+        v.map.setCurrentText("White-line energy")
+        v.map.setCurrentText("e50")
+        drawn_as("e50", "e50", *ch.e50)
+        layers.remove(other)
+    put = ch.view.model.add_image(np.zeros((2, 2)), name="e50", colormap="coolwarm", gamma=0.5)
+    drawn_as("e50", "e50", *ch.e50, cmap="coolwarm", gamma=0.5)
+    layers.remove(put)
+    layers["e50 before"].name = "e50"
+    drawn_as("e50", "e50", *ch.e50, gamma=0.7)
+    # A rename of no map's name draws nothing.
+    n = len(draws)
+    layers["Edge jump"].name = "jump"
+    layers["jump"].name = "Edge jump"
+    assert len(draws) == n
     # A second view takes the first one's place.
     by_hand(ch.view3d)
     pump(app, 0.2)
     assert ch.volume is not v and ch.volume.isVisible() and not shiboken6.isValid(v)
+    # In the colours of the White-line layer, as it opens or as picked on it while open.
+    from napari.utils.colormaps import ensure_colormap
+
+    top = lambda w: np.asarray(w.volume.cmap.colors.rgba)[-1, :3]  # noqa: E731
+    assert top(ch.volume) == pytest.approx(colormaps.hsv_ramp(0.33)[-1, :3], abs=1e-3)
+    ch.view.model.layers["White-line energy"].colormap = "coolwarm"
+    assert top(ch.volume) == pytest.approx(ensure_colormap("coolwarm").map(np.array([1.0]))[0, :3], abs=1e-3)
     # Another fit shown: the view of this one closes, and the new marks color no view.
     v, other = ch.volume, ch.path.with_name("s_chem_fit_wl_other.h5")
     other.write_bytes(ch.path.read_bytes())
     win.on_project()
     pump(app, 0.2)
     assert ch.path == other and ch.volume is None and not shiboken6.isValid(v)
-    was = (v.lo, v.hi)
     ch.hist.sigPlotSignal.emit(prepareMarkerSignal("markerMoved", "left", "start", "marker", True, False, (lo, 0)))
+    ch.view.model.layers.selection.active = ch.view.model.layers["White-line energy"]
     ch.range.setText(f"{lo - 1}, {lo + 1}")
     ch.range.editingFinished.emit()
-    assert (v.lo, v.hi) == was and ch.marks[0] == lo - 1
+    ch.view.model.layers["e50"].colormap = "hsv_r2b"
+    assert ch.volume is None and ch.marks[0] == lo - 1
+
+
+def test_a_3d_view_pressed_while_one_closes_is_the_one_the_tab_keeps(app, win, tmp_path):
+    from tomo_pal.gui.charge3d import Charge3D
+
+    ch = win.tabs["Chemistry"]
+    ch.path, ch.marks = _fit_of(tmp_path / "fit.h5", ((0, 4), (0, 4), (0, 4)), (4, 4, 4)), [8340.0, 8350.0, 8360.0]
+
+    def open_views():
+        return [v for v in ch.findChildren(Charge3D) if shiboken6.isValid(v) and v.isVisible()]
+
+    by_hand(ch.view3d)
+    pump(app, 0.2)
+    # Closing a view runs the events queued, as a press of 3D view made while the GUI was busy: as the next
+    # view opens, or as another fit is shown.
+    qt.QTimer.singleShot(0, lambda: by_hand(ch.view3d))
+    by_hand(ch.view3d)
+    assert open_views() == [ch.volume]  # the one let go hidden at once, before its close runs
+    pump(app, 0.3)
+    assert open_views() == [ch.volume]
+    qt.QTimer.singleShot(0, lambda: by_hand(ch.view3d))
+    ch._show(None)
+    pump(app, 0.3)
+    assert open_views() == [] and ch.volume is None
+    # Closed by its user, and let go in the same pass, before Qt deletes it: deleted, with its maps.
+    import weakref
+
+    ch.path = _fit_of(tmp_path / "fit.h5", ((0, 4), (0, 4), (0, 4)), (4, 4, 4))
+    by_hand(ch.view3d)
+    pump(app, 0.2)
+    v = ch.volume
+    held = weakref.ref(v.maps["e50"])
+
+    def busy():
+        v.close()
+        by_hand(ch.view3d)
+
+    qt.QTimer.singleShot(0, busy)
+    pump(app, 0.3)
+    del v
+    assert held() is None and open_views() == [ch.volume]
 
 
 def _fit_of(path, box, shape):
@@ -1272,7 +1406,7 @@ def _fit_of(path, box, shape):
 def test_a_fits_box_thinner_than_its_3d_views_cubes_is_drawn_whole(app, tmp_path):
     from tomo_pal.gui.charge3d import Charge3D
 
-    v = Charge3D(_fit_of(tmp_path / "fit.h5", ((2, 3), (0, 600), (10, 610)), (4, 600, 610)), 8340.0, 8360.0)
+    v = Charge3D(_fit_of(tmp_path / "fit.h5", ((2, 3), (0, 600), (10, 610)), (4, 600, 610)), lambda _: (8340.0, 8360.0, "hsv_r2g", 1.0))
     v.show()
     pump(app, 0.2)
     # One slice, not binned away with the 600 either side of it.
@@ -1291,7 +1425,7 @@ def test_a_fits_box_thinner_than_its_3d_views_cubes_is_drawn_whole(app, tmp_path
 def test_the_3d_views_screenshot_is_a_png_whatever_its_name_and_a_failed_save_is_said(app, tmp_path, monkeypatch):
     from tomo_pal.gui.charge3d import Charge3D
 
-    v = Charge3D(_fit_of(tmp_path / "fit.h5", ((0, 2), (0, 2), (0, 2)), (2, 2, 2)), 8340.0, 8360.0)
+    v = Charge3D(_fit_of(tmp_path / "fit.h5", ((0, 2), (0, 2), (0, 2)), (2, 2, 2)), lambda _: (8340.0, 8360.0, "hsv_r2g", 1.0))
     v.show()
     pump(app, 0.2)
     for name in ("shot", "shot.v2"):
@@ -1313,7 +1447,7 @@ def test_a_screenshot_replaces_the_png_it_names_only_on_its_users_yes_and_an_age
     wd, asked = win.project.work_dir, []
     kept = wd / "kept.png"
     kept.write_bytes(b"the user's")
-    v = Charge3D(_fit_of(tmp_path / "fit.h5", ((0, 2), (0, 2), (0, 2)), (2, 2, 2)), 8340.0, 8360.0)
+    v = Charge3D(_fit_of(tmp_path / "fit.h5", ((0, 2), (0, 2), (0, 2)), (2, 2, 2)), lambda _: (8340.0, 8360.0, "hsv_r2g", 1.0))
     # The dialog asked of "kept", which does not exist; the png is what would be written.
     monkeypatch.setattr(qt.QFileDialog, "getSaveFileName", lambda *a: (str(wd / "kept"), ""))
     monkeypatch.setattr(qt.QMessageBox, "question", lambda parent, title, q: asked.append(q) or qt.QMessageBox.No)
@@ -1359,6 +1493,53 @@ def test_a_dialog_of_the_3d_view_is_owned_by_the_window_the_view_closes_under(ap
     ch.volume._save()
     # Gone, the view has no screenshot to save.
     assert owners == [True, True] and ch.volume is None and kept.read_bytes() == b"the user's"
+
+
+def test_escape_in_the_3d_view_closes_its_window(app, win, tmp_path):
+    ch = win.tabs["Chemistry"]
+    ch.path, ch.marks = _fit_of(tmp_path / "fit.h5", ((0, 4), (0, 4), (0, 4)), (4, 4, 4)), [8340.0, 8350.0, 8360.0]
+    by_hand(ch.view3d)
+    pump(app, 0.2)
+    import weakref
+
+    import PySide6.QtTest
+
+    v = ch.volume
+    held = weakref.ref(v.maps["e50"])
+    v.activateWindow()
+    v.canvas.native.setFocus()
+    PySide6.QtTest.QTest.keyClick(v.canvas.native, qt.Qt.Key_Escape)
+    app.sendPostedEvents(None, qt.QEvent.Type.DeferredDelete)
+    pump(app, 0.2)
+    assert ch.volume is None and not shiboken6.isValid(v)
+    del v
+    assert held() is None  # with no collection: nothing of the window's kept in a cycle
+    # Wherever the focus is in its window.
+    by_hand(ch.view3d)
+    pump(app, 0.2)
+    v = ch.volume
+    v.activateWindow()
+    v.opacity.setFocus()
+    PySide6.QtTest.QTest.keyClick(v.opacity, qt.Qt.Key_Escape)
+    app.sendPostedEvents(None, qt.QEvent.Type.DeferredDelete)
+    pump(app, 0.2)
+    assert ch.volume is None and not shiboken6.isValid(v)
+
+
+def test_a_3d_view_let_go_as_its_save_dialog_returns_saves_nothing(app, win, tmp_path, monkeypatch):
+    ch, wd = win.tabs["Chemistry"], win.project.work_dir
+    ch.path, ch.marks = _fit_of(tmp_path / "fit.h5", ((0, 4), (0, 4), (0, 4)), (4, 4, 4)), [8340.0, 8350.0, 8360.0]
+    by_hand(ch.view3d)
+    pump(app, 0.2)
+
+    def up(parent, *a):
+        # The dialog's last pass: another fit shown (a job's end, an agent's press), then its user's Save.
+        ch._show(None)
+        return (str(wd / "shot"), "")
+
+    monkeypatch.setattr(qt.QFileDialog, "getSaveFileName", up)
+    ch.volume._save()
+    assert ch.volume is None and not (wd / "shot.png").exists()
 
 
 def test_a_3d_view_closed_by_the_tab_or_its_user_is_deleted_with_its_maps(app, win, tmp_path):
@@ -1711,6 +1892,23 @@ def test_a_tree_name_too_long_for_the_dock_is_cut_in_its_middle_and_whole_in_its
     assert win.treeProject.textElideMode() == qt.Qt.ElideMiddle
     items = [i for i in win.tree._items() if _key(i) is not None]
     assert items and all(i.toolTip(0) == i.text(0) for i in items)
+
+
+def test_coolwarm_is_among_the_colormaps_a_layer_can_take():
+    from napari.utils.colormaps import AVAILABLE_COLORMAPS
+
+    AVAILABLE_COLORMAPS.pop("coolwarm", None)  # napari makes it only when first asked for by name
+    colormaps.register()
+    assert {"coolwarm", "hsv_r2g", "hsv_r2b"} <= set(AVAILABLE_COLORMAPS)
+
+
+def test_the_tree_lists_the_artifacts_in_a_series_folder_too(win):
+    art = win.project.work_dir / "artifacts"
+    (art / "s_repeats").mkdir(parents=True, exist_ok=True)
+    for path in (art / "a.h5", art / "s_repeats" / "s_repeat_b.h5"):
+        h5py.File(path, "w").close()
+    win.tree.refresh()
+    assert {"artifacts/a.h5", "artifacts/s_repeats/s_repeat_b.h5"} <= set(win.tree.keys("artifact"))
 
 
 def test_an_agent_is_refused_a_viewer_or_graph_that_shows_nothing(app, win):
@@ -3636,6 +3834,14 @@ def test_a_picked_artifact_is_told_to_its_tabs_on_pick_which_shows_it_as_a_jobs_
     monkeypatch.setattr(ex, "on_pick", lambda st: heard.append("picked"))
     win._artifact("v.tif")
     assert heard == [st, "picked"]
+
+
+def test_an_artifact_of_an_op_this_build_lacks_is_said_so(win, monkeypatch):
+    st = _job("chem.face", {"series": "s"}, {"artifacts": [str(win.project.work_dir / "artifacts/s_stack_face.h5")]})
+    monkeypatch.setattr(jobs, "list_", lambda *a, **kw: [st])
+    win._artifact("artifacts/s_stack_face.h5")
+    assert win.statusBar().currentMessage() == "artifacts/s_stack_face.h5: written by chem.face, which this build has not"
+    assert not win.show_call("chem.face", {"series": "s"}, None)
 
 
 def test_save_the_view_says_why_it_saves_nothing(win):

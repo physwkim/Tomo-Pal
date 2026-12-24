@@ -48,9 +48,14 @@ def test_the_energy_ops_are_refused_in_a_project_without_energy_series(project):
         "energy.reference",
         "energy.optics",
         "energy.apply",
+        "energy.light",
         "energy.register",
         "energy.stack",
         "chem.fit",
+        "chem.place",
+        "chem.repeats",
+        "chem.correct",
+        "chem.shift",
         "chem.particles",
         "chem.texture_spectrum",
         "chem.texture",
@@ -91,6 +96,12 @@ def test_the_reference_is_an_energy_a_series_holds(xanes):
     with pytest.raises(ValidationError, match="ref_ev 8350.05 eV: no series holds it"):
         run(xanes, "energy.series", tags=["b"], series=None)
     assert xanes.reload().energy.ref_ev == 8350.05
+    # Swapped in one step, it stays held: c takes b's place, the reference's.
+    with pytest.raises(ValidationError, match="series s holds 8350.05 eV twice"):
+        run(xanes, "energy.series", tags=["c"], series="s", energies_ev=[8350.05])
+    assert run(xanes, "energy.series", tags=["c"], series="s", energies_ev=[8350.05], replace=True).replaced == ["b"]
+    assert [(s.tag, s.series, s.energy_ev) for s in xanes.reload().scan] == [("a", "s", 8333.0), ("b", None, None), ("c", "s", 8350.05)]
+    assert run(xanes, "energy.series", tags=["b"], series="s", energies_ev=[8350.05], replace=True).replaced == ["c"]
     assert run(xanes, "energy.reference", ref_ev=None).previous_ev == 8350.05
     run(xanes, "energy.series", tags=["b"], series=None)
 
@@ -174,6 +185,25 @@ def energies(project):
     run(project, "scan.assign_group", tags=["lo", "hi"], group="g")
     run(project, "energy.series", tags=["lo", "hi"], series="s", energies_ev=[6000.0, 7000.0])
     return project
+
+
+def test_a_center_decided_while_an_energy_is_moved_goes_with_its_frames(energies, run_job, monkeypatch):
+    p = energies
+    run(p, "energy.optics", magnification=25.0, optical_axis_px=(70.5, 30.5))
+    run(p, "energy.reference", ref_ev=6000.0)
+    s = scales(p.reload(), "s")["hi"]
+    (p.work_dir / "e.png").write_bytes(b"")
+    real = energy_ops._write_moved
+
+    def deciding(*a, **k):
+        run(p, "scan.decide", tag="hi", field="center_px", value=60.5, evidence=["e.png"], method="halves")
+        return real(*a, **k)
+
+    monkeypatch.setattr(energy_ops, "_write_moved", deciding)
+    r = run_job(p, "energy.apply", {"tag": "hi", "new_tag": "hi_m"})
+    hi_m = p.reload().find_scan("hi_m")
+    assert r.center_px == hi_m.center_px == pytest.approx(2 * (35 + (30 - 35) / s) + 0.5, rel=1e-12)
+    assert [d.method for d in hi_m.decisions] == ["halves"]
 
 
 def test_an_energy_is_written_at_the_references_magnification_about_the_optical_axis(energies, run_job):
@@ -559,7 +589,7 @@ def test_a_file_the_next_ops_read_by_its_series_has_one_place(energies, run_job)
         _final(p, t, _sample((0.5 * i, 0.0, 0.0), seed=i + 1))
     r = run_job(p, "energy.register", {"series": "s"})
     assert Path(r.artifacts[0]) == energy_ops.register_path(p, "s")
-    for name in ("energy.register", "energy.stack", "chem.particles", "chem.texture_spectrum", "chem.fit"):
+    for name in ("energy.register", "energy.stack", "chem.particles", "chem.texture_spectrum", "chem.fit", "chem.correct", "chem.shift"):
         with pytest.raises(ValidationError) as e:
             REGISTRY[name].params.model_validate({"series": "s", "out": "artifacts/elsewhere.h5"})
         assert {"loc": ("out",), "type": "extra_forbidden"} in [{k: x[k] for k in ("loc", "type")} for x in e.value.errors()], name

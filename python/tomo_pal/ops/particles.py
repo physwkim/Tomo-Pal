@@ -33,6 +33,7 @@ from tomo_pal.dispatch import Context
 from tomo_pal.ops.energy import StackParams, StackResult, _stack_reads, _stamp, registered_volumes, stack_keys, stack_path, stacked
 from tomo_pal.ops.export import _within
 from tomo_pal.ops.registry import InPath, OptOutPath, OutputParams, Result, ZRange, op
+from tomo_pal.ops.shiftfit import on_edge
 from tomo_pal.ops.volume import data
 from tomo_pal.project import Project, Tag
 
@@ -47,24 +48,73 @@ def _mgauss(x: np.ndarray, m: np.ndarray, s: float) -> np.ndarray:
     return num / np.maximum(den, 1e-3)
 
 
-def normalised(v: np.ndarray, valid: np.ndarray, sigma_px: float, start_pct: float = 80.0) -> np.ndarray:
+def otsu(a: np.ndarray, bins: int = 512) -> float:
+    """Otsu's threshold of the values `a` (between their 0.1 and 99.9
+    percentiles): the split with the largest variance between its sides.
+    Their top where they are all alike or not finite: nothing stands out."""
+    lo, hi = np.percentile(a, (0.1, 99.9))
+    if not (np.isfinite(hi - lo) and lo < hi):
+        return float(hi)
+    n, edge = np.histogram(a, bins, range=(lo, hi))
+    mid = (edge[1:] + edge[:-1]) / 2
+    below, total = np.cumsum(n), np.cumsum(n * mid)
+    between = (total[-1] * below / below[-1] - total) ** 2 / np.maximum(below * (below[-1] - below), 1)
+    return float(mid[np.argmax(between)])
+
+
+# The particles' level still climbs by this at the second pass: the first mask was mostly something fainter. On 87 BL7C
+# volumes (NCM electrodes and powders, solid-state cells) the second pass moves it by 0.79 to 1.12, and by 1.5 to 1.8 on
+# the one powder this is for.
+CLIMB = 1.25
+
+
+def normalised(v: np.ndarray, valid: np.ndarray, sigma_px: float, start_pct: float = 80.0, by_otsu: bool | None = None) -> tuple[np.ndarray, bool]:
     """Volume `v` as x = (v - local background) / (local NCM - background):
     background 0, the bright phase (NCM below or above the edge) about 1.
     Levels are masked gaussians of the voxels well outside / inside a first
-    mask (the top `100 - start_pct` %), twice refined."""
-    m0 = (v > np.percentile(v[valid][:: max(1, valid.sum() // 2_000_000)], start_pct)) & valid
-    x = np.zeros_like(v)
-    for _ in range(2):
-        bg = _mgauss(v, valid & ~ndimage.binary_dilation(m0, iterations=4), sigma_px)
-        inner = ndimage.binary_erosion(m0, iterations=3)
-        nc = _mgauss(v, inner, sigma_px)
-        den = ndimage.gaussian_filter(inner.astype(np.float32), sigma_px)
-        con = np.where(den > 0.02, nc - bg, np.nan)
-        cmed = float(np.nanmedian(con[m0][:: max(1, m0.sum() // 2_000_000)]))
-        con = np.where(np.isfinite(con) & (con > 0.3 * cmed), con, cmed)
-        x = (v - bg) / con
-        m0 = _hysteresis(np.where(valid, x, 0), 0.42, 0.62)
-    return x.astype(np.float32)
+    mask (the top `100 - start_pct` %, or Otsu's with `by_otsu`), twice
+    refined. Where particles fill far less than that, the top is mostly air
+    and faint smear and two passes do not bring the level up to theirs (BL7C's
+    thin core-shell powder, particles in 5 % of the volume: 0.0086 for 0.0206,
+    and half of what was labelled lay on no particle). With `by_otsu` None the
+    start is therefore Otsu's mask where the level still climbs at the second
+    pass (CLIMB) and the passes, carried on until it rests, come to the level
+    Otsu's mask gives: its split may also part a brighter phase from the
+    particles, and then the two passes stand. So it is where they find no
+    level at all (particles so dense that the top is speckle in them) and
+    Otsu's mask does. Returns x and whether Otsu's mask was the start."""
+
+    def passes(m: np.ndarray, most: int, level: list[float]) -> tuple[np.ndarray, np.ndarray]:
+        x = np.zeros_like(v)
+        while len(level) < most and not (len(level) > 1 and abs(level[-1] / level[-2] - 1) < 0.05):
+            bg = _mgauss(v, valid & ~ndimage.binary_dilation(m, iterations=4), sigma_px)
+            inner = ndimage.binary_erosion(m, iterations=3)
+            nc = _mgauss(v, inner, sigma_px)
+            den = ndimage.gaussian_filter(inner.astype(np.float32), sigma_px)
+            con = np.where(den > 0.02, nc - bg, np.nan)
+            cmed = float(np.nanmedian(con[m][:: max(1, m.sum() // 2_000_000)]))
+            con = np.where(np.isfinite(con) & (con > 0.3 * cmed), con, cmed)
+            x = (v - bg) / con
+            m = _hysteresis(np.where(valid, x, 0), 0.42, 0.62)
+            level.append(cmed)
+        return x, m
+
+    sample = v[valid][:: max(1, valid.sum() // 2_000_000)]
+    top: list[float] = []
+    split: list[float] = []
+    if not by_otsu:
+        x, m = passes((v > np.percentile(sample, start_pct)) & valid, 2, top)
+        if by_otsu is False or top[1] <= CLIMB * top[0]:
+            return x.astype(np.float32), False
+    y, _ = passes((v > otsu(sample)) & valid, 2, split)
+    if by_otsu:
+        return y.astype(np.float32), True
+    if np.isfinite(top[1]):
+        passes(m, 10, top)
+        same = len(top) < 10 and abs(split[1] / top[-1] - 1) < CLIMB - 1
+    else:
+        same = bool(np.isfinite(split[1]))
+    return (y if same else x).astype(np.float32), same
 
 
 def _hysteresis(x: np.ndarray, low: float, high: float) -> np.ndarray:
@@ -113,14 +163,14 @@ def _watershed(cost: np.ndarray, markers: np.ndarray, mask: np.ndarray, levels: 
     return lab
 
 
-def segment_volume(v: np.ndarray, voxel_um: float, field: np.ndarray, *, h: float = 0.6, hole_um2: float = 6.0,
-                   min_um3: float = 0.3, pore_rel: float = 0.6, pore_level: float = 0.6, pore_min_d_um: float = 6.0) -> dict:
+def segment_volume(v: np.ndarray, voxel_um: float, field: np.ndarray, *, h: float = 0.6, hole_um2: float = 6.0, min_um3: float = 0.3,
+                   pore_rel: float = 0.6, pore_level: float = 0.6, pore_min_d_um: float = 6.0, by_otsu: bool | None = None) -> dict:
     """Particles of volume `v` (bright = particle) inside `field` [y, x]:
     labels, the solid mask (labels less their dark hollow cores and one
     voxel of blur around them), the normalised x, equivalent diameters."""
     v = ndimage.gaussian_filter(v.astype(np.float32), 0.8)
     inf = np.broadcast_to(field, v.shape)
-    x = normalised(v, inf, sigma_px=3.2 / voxel_um)
+    x, by_otsu = normalised(v, inf, sigma_px=3.2 / voxel_um, by_otsu=by_otsu)
     mask = _hysteresis(np.where(inf, x, 0), 0.42, 0.62)
     hole = hole_um2 / voxel_um**2
     for z in range(mask.shape[0]):
@@ -163,7 +213,7 @@ def segment_volume(v: np.ndarray, voxel_um: float, field: np.ndarray, *, h: floa
     pk[0] = False
     pore = pk[cl] & (d_eq[lab] >= pore_min_d_um)
     solid = (lab > 0) & ~ndimage.binary_dilation(pore, iterations=1)
-    return dict(labels=lab, solid=solid, x=x, d_eq=d_eq[1:], pore_vox=np.bincount(lab[pore], minlength=n)[1:], vox=cnt[1:])
+    return dict(labels=lab, solid=solid, x=x, d_eq=d_eq[1:], pore_vox=np.bincount(lab[pore], minlength=n)[1:], vox=cnt[1:], by_otsu=by_otsu)
 
 
 def _xcorr(a: np.ndarray, b: np.ndarray) -> tuple[np.ndarray, float]:
@@ -284,11 +334,12 @@ def register_masks(fixed: np.ndarray, moving: np.ndarray, turn_max: float, ctx: 
                 overlap=[r0, r1], tile_r=tiles, inside=float(inside.mean()))
 
 
-def corrected_stack(path: Path, median_px: int, bg_um: float, voxel_um: float) -> tuple[np.ndarray, dict, np.ndarray, np.ndarray]:
+def corrected_stack(path: Path, median_px: int, bg_um: float, voxel_um: float, by_otsu: bool = False) -> tuple[np.ndarray, dict, np.ndarray, np.ndarray]:
     """Energies, each energy's volume after a square in-plane median and less
     its local background (masked gaussian of the space well outside the
-    particles, which are found on the lowest energy), the particle mask, and
-    the voxels every energy covers."""
+    particles, which are found on the lowest energy, from Otsu's mask where
+    their segmentation was: `by_otsu`), the particle mask, and the voxels
+    every energy covers."""
     with h5py.File(path, "r") as h:
         E = h["energies"][()]
         keys = stack_keys(E.tolist(), Path(path).name)
@@ -299,7 +350,7 @@ def corrected_stack(path: Path, median_px: int, bg_um: float, voxel_um: float) -
     if median_px > 1:
         for e in V:
             V[e] = ndimage.median_filter(np.nan_to_num(V[e]), (1, median_px, median_px), mode="nearest")
-    x = normalised(V[float(E[0])], valid, sigma_px=4.32 / voxel_um, start_pct=85.0)
+    x, _ = normalised(V[float(E[0])], valid, sigma_px=4.32 / voxel_um, start_pct=85.0, by_otsu=by_otsu)
     ncm = ndimage.binary_opening((x > 0.4) & valid, iterations=1)
     matrix = valid & ~ndimage.binary_dilation(ncm, iterations=2)
     C = {e: (v - _mgauss(v, matrix, bg_um / voxel_um)).astype(np.float32) for e, v in V.items()}
@@ -412,6 +463,7 @@ class SegmentParams(OutputParams):
     pore_rel: float = Field(0.6, gt=0, lt=1)  # hollow core: at least this fraction of the particle's depth inside
     pore_level: float = Field(0.6, gt=0)  # ... and darker than this fraction of the particle level
     pore_min_d_um: float = Field(6.0, ge=0)  # ... in particles this big (thin small ones read dark)
+    by_otsu: bool | None = None  # read the particles' level from Otsu's mask, not from the brightest fifth; default: where that is mostly not particles
     out: OptOutPath = None  # default artifacts/<volume stem>_particles.h5
 
 
@@ -421,6 +473,7 @@ class SegmentResult(Result):
     d_eq_um: tuple[float, float, float, float, float]  # 5th, 25th, 50th, 75th, 95th percentile
     hollow: int  # particles with a hollow core of 1 um or more
     pore_share: float  # of the particles' voxels
+    by_otsu: bool = False  # their level was read from Otsu's mask, not from the brightest fifth (normalised)
 
 
 def _segment_out(p: SegmentParams, _: Project) -> dict[str, str]:
@@ -448,15 +501,18 @@ def _bind_segment(p: SegmentParams, project: Project) -> SegmentParams:
 def segment(ctx: Context, p: SegmentParams) -> SegmentResult:
     """Particles of reconstruction `volume`, taken below the absorption edge
     where they are the brightest phase: x = (v - local background) /
-    (local particle level - background) by masked gaussians (3.2 um);
-    hysteresis 0.62 / 0.42; holes up to `hole_um2` filled in each slice and
-    closed holes in 3-D (hollow cores, not the space between particles);
-    touching particles split by a watershed of the distance transform from
-    its maxima `h` voxels high; pieces under `min_um3` dropped. The hollow
-    cores of particles of `pore_min_d_um` or more (inside `pore_rel` of their
-    depth and darker than `pore_level`) stay in the label but leave the solid
-    mask, with one voxel of blur. Writes labels, solid, x, z0 and the
-    per-particle d_eq, voxels and pore voxels."""
+    (local particle level - background) by masked gaussians (3.2 um) from
+    the brightest fifth, or from Otsu's mask where that is mostly not
+    particles, a sparse powder (`by_otsu` true where faint smear is labelled
+    all the same, false where only grains brighter than the particles are:
+    look at the labels over the volume); hysteresis 0.62 / 0.42; holes up to
+    `hole_um2` filled in each slice and closed holes in 3-D (hollow cores, not
+    the space between particles); touching particles split by a watershed of
+    the distance transform from its maxima `h` voxels high; pieces under
+    `min_um3` dropped. The hollow cores of particles of `pore_min_d_um` or
+    more (inside `pore_rel` of their depth and darker than `pore_level`) stay
+    in the label but leave the solid mask, with one voxel of blur. Writes
+    labels, solid, x, z0 and the per-particle d_eq, voxels and pore voxels."""
     path = Path(p.volume)
     z = p.z or layer_rows(path, int(round(8.0 / p.voxel_um)))
     with h5py.File(path, "r") as f:
@@ -466,11 +522,11 @@ def segment(ctx: Context, p: SegmentParams) -> SegmentResult:
     field = np.hypot(yy - (ny - 1) / 2, xx - (nx - 1) / 2) <= p.field_frac * min(ny, nx) / 2
     ctx.progress(0.1, "segmenting")
     r = segment_volume(v, p.voxel_um, field, h=p.h, hole_um2=p.hole_um2, min_um3=p.min_um3, pore_rel=p.pore_rel,
-                       pore_level=p.pore_level, pore_min_d_um=p.pore_min_d_um)
+                       pore_level=p.pore_level, pore_min_d_um=p.pore_min_d_um, by_otsu=p.by_otsu)
     pore_d = 2 * (3 * r["pore_vox"] * p.voxel_um**3 / (4 * np.pi)) ** (1 / 3)
     res = SegmentResult(z=tuple(z), particles=int(r["labels"].max()),
                         d_eq_um=tuple(float(q) for q in np.percentile(r["d_eq"], (5, 25, 50, 75, 95))) if len(r["d_eq"]) else (0.0,) * 5,
-                        hollow=int((pore_d >= 1.0).sum()), pore_share=float(r["pore_vox"].sum() / max(r["vox"].sum(), 1)),
+                        hollow=int((pore_d >= 1.0).sum()), pore_share=float(r["pore_vox"].sum() / max(r["vox"].sum(), 1)), by_otsu=r["by_otsu"],
                         artifacts=[p.out])
     save_h5(p.out, res.model_dump(mode="json", exclude={"artifacts"}) | {"voxel_um": p.voxel_um, "volume": str(path), "params": p.model_dump(mode="json")},
             labels=r["labels"], solid=r["solid"].astype(np.uint8), x=r["x"].astype(np.float16), field=field.astype(np.uint8),
@@ -495,6 +551,8 @@ class TableResult(Result):
     particles: int
     ncm: int  # flagged ok (enough core voxels, enough Ni, a sane index)
     not_ncm: int  # little Ni
+    cut: int = 0  # on the edge of the segmentation's disc or slices: they go on past it (`field`)
+    by_otsu: bool = False  # the stack's particle mask starts from Otsu's, as the segmentation's did
     overlap: float  # of the segmentation's particles with the stack's, after registration
     turn_deg: float
     index_median: float | None
@@ -513,8 +571,9 @@ def _table_reads(p: TableParams, project: Project) -> list[str]:
 
 def labels_on(
     seg: dict, arrays: dict, target: np.ndarray, at: tuple[int, int], ratio: int, turn_max: float, ctx: Context | None
-) -> tuple[np.ndarray, np.ndarray, dict]:
-    """A segmentation's labels and solid mask sampled on the grid of mask
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict]:
+    """A segmentation's labels, solid mask and field (where it looked for
+    particles: its disc, over its slices) sampled on the grid of mask
     `target`, `ratio` segmentation voxels per target voxel; `at` is the
     (y, x) of the target's first voxel in the volume it was cut from."""
     lab, sol = arrays["labels"], arrays["solid"].astype(np.float32)
@@ -530,8 +589,9 @@ def labels_on(
     q[0] = np.clip(q[0], 0, lab.shape[0] - 1)
     lab_t = np.where(inside, ndimage.map_coordinates(lab, q, order=0, cval=0), 0).astype(np.int32)
     sol_t = (ndimage.map_coordinates(sol, q, order=1, cval=0) >= 0.5) & (lab_t > 0)
+    field_t = inside & (ndimage.map_coordinates(arrays["field"].astype(np.uint8), q[1:], order=0, cval=0) > 0)
     reg.pop("coords")
-    return lab_t, sol_t, reg
+    return lab_t, sol_t, field_t, reg
 
 
 def _segmentation(path: str) -> None:
@@ -567,7 +627,10 @@ def table(ctx: Context, p: TableParams) -> TableResult:
     `edge_min` the object has little Ni and is flagged not NCM). The segmentation is
     registered onto the stack by its particle mask (turn within
     `turn_max_deg`, shift, planes). Writes the table, the labels and solid
-    mask on the stack grid and the stack's particle mask."""
+    mask on the stack grid, the stack's particle mask and `field`, where the
+    segmentation looked for particles (its `field_frac` disc over its
+    slices): past it a particle has no label, and one on its edge (`cut`)
+    is labelled in part."""
     ctx.project.reload()
     stack, path = stacked(ctx.project, p.series)
     stamp = _stamp(path)
@@ -577,9 +640,10 @@ def table(ctx: Context, p: TableParams) -> TableResult:
     if ratio < 1 or abs(p.voxel_um / meta["voxel_um"] - ratio) > 0.05:
         raise Refused(f"the stack's voxel {p.voxel_um} um is not a whole multiple of the segmentation's {meta['voxel_um']} um")
     ctx.progress(0.05, "stack")
-    E, C, ncm, valid = corrected_stack(path, p.median_px, p.bg_um, p.voxel_um)
+    by_otsu = bool(meta.get("by_otsu"))
+    E, C, ncm, valid = corrected_stack(path, p.median_px, p.bg_um, p.voxel_um, by_otsu)
     ctx.progress(0.3, "registering the segmentation")
-    lab, sol, reg = labels_on(meta, arr, ncm, (stack.box[1][0], stack.box[2][0]), ratio, p.turn_max_deg, ctx)
+    lab, sol, field, reg = labels_on(meta, arr, ncm, (stack.box[1][0], stack.box[2][0]), ratio, p.turn_max_deg, ctx)
     labs = np.unique(lab)
     labs = labs[labs > 0]
     if labs.size == 0:
@@ -590,13 +654,15 @@ def table(ctx: Context, p: TableParams) -> TableResult:
     ok = (sp["n_core"] >= 3) & (sp["edge"] >= p.edge_min) & (sp["index"] > 0) & (sp["index"] < 1.6)
     cz, cy, cx = (np.array(c) for c in zip(*ndimage.center_of_mass(np.ones_like(lab, np.uint8), lab, labs)))
     res = TableResult(series=p.series, stack=stamp, particles=int(labs.size), ncm=int(ok.sum()), not_ncm=int((sp["edge"] < p.edge_min).sum()),
+                      cut=int(on_edge(lab, field)[labs].sum()), by_otsu=by_otsu,
                       overlap=reg["overlap"][1], turn_deg=reg["turn_deg"],
                       index_median=float(np.nanmedian(sp["index"][ok])) if ok.any() else None,
                       e05_median_ev=float(np.nanmedian(sp["e05"][ok])) if ok.any() else None, artifacts=[p.out])
     save_h5(p.out, res.model_dump(mode="json", exclude={"artifacts"}) | {"voxel_um": p.voxel_um, "registration": reg, "energies": E.tolist(),
                                                                          "segmentation": str(p.segmentation), "params": p.model_dump(mode="json")},
             label=labs, d_eq=d_eq, z=cz, y=cy, x=cx, n_core=sp["n_core"], jump=sp["jump"], edge=sp["edge"], index=sp["index"],
-            e05=sp["e05"], e08=sp["e08"], ok=ok, labels=lab, solid=sol.astype(np.uint8), ncm=ncm.astype(np.uint8), valid=valid.astype(np.uint8))
+            e05=sp["e05"], e08=sp["e08"], ok=ok, labels=lab, solid=sol.astype(np.uint8), ncm=ncm.astype(np.uint8), valid=valid.astype(np.uint8),
+            field=field.astype(np.uint8))
     return res
 
 
@@ -697,7 +763,7 @@ def pair(ctx: Context, p: PairParams) -> PairResult:
     A = load_h5(p.table)[1]
     ok = A["ok"].astype(bool)
     # One correction for both states: the table's.
-    voxel_um, corr = meta_a["voxel_um"], (meta_a["params"]["median_px"], meta_a["params"]["bg_um"], meta_a["voxel_um"])
+    voxel_um, corr = meta_a["voxel_um"], (meta_a["params"]["median_px"], meta_a["params"]["bg_um"], meta_a["voxel_um"], bool(meta_a.get("by_otsu")))
     ctx.progress(0.05, "stack B")
     Eb, Cb, ncm_b, valid_b = corrected_stack(path_b, *corr)
     ctx.progress(0.3, "registering B onto A")
