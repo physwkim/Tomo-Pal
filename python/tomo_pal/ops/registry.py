@@ -142,6 +142,11 @@ def series_file_of(project: Project, path: Path) -> tuple[str, Path] | None:
         return None
     lands = _where(real)
     dev = there[0][0] if isinstance(there[0], tuple) else None
+    try:
+        # A file of one name, told above, is opened by no entry of artifacts/ but a link.
+        hard = lands[1] == () and os.stat(real).st_nlink > 1
+    except OSError:
+        hard = False
 
     def opens(e: os.DirEntry) -> tuple:
         # An entry that is no link is the file of its inode on artifacts/' volume: no stat where scandir tells it.
@@ -156,7 +161,7 @@ def series_file_of(project: Project, path: Path) -> tuple[str, Path] | None:
 
     with os.scandir(art) as it:  # OSError: a directory not to be listed
         # Not there yet, the file written is no file there now but where a link leads.
-        entries = [e for e in it if _series_op(e.name) is not None and (lands[1] == () or e.is_symlink())]
+        entries = [e for e in it if (hard or e.is_symlink()) and _series_op(e.name) is not None]
         return next(((_series_op(e.name), Path(e.path)) for e in entries if opens(e) == lands), None)
 
 
