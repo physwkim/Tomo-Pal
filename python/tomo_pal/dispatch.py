@@ -110,9 +110,9 @@ def write_target(project: Project, path: str | os.PathLike[str], field: str | No
     named = Path(os.path.abspath(wd / path))
     real = Path(os.path.realpath(named))
     if os.path.islink(real):
-        why = "is a link that loops, which no call writes over"
+        why = "is a link that loops: no call writes over one"
     elif is_under(real, raw):
-        why = f"is under the raw root {raw}, which no call writes"
+        why = f"is under the raw root {raw}: no call writes there"
     elif what := _own(project, real):
         why = f"is {what}"
     elif not is_under(real, wd) and real not in {(wd / s.h5).resolve() for s in project.reload().scan}:

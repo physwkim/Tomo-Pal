@@ -140,7 +140,7 @@ def test_no_out_is_a_link_that_loops(project, write_op):
         pytest.skip("no links here")
     (wd / "artifacts").mkdir(exist_ok=True)
     (wd / "artifacts/q_stack.h5").symlink_to(wd / "y.h5")
-    with pytest.raises(Refused, match=r"out: .*y\.h5 is a link that loops, which no call writes over"):
+    with pytest.raises(Refused, match=r"out: .*y\.h5 is a link that loops: no call writes over one$"):
         dispatch.run("test.write", {"out": "y.h5"}, project=project, caller="mcp")
 
 
