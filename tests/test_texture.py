@@ -1,3 +1,5 @@
+import os
+import re
 from dataclasses import replace
 from pathlib import Path
 
@@ -227,6 +229,14 @@ def test_a_particles_file_is_read_as_the_series_particles_only_when_it_is_one(pr
         dispatch.validate(REGISTRY["chem.particles"], {"series": "s", "overwrite": True}, project)
     save_h5(path, mine.model_dump(mode="json", exclude={"artifacts"}), center=center)
     assert T._found(project, "s")[3] == mine
+    path.chmod(0)
+    try:
+        if not os.access(path, os.R_OK):  # a mode refuses no read as root
+            said = f"{path} cannot be told to be chem.particles' file of series s: it could not be read (Permission denied)"
+            with pytest.raises(Refused, match=f"^{re.escape(said)}$"):
+                dispatch.validate(REGISTRY["chem.particles"], {"series": "s", "overwrite": True}, project)
+    finally:
+        path.chmod(0o644)
 
 
 def test_a_base_fit_over_a_stack_that_is_not_the_series_says_what_the_stack_is(project):

@@ -182,6 +182,9 @@ def test_omitted_output_path_takes_the_default_name(project, monkeypatch):
         dispatch.run("test.named", {"tag": "../x"}, project=project, caller="mcp")
     with pytest.raises(Refused, match=r"out: .* is named, case aside, as energy\.stack's file of a series: give another name"):
         dispatch.run("test.named", {"tag": "artifacts/x_stack"}, project=project, caller="mcp")
+    said = f"out: {project.work_dir / 'artifacts/x_particles.h5'} is named, case aside, as chem.particles' file of a series: give another name"
+    with pytest.raises(Refused, match=f"^{re.escape(said)}$"):
+        dispatch.run("test.named", {"tag": "artifacts/x_particles"}, project=project, caller="mcp")
     r = dispatch.run("test.named", {"tag": "a", "out": "b.h5"}, project=project, caller="mcp")
     assert r.path == str(project.work_dir / "b.h5")
 
