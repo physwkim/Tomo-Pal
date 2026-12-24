@@ -340,7 +340,7 @@ def test_no_write_lands_on_a_series_file_through_an_artifacts_not_made_yet(proje
             assert said is None or "s_stack" in out, f"{out} refused: {said}"
 
 
-def test_no_out_is_a_hard_link_of_a_series_file(project):
+def test_no_out_is_a_hard_link_of_a_series_file(project, monkeypatch):
     # A write in place, as h5py's "w", empties the file both names open.
     art = project.work_dir / "artifacts"
     art.mkdir(exist_ok=True)
@@ -351,6 +351,16 @@ def test_no_out_is_a_hard_link_of_a_series_file(project):
         pytest.skip("no hard links here")
     said = (f"out: {project.work_dir / 'h.h5'} is {art / 's_stack.h5'}, named, case aside, as energy.stack's file of a series: "
             "move away the link between them, or give another name")
+    with pytest.raises(Refused, match=f"^{re.escape(said)}$"):
+        dispatch.write_target(project, "h.h5", "out", series=True)
+    # A short name (FAT, SMB) opens the file as one link: told by its inode, as st_nlink counts it not.
+    stat = os.stat
+
+    def one_link(path, *a, **k):
+        st = stat(path, *a, **k)
+        return SimpleNamespace(**{k: getattr(st, k) for k in dir(st) if k.startswith("st_")} | {"st_nlink": 1})
+
+    monkeypatch.setattr(os, "stat", one_link)
     with pytest.raises(Refused, match=f"^{re.escape(said)}$"):
         dispatch.write_target(project, "h.h5", "out", series=True)
 
