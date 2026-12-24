@@ -66,6 +66,7 @@ from tomo_pal.jobs import JobState
 from tomo_pal.ops import REGISTRY, curve, volume
 from tomo_pal.ops.registry import OutPath, OutputParams, Params, Result, build
 from tomo_pal.ops.align import Rival, SweepResult, Verdict
+from tomo_pal.ops.energy import RegisterResult
 from tomo_pal.ops.raw import RangeResult, TiltFlowResult
 from tomo_pal.ops.volume import FocusResult
 from tomo_pal.project import Energy, Project, ZBand
@@ -764,6 +765,23 @@ def test_a_xanes_project_puts_scans_in_a_series_in_data_and_picks_the_reference_
     assert pump(app, 10, lambda: win.project.reload().find_scan("s").series is None)
     win.on_project()
     assert [energy.table.item(0, c).text() for c in (1, state)] == ["s_m", "reference, corrected"]
+
+
+def test_energy_lists_a_series_whose_registration_file_is_not_its_own_and_says_so(app, win):
+    p, energy = win.project, win.tabs["Energy"]
+    dispatch.run("project.workflow", {"kind": "lamino", "xanes": True}, project=p, caller="gui")
+    _scan(p, "t", shape=(32, 64))
+    dispatch.run("energy.series", {"tags": ["s", "t"], "series": "x", "energies_ev": [8333.0, 8350.0]}, project=p,
+                 caller="gui")
+    reg = p.work_dir / "artifacts" / "x_register.h5"
+    box = ((0, 9), (0, 9), (0, 9))
+    other = RegisterResult(series="y", reference="s", z=(0, 8), lattice=box, scans=[])
+    save_h5(reg, other.model_dump(mode="json", exclude={"artifacts"}))
+    win.on_project()
+    energy._fill()
+    assert [energy.table.item(r, 1).text() for r in range(energy.table.rowCount())] == ["s", "t"]
+    said = f"Energy: {reg} is not energy.register's file of series x: move it away, then make it again"
+    assert win.statusBar().currentMessage() == said
 
 
 def test_energy_registers_a_series_to_the_reference_and_shows_what_each_energy_moved(app, win):
