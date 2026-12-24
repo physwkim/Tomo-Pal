@@ -218,10 +218,12 @@ def test_a_particles_file_is_read_as_the_series_particles_only_when_it_is_one(pr
             T._found(project, "s")
         with _refused(path, "chem.particles"):
             T._parts(project, "s")
-    # Its meta without the particles' middles.
+    # Its meta without the particles' middles: not to be read, nor replaced.
     save_h5(path, mine.model_dump(mode="json", exclude={"artifacts"}))
     with _refused(path, "chem.particles"):
         T._found(project, "s")
+    with _refused(path, "chem.particles"):
+        dispatch.validate(REGISTRY["chem.particles"], {"series": "s", "overwrite": True}, project)
     save_h5(path, mine.model_dump(mode="json", exclude={"artifacts"}), center=center)
     assert T._found(project, "s")[3] == mine
 

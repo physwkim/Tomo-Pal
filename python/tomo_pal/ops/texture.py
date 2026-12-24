@@ -14,7 +14,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 import h5py
 import numpy as np
@@ -89,6 +89,7 @@ class ParticlesResult(Result):
     floor: float  # the density a particle's voxels exceed
     particles: int
     radius_vox: tuple[float, float, float]  # 10th percentile, median, 90th
+    holds: ClassVar[tuple[str, ...]] = ("center",)
 
 
 def particles_path(project: Project, series: str) -> Path:
@@ -256,7 +257,7 @@ def _found(
     not chem.particles' (`series_meta`): particles.table's default out had
     this name."""
     ref, vol = _reference(project, series, volume)
-    got = series_meta(project, series, "particles", ParticlesResult, holds=("center",))
+    got = series_meta(project, series, "particles", ParticlesResult)
     if got is None:
         return None
     meta, path = got

@@ -13,7 +13,7 @@ import re
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
 from pathlib import Path
-from typing import Annotated, Any, Callable, Iterable, Literal, TypeVar, get_args, get_origin
+from typing import Annotated, Any, Callable, ClassVar, Iterable, Literal, TypeVar, get_args, get_origin
 
 import h5py
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, PrivateAttr
@@ -81,21 +81,19 @@ def series_file(project: Project, series: str, name: str) -> Path:
 R = TypeVar("R", bound="Result")
 
 
-def series_meta(
-    project: Project, series: str, name: str, model: type[R], holds: tuple[str, ...] = ()
-) -> tuple[R, Path] | None:
+def series_meta(project: Project, series: str, name: str, model: type[R]) -> tuple[R, Path] | None:
     """Series `series`' file `name` (`series_file`): its meta, validated by
     `model`, the result of the op that writes it, and its path; None while
     there is no file. Refused for a file there that is not it: no HDF5 file,
     no meta, a meta of another layout or of another series, or one without
-    the datasets `holds`."""
+    the datasets `model.holds`."""
     path = series_file(project, series, name)
     if not path.is_file():
         return None
     try:
         with h5py.File(path, "r") as f:
             meta = model.model_validate_json(f.attrs["meta"])
-            ours = meta.series == series and all(k in f for k in holds)
+            ours = meta.series == series and all(k in f for k in model.holds)
     except OSError as e:
         if e.errno is not None:  # the OS refused the open: that tells nothing of what the file is
             raise
@@ -198,6 +196,9 @@ class Result(BaseModel):
 
     artifacts: list[str] = []
     _arrays: dict[str, Any] = PrivateAttr(default_factory=dict)
+    # Datasets every file it is the meta of holds: what tells that file from
+    # another of a meta alike, wherever it is read or replaced (`series_meta`).
+    holds: ClassVar[tuple[str, ...]] = ()
 
     @property
     def arrays(self) -> dict[str, Any]:
