@@ -145,8 +145,13 @@ def series_file_of(project: Project, path: Path) -> tuple[str, Path] | None:
 
     def opens(e: os.DirEntry) -> tuple:
         # An entry that is no link is the file of its inode on artifacts/' volume: no stat where scandir tells it.
-        if dev is not None and not e.is_symlink() and e.inode():
-            return (dev, e.inode()), ()
+        if dev is not None and not e.is_symlink():
+            try:
+                ino = e.inode()
+            except OSError:  # Windows stats it here: gone since the listing
+                return None, ()
+            if ino:
+                return (dev, ino), ()
         return _where(os.path.realpath(e.path))
 
     with os.scandir(art) as it:  # OSError: a directory not to be listed

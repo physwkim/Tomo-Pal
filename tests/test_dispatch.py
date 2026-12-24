@@ -355,6 +355,36 @@ def test_no_out_is_a_hard_link_of_a_series_file(project):
         dispatch.write_target(project, "h.h5", "out", series=True)
 
 
+def test_an_artifacts_entry_gone_since_its_listing_opens_nothing(project, monkeypatch):
+    # Windows stats an entry in DirEntry.inode(): one removed since the listing raises there.
+    art = project.work_dir / "artifacts"
+    art.mkdir(exist_ok=True)
+    (project.work_dir / "o.h5").write_bytes(b"o")
+
+    class Gone:
+        name, path = "g_stack.h5", str(art / "g_stack.h5")
+
+        def is_symlink(self):
+            return False
+
+        def inode(self):
+            raise FileNotFoundError(2, "The system cannot find the file specified", self.path)
+
+    class Listing(list):
+        def __enter__(self):
+            return iter(self)
+
+        def __exit__(self, *_):
+            return False
+
+    listing = os.scandir
+    def scandir(path="."):
+        return Listing([Gone()]) if isinstance(path, (str, os.PathLike)) and Path(path) == art else listing(path)
+
+    monkeypatch.setattr(os, "scandir", scandir)
+    assert registry.series_file_why(project, project.work_dir / "o.h5") is None
+
+
 def test_a_series_name_given_through_a_link_to_the_work_directory_is_told_as_a_name(project, tmp_path):
     # As /home/u/proj for /data/proj: no link to move away, but a name to give.
     try:
