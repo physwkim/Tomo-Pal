@@ -69,6 +69,9 @@ SERIES_FILES = {
     "texture_spectrum": "chem.texture_spectrum",
     "chem_fit_wl_*": "chem.fit",
 }
+# What a name of theirs, casefolded, ends in or holds (`_series_like`): most names fail it before the patterns.
+_SERIES_ENDS = tuple(f"_{k}.h5" for k in SERIES_FILES if "*" not in k)
+_SERIES_HEAD = re.compile("|".join(re.escape(f"_{k.split('*')[0]}") for k in SERIES_FILES if "*" in k) or "(?!)")
 
 
 def series_file(project: Project, series: str, name: str) -> Path:
@@ -144,24 +147,23 @@ def series_file_of(project: Project, path: Path) -> tuple[str, Path, bool] | Non
     if not os.path.isdir(art):  # none, a file, or a link that loops: nothing opens through it
         return None
     lands = _where(real)
-    dev = there[0][0] if isinstance(there[0], tuple) else None
-
-    def opens(e: os.DirEntry) -> tuple:
-        # An entry that is no link is the file of its inode on artifacts/' volume: no stat where scandir tells it.
-        if dev is not None and not e.is_symlink():
-            try:
-                ino = e.inode()
-            except OSError:  # Windows stats it here: gone since the listing
-                return None, ()
-            if ino:
-                return (dev, ino), ()
-        return _where(os.path.realpath(e.path))
-
+    # Where the file written is there, a plain entry opens it as another name of it, of its inode on artifacts/'
+    # volume; on a volume that gives no inodes, the names above tell it.
+    inodes = isinstance(there[0], tuple) and isinstance(lands[0], tuple) and there[0][0] == lands[0][0]
+    ino = lands[0][1] if lands[1] == () and inodes else None
     with os.scandir(art) as it:  # OSError: a directory not to be listed
-        # Not there yet, the file written is no file there now but where a link leads; there, a plain entry
-        # that opens it is a hard link or a short name (FAT, SMB), told by its inode before its name is matched.
-        entries = [e for e in it if (e.is_symlink() or lands[1] == () and opens(e) == lands) and _series_op(e.name) is not None]
-        return next(((_series_op(e.name), Path(e.path), e.is_symlink()) for e in entries if opens(e) == lands), None)
+        for e in it:
+            if e.is_symlink():  # where it leads, the file written there or not yet
+                if (by := _series_op(e.name)) is not None and _where(os.path.realpath(e.path)) == lands:
+                    return by, Path(e.path), True
+            elif ino is not None and _series_like(e.name):  # its name first: Windows stats for inode()
+                try:
+                    same = e.inode() == ino
+                except OSError:  # gone since the listing
+                    same = False
+                if same and (by := _series_op(e.name)) is not None:
+                    return by, Path(e.path), False
+    return None
 
 
 def _where(path: str | os.PathLike[str]) -> tuple:
@@ -188,8 +190,17 @@ def _whose(op: str) -> str:
     return f"{op}'" if op.endswith("s") else f"{op}'s"
 
 
+def _series_like(name: str) -> bool:
+    """Whether `name` may be a series file's (`_series_op`): it ends in, or
+    holds, what each name of `SERIES_FILES` does, in any case."""
+    n = name.casefold()
+    return n.endswith(_SERIES_ENDS) or _SERIES_HEAD.search(n) is not None
+
+
 def _series_op(name: str) -> str | None:
     """The op whose series file name `name` is, in any case."""
+    if not _series_like(name):
+        return None
     return next((by for k, by in SERIES_FILES.items() if fnmatchcase(name.casefold(), f"*_{k}.h5")), None)
 
 
