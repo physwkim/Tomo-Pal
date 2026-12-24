@@ -377,7 +377,11 @@ def validate(op: Op, params: dict[str, Any] | Params, project: Project) -> Param
             raise Exists(f"scan {t}")
     for path in files:
         if series is not None and path.name.startswith(f"{series}_") and (by := _series_op(path.name)) is not None:
-            series_meta(project, series, path.name[len(series) + 1 : -3], REGISTRY[by].result)
+            try:
+                series_meta(project, series, path.name[len(series) + 1 : -3], REGISTRY[by].result)
+            except OSError as e:
+                why = f"it could not be read ({os.strerror(e.errno)})"
+                raise Refused(f"{path} cannot be told to be {by}'s file of series {series}: {why}") from e
         if path.exists() and not overwrite:
             raise Exists(str(path))
         refuse_record(project, None, path, writes, final)
