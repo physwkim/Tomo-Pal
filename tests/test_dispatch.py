@@ -142,6 +142,11 @@ def test_no_out_is_a_link_that_loops(project, write_op):
     (wd / "artifacts/q_stack.h5").symlink_to(wd / "y.h5")
     with pytest.raises(Refused, match=r"out: .*y\.h5 is a link that loops: no call writes over one$"):
         dispatch.run("test.write", {"out": "y.h5"}, project=project, caller="mcp")
+    # Nor a file under one.
+    (wd / "d").symlink_to(wd / "d")
+    said = f"out: {wd / 'd/x.h5'} is under {wd / 'd'}, a link that loops: no call writes there"
+    with pytest.raises(Refused, match=f"^{re.escape(said)}$"):
+        dispatch.run("test.write", {"out": "d/x.h5"}, project=project, caller="mcp")
 
 
 def test_no_file_an_op_writes_beside_its_outs_lands_on_a_series_file(project, monkeypatch):
