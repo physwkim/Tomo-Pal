@@ -143,7 +143,8 @@ def series_file_of(project: Project, path: Path) -> tuple[str, Path, bool] | Non
     if (by := _series_op(named.name)) is not None and _where(named.parent) == there:
         return by, named, False
     if (by := _series_op(real.name)) is not None and _where(real.parent) == there:
-        return by, art / real.name, True
+        # A name no folder link changes: so named through a link of its own, or a short name Windows expands.
+        return by, art / real.name, os.path.islink(named)
     if not os.path.isdir(art):  # none, a file, or a link that loops: nothing opens through it
         return None
     lands = _where(real)

@@ -394,6 +394,17 @@ def test_an_artifacts_entry_gone_since_its_listing_opens_nothing(project, monkey
     assert registry.series_file_why(project, project.work_dir / "o.h5") is None
 
 
+def test_a_short_name_windows_expands_to_a_series_file_is_told_as_a_name(project, monkeypatch):
+    # Its realpath gives artifacts\\S_STAC~1.H5 as the long name it is, which no link leads to.
+    art = project.work_dir / "artifacts"
+    art.mkdir(exist_ok=True)
+    (art / "s_stack.h5").write_bytes(b"stack")
+    short, realpath = art / "S_STAC~1.H5", os.path.realpath
+    monkeypatch.setattr(os.path, "realpath", lambda p, **k: str(art / "s_stack.h5") if Path(p) == short else realpath(p, **k))
+    said = f"{short} is {art / 's_stack.h5'}, named, case aside, as energy.stack's file of a series: give another name"
+    assert registry.series_file_why(project, short) == said
+
+
 def test_a_series_name_given_through_a_link_to_the_work_directory_is_told_as_a_name(project, tmp_path):
     # As /home/u/proj for /data/proj: no link to move away, but a name to give.
     try:
