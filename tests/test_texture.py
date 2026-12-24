@@ -12,6 +12,7 @@ from test_energy import _blob, _decided, _final, _foreign, _frames, _refused, ru
 from tomo_pal import Exists, Refused, dispatch, jobs, scans
 from tomo_pal.artifacts import save_h5
 from tomo_pal.ops import REGISTRY
+from tomo_pal.ops import energy as E
 from tomo_pal.ops import texture as T
 from tomo_pal.ops.chem import FitParams, FitResult, fit_path
 from tomo_pal.ops.energy import stack_path, stacked
@@ -239,7 +240,7 @@ def test_a_particles_file_is_read_as_the_series_particles_only_when_it_is_one(pr
         path.chmod(0o644)
 
 
-def test_a_base_fit_over_a_stack_that_is_not_the_series_says_what_the_stack_is(project):
+def test_a_base_fit_over_a_stack_that_is_not_the_series_says_what_the_stack_is(project, monkeypatch):
     run(project, "project.workflow", kind="lamino", xanes=True)
     for t in ("lo", "hi"):
         _frames(project, t, np.stack([_blob((24, 20), (30, 64))] * 4))
@@ -251,6 +252,7 @@ def test_a_base_fit_over_a_stack_that_is_not_the_series_says_what_the_stack_is(p
         h.attrs.update(meta=meta.model_dump_json(exclude={"artifacts"}), params=asked.model_dump_json(exclude={"overwrite"}))
     stack = stack_path(project, "s")
     stack.write_bytes(b"not an HDF5 file")
+    monkeypatch.setattr(E, "_held", lambda project, series: (None, (0, 0)))  # a stack is read once its registration holds
     with _refused(stack, "energy.stack's"):
         T._base_fit(project, "s")
 

@@ -601,9 +601,11 @@ def test_a_file_at_a_series_name_is_read_as_its_registration_or_stack_only_when_
             energy_ops.registered_volumes(p, "s")
     save_h5(reg, registered.model_dump(mode="json", exclude={"artifacts"}))
     assert registration(p, "s") == (registered, set()) and energy_ops.registered_volumes(p, "s") == {}
-    for _ in _foreign(stack, stack_r, registered):
-        with _refused(stack, "energy.stack's"):
-            energy_ops.stacked(p, "s")
+    with monkeypatch.context() as m:
+        m.setattr(energy_ops, "_held", lambda project, series: (registered, (0, 0)))  # a stack is read once it holds
+        for _ in _foreign(stack, stack_r, registered):
+            with _refused(stack, "energy.stack's"):
+                energy_ops.stacked(p, "s")
 
     # One the OS does not let it open is not called another's.
     def denied(path, mode):
@@ -612,6 +614,23 @@ def test_a_file_at_a_series_name_is_read_as_its_registration_or_stack_only_when_
     monkeypatch.setattr(h5py, "File", denied)
     with pytest.raises(PermissionError):
         registration(p, "s")
+
+
+def test_a_stack_is_read_only_once_its_registration_holds(energies):
+    # The Chemistry tab says a refusal of stacked; an OSError of a stack it may not read left its slot.
+    p = energies
+    box = ((0, 9), (0, 9), (0, 9))
+    held = energy_ops.RegisterResult(series="s", reference="lo", z=(0, 8), lattice=box, scans=[])
+    save_h5(energy_ops.register_path(p, "s"), held.model_dump(mode="json", exclude={"artifacts"}))
+    stack = energy_ops.stack_path(p, "s")
+    stack.write_bytes(b"")
+    stack.chmod(0)
+    try:
+        if not os.access(stack, os.R_OK):  # a mode refuses no read as root
+            with pytest.raises(Refused, match=r"^series s's registration does not hold for "):
+                energy_ops.stacked(p, "s")
+    finally:
+        stack.chmod(0o644)
 
 
 def test_a_series_op_replaces_its_file_only_where_the_file_there_is_its_own(energies):

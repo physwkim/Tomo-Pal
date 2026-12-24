@@ -1046,11 +1046,14 @@ def stacked(project: Project, series: str) -> tuple[StackResult, Path]:
     refused while there is none, the file there is not it (`series_meta`),
     the registration does not hold, or the stack was written from another
     registration file."""
+    none = f"series {series} has no stack: stack it with energy.stack"
+    if not stack_path(project, series).is_file():
+        raise Refused(none)
+    _, stamp = _held(project, series)  # before the stack is read: its refusal is said, an OSError not
     got = series_meta(project, series, "stack", StackResult)
     if got is None:
-        raise Refused(f"series {series} has no stack: stack it with energy.stack")
+        raise Refused(none)
     s, path = got
-    _, stamp = _held(project, series)
     if s.registration != stamp:
         raise Refused(f"series {series}'s stack is of an earlier registration: stack it again with energy.stack")
     return s, path
