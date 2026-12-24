@@ -158,14 +158,21 @@ def test_no_file_an_op_writes_beside_its_outs_lands_on_a_series_file(project, mo
         (art / "l_rounds.h5").symlink_to(art / "s_stack.h5")
     except OSError:
         pytest.skip("no links here")
-    o = build("test.beside", cost="instant", params=WriteParams, result=WriteResult, fn=_write,
-              also_writes=lambda p, project: ([], [dispatch.write_target(project, "artifacts/l_rounds.h5")]))
-    monkeypatch.setitem(REGISTRY, o.name, o)
-    said = f"{art / 's_stack.h5'} is named, case aside, as energy.stack's file of a series: move away the link test.beside would write through"
-    for overwrite in (False, True):
-        with pytest.raises(Refused, match=f"^{re.escape(said)}$"):
-            dispatch.run("test.beside", {"out": "o.h5", "overwrite": overwrite}, project=project, caller="mcp")
-    assert (art / "s_stack.h5").read_bytes() == b"stack"
+    link = f"{art / 'l_rounds.h5'} is {art / 's_stack.h5'}, named, case aside, as energy.stack's file of a series: "
+    own = f"{art / 'a_chem_fit_wl_rounds.h5'} is named, case aside, as chem.fit's file of a series: give another name"
+    # Handed through write_target, as the curve ops hand theirs, or as named; or so named by its tag.
+    for beside, said in (
+        (lambda p, project: [dispatch.write_target(project, "artifacts/l_rounds.h5")], link + "move away the link between them, or give another name"),
+        (lambda p, project: [art / "l_rounds.h5"], link + "move away the link between them, or give another name"),
+        (lambda p, project: [dispatch.write_target(project, "artifacts/a_chem_fit_wl_rounds.h5")], own),
+    ):
+        o = build("test.beside", cost="instant", params=WriteParams, result=WriteResult, fn=_write,
+                  also_writes=lambda p, project, beside=beside: ([], beside(p, project)))
+        monkeypatch.setitem(REGISTRY, o.name, o)
+        for overwrite in (False, True):
+            with pytest.raises(Refused, match=f"^{re.escape(said)}$"):
+                dispatch.run("test.beside", {"out": "o.h5", "overwrite": overwrite}, project=project, caller="mcp")
+    assert (art / "s_stack.h5").read_bytes() == b"stack" and not (art / "a_chem_fit_wl_rounds.h5").exists()
 
 
 def test_omitted_output_path_takes_the_default_name(project, monkeypatch):

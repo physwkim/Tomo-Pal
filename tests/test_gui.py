@@ -4339,7 +4339,8 @@ def test_an_agent_saves_only_to_a_new_file_and_answers_what_exists_within_its_pr
     else:
         with prompts.answering(["artifacts/u_stack.h5"], win.project) as asked:
             assert prompts.save_file(win, "Save results", str(win.project.work_dir), "*.h5") == ""
-        assert asked[0]["declined"] == f"{real} is {link}, named, case aside, as energy.stack's file of a series: give another name"
+        said = "move away the link between them, or give another name"
+        assert asked[0]["declined"] == f"{real} is {link}, named, case aside, as energy.stack's file of a series: {said}"
         link.unlink()
         # Nor a link that loops: it is there, though nothing opens through it.
         loop = win.project.work_dir / "artifacts/loop.h5"

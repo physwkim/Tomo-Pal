@@ -99,14 +99,18 @@ def _own(project: Project, path: Path) -> str | None:
     return next((f"in {what}" for d, what in dirs.items() if is_under(path, d)), None)
 
 
-def write_target(project: Project, path: str | os.PathLike[str], field: str | None = None) -> Path:
+def write_target(
+    project: Project, path: str | os.PathLike[str], field: str | None = None, series: bool = True
+) -> Path:
     """The file a call writes or removes by `path`, named from the work
     directory: its real path, which a link in the work directory may lead
     anywhere. Refused where that is, or is under, a link still, one that
     loops, which a write would replace or not get through; under the raw
-    root, as one of the program's records,
-    and outside the work directory but for a file the project records as a
-    scan's."""
+    root, as one of the program's records, and outside the work directory
+    but for a file the project records as a scan's; with `series`, where
+    `path` makes a series' file (`series_file_why`), told by the name it is
+    given: False where a series op's own files are among those `validate`
+    passed."""
     wd, raw = project.work_dir, project.raw_root
     named = Path(os.path.abspath(wd / path))
     real = Path(os.path.realpath(named))
@@ -121,6 +125,8 @@ def write_target(project: Project, path: str | os.PathLike[str], field: str | No
         why = f"is {what}"
     elif not is_under(real, wd) and real not in {(wd / s.h5).resolve() for s in project.reload().scan}:
         why = f"is outside the work directory {wd}"
+    elif series and (said := series_file_why(project, named)) is not None:
+        raise Refused(f"{field}: {said}" if field else said)
     else:
         return real
     at = f"{field}: " if field else ""
@@ -387,8 +393,7 @@ def validate(op: Op, params: dict[str, Any] | Params, project: Project) -> Param
             except OSError as e:
                 why = f"it could not be read ({os.strerror(e.errno)}): make it readable, or move it away"
                 raise Refused(f"{path} cannot be told to be {_whose(by)} file of series {series}: {why}") from e
-        elif (why := series_file_why(project, path, f"move away the link {op.name} would write through")) is not None:
-            # Not named so by the op, it is reached through a link; an op may hand its names resolved.
+        elif (why := series_file_why(project, path)) is not None:
             raise Refused(why)
         if path.exists() and not overwrite:
             raise Exists(str(path))
@@ -498,9 +503,6 @@ def _resolve_outputs(op: Op, p: Params, project: Project) -> Params:
         names = op.default_out(p, project)
         p = p.model_copy(update={k: names[k] for k in unset})
     upd = {k: write_target(project, getattr(p, k), k) for k in op.path_fields(_Out)}
-    for k in upd:
-        if (why := series_file_why(project, project.work_dir / getattr(p, k))) is not None:
-            raise Refused(f"{k}: {why}")
     return p.model_copy(update={k: str(path) for k, path in upd.items()})
 
 
