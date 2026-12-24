@@ -1,3 +1,4 @@
+import errno
 import json
 import os
 import re
@@ -291,11 +292,19 @@ def test_no_write_lands_on_a_series_file_through_an_artifacts_not_made_yet(proje
             assert said is None or "s_stack" in out, f"{out} refused: {said}"
 
 
-def test_series_file_of_takes_an_artifacts_that_loops_as_holding_none(tmp_path):
+def test_series_file_of_takes_an_artifacts_that_loops_as_holding_none(tmp_path, monkeypatch):
     try:
         (tmp_path / "artifacts").symlink_to(tmp_path / "artifacts")
     except OSError:
         pytest.skip("no links here")
+    listing = os.scandir
+
+    def as_windows(path="."):  # which tells the loop by EINVAL, not ELOOP
+        if isinstance(path, (str, os.PathLike)) and Path(path) == tmp_path / "artifacts":
+            raise OSError(errno.EINVAL, "Invalid argument", str(path))
+        return listing(path)
+
+    monkeypatch.setattr(os, "scandir", as_windows)
     assert registry.series_file_why(SimpleNamespace(work_dir=tmp_path), tmp_path / "plain.h5") is None
 
 
