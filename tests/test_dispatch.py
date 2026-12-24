@@ -156,7 +156,7 @@ def test_no_file_an_op_writes_beside_its_outs_lands_on_a_series_file(project, mo
     o = build("test.beside", cost="instant", params=WriteParams, result=WriteResult, fn=_write,
               also_writes=lambda p, project: ([], [dispatch.write_target(project, "artifacts/l_rounds.h5")]))
     monkeypatch.setitem(REGISTRY, o.name, o)
-    said = f"{art / 's_stack.h5'} is named, case aside, as energy.stack's file of a series: give another name"
+    said = f"{art / 's_stack.h5'} is named, case aside, as energy.stack's file of a series: move away the link test.beside would write through"
     for overwrite in (False, True):
         with pytest.raises(Refused, match=f"^{re.escape(said)}$"):
             dispatch.run("test.beside", {"out": "o.h5", "overwrite": overwrite}, project=project, caller="mcp")

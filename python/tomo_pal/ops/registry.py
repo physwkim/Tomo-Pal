@@ -106,9 +106,9 @@ def series_meta(project: Project, series: str, name: str, model: type[R]) -> tup
     return meta, path
 
 
-def series_file_why(project: Project, path: Path) -> str | None:
+def series_file_why(project: Project, path: Path, then: str = "give another name") -> str | None:
     """Why no op but a series op writes `path` (`series_file_of`), and what to
-    do; None: any may."""
+    do: `then`, where it is so named; None: any may."""
     named = Path(os.path.abspath(path))
     try:
         found = series_file_of(project, path)
@@ -117,7 +117,7 @@ def series_file_why(project: Project, path: Path) -> str | None:
     if found is None:
         return None
     by, at = found
-    return f"{named} is {'' if at == named else f'{at}, '}named, case aside, as {_whose(by)} file of a series: give another name"
+    return f"{named} is {'' if at == named else f'{at}, '}named, case aside, as {_whose(by)} file of a series: {then}"
 
 
 def series_file_of(project: Project, path: Path) -> tuple[str, Path] | None:
