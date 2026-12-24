@@ -13,6 +13,7 @@ os.environ.setdefault("TOMOXIDE_CUDA_DEVICES", "0")
 from contextlib import contextmanager
 from functools import cache
 from pathlib import Path
+from types import SimpleNamespace
 
 import h5py
 import numpy as np
@@ -145,8 +146,12 @@ def held(monkeypatch):
 @pytest.fixture(autouse=True)
 def no_exec(monkeypatch):
     """A test that reaches launch.replace or handover unpatched fails: on
-    POSIX they exec, which would start the test run over in its place."""
+    POSIX they exec, which would start the test run over in its place; on
+    Windows they start a process and end this one, which pytest's caller
+    takes for its end, as a pass."""
     monkeypatch.setattr(launch.os, "execve", lambda *a: pytest.fail("a test replaced the test process"))
+    started = lambda *a, **kw: pytest.fail("a test started the process the test process ends for")
+    monkeypatch.setattr(launch, "subprocess", SimpleNamespace(Popen=started, call=started))
 
 
 @pytest.fixture(autouse=True)

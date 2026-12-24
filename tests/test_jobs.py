@@ -996,6 +996,7 @@ def test_a_process_is_replaced_by_its_argv_whole(monkeypatch, tmp_path):
     # Windows's own exec joins the arguments unquoted, splitting a path at a
     # space; the exec stood in for here is POSIX's.
     monkeypatch.setattr(launch.os, "execve", lambda exe, argv, env: sys.exit(subprocess.call(argv, env=env)))
+    monkeypatch.setattr(launch.subprocess, "call", subprocess.call)  # Windows's, which waits
     out = tmp_path / "a b" / "said.txt"
     out.parent.mkdir()
     write = "import sys; open(sys.argv[1], 'w', encoding='utf-8').write(sys.argv[2])"
