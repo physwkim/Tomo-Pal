@@ -4341,6 +4341,13 @@ def test_an_agent_saves_only_to_a_new_file_and_answers_what_exists_within_its_pr
             assert prompts.save_file(win, "Save results", str(win.project.work_dir), "*.h5") == ""
         assert asked[0]["declined"] == f"{real} is {link}, named, case aside, as energy.stack's file of a series: give another name"
         link.unlink()
+        # Nor a link that loops: it is there, though nothing opens through it.
+        loop = win.project.work_dir / "artifacts/loop.h5"
+        loop.symlink_to(loop)
+        with prompts.answering(["artifacts/loop.h5"], win.project) as asked:
+            assert prompts.save_file(win, "Save results", str(win.project.work_dir), "*.h5") == ""
+        assert asked[0]["declined"] == f"{loop} exists, and an agent saves only to a new file"
+        loop.unlink()
     # An output that exists is asked about in the press, which answers it.
     monkeypatch.setattr(qt.QMessageBox, "question", lambda *a: pytest.fail("a dialog opened"))
     o = build("test.put", cost="instant", params=_Put, result=Result, fn=_put)
