@@ -19,7 +19,7 @@ from typing import IO, Any, Callable, Iterator, Literal
 from pydantic import BaseModel, ValidationError
 
 from tomo_pal import Exists, Refused, TomoPalError, _core, calls, gpus, locks, remote
-from tomo_pal.ops.registry import REGISTRY, Op, Params, Result, _In, _Out, _series_op, series_file_why, series_meta
+from tomo_pal.ops.registry import REGISTRY, Op, Params, Result, _In, _Out, _series_op, _whose, series_file_why, series_meta
 from tomo_pal.project import Project, ProjectFile, is_under
 
 # "agent": an agent's press in the GUI, which the GUI runs and shows as its
@@ -381,7 +381,7 @@ def validate(op: Op, params: dict[str, Any] | Params, project: Project) -> Param
                 series_meta(project, series, path.name[len(series) + 1 : -3], REGISTRY[by].result)
             except OSError as e:
                 why = f"it could not be read ({os.strerror(e.errno)})"
-                raise Refused(f"{path} cannot be told to be {by}'s file of series {series}: {why}") from e
+                raise Refused(f"{path} cannot be told to be {_whose(by)} file of series {series}: {why}") from e
         if path.exists() and not overwrite:
             raise Exists(str(path))
         refuse_record(project, None, path, writes, final)

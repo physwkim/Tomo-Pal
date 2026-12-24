@@ -102,7 +102,7 @@ def series_meta(project: Project, series: str, name: str, model: type[R]) -> tup
         ours = False
     if not ours:
         by = next(by for k, by in SERIES_FILES.items() if fnmatchcase(name, k))
-        raise Refused(f"{path} is not {by}'s file of series {series}: move it away, then make it again")
+        raise Refused(f"{path} is not {_whose(by)} file of series {series}: move it away, then make it again")
     return meta, path
 
 
@@ -117,7 +117,7 @@ def series_file_why(project: Project, path: Path) -> str | None:
     if found is None:
         return None
     by, at = found
-    return f"{named} is {'' if at == named else f'{at}, '}named, case aside, as {by}'s file of a series: give another name"
+    return f"{named} is {'' if at == named else f'{at}, '}named, case aside, as {_whose(by)} file of a series: give another name"
 
 
 def series_file_of(project: Project, path: Path) -> tuple[str, Path] | None:
@@ -159,6 +159,11 @@ def _where(path: str | os.PathLike[str]) -> tuple:
             at = at.parent
             continue
         return (st.st_dev, st.st_ino) if st.st_ino else os.path.realpath(at).casefold(), tuple(reversed(rest))
+
+
+def _whose(op: str) -> str:
+    """`op`'s, as an op named in a plural is said: chem.particles'."""
+    return f"{op}'" if op.endswith("s") else f"{op}'s"
 
 
 def _series_op(name: str) -> str | None:

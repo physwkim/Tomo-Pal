@@ -160,9 +160,9 @@ def test_the_particles_are_those_of_the_references_volume_as_it_stands(fitted, r
     # A table particles.table left at this name by default, as it did.
     table = p.work_dir / "artifacts/s_particles.h5"
     save_h5(table, {"series": "s", "stack": [1, 2], "energies": EV}, ok=np.ones(2, bool), labels=np.zeros(SHAPE, "i4"))
-    with _refused(table, "chem.particles"):
+    with _refused(table, "chem.particles'"):
         T.grains(p, "s")
-    with _refused(table, "chem.particles"):
+    with _refused(table, "chem.particles'"):
         T._parts(p, "s")
     table.unlink()
     r = run_job(p, "chem.particles", {"series": "s"})
@@ -214,15 +214,15 @@ def test_a_particles_file_is_read_as_the_series_particles_only_when_it_is_one(pr
     )
     center = np.zeros((1, 3), "f4")
     for _ in _foreign(path, mine, table, center=center):
-        with _refused(path, "chem.particles"):
+        with _refused(path, "chem.particles'"):
             T._found(project, "s")
-        with _refused(path, "chem.particles"):
+        with _refused(path, "chem.particles'"):
             T._parts(project, "s")
     # Its meta without the particles' middles: not to be read, nor replaced.
     save_h5(path, mine.model_dump(mode="json", exclude={"artifacts"}))
-    with _refused(path, "chem.particles"):
+    with _refused(path, "chem.particles'"):
         T._found(project, "s")
-    with _refused(path, "chem.particles"):
+    with _refused(path, "chem.particles'"):
         dispatch.validate(REGISTRY["chem.particles"], {"series": "s", "overwrite": True}, project)
     save_h5(path, mine.model_dump(mode="json", exclude={"artifacts"}), center=center)
     assert T._found(project, "s")[3] == mine
@@ -248,7 +248,7 @@ def test_no_out_is_named_as_a_series_file(project, run_job):
     # Of a series to come too, t: it reads its files by these names.
     for name in ("s_register", "s_stack", "s_particles", "s_texture_spectrum", "s_chem_fit_wl_kernel", "t_stack"):
         for op, params in (("particles.segment", seg), ("export.mip", mip)):
-            with pytest.raises(Refused, match=rf"out: .*[\\/]artifacts[\\/]{name}\.h5 is named, case aside, as .*'s file of a series"):
+            with pytest.raises(Refused, match=rf"out: .*[\\/]artifacts[\\/]{name}\.h5 is named, case aside, as .*'s? file of a series"):
                 dispatch.validate(REGISTRY[op], {**params, "out": f"artifacts/{name}.h5"}, project)
     assert dispatch.validate(REGISTRY["export.mip"], {**mip, "out": "s_stack.h5"}, project).out == str(project.work_dir / "s_stack.h5")
     # Its name in any case: a file system that takes one case for another opens the stack by it. The

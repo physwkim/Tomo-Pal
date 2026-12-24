@@ -363,7 +363,7 @@ def _fit_result(series):
 def test_a_texture_spectrum_file_is_read_as_the_series_spectrum_only_when_it_is_one(project):
     path, E = spectrum_path(project, "s"), np.array(EV)
     for _ in _foreign(path, _spectrum_result(EV, _dichroism(E)), _fit_result("s")):
-        with _refused(path, "chem.texture_spectrum"):
+        with _refused(path, "chem.texture_spectrum's"):
             _coefficients(project, "s", E)
     _spectrum(project, EV, _dichroism(E))
     np.testing.assert_array_equal(_coefficients(project, "s", E), _dichroism(E))

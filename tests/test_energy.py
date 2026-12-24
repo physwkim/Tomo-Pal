@@ -583,8 +583,8 @@ def _foreign(path, mine, other, **arrays):
     yield
 
 
-def _refused(path, op):
-    said = f"{path} is not {op}'s file of series s: move it away, then make it again"
+def _refused(path, whose):
+    said = f"{path} is not {whose} file of series s: move it away, then make it again"
     return pytest.raises(Refused, match=f"^{re.escape(said)}$")
 
 
@@ -595,14 +595,14 @@ def test_a_file_at_a_series_name_is_read_as_its_registration_or_stack_only_when_
     registered = energy_ops.RegisterResult(series="s", reference="lo", z=(0, 8), lattice=box, scans=[])
     stack_r = energy_ops.StackResult(series="s", reference="lo", box=box, registration=(0, 0), scans=[])
     for _ in _foreign(reg, registered, stack_r):
-        with _refused(reg, "energy.register"):
+        with _refused(reg, "energy.register's"):
             registration(p, "s")
-        with _refused(reg, "energy.register"):
+        with _refused(reg, "energy.register's"):
             energy_ops.registered_volumes(p, "s")
     save_h5(reg, registered.model_dump(mode="json", exclude={"artifacts"}))
     assert registration(p, "s") == (registered, set()) and energy_ops.registered_volumes(p, "s") == {}
     for _ in _foreign(stack, stack_r, registered):
-        with _refused(stack, "energy.stack"):
+        with _refused(stack, "energy.stack's"):
             energy_ops.stacked(p, "s")
 
     # One the OS does not let it open is not called another's.
@@ -627,7 +627,7 @@ def test_a_series_op_replaces_its_file_only_where_the_file_there_is_its_own(ener
     stack_r = energy_ops.StackResult(series="s", reference="lo", box=box, registration=(0, 0), scans=[])
     for _ in _foreign(reg, registered, stack_r):
         for overwrite in (False, True):
-            with _refused(reg, "energy.register"):
+            with _refused(reg, "energy.register's"):
                 dispatch.validate(REGISTRY["energy.register"], {"series": "s", "overwrite": overwrite}, p)
     save_h5(reg, registered.model_dump(mode="json", exclude={"artifacts"}))
     with pytest.raises(Exists):
