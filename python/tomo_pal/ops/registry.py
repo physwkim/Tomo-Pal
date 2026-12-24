@@ -70,8 +70,10 @@ SERIES_FILES = {
     "chem_fit_wl_*": "chem.fit",
 }
 # What a name of theirs, casefolded, ends in or holds (`_series_like`): most names fail it before the patterns.
-_SERIES_ENDS = tuple(f"_{k}.h5" for k in SERIES_FILES if "*" not in k)
-_SERIES_HEAD = re.compile("|".join(re.escape(f"_{k.split('*')[0]}") for k in SERIES_FILES if "*" in k) or "(?!)")
+_SERIES_ENDS = tuple(f"_{k}.h5" for k in SERIES_FILES if not re.search(r"[*?[]", k))
+_SERIES_HEAD = re.compile(
+    "|".join(re.escape(f"_{re.split(r'[*?[]', k)[0]}") for k in SERIES_FILES if re.search(r"[*?[]", k)) or "(?!)"
+)
 
 
 def series_file(project: Project, series: str, name: str) -> Path:
