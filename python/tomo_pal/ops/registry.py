@@ -109,16 +109,17 @@ def series_meta(
 
 
 def series_file_why(project: Project, path: Path) -> str | None:
-    """Why no op but a series op writes `path` (`series_file_of`); None: any may."""
+    """Why no op but a series op writes `path` (`series_file_of`), and what to
+    do; None: any may."""
     named = Path(os.path.abspath(path))
     try:
         found = series_file_of(project, path)
     except OSError as e:
-        return f"{named} cannot be told from a series' file: artifacts/ could not be listed ({e.strerror})"
+        return f"{named} cannot be told from a series' file: artifacts/ could not be listed ({e.strerror}): make it listable"
     if found is None:
         return None
     by, at = found
-    return f"{named} is {'' if at == named else f'{at}, '}named, case aside, as {by}'s file of a series"
+    return f"{named} is {'' if at == named else f'{at}, '}named, case aside, as {by}'s file of a series: give another name"
 
 
 def series_file_of(project: Project, path: Path) -> tuple[str, Path] | None:

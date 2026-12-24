@@ -492,7 +492,7 @@ def _resolve_outputs(op: Op, p: Params, project: Project) -> Params:
     upd = {k: write_target(project, getattr(p, k), k) for k in op.path_fields(_Out)}
     for k in upd:
         if (why := series_file_why(project, project.work_dir / getattr(p, k))) is not None:
-            raise Refused(f"{k}: {why}: give another {k}")
+            raise Refused(f"{k}: {why}")
     return p.model_copy(update={k: str(path) for k, path in upd.items()})
 
 

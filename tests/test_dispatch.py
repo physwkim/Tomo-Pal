@@ -159,7 +159,7 @@ def test_omitted_output_path_takes_the_default_name(project, monkeypatch):
         dispatch.run("test.named", {"tag": "a"}, project=project, caller="mcp")
     with pytest.raises(Refused, match="outside"):
         dispatch.run("test.named", {"tag": "../x"}, project=project, caller="mcp")
-    with pytest.raises(Refused, match=r"out: .* is named, case aside, as energy\.stack's file of a series: give another out"):
+    with pytest.raises(Refused, match=r"out: .* is named, case aside, as energy\.stack's file of a series: give another name"):
         dispatch.run("test.named", {"tag": "artifacts/x_stack"}, project=project, caller="mcp")
     r = dispatch.run("test.named", {"tag": "a", "out": "b.h5"}, project=project, caller="mcp")
     assert r.path == str(project.work_dir / "b.h5")
@@ -308,7 +308,7 @@ def test_an_artifacts_not_to_be_listed_refuses_every_out(tmp_path):
         why = registry.series_file_why(SimpleNamespace(work_dir=tmp_path), tmp_path / "out/y.h5")
     finally:
         art.chmod(0o700)
-    assert why == f"{tmp_path / 'out/y.h5'} cannot be told from a series' file: artifacts/ could not be listed (Permission denied)"
+    assert why == f"{tmp_path / 'out/y.h5'} cannot be told from a series' file: artifacts/ could not be listed (Permission denied): make it listable"
 
 
 class BoundParams(OutputParams):
