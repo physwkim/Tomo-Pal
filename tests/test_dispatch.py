@@ -1,4 +1,5 @@
 import errno
+import fnmatch
 import json
 import os
 import re
@@ -211,14 +212,18 @@ def _read(path: Path) -> bytes | None:
         return None
 
 
+# A series' file's name as the reference reads it, apart from the code it checks.
+_SERIES_NAME = re.compile("|".join(fnmatch.translate(f"*_{k}.h5") for k in registry.SERIES_FILES), re.IGNORECASE)
+
+
 def _lands_on_a_series_file(w: Path, out: str) -> bool:
     """Whether writing `out` as artifacts.written does, onto its real path,
     changes what a series' name in w/artifacts opens: the reference the
     dispatcher's refusals are checked against, by doing it."""
     target = Path(os.path.realpath(w / out))
     target.parent.mkdir(parents=True, exist_ok=True)
-    names = {e.name for e in (w / "artifacts").iterdir() if registry._series_op(e.name) is not None}
-    if os.path.samefile(target.parent, w / "artifacts") and registry._series_op(target.name):
+    names = {e.name for e in (w / "artifacts").iterdir() if _SERIES_NAME.match(e.name)}
+    if os.path.samefile(target.parent, w / "artifacts") and _SERIES_NAME.match(target.name):
         names.add(target.name)
     before = {n: _read(w / "artifacts" / n) for n in names}
     part = target.with_name(f".{target.name}.part")
@@ -286,7 +291,7 @@ def test_no_write_lands_on_a_series_file_through_an_artifacts_not_made_yet(proje
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(b"marker")
             lands = os.path.isdir(done / "artifacts") and any(
-                registry._series_op(e.name) and _read(e) == b"marker" for e in (done / "artifacts").iterdir())
+                _SERIES_NAME.match(e.name) and _read(e) == b"marker" for e in (done / "artifacts").iterdir())
             shutil.rmtree(done)
             assert said is not None or not lands, f"{out} with artifacts/ {art} lands on a series' file, unrefused"
             assert said is None or "s_stack" in out, f"{out} refused: {said}"
