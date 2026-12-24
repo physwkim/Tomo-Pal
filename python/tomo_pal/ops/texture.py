@@ -605,6 +605,7 @@ def _base_fit(project: Project, series: str, at: Path | None = None) -> Path:
     base = found[0] if at is None else next((q for q in found if q.resolve() == at.resolve()), None)
     if base is None:
         raise Refused(f"base: {at} is no fit of series {series}'s whole stack with the dichroism left in")
+    stacked(project, series)  # its refusal: why no fit holds
     if not fit_holds(project, base):
         raise Refused(f"series {series}'s fit {base.name} is of an earlier stack: fit it again")
     return base

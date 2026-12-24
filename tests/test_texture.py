@@ -11,7 +11,8 @@ from tomo_pal import Exists, Refused, dispatch, jobs, scans
 from tomo_pal.artifacts import save_h5
 from tomo_pal.ops import REGISTRY
 from tomo_pal.ops import texture as T
-from tomo_pal.ops.energy import stacked
+from tomo_pal.ops.chem import FitParams, FitResult, fit_path
+from tomo_pal.ops.energy import stack_path, stacked
 from tomo_pal.ops.particles import TableResult
 
 MIDDLE, RADIUS = (16, 32, 32), 13
@@ -226,6 +227,22 @@ def test_a_particles_file_is_read_as_the_series_particles_only_when_it_is_one(pr
         dispatch.validate(REGISTRY["chem.particles"], {"series": "s", "overwrite": True}, project)
     save_h5(path, mine.model_dump(mode="json", exclude={"artifacts"}), center=center)
     assert T._found(project, "s")[3] == mine
+
+
+def test_a_base_fit_over_a_stack_that_is_not_the_series_says_what_the_stack_is(project):
+    run(project, "project.workflow", kind="lamino", xanes=True)
+    for t in ("lo", "hi"):
+        _frames(project, t, np.stack([_blob((24, 20), (30, 64))] * 4))
+    run(project, "energy.series", tags=["lo", "hi"], series="s", energies_ev=[8300.0, 8350.0])
+    (project.work_dir / "artifacts").mkdir(exist_ok=True)
+    asked = FitParams(**FIT)
+    meta = FitResult(series="s", energies_ev=[8300.0, 8350.0], stack=(0, 0), voxels=0, objects=0, white_line_ev=None, e50_ev=None)
+    with h5py.File(fit_path(project, asked), "w") as h:
+        h.attrs.update(meta=meta.model_dump_json(exclude={"artifacts"}), params=asked.model_dump_json(exclude={"overwrite"}))
+    stack = stack_path(project, "s")
+    stack.write_bytes(b"not an HDF5 file")
+    with _refused(stack, "energy.stack's"):
+        T._base_fit(project, "s")
 
 
 def test_no_out_is_named_as_a_series_file(project, run_job):
