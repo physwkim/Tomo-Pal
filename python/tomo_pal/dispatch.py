@@ -113,7 +113,7 @@ def write_target(
     wd, raw = project.work_dir, project.raw_root
     named = Path(os.path.abspath(wd / path))
     real = Path(os.path.realpath(named))
-    loop = next((q for q in (real, *real.parents) if os.path.islink(q)), None)
+    loop = next((q for q in (real, *real.parents) if os.path.islink(q) or os.path.isjunction(q)), None)
     if loop == real:
         why = "is a link that loops: no call writes over one"
     elif loop is not None:

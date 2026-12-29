@@ -148,6 +148,13 @@ def test_no_out_is_a_link_that_loops(project, write_op):
     said = f"out: {wd / 'd/x.h5'} is under {wd / 'd'}, a link that loops: no call writes there"
     with pytest.raises(Refused, match=f"^{re.escape(said)}$"):
         dispatch.run("test.write", {"out": "d/x.h5"}, project=project, caller="mcp")
+    if os.name == "nt":  # nor under a junction, Windows's link of a folder, which islink does not tell
+        import _winapi
+
+        _winapi.CreateJunction(str(wd / "j"), str(wd / "j"))
+        said = f"out: {wd / 'j/x.h5'} is under {wd / 'j'}, a link that loops: no call writes there"
+        with pytest.raises(Refused, match=f"^{re.escape(said)}$"):
+            dispatch.run("test.write", {"out": "j/x.h5"}, project=project, caller="mcp")
 
 
 def test_no_file_an_op_writes_beside_its_outs_lands_on_a_series_file(project, monkeypatch):
