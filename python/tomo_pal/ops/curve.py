@@ -40,8 +40,7 @@ from tomo_pal.ops.scan import _import_lock, _put, _relative
 from tomo_pal.ops.volume import provenance, tilt_of
 from tomo_pal.project import CenterDecision, Project, Scan, Tag
 
-# The attribute of a scan's /tomo_pal that says its frames were already moved.
-CORRECTED = "curve"
+CORRECTED = scans.MOVED
 # The bands curve_measure tries when none is given: BAND slices every BAND // 2,
 # each scored on SCORED frames.
 BAND = 200
@@ -109,16 +108,7 @@ def same_layer(ref: np.ndarray, slices: np.ndarray) -> tuple[int, int, int, floa
     return row, round(dy), round(dx), peak
 
 
-def _moved_from(path: Path) -> str | None:
-    """The scan whose frames scan file `path`'s were moved from, by a curve or
-    to the reference magnification; None: they are the original frames."""
-    try:
-        with h5py.File(path, "r") as f:
-            mark = dxchange.attrs(f).get(CORRECTED)
-    except OSError as e:
-        # h5py's own names no file.
-        raise Refused(f"{path} is not a scan's h5 file ({e})") from e
-    return None if mark is None else json.loads(mark)["source"]
+_moved_from = scans.moved_from
 
 
 def _refuse_corrected(path: Path, tag: str) -> None:

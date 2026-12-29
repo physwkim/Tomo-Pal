@@ -1,6 +1,9 @@
 import json
 import os
 import re
+import shutil
+import subprocess
+import sys
 import time
 import tomllib
 import tracemalloc
@@ -18,7 +21,7 @@ from tomo_pal import Exists, Refused, _core, dispatch, jobs, scans
 from tomo_pal.artifacts import save_h5
 from tomo_pal.ops import energy as energy_ops
 from tomo_pal.ops.energy import off_reference, registration, scales, stack_keys
-from tomo_pal.ops.registry import REGISTRY
+from tomo_pal.ops.registry import REGISTRY, OutputParams, Result, build
 from tomo_pal.project import Project, Scan, ZBand
 
 
@@ -245,6 +248,81 @@ def test_an_energy_is_written_at_the_references_magnification_about_the_optical_
     with pytest.raises(Refused, match="scan hi_m is already moved: use the scan it was made from, hi"):
         curve = _curve(p, "hi_m", 60.5, *[np.zeros(4)] * 2)
         run_job(p, "align.curve_apply", {"tag": "hi_m", "curve": curve, "new_tag": "x"})
+
+
+def test_no_op_writes_over_a_scan_another_scan_was_moved_from(energies, run_job):
+    # hi_m reads hi's frames again to be moved again: written over with another scan's, overwrite or not, it would move those.
+    p = energies
+    run(p, "energy.optics", magnification=25.0, optical_axis_px=(70.5, 30.5))
+    run(p, "energy.reference", ref_ev=6000.0)
+    run_job(p, "energy.apply", {"tag": "hi", "new_tag": "hi_m"})
+    assert (p.reload().find_scan("hi_m").moved_from, p.data.find_scan("hi").moved_from) == ("hi", False)
+    frames = scans.find(p, "hi")[1].read_bytes()
+    curve = _curve(p, "lo", 60.5, *[np.zeros(4)] * 2)
+    (hi, path), other = scans.find(p, "hi"), p.work_dir / "other.h5"
+    for overwrite in (False, True):
+        with pytest.raises(Refused, match="scan hi keeps the frames hi_m was made from: name another scan"):
+            run_job(p, "align.curve_apply", {"tag": "lo", "curve": curve, "new_tag": "hi", "overwrite": overwrite})
+        # Its file where the call writes, as scan.import leaves it at h5/hi_bin<bin>.h5: no "exists" first.
+        with pytest.raises(Refused, match="scan hi keeps the frames hi_m was made from: name another scan"):
+            run_job(p, "align.curve_apply", {"tag": "lo", "curve": curve, "new_tag": "hi", "out": str(path), "overwrite": overwrite})
+    shutil.copy(scans.find(p, "lo")[1], other)
+    for overwrite in (False, True):
+        with pytest.raises(Refused, match="scan hi keeps the frames hi_m was made from: name another scan"):
+            run(p, "scan.adopt", tag="hi", h5=str(other), bin=hi.bin, kind=hi.kind, overwrite=overwrite)
+    assert scans.find(p, "hi")[1] == path
+    # Adopted again from its own file, hi keeps its frames.
+    run(p, "scan.adopt", tag="hi", h5=str(path), bin=hi.bin, kind=hi.kind, overwrite=True)
+    assert scans.find(p, "hi")[1].read_bytes() == frames
+    # Moving hi_m again from hi writes hi_m, which no scan was moved from.
+    assert run_job(p, "energy.apply", {"tag": "hi_m", "new_tag": "hi_m", "overwrite": True}).source == "hi"
+    # A call that makes hi_m again too, as align.curve_holdout makes each half and its moved scan, writes hi.
+    o = build("test.remake", cost="instant", params=_Remake, result=Result, fn=_remake, writes_scan="tag",
+              also_writes=lambda p, project: (["hi_m"], []))
+    dispatch.validate(o, {"tag": "hi", "overwrite": True}, p)
+
+
+def test_a_scan_another_process_writes_holds_up_no_other_scans_write(energies, run_job):
+    # Each write of a scan reads every scan's mark (refuse_made_from); lo's file open to be written in place is no answer.
+    p = energies
+    run(p, "energy.optics", magnification=25.0, optical_axis_px=(70.5, 30.5))
+    run(p, "energy.reference", ref_ev=6000.0)
+    run_job(p, "energy.apply", {"tag": "hi", "new_tag": "hi_m"})
+    hold = "import sys, h5py; f = h5py.File(sys.argv[1], 'r+'); print('open', flush=True); sys.stdin.read()"
+    writer = subprocess.Popen([sys.executable, "-c", hold, str(scans.find(p, "lo")[1])], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8")
+    try:
+        assert writer.stdout.readline() == "open\n"
+        assert run_job(p, "energy.apply", {"tag": "hi_m", "new_tag": "hi_m", "overwrite": True}).source == "hi"
+    finally:
+        writer.communicate("", timeout=JOB_S)
+    # Nor open in this process, as another thread reads it.
+    with h5py.File(scans.find(p, "lo")[1], "r"):
+        assert run_job(p, "energy.apply", {"tag": "hi_m", "new_tag": "hi_m", "overwrite": True}).source == "hi"
+
+
+def test_a_scan_a_project_file_of_an_earlier_version_records_is_told_by_its_file_until_a_commit_records_it(energies, run_job):
+    p = energies
+    run(p, "energy.optics", magnification=25.0, optical_axis_px=(70.5, 30.5))
+    run(p, "energy.reference", ref_ev=6000.0)
+    run_job(p, "energy.apply", {"tag": "hi", "new_tag": "hi_m"})
+    data = tomllib.loads(p.path.read_text(encoding="utf-8"))
+    for s in data["scan"]:
+        del s["moved_from"]
+    p.path.write_text(tomli_w.dumps(data), encoding="utf-8")
+    curve = _curve(p, "lo", 60.5, *[np.zeros(4)] * 2)
+    with pytest.raises(Refused, match="scan hi keeps the frames hi_m was made from: name another scan"):
+        run_job(p, "align.curve_apply", {"tag": "lo", "curve": curve, "new_tag": "hi", "overwrite": True})
+    run(p, "energy.reference", ref_ev=6000.0)
+    assert {s.tag: s.moved_from for s in p.reload().scan} == {"lo": False, "hi": False, "hi_m": "hi"}
+
+
+class _Remake(OutputParams):
+    tag: str
+
+
+def _remake(ctx, p: _Remake) -> Result:
+    """Write scan `tag` and hi_m."""
+    return Result()
 
 
 def test_a_curves_axis_is_the_new_scans_center_and_at_the_reference_it_is_curve_apply(energies, run_job):
