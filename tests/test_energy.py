@@ -257,10 +257,13 @@ def test_no_op_writes_over_a_scan_another_scan_was_moved_from(energies, run_job)
     run_job(p, "energy.apply", {"tag": "hi", "new_tag": "hi_m"})
     frames = scans.find(p, "hi")[1].read_bytes()
     curve = _curve(p, "lo", 60.5, *[np.zeros(4)] * 2)
+    (hi, path), other = scans.find(p, "hi"), p.work_dir / "other.h5"
     for overwrite in (False, True):
         with pytest.raises(Refused, match="scan hi keeps the frames hi_m was made from: name another scan"):
             run_job(p, "align.curve_apply", {"tag": "lo", "curve": curve, "new_tag": "hi", "overwrite": overwrite})
-    (hi, path), other = scans.find(p, "hi"), p.work_dir / "other.h5"
+        # Its file where the call writes, as scan.import leaves it at h5/hi_bin<bin>.h5: no "exists" first.
+        with pytest.raises(Refused, match="scan hi keeps the frames hi_m was made from: name another scan"):
+            run_job(p, "align.curve_apply", {"tag": "lo", "curve": curve, "new_tag": "hi", "out": str(path), "overwrite": overwrite})
     shutil.copy(scans.find(p, "lo")[1], other)
     for overwrite in (False, True):
         with pytest.raises(Refused, match="scan hi keeps the frames hi_m was made from: name another scan"):

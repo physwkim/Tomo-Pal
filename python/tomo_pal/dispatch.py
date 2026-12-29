@@ -360,15 +360,15 @@ def validate(op: Op, params: dict[str, Any] | Params, project: Project) -> Param
     tags, files = op.also_writes(p, project) if op.also_writes is not None else ([], [])
     writes = {*([mine] if mine else []), *tags}
     final = op.records_final(p) if op.records_final else None
+    f = project.reload()
+    for t in [*([mine] if mine else []), *tags]:
+        if f.find_scan(t):
+            scans.refuse_made_from(project, t, writes)
     for k in op.path_fields(_Out):
         path = Path(getattr(p, k))
         if path.exists() and not overwrite:
             raise Exists(str(path), k)
         refuse_record(project, k, path, writes, final)
-    f = project.reload()
-    for t in [*([mine] if mine else []), *tags]:
-        if f.find_scan(t):
-            scans.refuse_made_from(project, t, writes)
     if mine and f.find_scan(mine) and not overwrite:
         raise Exists(f"scan {mine}", op.writes_scan)
     for t in tags:
