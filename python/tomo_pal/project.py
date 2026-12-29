@@ -10,7 +10,7 @@ import glob
 import hashlib
 import os
 import tomllib
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 from typing import Annotated, Any, Callable, Iterable, Iterator, Literal, Mapping
 
@@ -340,7 +340,7 @@ def _moved_from(path: str | os.PathLike[str]) -> str | Literal[False] | None:
     try:
         with h5py.File(path, "r") as f:
             return dxchange.moved_from(f) or False
-    except (OSError, ValueError, KeyError):  # gone, written meanwhile, or no scan's file
+    except (OSError, ValueError, KeyError, TypeError):  # gone, written meanwhile, or no scan's file or mark
         return None
 
 
@@ -456,7 +456,8 @@ class Project:
         for s in cur.scan:
             if s.moved_from is None:
                 at = os.path.abspath(self.work_dir / s.h5)
-                s.moved_from = _moved_from(put_.get(at, at))
+                with suppress(ValueError):  # a source no tag is: none read
+                    s.moved_from = _moved_from(put_.get(at, at))
         cur.project.revision += 1
         new = ProjectFile.model_validate(cur.model_dump())
         _refuse_one_name(was, new)

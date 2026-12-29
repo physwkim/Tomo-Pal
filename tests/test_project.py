@@ -6,6 +6,7 @@ import sys
 import threading
 import tomllib
 
+import h5py
 import pytest
 import tomli_w
 
@@ -616,3 +617,11 @@ def test_two_series_may_share_an_energy(project):
 
     f = project.commit(add)
     assert [(s.series, s.energy_ev) for s in f.scan] == [("s", 8350.0), ("t", 8350.0), ("s", 8350.01), (None, None)]
+
+
+@pytest.mark.parametrize("mark", [json.dumps({"source": "a b"}), json.dumps("x"), json.dumps(None)])
+def test_a_scan_file_whose_mark_no_scan_wrote_leaves_its_source_unread_and_the_commit_done(project, mark):
+    with h5py.File(project.work_dir / "m.h5", "w") as f:
+        f.create_group("tomo_pal").attrs["curve"] = mark
+    project.commit(lambda f: f.scan.append(Scan(tag="m", kind="fly", h5="m.h5", bin=2)))
+    assert project.reload().find_scan("m").moved_from is None
