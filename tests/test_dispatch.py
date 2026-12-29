@@ -149,9 +149,8 @@ def test_no_out_is_a_link_that_loops(project, write_op):
     with pytest.raises(Refused, match=f"^{re.escape(said)}$"):
         dispatch.run("test.write", {"out": "d/x.h5"}, project=project, caller="mcp")
     if os.name == "nt":  # nor under a junction, Windows's link of a folder, which islink does not tell
-        import _winapi
-
-        _winapi.CreateJunction(str(wd / "j"), str(wd / "j"))
+        # mklink, as _winapi.CreateJunction makes none to a folder not there.
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(wd / "j"), str(wd / "j")], capture_output=True, check=True)
         said = f"out: {wd / 'j/x.h5'} is under {wd / 'j'}, a link that loops: no call writes there"
         with pytest.raises(Refused, match=f"^{re.escape(said)}$"):
             dispatch.run("test.write", {"out": "j/x.h5"}, project=project, caller="mcp")
@@ -508,7 +507,7 @@ def test_bind_reads_its_inputs_from_the_work_directory_and_what_it_fills_in_is_r
     p = dispatch.validate(o, {"src": "a.txt"}, project)
     assert (p.src, p.more, p.out) == (str(wd / "a.txt"), str(wd / "b.txt"), str(wd / "b.out"))
     (wd / "a.txt").write_text("c.txt")
-    with pytest.raises(Refused, match=r"more: .*/c\.txt does not exist"):
+    with pytest.raises(Refused, match=r"more: .*[/\\]c\.txt does not exist"):
         dispatch.validate(o, {"src": "a.txt"}, project)
 
 
@@ -711,7 +710,10 @@ def test_a_gpu_lock_folder_made_on_windows_is_every_users_to_write_in(tmp_path, 
 
 
 @pytest.mark.skipif(os.name != "nt" and os.geteuid() == 0, reason="root writes any file")
-@pytest.mark.parametrize("platform", ["posix", "nt"])
+@pytest.mark.parametrize("platform", [
+    pytest.param("posix", marks=pytest.mark.skipif(os.name == "nt", reason="POSIX owners")),
+    "nt",
+])
 def test_a_gpu_lock_this_user_may_not_write_is_refused_saying_what_it_needs(monkeypatch, platform):
     lock = dispatch.gpu_lock_path(3)
     lock.write_text("")

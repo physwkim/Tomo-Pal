@@ -22,6 +22,7 @@ import sys
 import threading
 import time
 import warnings
+from contextlib import nullcontext
 from types import SimpleNamespace
 
 import h5py
@@ -1600,16 +1601,21 @@ def test_the_gui_reopened_on_windows_is_started_apart_and_the_old_process_ends(m
     assert end.value.code == 0
 
 
-def test_the_gui_started_without_a_console_is_reopened_all_the_same(monkeypatch):
+@pytest.mark.parametrize("platform", ["posix", "nt"])
+def test_the_gui_started_without_a_console_is_reopened_all_the_same(monkeypatch, platform):
     from tomo_pal.gui import app as gui_app
 
-    replaced = []
-    monkeypatch.setattr(launch.os, "execve", lambda exe, argv, env: replaced.append(argv))
-    # pythonw's.
+    started = []
+    monkeypatch.setattr(launch.os, "name", platform)
+    monkeypatch.setattr(launch.os, "execve", lambda exe, argv, env: started.append(argv))
+    monkeypatch.setattr(launch.subprocess, "Popen", lambda argv, env: started.append(argv))
+    monkeypatch.setattr(launch.os, "_exit", lambda code: (_ for _ in ()).throw(SystemExit(code)))
+    # pythonw's on Windows, a desktop launcher's elsewhere.
     monkeypatch.setattr(sys, "stdout", None)
     monkeypatch.setattr(sys, "stderr", None)
-    gui_app._relaunch("p/project.toml")
-    assert replaced == [[sys.executable, "-m", "tomo_pal.gui", "--project", "p/project.toml"]]
+    with pytest.raises(SystemExit, match="^0$") if platform == "nt" else nullcontext():
+        gui_app._relaunch("p/project.toml")
+    assert started == [[sys.executable, "-m", "tomo_pal.gui", "--project", "p/project.toml"]]
 
 
 @pytest.mark.parametrize("ends", [True, False])
