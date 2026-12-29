@@ -289,10 +289,9 @@ def adopt(ctx: Context, p: AdoptParams) -> AdoptResult:
     if is_under(Path(p.h5), ctx.project.raw_root):
         raise Refused(f"h5: {p.h5} is under the raw root {ctx.project.raw_root}, which no call writes: adopt a copy")
     old = ctx.project.reload().find_scan(p.tag)
-    was = {str((ctx.project.work_dir / old.h5).resolve())} if old and p.overwrite else set()
-    was -= {str(Path(p.h5).resolve())}
+    was = {str((ctx.project.work_dir / old.h5).resolve())} - {str(Path(p.h5).resolve())} if old else set()
     # Claimed as written: no job reads it to make a scan from it meanwhile.
-    with jobs.claimed(ctx.project, f"scan.adopt ({ctx.caller})", {p.h5}, was):
+    with jobs.claimed(ctx.project, f"scan.adopt ({ctx.caller})", {p.h5}, was if p.overwrite else set()):
         if was:
             refuse_made_from(ctx.project, p.tag)
         with h5py.File(p.h5, "r") as f:

@@ -262,8 +262,9 @@ def test_no_op_writes_over_a_scan_another_scan_was_moved_from(energies, run_job)
             run_job(p, "align.curve_apply", {"tag": "lo", "curve": curve, "new_tag": "hi", "overwrite": overwrite})
     (hi, path), other = scans.find(p, "hi"), p.work_dir / "other.h5"
     shutil.copy(scans.find(p, "lo")[1], other)
-    with pytest.raises(Refused, match="scan hi keeps the frames hi_m was made from: name another scan"):
-        run(p, "scan.adopt", tag="hi", h5=str(other), bin=hi.bin, kind=hi.kind, overwrite=True)
+    for overwrite in (False, True):
+        with pytest.raises(Refused, match="scan hi keeps the frames hi_m was made from: name another scan"):
+            run(p, "scan.adopt", tag="hi", h5=str(other), bin=hi.bin, kind=hi.kind, overwrite=overwrite)
     assert scans.find(p, "hi")[1] == path
     # Adopted again from its own file, hi keeps its frames.
     run(p, "scan.adopt", tag="hi", h5=str(path), bin=hi.bin, kind=hi.kind, overwrite=True)
