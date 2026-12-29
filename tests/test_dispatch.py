@@ -507,7 +507,7 @@ def test_bind_reads_its_inputs_from_the_work_directory_and_what_it_fills_in_is_r
     p = dispatch.validate(o, {"src": "a.txt"}, project)
     assert (p.src, p.more, p.out) == (str(wd / "a.txt"), str(wd / "b.txt"), str(wd / "b.out"))
     (wd / "a.txt").write_text("c.txt")
-    with pytest.raises(Refused, match=r"more: .*/c\.txt does not exist"):
+    with pytest.raises(Refused, match=r"more: .*[/\\]c\.txt does not exist"):
         dispatch.validate(o, {"src": "a.txt"}, project)
 
 
