@@ -1,6 +1,8 @@
 import json
 import os
 import shutil
+import subprocess
+import sys
 import time
 import tomllib
 import tracemalloc
@@ -272,6 +274,21 @@ def test_no_op_writes_over_a_scan_another_scan_was_moved_from(energies, run_job)
     o = build("test.remake", cost="instant", params=_Remake, result=Result, fn=_remake, writes_scan="tag",
               also_writes=lambda p, project: (["hi_m"], []))
     dispatch.validate(o, {"tag": "hi", "overwrite": True}, p)
+
+
+def test_a_scan_another_process_writes_holds_up_no_other_scans_write(energies, run_job):
+    # Each write of a scan reads every scan's mark (refuse_made_from); lo's file open to be written in place is no answer.
+    p = energies
+    run(p, "energy.optics", magnification=25.0, optical_axis_px=(70.5, 30.5))
+    run(p, "energy.reference", ref_ev=6000.0)
+    run_job(p, "energy.apply", {"tag": "hi", "new_tag": "hi_m"})
+    hold = "import sys, h5py; f = h5py.File(sys.argv[1], 'r+'); print('open', flush=True); sys.stdin.read()"
+    writer = subprocess.Popen([sys.executable, "-c", hold, str(scans.find(p, "lo")[1])], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8")
+    try:
+        assert writer.stdout.readline() == "open\n"
+        assert run_job(p, "energy.apply", {"tag": "hi_m", "new_tag": "hi_m", "overwrite": True}).source == "hi"
+    finally:
+        writer.communicate("", timeout=JOB_S)
 
 
 class _Remake(OutputParams):

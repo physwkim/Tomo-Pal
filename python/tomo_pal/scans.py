@@ -23,11 +23,12 @@ from tomo_pal.project import Group, Project, ProjectFile, Scan
 MOVED = "curve"
 
 
-def moved_from(path: Path) -> str | None:
+def moved_from(path: Path, locking: bool = True) -> str | None:
     """The scan whose frames scan file `path`'s were moved from, by a curve or
-    to the reference magnification; None: they are the original frames."""
+    to the reference magnification; None: they are the original frames.
+    Without `locking`, read while another process writes the file."""
     try:
-        with h5py.File(path, "r") as f:
+        with h5py.File(path, "r", locking=locking) as f:
             mark = dxchange.attrs(f).get(MOVED)
     except OSError as e:
         # h5py's own names no file.
@@ -43,7 +44,8 @@ def refuse_made_from(project: Project, tag: str, writes: Collection[str] = ()) -
     made = [
         s.tag
         for s in project.reload().scan
-        if s.tag != tag and s.tag not in writes and (project.work_dir / s.h5).is_file() and moved_from(project.work_dir / s.h5) == tag
+        # A call may be writing another scan's file in place; the mark, written as the file was made, stays.
+        if s.tag != tag and s.tag not in writes and (project.work_dir / s.h5).is_file() and moved_from(project.work_dir / s.h5, locking=False) == tag
     ]
     if made:
         raise Refused(f"scan {tag} keeps the frames {', '.join(made)} {'was' if len(made) == 1 else 'were'} made from: name another scan")
