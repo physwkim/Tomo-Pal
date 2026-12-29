@@ -519,10 +519,12 @@ class Project:
         if "scans" not in notes[0]:
             return
         now = self._read()
+        # A note of an earlier version lacks the fields added since: each as this version dumps it.
+        noted = [{t: s and Scan.model_validate(s).model_dump(mode="json") for t, s in n["scans"].items()} for n in notes]
         mine = {
             t: old
-            for t, old in notes[0]["scans"].items()
-            if (cur := _scans(now, [t])[t]) != old and any(n["scans"][t] == cur for n in notes)
+            for t, old in noted[0].items()
+            if (cur := _scans(now, [t])[t]) != old and any(n[t] == cur for n in noted)
         }
 
         def back(f: ProjectFile) -> None:

@@ -638,3 +638,17 @@ def test_a_commit_that_puts_a_scans_file_reads_its_source_again(project):
     marked(part := project.work_dir / "m.part", "b")
     project.commit(lambda f: setattr(f.find_scan("m"), "bin", 4), {project.work_dir / "m.h5": part})
     assert project.reload().find_scan("m").moved_from == "b"
+
+
+def test_a_journal_an_earlier_version_left_puts_its_scans_back(project):
+    with h5py.File(project.work_dir / "t.h5", "w") as f:
+        f.create_group("tomo_pal")
+    project.commit(lambda f: f.scan.append(Scan(tag="t", kind="fly", h5="t.h5", bin=2)))
+    found = project.reload().find_scan("t").model_dump(mode="json", exclude={"moved_from"})
+    project.commit(lambda f: setattr(f.find_scan("t"), "bin", 4))
+    # Its whole step found t at bin 2 and wrote it at bin 4, and was killed: neither its notes nor its file have moved_from.
+    data = tomllib.loads(project.path.read_text(encoding="utf-8"))
+    del data["scan"][0]["moved_from"]
+    project.path.write_text(tomli_w.dumps(data), encoding="utf-8")
+    project._undo([{"scans": {"t": found}}, {"scans": {"t": dict(found, bin=4)}}])
+    assert project.reload().find_scan("t").bin == 2
