@@ -454,8 +454,10 @@ class Project:
         mutation(cur)
         put_ = {os.path.abspath(k): v for k, v in files.items()}
         for s in cur.scan:
-            if s.moved_from is None:
-                at = os.path.abspath(self.work_dir / s.h5)
+            at = os.path.abspath(self.work_dir / s.h5)
+            # A file this commit puts is read again, whatever the entry kept.
+            if s.moved_from is None or at in put_:
+                s.moved_from = None
                 with suppress(ValueError):  # a source no tag is: none read
                     s.moved_from = _moved_from(put_.get(at, at))
         cur.project.revision += 1

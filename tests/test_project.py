@@ -625,3 +625,16 @@ def test_a_scan_file_whose_mark_no_scan_wrote_leaves_its_source_unread_and_the_c
         f.create_group("tomo_pal").attrs["curve"] = mark
     project.commit(lambda f: f.scan.append(Scan(tag="m", kind="fly", h5="m.h5", bin=2)))
     assert project.reload().find_scan("m").moved_from is None
+
+
+def test_a_commit_that_puts_a_scans_file_reads_its_source_again(project):
+    def marked(path, source):
+        with h5py.File(path, "w") as f:
+            f.create_group("tomo_pal").attrs["curve"] = json.dumps({"source": source})
+
+    marked(project.work_dir / "m.h5", "a")
+    project.commit(lambda f: f.scan.append(Scan(tag="m", kind="fly", h5="m.h5", bin=2)))
+    assert project.reload().find_scan("m").moved_from == "a"
+    marked(part := project.work_dir / "m.part", "b")
+    project.commit(lambda f: setattr(f.find_scan("m"), "bin", 4), {project.work_dir / "m.h5": part})
+    assert project.reload().find_scan("m").moved_from == "b"
