@@ -16,6 +16,7 @@ from silx.gui import qt
 from tomo_pal import TomoPalError
 from tomo_pal.dispatch import message
 from tomo_pal.gui.text import as_is
+from tomo_pal.ops.registry import series_file_why
 from tomo_pal.project import Project, is_under
 
 T = TypeVar("T")
@@ -127,17 +128,17 @@ def save_file(parent: qt.QWidget, title: str, start: str, filter: str, suffix: s
     if not path:
         return ""
     if remote:
-        path = str((_project.work_dir / path).resolve())
+        path = os.path.realpath(_project.work_dir / path)
     final = path if path.lower().endswith(suffix) else path + suffix
     if remote:
         wd, raw = _project.work_dir, _project.raw_root
-        if os.path.exists(final):
+        if os.path.lexists(final):
             why = f"{final} exists, and an agent saves only to a new file"
         elif not is_under(Path(final), wd):
             why = f"{final} is outside the work directory {wd}"
         elif is_under(Path(final), raw):
             why = f"{final} is under the raw root {raw}"
-        else:
+        elif (why := series_file_why(_project, Path(final))) is None:
             return final
         _asked[-1].update(answer=None, declined=why)
         return ""

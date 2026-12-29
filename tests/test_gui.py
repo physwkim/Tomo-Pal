@@ -39,7 +39,7 @@ from silx.gui import qt
 from silx.gui.plot import Plot1D
 from silx.gui.plot.items import MarkerBase, Shape
 from silx.gui.plot.PlotEvents import prepareMarkerSignal
-from test_chem import EV, FIT, _dichroism, stacked  # noqa: F401  # stacked: a fixture
+from test_chem import EV, FIT, _dichroism, _spectrum, stacked  # noqa: F401  # stacked: a fixture
 from test_energy import _final, _sample
 from test_recon import _scan
 from test_scan import _frames
@@ -47,7 +47,7 @@ from vispy.app.canvas import MouseEvent
 from vispy.gloo.gl import _gl2
 
 from tomo_pal import Exists, TomoPalError, _core, dispatch, gpus, jobs, launch, remote, scans
-from tomo_pal.artifacts import load_h5, save_h5
+from tomo_pal.artifacts import save_h5
 from tomo_pal.gui import prompts, status
 from tomo_pal.gui.actions import ACTIONS, RunOpDialog
 from tomo_pal.gui.form import ParamsForm
@@ -55,7 +55,6 @@ from tomo_pal.gui.prompts import by_hand
 from tomo_pal.gui.runner import Runner
 from tomo_pal.gui.table import fill
 from tomo_pal.gui.tabs.base import BAD, WARN
-from tomo_pal.ops.chem import spectrum_path
 from tomo_pal.gui.tabs.batch import COLUMNS
 from tomo_pal.gui.tabs.data import COLUMNS as DATA_COLUMNS
 from tomo_pal.gui.tabs.energy import COLUMNS as ENERGY_COLUMNS
@@ -67,6 +66,7 @@ from tomo_pal.jobs import JobState
 from tomo_pal.ops import REGISTRY, curve, volume
 from tomo_pal.ops.registry import OutPath, OutputParams, Params, Result, build
 from tomo_pal.ops.align import Rival, SweepResult, Verdict
+from tomo_pal.ops.energy import RegisterResult
 from tomo_pal.ops.raw import RangeResult, TiltFlowResult
 from tomo_pal.ops.volume import FocusResult
 from tomo_pal.project import Energy, Project, ZBand
@@ -767,6 +767,23 @@ def test_a_xanes_project_puts_scans_in_a_series_in_data_and_picks_the_reference_
     assert [energy.table.item(0, c).text() for c in (1, state)] == ["s_m", "reference, corrected"]
 
 
+def test_energy_lists_a_series_whose_registration_file_is_not_its_own_and_says_so(app, win):
+    p, energy = win.project, win.tabs["Energy"]
+    dispatch.run("project.workflow", {"kind": "lamino", "xanes": True}, project=p, caller="gui")
+    _scan(p, "t", shape=(32, 64))
+    dispatch.run("energy.series", {"tags": ["s", "t"], "series": "x", "energies_ev": [8333.0, 8350.0]}, project=p,
+                 caller="gui")
+    reg = p.work_dir / "artifacts" / "x_register.h5"
+    box = ((0, 9), (0, 9), (0, 9))
+    other = RegisterResult(series="y", reference="s", z=(0, 8), lattice=box, scans=[])
+    save_h5(reg, other.model_dump(mode="json", exclude={"artifacts"}))
+    win.on_project()
+    energy._fill()
+    assert [energy.table.item(r, 1).text() for r in range(energy.table.rowCount())] == ["s", "t"]
+    said = f"Energy: {reg} is not energy.register's file of series x: move it away, then make it again"
+    assert win.statusBar().currentMessage() == said
+
+
 def test_energy_registers_a_series_to_the_reference_and_shows_what_each_energy_moved(app, win):
     p, energy = win.project, win.tabs["Energy"]
     dispatch.run("project.workflow", {"kind": "lamino", "xanes": True}, project=p, caller="gui")
@@ -994,7 +1011,7 @@ def test_chemistry_fits_a_series_and_shows_its_maps_a_clicked_spectrum_and_the_w
     # Show before / after goes between the fit with the dichroism in and the one with it out.
     by_hand(ch.swap)
     assert says() == "Chemistry: series s has no texture correction: Run texture correction first"
-    save_h5(spectrum_path(p, "s"), {"energies_ev": EV, "coefficient": _dichroism(EV).tolist()})
+    _spectrum(p, EV, _dichroism(EV))
     ended.clear()
     ch.submit("chem.fit", {**FIT, "dichroism": True})
     assert pump(app, 120, lambda: ended) and ended[0].status == "done", ended and ended[0].error
@@ -1125,20 +1142,27 @@ def test_a_scan_file_a_tab_refuses_is_said_and_the_tabs_after_it_are_told(app, w
 
 
 def test_an_artifact_that_does_not_read_is_said_by_its_tab_and_the_rest_are_told(app, chem_win, monkeypatch):
+    from tomo_pal.ops.chem import FitParams, FitResult
+
     win = chem_win
     p, g, says = win.project, win.project.data.group[0], win.statusBar().currentMessage
     win.on_project()
     heard = []
     for name in ("Volume", "Export"):
         monkeypatch.setattr(win.tabs[name], "on_project", lambda name=name: heard.append(name))
+    # A fit cut short: what it was asked and found, none of its maps.
     bad = p.work_dir / "artifacts" / "s_chem_fit_wl_quad5.h5"
-    bad.write_bytes(b"cut short")
+    meta = FitResult(series="s", energies_ev=EV, stack=(0, 0), voxels=0, objects=0, white_line_ev=None, e50_ev=None)
+    asked = FitParams(**FIT).model_dump_json(exclude={"overwrite"})
+    with h5py.File(bad, "w") as h:
+        h.attrs.update(meta=meta.model_dump_json(exclude={"artifacts"}), params=asked)
     # No fit that holds, to the status; the tab that shows fits says why, the tabs after it hear.
     assert not status.fitted(p, g)
     win.on_project()
-    assert says().startswith("Chemistry: OSError: ") and heard == ["Volume", "Export"]
+    assert says().startswith("Chemistry: KeyError: ") and heard == ["Volume", "Export"]
     assert win.shown("Export") and win.tabs["Chemistry"].path is None
-    monkeypatch.setattr(status, "registration", lambda *a: load_h5(bad))
+    # Nor a registration that is a fit, to the status.
+    (p.work_dir / "artifacts" / "s_register.h5").write_bytes(bad.read_bytes())
     assert not status.registered(p, g)
     # Each of a tab's hooks alike.
     told = {"on_context": (), "on_job": (_job("recon.run", {}, {}),), "on_turn": (None,)}
@@ -4300,6 +4324,31 @@ def test_an_agent_saves_only_to_a_new_file_and_answers_what_exists_within_its_pr
     with prompts.answering([str(kept)], win.project) as asked:
         assert prompts.save_file(win, "Save results", str(win.project.work_dir), "*.h5") == ""
     assert asked[0]["declined"] == f"{kept} exists, and an agent saves only to a new file" and kept.read_bytes() == b"old"
+    # Nor where an op writes no file: one of a series' files, which its ops find by name.
+    fit = win.project.work_dir / "artifacts/t_chem_fit_wl_kernel.h5"
+    with prompts.answering(["artifacts/t_chem_fit_wl_kernel.h5"], win.project) as asked:
+        assert prompts.save_file(win, "Save results", str(win.project.work_dir), "*.h5") == ""
+    assert asked[0]["declined"] == f"{fit} is named, case aside, as chem.fit's file of a series: give another name"
+    # Nor the file a link so named opens, which the save would write by its real name.
+    link, real = win.project.work_dir / "artifacts/u_stack.h5", win.project.work_dir / "big/u_stack.h5"
+    link.parent.mkdir(exist_ok=True)
+    try:
+        link.symlink_to(real)
+    except OSError:  # no links here
+        pass
+    else:
+        with prompts.answering(["artifacts/u_stack.h5"], win.project) as asked:
+            assert prompts.save_file(win, "Save results", str(win.project.work_dir), "*.h5") == ""
+        said = "move away the link between them, or give another name"
+        assert asked[0]["declined"] == f"{real} is {link}, named, case aside, as energy.stack's file of a series: {said}"
+        link.unlink()
+        # Nor a link that loops: it is there, though nothing opens through it.
+        loop = win.project.work_dir / "artifacts/loop.h5"
+        loop.symlink_to(loop)
+        with prompts.answering(["artifacts/loop.h5"], win.project) as asked:
+            assert prompts.save_file(win, "Save results", str(win.project.work_dir), "*.h5") == ""
+        assert asked[0]["declined"] == f"{loop} exists, and an agent saves only to a new file"
+        loop.unlink()
     # An output that exists is asked about in the press, which answers it.
     monkeypatch.setattr(qt.QMessageBox, "question", lambda *a: pytest.fail("a dialog opened"))
     o = build("test.put", cost="instant", params=_Put, result=Result, fn=_put)

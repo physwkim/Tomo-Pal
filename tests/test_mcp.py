@@ -119,6 +119,14 @@ async def test_a_tuple_params_order_is_in_its_tool_schema(project):
     assert described(tools["export_tiff16"]["z"]) == ["slices [z0, z1)"]
 
 
+async def test_recon_runs_tool_says_what_record_final_false_does(project):
+    async with Client(build(project)) as c:
+        tools = {t.name: t.input_schema for t in (await c.list_tools()).tools}
+    said = tools["recon_run"]["properties"]["record_final"]
+    assert (said["type"], said["default"]) == ("boolean", True) and "never the scan's final volume" in said["description"]
+    assert "record_final" not in tools["recon_run"]["required"]
+
+
 async def test_an_op_returns_its_result_and_is_logged_as_the_agents(project):
     async with Client(build(project)) as c:
         await c.call_tool("log_tail", {})

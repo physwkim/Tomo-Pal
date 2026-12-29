@@ -401,7 +401,9 @@ class RunParams(Setup, OutputParams):
     # its `from` goes through 0) whose projections are left out, e.g. ones the
     # registration failed on; the rest keep their angles.
     exclude_deg: list[tuple[Annotated[float, Field(ge=0, le=360)], Annotated[float, Field(ge=0, le=360)]]] = []
-    out: OptOutPath = None  # default final_<tag>_bin<b>_c<center>[_t<tilt>][_d<depth>][_even|_odd][_x]_<algorithm>_<filter>.h5
+    record_final: bool = Field(True, description="false: never the scan's final volume, which stays the one recorded")
+    # default final_ (volume_ with record_final false) <tag>_bin<b>_c<center>[_t<tilt>][_d<depth>][_even|_odd][_x]_<algorithm>_<filter>.h5
+    out: OptOutPath = None
 
 
 class RunResult(Result):
@@ -434,7 +436,7 @@ def _bind_run(p: RunParams, project: Project) -> RunParams:
 def _final_out(p: RunParams, project: Project) -> dict[str, str]:
     scan, _ = scans.find(project, p.tag)
     c = json.loads(_core.recipe_config(json.dumps(p.recipe)))
-    name = f"final_{p.tag}_bin{scan.bin}_c{_stem(p.center_px)}{_t(p.tilt_deg)}"
+    name = f"{'final' if p.record_final else 'volume'}_{p.tag}_bin{scan.bin}_c{_stem(p.center_px)}{_t(p.tilt_deg)}"
     if p.depth is not None:
         name += f"_d{p.depth}"
     if p.frames != "all":
@@ -559,8 +561,8 @@ def _cargo_build(tox: Path, arch: str) -> Path:
 
 def _makes_final(p: RunParams) -> str | None:
     """The scan whose final volume a run makes: one of every slice and the
-    frames `exclude_deg` keeps."""
-    return p.tag if p.depth is None and p.frames == "all" else None
+    frames `exclude_deg` keeps, unless `record_final` is false."""
+    return p.tag if p.record_final and p.depth is None and p.frames == "all" else None
 
 
 def _recorded(tag: str, final: str) -> Callable[[ProjectFile], None]:
@@ -606,7 +608,9 @@ def run(ctx: Context, p: RunParams) -> RunResult:
     0..360; through 0 when `to` is the lower). Both
     read a temporary copy of the scan that keeps only those projections.
     A volume of every slice and the frames `exclude_deg` keeps is the scan's
-    final volume, which the project records with it."""
+    final volume, which the project records with it; with `record_final`
+    false it is a volume beside the final one, and the project is not
+    written."""
     scan, path = scans.find(ctx.project, p.tag)
     subset = p.frames != "all" or bool(p.exclude_deg)
     exe = tomoxide_cli()

@@ -56,7 +56,7 @@ def registered(project: Project, group: Group) -> bool:
     for series in {s.series for s in scans if s.group == group.name and s.series is not None}:
         try:
             reg = registration(project, series)
-        except (OSError, KeyError, ValueError):  # one that does not read is none
+        except (Refused, OSError, KeyError, ValueError):  # one that does not read, or is not the series', is none
             reg = None
         held = set() if reg is None else {e.tag for e in reg[0].scans} - reg[1]
         if {s.tag for s in scans if s.series == series} - held:
