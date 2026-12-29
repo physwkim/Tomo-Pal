@@ -155,7 +155,7 @@ def _grant(d: Path) -> None:
         r = subprocess.run(
             ["icacls", str(d), "/grant", EVERY_USER],
             capture_output=True,
-            text=True,
+            encoding="oem",  # a console program's, on Windows alone, where this runs
             errors="replace",
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
