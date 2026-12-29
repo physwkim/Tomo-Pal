@@ -710,7 +710,10 @@ def test_a_gpu_lock_folder_made_on_windows_is_every_users_to_write_in(tmp_path, 
 
 
 @pytest.mark.skipif(os.name != "nt" and os.geteuid() == 0, reason="root writes any file")
-@pytest.mark.parametrize("platform", ["posix", "nt"])
+@pytest.mark.parametrize("platform", [
+    pytest.param("posix", marks=pytest.mark.skipif(os.name == "nt", reason="POSIX owners")),
+    "nt",
+])
 def test_a_gpu_lock_this_user_may_not_write_is_refused_saying_what_it_needs(monkeypatch, platform):
     lock = dispatch.gpu_lock_path(3)
     lock.write_text("")
