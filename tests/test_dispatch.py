@@ -149,9 +149,8 @@ def test_no_out_is_a_link_that_loops(project, write_op):
     with pytest.raises(Refused, match=f"^{re.escape(said)}$"):
         dispatch.run("test.write", {"out": "d/x.h5"}, project=project, caller="mcp")
     if os.name == "nt":  # nor under a junction, Windows's link of a folder, which islink does not tell
-        import _winapi
-
-        _winapi.CreateJunction(str(wd / "j"), str(wd / "j"))
+        # mklink, as _winapi.CreateJunction makes none to a folder not there.
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(wd / "j"), str(wd / "j")], capture_output=True, check=True)
         said = f"out: {wd / 'j/x.h5'} is under {wd / 'j'}, a link that loops: no call writes there"
         with pytest.raises(Refused, match=f"^{re.escape(said)}$"):
             dispatch.run("test.write", {"out": "j/x.h5"}, project=project, caller="mcp")
