@@ -148,8 +148,11 @@ def no_exec(monkeypatch):
     """A test that reaches launch.replace or handover unpatched fails: on
     POSIX they exec, which would start the test run over in its place; on
     Windows they start a process and end this one, which pytest's caller
-    takes for its end, as a pass."""
-    monkeypatch.setattr(launch.os, "execve", lambda *a: pytest.fail("a test replaced the test process"))
+    takes for its end, as a pass. launch's os and subprocess are its own
+    here, so what a test sets on them, os.name too, is launch's alone."""
+    replaced = lambda *a: pytest.fail("a test replaced the test process")
+    ended = lambda *a: pytest.fail("a test ended the test process")
+    monkeypatch.setattr(launch, "os", SimpleNamespace(**{**vars(os), "execve": replaced, "_exit": ended}))
     started = lambda *a, **kw: pytest.fail("a test started the process the test process ends for")
     monkeypatch.setattr(launch, "subprocess", SimpleNamespace(Popen=started, call=started))
 
