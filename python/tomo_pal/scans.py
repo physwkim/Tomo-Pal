@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import re
 import threading
 from collections.abc import Collection, Iterator
@@ -19,36 +18,36 @@ from tomo_pal.artifacts import in_place
 from tomo_pal.project import Group, Project, ProjectFile, Scan
 
 
-# The attribute of a scan's /tomo_pal that says its frames were moved from another scan's.
-MOVED = "curve"
+MOVED = dxchange.MOVED
 
 
-def moved_from(path: Path, locking: bool = True) -> str | None:
+def moved_from(path: Path) -> str | None:
     """The scan whose frames scan file `path`'s were moved from, by a curve or
-    to the reference magnification; None: they are the original frames.
-    Without `locking`, read while another process writes the file."""
+    to the reference magnification; None: they are the original frames."""
     try:
-        with h5py.File(path, "r", locking=locking) as f:
-            mark = dxchange.attrs(f).get(MOVED)
+        with h5py.File(path, "r") as f:
+            return dxchange.moved_from(f)
     except OSError as e:
         # h5py's own names no file.
         raise Refused(f"{path} is not a scan's h5 file ({e})") from e
-    return None if mark is None else json.loads(mark)["source"]
 
 
 def refuse_made_from(project: Project, tag: str, writes: Collection[str] = ()) -> None:
     """Refused while another scan's frames were made from scan `tag`'s (moved
-    from them), but for one of `writes`, which the same call makes again:
-    each reads them again by `tag` to be made again (energy.apply, the curve
-    ops), so no call puts other frames there."""
-    made = [
-        s.tag
-        for s in project.reload().scan
-        # A call may be writing another scan's file in place; the mark, written as the file was made, stays.
-        if s.tag != tag and s.tag not in writes and (project.work_dir / s.h5).is_file() and moved_from(project.work_dir / s.h5, locking=False) == tag
-    ]
+    from them, `Scan.moved_from`), but for one of `writes`, which the same
+    call makes again: each reads them again by `tag` to be made again
+    (energy.apply, the curve ops), so no call puts other frames there."""
+    made = [s.tag for s in project.reload().scan if s.tag != tag and s.tag not in writes and _source(project, s) == tag]
     if made:
         raise Refused(f"scan {tag} keeps the frames {', '.join(made)} {'was' if len(made) == 1 else 'were'} made from: name another scan")
+
+
+def _source(project: Project, s: Scan) -> str | None:
+    if s.moved_from is not None:
+        return s.moved_from or None
+    # Recorded before the project file kept it, and not read at a commit since: its file's mark.
+    path = project.work_dir / s.h5
+    return moved_from(path) if path.is_file() else None
 
 
 def find(project: Project, tag: str) -> tuple[Scan, Path]:

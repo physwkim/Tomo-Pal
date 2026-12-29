@@ -255,6 +255,7 @@ def test_no_op_writes_over_a_scan_another_scan_was_moved_from(energies, run_job)
     run(p, "energy.optics", magnification=25.0, optical_axis_px=(70.5, 30.5))
     run(p, "energy.reference", ref_ev=6000.0)
     run_job(p, "energy.apply", {"tag": "hi", "new_tag": "hi_m"})
+    assert (p.reload().find_scan("hi_m").moved_from, p.data.find_scan("hi").moved_from) == ("hi", False)
     frames = scans.find(p, "hi")[1].read_bytes()
     curve = _curve(p, "lo", 60.5, *[np.zeros(4)] * 2)
     (hi, path), other = scans.find(p, "hi"), p.work_dir / "other.h5"
@@ -293,6 +294,25 @@ def test_a_scan_another_process_writes_holds_up_no_other_scans_write(energies, r
         assert run_job(p, "energy.apply", {"tag": "hi_m", "new_tag": "hi_m", "overwrite": True}).source == "hi"
     finally:
         writer.communicate("", timeout=JOB_S)
+    # Nor open in this process, as another thread reads it.
+    with h5py.File(scans.find(p, "lo")[1], "r"):
+        assert run_job(p, "energy.apply", {"tag": "hi_m", "new_tag": "hi_m", "overwrite": True}).source == "hi"
+
+
+def test_a_scan_a_project_file_of_an_earlier_version_records_is_told_by_its_file_until_a_commit_records_it(energies, run_job):
+    p = energies
+    run(p, "energy.optics", magnification=25.0, optical_axis_px=(70.5, 30.5))
+    run(p, "energy.reference", ref_ev=6000.0)
+    run_job(p, "energy.apply", {"tag": "hi", "new_tag": "hi_m"})
+    data = tomllib.loads(p.path.read_text(encoding="utf-8"))
+    for s in data["scan"]:
+        del s["moved_from"]
+    p.path.write_text(tomli_w.dumps(data), encoding="utf-8")
+    curve = _curve(p, "lo", 60.5, *[np.zeros(4)] * 2)
+    with pytest.raises(Refused, match="scan hi keeps the frames hi_m was made from: name another scan"):
+        run_job(p, "align.curve_apply", {"tag": "lo", "curve": curve, "new_tag": "hi", "overwrite": True})
+    run(p, "energy.reference", ref_ev=6000.0)
+    assert {s.tag: s.moved_from for s in p.reload().scan} == {"lo": False, "hi": False, "hi_m": "hi"}
 
 
 class _Remake(OutputParams):

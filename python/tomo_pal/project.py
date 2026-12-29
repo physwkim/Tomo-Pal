@@ -14,10 +14,11 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Annotated, Any, Callable, Iterable, Iterator, Literal, Mapping
 
+import h5py
 import tomli_w
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
-from tomo_pal import Refused, locks
+from tomo_pal import Refused, dxchange, locks
 from tomo_pal.artifacts import put, record, recover, restored
 
 
@@ -159,6 +160,10 @@ class Scan(_Model):
     # volume recon.run last made of `h5`, or the one recon.adopt named. A
     # scan whose file is written again is a new entry, without one.
     final: str | None = None
+    # The scan its frames were moved from (energy.apply, the curve ops), or
+    # false for frames of its own, as its file's mark says (`dxchange.MOVED`)
+    # where a commit read it; none before, in a file of an earlier version.
+    moved_from: Tag | Literal[False] | None = None
 
 
 # A new project's [recon]: the recipe the 261003 test settled on. tomoxide's
@@ -329,6 +334,16 @@ def _of_center(group: dict[str, Any]) -> list[Any]:
     return [d for d in group.get("decisions", []) if isinstance(d, dict) and d.get("field") == "center_px"]
 
 
+def _moved_from(path: str | os.PathLike[str]) -> str | Literal[False] | None:
+    """What scan file `path`'s mark says its frames were moved from, False
+    for its own; None: no file read there now."""
+    try:
+        with h5py.File(path, "r") as f:
+            return dxchange.moved_from(f) or False
+    except (OSError, ValueError, KeyError):  # gone, written meanwhile, or no scan's file
+        return None
+
+
 def is_under(path: Path, root: Path) -> bool:
     return path.resolve().is_relative_to(root.resolve())
 
@@ -437,6 +452,11 @@ class Project:
         cur = self._read()
         was = cur.model_copy(deep=True)
         mutation(cur)
+        put_ = {os.path.abspath(k): v for k, v in files.items()}
+        for s in cur.scan:
+            if s.moved_from is None:
+                at = os.path.abspath(self.work_dir / s.h5)
+                s.moved_from = _moved_from(put_.get(at, at))
         cur.project.revision += 1
         new = ProjectFile.model_validate(cur.model_dump())
         _refuse_one_name(was, new)

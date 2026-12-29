@@ -7,6 +7,7 @@ those two, so a file says the same thing in both.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +19,8 @@ from tomo_pal.artifacts import in_place
 IMPLEMENTS = "exchange:measurement:process"
 RECORD = "tomo_pal"
 _WAS = "lamino_pal"  # the record's name in files written under the program's first name
+# The attribute of the record that says a scan's frames were moved from another scan's.
+MOVED = "curve"
 
 
 def record(f: h5py.File, sub: str = "", *, write: bool = False) -> h5py.Group | None:
@@ -38,6 +41,13 @@ def attrs(f: h5py.File, sub: str = "") -> dict[str, Any]:
     """The attributes of `record(f, sub)`, none for a file without it."""
     g = record(f, sub)
     return {} if g is None else dict(g.attrs)
+
+
+def moved_from(f: h5py.File) -> str | None:
+    """The scan whose frames scan file `f`'s were moved from, by a curve or to
+    the reference magnification; None: they are the original frames."""
+    mark = attrs(f).get(MOVED)
+    return None if mark is None else json.loads(mark)["source"]
 
 
 def _put(f: h5py.File, name: str, value, units: str | None = None) -> None:
