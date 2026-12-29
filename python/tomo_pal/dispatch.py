@@ -368,7 +368,7 @@ def validate(op: Op, params: dict[str, Any] | Params, project: Project) -> Param
     f = project.reload()
     for t in [*([mine] if mine else []), *tags]:
         if f.find_scan(t):
-            scans.refuse_made_from(project, t)
+            scans.refuse_made_from(project, t, writes)
     if mine and f.find_scan(mine) and not overwrite:
         raise Exists(f"scan {mine}", op.writes_scan)
     for t in tags:

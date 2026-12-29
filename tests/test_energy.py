@@ -18,7 +18,7 @@ from tomo_pal import Exists, Refused, _core, dispatch, jobs, scans
 from tomo_pal.artifacts import save_h5
 from tomo_pal.ops import energy as energy_ops
 from tomo_pal.ops.energy import off_reference, registration, scales, stack_keys
-from tomo_pal.ops.registry import REGISTRY
+from tomo_pal.ops.registry import REGISTRY, OutputParams, Result, build
 from tomo_pal.project import Project, Scan, ZBand
 
 
@@ -268,6 +268,19 @@ def test_no_op_writes_over_a_scan_another_scan_was_moved_from(energies, run_job)
     assert scans.find(p, "hi")[1].read_bytes() == frames
     # Moving hi_m again from hi writes hi_m, which no scan was moved from.
     assert run_job(p, "energy.apply", {"tag": "hi_m", "new_tag": "hi_m", "overwrite": True}).source == "hi"
+    # A call that makes hi_m again too, as align.curve_holdout makes each half and its moved scan, writes hi.
+    o = build("test.remake", cost="instant", params=_Remake, result=Result, fn=_remake, writes_scan="tag",
+              also_writes=lambda p, project: (["hi_m"], []))
+    dispatch.validate(o, {"tag": "hi", "overwrite": True}, p)
+
+
+class _Remake(OutputParams):
+    tag: str
+
+
+def _remake(ctx, p: _Remake) -> Result:
+    """Write scan `tag` and hi_m."""
+    return Result()
 
 
 def test_a_curves_axis_is_the_new_scans_center_and_at_the_reference_it_is_curve_apply(energies, run_job):

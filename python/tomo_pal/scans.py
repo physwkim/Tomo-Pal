@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import re
 import threading
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -35,11 +35,16 @@ def moved_from(path: Path) -> str | None:
     return None if mark is None else json.loads(mark)["source"]
 
 
-def refuse_made_from(project: Project, tag: str) -> None:
+def refuse_made_from(project: Project, tag: str, writes: Collection[str] = ()) -> None:
     """Refused while another scan's frames were made from scan `tag`'s (moved
-    from them): each reads them again by `tag` to be made again
-    (energy.apply, the curve ops), so no call puts other frames there."""
-    made = [s.tag for s in project.reload().scan if s.tag != tag and (project.work_dir / s.h5).is_file() and moved_from(project.work_dir / s.h5) == tag]
+    from them), but for one of `writes`, which the same call makes again:
+    each reads them again by `tag` to be made again (energy.apply, the curve
+    ops), so no call puts other frames there."""
+    made = [
+        s.tag
+        for s in project.reload().scan
+        if s.tag != tag and s.tag not in writes and (project.work_dir / s.h5).is_file() and moved_from(project.work_dir / s.h5) == tag
+    ]
     if made:
         raise Refused(f"scan {tag} keeps the frames {', '.join(made)} {'was' if len(made) == 1 else 'were'} made from: name another scan")
 
