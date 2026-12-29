@@ -10,7 +10,7 @@ import h5py
 import pytest
 import tomli_w
 
-from tomo_pal import Refused, _core, artifacts, locks
+from tomo_pal import Refused, _core, artifacts, locks, scans
 from tomo_pal import project as project_file
 from tomo_pal.project import RECIPE, Energy, Group, Project, Scan, ZBand
 
@@ -619,12 +619,22 @@ def test_two_series_may_share_an_energy(project):
     assert [(s.series, s.energy_ev) for s in f.scan] == [("s", 8350.0), ("t", 8350.0), ("s", 8350.01), (None, None)]
 
 
-@pytest.mark.parametrize("mark", [json.dumps({"source": "a b"}), json.dumps("x"), json.dumps(None)])
-def test_a_scan_file_whose_mark_no_scan_wrote_leaves_its_source_unread_and_the_commit_done(project, mark):
+@pytest.mark.parametrize("mark", [json.dumps("x"), json.dumps(None), json.dumps({"a": 1}), "{", json.dumps({"source": "a b"})])
+def test_a_scan_file_whose_mark_no_scan_wrote_is_moved_from_none_of_the_projects(project, mark):
     with h5py.File(project.work_dir / "m.h5", "w") as f:
         f.create_group("tomo_pal").attrs["curve"] = mark
     project.commit(lambda f: f.scan.append(Scan(tag="m", kind="fly", h5="m.h5", bin=2)))
-    assert project.reload().find_scan("m").moved_from is None
+    assert project.reload().find_scan("m").moved_from is False
+    scans.refuse_made_from(project, "other")
+    # Not yet recorded, as an earlier version left it: refused as no scan's file, not a crash.
+    data = tomllib.loads(project.path.read_text(encoding="utf-8"))
+    del data["scan"][0]["moved_from"]
+    project.path.write_text(tomli_w.dumps(data), encoding="utf-8")
+    if "source" not in mark:  # one that names a source no tag is, as none of the project's
+        with pytest.raises(Refused, match=r"m\.h5 is not a scan's h5 file \(its mark curve=.* names no scan\)"):
+            scans.refuse_made_from(project, "other")
+    else:
+        scans.refuse_made_from(project, "other")
 
 
 def test_a_commit_that_puts_a_scans_file_reads_its_source_again(project):

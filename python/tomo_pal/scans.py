@@ -27,7 +27,7 @@ def moved_from(path: Path) -> str | None:
     try:
         with h5py.File(path, "r") as f:
             return dxchange.moved_from(f)
-    except OSError as e:
+    except (OSError, ValueError) as e:
         # h5py's own names no file.
         raise Refused(f"{path} is not a scan's h5 file ({e})") from e
 

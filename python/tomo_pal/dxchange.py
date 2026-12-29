@@ -45,9 +45,18 @@ def attrs(f: h5py.File, sub: str = "") -> dict[str, Any]:
 
 def moved_from(f: h5py.File) -> str | None:
     """The scan whose frames scan file `f`'s were moved from, by a curve or to
-    the reference magnification; None: they are the original frames."""
+    the reference magnification; None: they are the original frames.
+    ValueError: a mark no scan wrote."""
     mark = attrs(f).get(MOVED)
-    return None if mark is None else json.loads(mark)["source"]
+    if mark is None:
+        return None
+    try:
+        source = json.loads(mark)["source"]
+    except (ValueError, TypeError, KeyError):
+        source = None
+    if not isinstance(source, str):
+        raise ValueError(f"its mark {MOVED}={mark!r} names no scan")
+    return source
 
 
 def _put(f: h5py.File, name: str, value, units: str | None = None) -> None:

@@ -10,7 +10,7 @@ import glob
 import hashlib
 import os
 import tomllib
-from contextlib import ExitStack, contextmanager, suppress
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Annotated, Any, Callable, Iterable, Iterator, Literal, Mapping
 
@@ -336,11 +336,14 @@ def _of_center(group: dict[str, Any]) -> list[Any]:
 
 def _moved_from(path: str | os.PathLike[str]) -> str | Literal[False] | None:
     """What scan file `path`'s mark says its frames were moved from, False
-    for its own; None: no file read there now."""
+    for its own or none of the project's scans; None: no file read there now."""
     try:
         with h5py.File(path, "r") as f:
-            return dxchange.moved_from(f) or False
-    except (OSError, ValueError, KeyError, TypeError):  # gone, written meanwhile, or no scan's file or mark
+            try:
+                return dxchange.moved_from(f) or False
+            except ValueError:  # a mark no scan wrote
+                return False
+    except (OSError, KeyError):  # gone, written meanwhile, or no HDF5 file
         return None
 
 
@@ -457,9 +460,10 @@ class Project:
             at = os.path.abspath(self.work_dir / s.h5)
             # A file this commit puts is read again, whatever the entry kept.
             if s.moved_from is None or at in put_:
-                s.moved_from = None
-                with suppress(ValueError):  # a source no tag is: none read
+                try:
                     s.moved_from = _moved_from(put_.get(at, at))
+                except ValueError:  # a source no tag is: none of the project's scans
+                    s.moved_from = False
         cur.project.revision += 1
         new = ProjectFile.model_validate(cur.model_dump())
         _refuse_one_name(was, new)
