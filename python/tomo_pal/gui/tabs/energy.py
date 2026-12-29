@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from silx.gui import qt
 
+from tomo_pal import Refused
 from tomo_pal.gui.filled import Filled
 from tomo_pal.gui.table import fill
 from tomo_pal.gui.tabs.base import BAD, GOOD, WARN, Tab, badge, button, floats, refill
@@ -99,7 +100,11 @@ class EnergyTab(Tab):
         ref = None if f.energy is None else f.energy.ref_ev
         scans = sorted((s for s in f.scan if s.series == series), key=lambda s: s.energy_ev)
         scale = scales(f, series)
-        reg = registration(self.project, series) if series else None
+        try:
+            reg = registration(self.project, series) if series else None
+        except Refused as e:  # a file at its name that is not its registration: the scans without one
+            reg = None
+            self.say(f"Energy: {e}")
         done, stale = ({e.tag: e for e in reg[0].scans}, reg[1]) if reg else ({}, set())
         rows = []
         for s in scans:

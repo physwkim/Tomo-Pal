@@ -1,16 +1,23 @@
+import os
+import re
 from dataclasses import replace
+from pathlib import Path
 
 import h5py
 import numpy as np
 import pytest
-from test_chem import EV, FIT, SHAPE, _mu
-from test_energy import _blob, _decided, _final, _frames, run
+from test_chem import EV, FIT, SHAPE, _mu, _spectrum
+from test_energy import _blob, _decided, _final, _foreign, _frames, _refused, run
 
 from tomo_pal import Exists, Refused, dispatch, jobs, scans
 from tomo_pal.artifacts import save_h5
 from tomo_pal.ops import REGISTRY
+from tomo_pal.ops import energy as E
 from tomo_pal.ops import texture as T
-from tomo_pal.ops.energy import stacked
+from tomo_pal.ops.chem import FitParams, FitResult, fit_path
+from tomo_pal.ops.energy import stack_path, stacked
+from tomo_pal.ops.particles import TableResult
+from tomo_pal.ops.registry import series_meta
 
 MIDDLE, RADIUS = (16, 32, 32), 13
 
@@ -158,9 +165,9 @@ def test_the_particles_are_those_of_the_references_volume_as_it_stands(fitted, r
     # A table particles.table left at this name by default, as it did.
     table = p.work_dir / "artifacts/s_particles.h5"
     save_h5(table, {"series": "s", "stack": [1, 2], "energies": EV}, ok=np.ones(2, bool), labels=np.zeros(SHAPE, "i4"))
-    with pytest.raises(Refused, match="s_particles.h5 is not chem.particles' file: move it away"):
+    with _refused(table, "chem.particles'"):
         T.grains(p, "s")
-    with pytest.raises(Refused, match="s_particles.h5 is not chem.particles' file"):
+    with _refused(table, "chem.particles'"):
         T._parts(p, "s")
     table.unlink()
     r = run_job(p, "chem.particles", {"series": "s"})
@@ -193,6 +200,144 @@ def test_the_particles_are_those_of_the_references_volume_as_it_stands(fitted, r
         T._parts(p, "s")
 
 
+def test_a_particles_file_is_read_as_the_series_particles_only_when_it_is_one(project, monkeypatch):
+    run(project, "project.workflow", kind="lamino", xanes=True)
+    for t in ("lo", "hi"):
+        _frames(project, t, np.stack([_blob((24, 20), (30, 64))] * 4))
+    run(project, "energy.series", tags=["lo", "hi"], series="s", energies_ev=[8300.0, 8350.0])
+    run(project, "energy.reference", ref_ev=8350.0)
+    _decided(project)
+    vol = Path(_final(project, "hi", _ball().astype("f4")))
+    path = T.particles_path(project, "s")
+    mine = T.ParticlesResult(
+        series="s", reference="hi", volume=T._stamp(vol), bin=2, z=(0, SHAPE[0]), floor=0.1, particles=1,
+        radius_vox=(1.0, 1.0, 1.0),
+    )
+    table = TableResult(
+        series="s", stack=(1, 2), particles=1, ncm=1, not_ncm=0, overlap=1.0, turn_deg=0.0, index_median=None,
+        e05_median_ev=None,
+    )
+    center = np.zeros((1, 3), "f4")
+    for _ in _foreign(path, mine, table, center=center):
+        with _refused(path, "chem.particles'"):
+            T._found(project, "s")
+        with _refused(path, "chem.particles'"):
+            T._parts(project, "s")
+    # Its meta without the particles' middles: not to be read, nor replaced.
+    save_h5(path, mine.model_dump(mode="json", exclude={"artifacts"}))
+    with _refused(path, "chem.particles'"):
+        T._found(project, "s")
+    with _refused(path, "chem.particles'"):
+        dispatch.validate(REGISTRY["chem.particles"], {"series": "s", "overwrite": True}, project)
+    save_h5(path, mine.model_dump(mode="json", exclude={"artifacts"}), center=center)
+    assert T._found(project, "s")[3] == mine
+    path.chmod(0)
+    try:
+        if not os.access(path, os.R_OK):  # a mode refuses no read as root
+            said = f"{path} cannot be told to be chem.particles' file of series s: it could not be read (Permission denied): make it readable, or move it away"
+            with pytest.raises(Refused, match=f"^{re.escape(said)}$"):
+                dispatch.validate(REGISTRY["chem.particles"], {"series": "s", "overwrite": True}, project)
+    finally:
+        path.chmod(0o644)
+
+    # One whose datasets h5py cannot look up, damaged, is no file of its either.
+    class Damaged:
+        attrs = {"meta": mine.model_dump_json(exclude={"artifacts"})}
+
+        def __init__(self, *_):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return False
+
+        def __contains__(self, _):
+            raise RuntimeError("Unable to synchronously check link existence (bad heap free list)")
+
+    monkeypatch.setattr(h5py, "File", Damaged)
+    with _refused(path, "chem.particles'"):
+        series_meta(project, "s", "particles", T.ParticlesResult)
+
+
+def test_a_base_fit_over_a_stack_that_is_not_the_series_says_what_the_stack_is(project, monkeypatch):
+    run(project, "project.workflow", kind="lamino", xanes=True)
+    for t in ("lo", "hi"):
+        _frames(project, t, np.stack([_blob((24, 20), (30, 64))] * 4))
+    run(project, "energy.series", tags=["lo", "hi"], series="s", energies_ev=[8300.0, 8350.0])
+    (project.work_dir / "artifacts").mkdir(exist_ok=True)
+    asked = FitParams(**FIT)
+    meta = FitResult(series="s", energies_ev=[8300.0, 8350.0], stack=(0, 0), voxels=0, objects=0, white_line_ev=None, e50_ev=None)
+    with h5py.File(fit_path(project, asked), "w") as h:
+        h.attrs.update(meta=meta.model_dump_json(exclude={"artifacts"}), params=asked.model_dump_json(exclude={"overwrite"}))
+    stack = stack_path(project, "s")
+    stack.write_bytes(b"not an HDF5 file")
+    monkeypatch.setattr(E, "_held", lambda project, series: (None, (0, 0)))  # a stack is read once its registration holds
+    with _refused(stack, "energy.stack's"):
+        T._base_fit(project, "s")
+
+
+def test_no_out_is_named_as_a_series_file(project, run_job):
+    # particles.segment of a volume named as series s wrote its default out at artifacts/s_particles.h5,
+    # chem.particles' file of s, of another layout: each was refused as existing, or replaced the other.
+    run(project, "project.workflow", kind="lamino", xanes=True)
+    for t in ("lo", "hi"):
+        _frames(project, t, np.stack([_blob((24, 20), (30, 64))] * 4))
+    run(project, "scan.assign_group", tags=["lo", "hi"], group="g")
+    run(project, "energy.series", tags=["lo", "hi"], series="s", energies_ev=[8300.0, 8350.0])
+    run(project, "energy.reference", ref_ev=8350.0)
+    _decided(project)
+    _final(project, "lo", _ball().astype("f4"))
+    _final(project, "hi", _ball().astype("f4"), name="s.h5")
+    found = run_job(project, "chem.particles", {"series": "s"})
+    seg = {"volume": "s.h5", "voxel_um": 0.5, "z": (0, SHAPE[0]), "field_frac": 1.0}
+    assert run_job(project, "particles.segment", seg).artifacts != found.artifacts
+    assert T._parts(project, "s").meta.model_dump(exclude={"artifacts"}) == found.model_dump(exclude={"artifacts"})
+    mip = {"volume": "s.h5", "z": (0, 4)}
+    # Of a series to come too, t: it reads its files by these names.
+    for name in ("s_register", "s_stack", "s_particles", "s_texture_spectrum", "s_chem_fit_wl_kernel", "t_stack"):
+        for op, params in (("particles.segment", seg), ("export.mip", mip)):
+            with pytest.raises(Refused, match=rf"out: .*[\\/]artifacts[\\/]{name}\.h5 is named, case aside, as .*'s? file of a series"):
+                dispatch.validate(REGISTRY[op], {**params, "out": f"artifacts/{name}.h5"}, project)
+    assert dispatch.validate(REGISTRY["export.mip"], {**mip, "out": "s_stack.h5"}, project).out == str(project.work_dir / "s_stack.h5")
+    # Its name in any case: a file system that takes one case for another opens the stack by it. The
+    # directory in another case is artifacts/ where the file system says so.
+    with pytest.raises(Refused, match=r"is named, case aside, as energy\.stack's file of a series"):
+        dispatch.validate(REGISTRY["export.mip"], {**mip, "out": "artifacts/s_Stack.H5"}, project)
+    if (project.work_dir / "ARTIFACTS").exists():
+        with pytest.raises(Refused, match=r"named, case aside, as energy\.stack's file of a series"):
+            dispatch.validate(REGISTRY["export.mip"], {**mip, "out": "ARTIFACTS/s_stack.h5"}, project)
+    else:
+        assert dispatch.validate(REGISTRY["export.mip"], {**mip, "out": "ARTIFACTS/s_stack.h5"}, project)
+    # Named so through a link, or a link so named that leads elsewhere, or the file that link opens by its
+    # own name: stack_path reads it all the same.
+    try:
+        (project.work_dir / "arts").symlink_to(project.work_dir / "artifacts", target_is_directory=True)
+        (project.work_dir / "artifacts/u_stack.h5").symlink_to(project.work_dir / "big/u_stack.h5")
+        (project.work_dir / "x2.h5").symlink_to(project.work_dir / "artifacts/w_stack.h5")
+        (project.work_dir / "artifacts/z_stack.h5").symlink_to(project.work_dir / "artifacts/z_stack.h5")
+        (project.work_dir / "artifacts/Y_STACK.h5").symlink_to(project.work_dir / "big/y.h5")
+    except OSError:
+        pytest.skip("no links here")
+    for out in ("arts/v_stack.h5", "arts/u_stack.h5", "artifacts/u_stack.h5", "big/u_stack.h5", "x2.h5", "big/y.h5", "BIG/y.h5"):
+        with pytest.raises(Refused, match=r"named, case aside, as energy\.stack's file of a series"):
+            dispatch.validate(REGISTRY["export.mip"], {**mip, "out": out}, project)
+    # Said by the series' file, which the path given may not name.
+    art = project.work_dir / "artifacts"
+    for out, at in (("big/u_stack.h5", art / "u_stack.h5"), ("x2.h5", art / "w_stack.h5")):
+        with pytest.raises(Refused) as e:
+            dispatch.validate(REGISTRY["export.mip"], {**mip, "out": out}, project)
+        said = "move away the link between them, or give another name"
+        assert str(e.value) == f"out: {project.work_dir / out} is {at}, named, case aside, as energy.stack's file of a series: {said}"
+    # Through a folder that is artifacts/, by the name it is given.
+    with pytest.raises(Refused) as e:
+        dispatch.validate(REGISTRY["export.mip"], {**mip, "out": "arts/v_stack.h5"}, project)
+    assert str(e.value) == f"out: {project.work_dir / 'arts/v_stack.h5'} is named, case aside, as energy.stack's file of a series: give another name"
+    # A link that loops, which opens no file, refuses nothing else.
+    assert dispatch.validate(REGISTRY["export.mip"], {**mip, "out": "plain.h5"}, project)
+
+
 @pytest.mark.slow
 def test_the_texture_spectrum_is_refused_frames_not_at_the_references_magnification(fitted):
     p = fitted
@@ -217,7 +362,7 @@ def test_the_correction_starts_from_the_newest_fit_that_left_the_dichroism_in(fi
     p = fitted
     plain = p.work_dir / "artifacts/s_chem_fit_wl_quad5.h5"
     assert T._base_fit(p, "s") == plain
-    save_h5(T.spectrum_path(p, "s"), {"energies_ev": EV, "coefficient": [0.0, 0.0, *[0.1] * 15, 0.0, 0.0, 0.0]})
+    _spectrum(p, EV, [0.0, 0.0, *[0.1] * 15, 0.0, 0.0, 0.0])
     out = run_job(p, "chem.fit", {**FIT, "dichroism": True})
     assert out.artifacts == [str(p.work_dir / "artifacts/s_chem_fit_wl_quad5_tex.h5")]
     assert T._base_fit(p, "s") == plain
