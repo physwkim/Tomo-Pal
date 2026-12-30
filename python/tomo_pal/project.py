@@ -699,18 +699,19 @@ class Project:
         mutation(cur)
         put_ = {os.path.abspath(k): v for k, v in files.items()}
         # Read apart but what this commit puts, which this process wrote: any other may be damaged.
-        found = read_marks(
-            Path(at)
+        asked = [
+            (s, Path(at))
             for s in cur.scan
-            if marks_unread(s, self.work_dir) and (at := os.path.abspath(self.work_dir / s.h5)) not in put_
-        )
+            if (at := os.path.abspath(self.work_dir / s.h5)) not in put_ and marks_unread(s, self.work_dir)
+        ]
+        found = read_marks(p for _, p in asked)
         for s in cur.scan:
-            at = os.path.abspath(self.work_dir / s.h5)
             # A file this commit puts is read again, whatever the entry kept.
-            if at in put_:
+            if (at := os.path.abspath(self.work_dir / s.h5)) in put_:
                 s.marks = _marks(put_[at])
-            elif marks_unread(s, self.work_dir) and (read := found[Path(at)].marks) is not None:
-                # A read that finds none leaves a statement: the file may go again.
+        for s, p in asked:
+            # A read that finds none leaves a statement: the file may go again.
+            if (read := found[p].marks) is not None:
                 s.marks = read
         cur.project.revision += 1
         new = ProjectFile.model_validate(cur.model_dump())

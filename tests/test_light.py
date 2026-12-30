@@ -14,6 +14,7 @@ import tomli_w
 from pydantic import ValidationError
 
 from tomo_pal import Exists, Refused, dispatch, dxchange, launch, scans
+from tomo_pal import project as project_file
 from tomo_pal.ops import curve
 from tomo_pal.ops import light as lt
 from tomo_pal.ops import shiftfit
@@ -263,9 +264,15 @@ def test_a_series_whose_scan_files_are_gone_is_told_its_light_by_the_project_fil
 
 def _unrecorded(p):
     """The project file as an earlier version left it: no scan's marks recorded."""
+    _unrecorded_but(p)
+
+
+def _unrecorded_but(p, *kept):
+    """`_unrecorded`, but for scans `kept`."""
     data = tomllib.loads(p.path.read_text(encoding="utf-8"))
     for s in data["scan"]:
-        del s["marks"]
+        if s["tag"] not in kept:
+            s.pop("marks", None)
     p.path.write_text(tomli_w.dumps(data), encoding="utf-8")
 
 
@@ -317,6 +324,27 @@ def test_the_light_of_a_scan_whose_file_went_before_it_was_recorded_is_stated(se
         dispatch.validate(REGISTRY["energy.register"], {"series": "s"}, p)
     with pytest.raises(Refused, match="^scan e0's file .* is there: its marks are read from it$"):
         run(p, "energy.state_light", tag="e0", fraction=0.002)
+    p.commit(lambda f: None)
+    assert p.reload().find_scan("e0").marks == Marks()
+
+
+def test_a_stated_scans_file_back_while_a_commit_reads_the_others_is_read_at_the_next(series, monkeypatch):
+    p = series
+    _unrecorded(p)
+    path = scans.find(p, "e0")[1]
+    path.rename(kept := p.work_dir / "e0.kept")
+    run(p, "energy.state_light", tag="e0", fraction=0.002)
+    _unrecorded_but(p, "e0")
+    real = project_file.read_marks
+
+    def copied_back(paths):
+        kept.rename(path)
+        return real(paths)
+
+    monkeypatch.setattr(project_file, "read_marks", copied_back)
+    p.commit(lambda f: None)
+    monkeypatch.undo()
+    assert p.reload().find_scan("e0").marks == Marks(light=(0.002, 0.3), stated=True)
     p.commit(lambda f: None)
     assert p.reload().find_scan("e0").marks == Marks()
 
