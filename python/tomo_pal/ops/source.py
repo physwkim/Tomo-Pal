@@ -27,7 +27,7 @@ from tomo_pal.ops.registry import REGISTRY, series_file, series_meta
 from tomo_pal.project import Project
 
 Step = Literal["stack", "repeats"]
-OP = {"stack": "energy.stack", "repeats": "chem.repeats"}
+OP = {"stack": "energy.stack", "repeats": "chem.repeats"}  # in the order they are made
 PLACE = "chem.place"
 
 
@@ -79,10 +79,10 @@ def source(project: Project, series: str, step: str, table: tuple[int, int]) -> 
     _, grid = stacked(project, series)
     if step == "stack":
         return grid, ("stack",)
-    if series_meta(project, series, f"stack_{step}", REGISTRY[OP[step]].result) is None:
+    got = _record(project, series, step)
+    if got is None:
         raise Refused(f"series {series} has no stack of {OP[step]}: run it first")
-    path = step_path(project, series, step)
-    m = meta_of(path)
+    m, path = got
     _of_these(path, m, OP[step], series, grid, table)
     before, chain = source(project, series, m["source"], table)
     if tuple(m["source_stamp"]) != _stamp(before):
@@ -92,6 +92,19 @@ def source(project: Project, series: str, step: str, table: tuple[int, int]) -> 
         if tuple(stamp) != _stamp(placed):
             raise Refused(f"{path.name} averages {placed.name} as it was before: make it again with {OP[step]}")
     return path, (*chain, step)
+
+
+def _record(project: Project, series: str, step: str) -> tuple[dict, Path] | None:
+    """Step `step`'s record of series `series` and its file (`series_meta`);
+    None while there is none. Refused for one made from no step before it:
+    its chain would never reach energy.stack's."""
+    if series_meta(project, series, f"stack_{step}", REGISTRY[OP[step]].result) is None:
+        return None
+    path = step_path(project, series, step)
+    m = meta_of(path)
+    if m["source"] in OP and list(OP).index(m["source"]) >= list(OP).index(step):
+        raise Refused(f"{path.name} names the stack of {OP[m['source']]} as the one it was made from: make it again with {OP[step]}")
+    return m, path
 
 
 def repeat(project: Project, series: str, tag: str, table: tuple[int, int]) -> tuple[Path, dict]:
@@ -121,11 +134,11 @@ def reads(project: Project, series: str, step: str = "stack") -> list[str]:
     while step != "stack":
         if step not in OP:
             break  # a step of another build: its submit is refused (`source`)
-        path = step_path(project, series, step)
-        out.append(str(path))
-        if not path.is_file():
+        out.append(str(step_path(project, series, step)))
+        got = _record(project, series, step)
+        if got is None:
             break  # its submit is refused
-        m = meta_of(path)
+        m, _ = got
         for tag in m.get("repeats", {}):
             out += repeat_reads(project, series, tag)
         step = m["source"]

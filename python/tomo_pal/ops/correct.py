@@ -209,9 +209,8 @@ def valid_region(project: Project, series: str, stack: StackResult, voxel_um: fl
 def corrected_reads(project: Project, series: str) -> list[str]:
     """The files that reading series `series`' corrected stack reads or holds
     its record against."""
-    path = corrected_path(project, series)
-    step = source.meta_of(path).get("source", "stack") if path.is_file() else "stack"
-    return [*source.reads(project, series, step), str(path)]
+    got = series_meta(project, series, "stack_corrected", CorrectResult)
+    return [*source.reads(project, series, "stack" if got is None else got[0].source), str(corrected_path(project, series))]
 
 
 def _shift_reads(p: ShiftParams, project: Project) -> list[str]:

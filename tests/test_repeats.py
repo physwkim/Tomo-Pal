@@ -4,6 +4,7 @@ on its grid particle by particle (chem.place) and averaged voxel by voxel
 
 import json
 import os
+import re
 
 import h5py
 import numpy as np
@@ -17,7 +18,7 @@ from test_energy import _blob, _final, _frames, run
 from tomo_pal import Refused, dispatch
 from tomo_pal.ops import place, planeair, repeats, shiftfit, source
 from tomo_pal.ops.calibrate import CalParams, Setup
-from tomo_pal.ops.correct import CorrectParams, ShiftParams, _to_shift, corrected, valid_region
+from tomo_pal.ops.correct import CorrectParams, ShiftParams, _to_shift, corrected, corrected_path, corrected_reads, valid_region
 from tomo_pal.ops.curve import LIGHT
 from tomo_pal.ops.energy import Registered, _carried, _Reference, _stamp, register_path, stack_path
 from tomo_pal.ops.energy import stacked as stacked_of
@@ -308,6 +309,13 @@ def test_a_repeat_is_put_on_the_series_grid_particle_by_particle_and_averaged(st
     table, _ = _table(project, box)
     with pytest.raises(Refused, match="s_stack_repeats.h5 is of an earlier stack of series s: make it again with chem.repeats"):
         submit("chem.correct", source="repeats", table=table, overwrite=True)
+    # A record made from its own step's stack: the chain would never reach energy.stack's.
+    with h5py.File(art / "s_stack_repeats.h5", "r+") as f:
+        f.attrs["meta"] = json.dumps(json.loads(f.attrs["meta"]) | {"source": "repeats"})
+    said = "s_stack_repeats.h5 names the stack of chem.repeats as the one it was made from: make it again with chem.repeats"
+    for read in (lambda: source.reads(project, "s", "repeats"), lambda: source.source(project, "s", "repeats", (0, 0))):
+        with pytest.raises(Refused, match=f"^{re.escape(said)}$"):
+            read()
 
 
 @pytest.mark.slow
@@ -471,3 +479,16 @@ def test_a_record_of_a_step_this_build_lacks_is_refused(project, step):
         source.source(project, "s", step, (0, 0))
     # What a submit reads to be refused so: the stack's files alone.
     assert source.reads(project, "s", step) == source.reads(project, "s")
+
+
+def test_what_a_step_reads_is_told_by_its_own_files_alone(project):
+    for path, by, read in (
+        (corrected_path(project, "s"), "chem.correct's", lambda: corrected_reads(project, "s")),
+        (source.step_path(project, "s", "repeats"), "chem.repeats'", lambda: source.reads(project, "s", "repeats")),
+    ):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with h5py.File(path, "w") as f:
+            f.attrs["meta"] = "{"
+        said = f"{path} is not {by} file of series s: move it away, then make it again"
+        with pytest.raises(Refused, match=f"^{re.escape(said)}$"):
+            read()
