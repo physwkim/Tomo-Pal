@@ -1,6 +1,7 @@
 import json
 import multiprocessing as mp
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -10,7 +11,7 @@ import h5py
 import pytest
 import tomli_w
 
-from tomo_pal import Refused, _core, artifacts, launch, locks, scans
+from tomo_pal import Refused, _core, artifacts, dxchange, launch, locks, scans
 from tomo_pal import project as project_file
 from tomo_pal.project import RECIPE, Energy, Group, Marks, Project, Scan, ZBand
 
@@ -685,6 +686,28 @@ def test_a_project_an_earlier_version_kept_records_its_scans_marks_as_a_user_ope
     assert opened.data.find_scan("g").marks is None
     # Nothing left to read: opened again, it is not written.
     assert launch.existing(project.path).revision == opened.revision
+
+
+def test_a_scan_file_whose_marks_do_not_read_is_refused_by_their_readers_and_left_unread_by_an_open(project, monkeypatch):
+    from tomo_pal.ops import curve
+
+    with h5py.File(project.work_dir / "m.h5", "w") as f:
+        f.create_group("tomo_pal")
+    project.commit(lambda f: f.scan.append(Scan(tag="m", kind="fly", h5="m.h5", bin=2)))
+    data = tomllib.loads(project.path.read_text(encoding="utf-8"))
+    del data["scan"][0]["marks"]
+    project.path.write_text(tomli_w.dumps(data), encoding="utf-8")
+
+    def damaged(*_):  # h5py's, on a file whose attributes are cut short
+        raise RuntimeError("Error iterating over attributes (ran off end of input buffer while decoding)")
+
+    monkeypatch.setattr(dxchange, "attrs", damaged)
+    opened = launch.existing(project.path)
+    assert opened.data.find_scan("m").marks is None and opened.revision == project.revision
+    path = project.work_dir / "m.h5"
+    for read in (lambda: scans.marks(opened, opened.data.find_scan("m")), lambda: scans.moved_from(path), lambda: curve.lit_from(path)):
+        with pytest.raises(Refused, match=f"^{re.escape(str(path))} is not a scan's h5 file .Error iterating"):
+            read()
 
 
 def test_a_journal_an_earlier_version_left_puts_its_scans_back(project):

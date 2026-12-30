@@ -118,7 +118,7 @@ def _light_mark(path: Path) -> dict[str, Any] | None:
     try:
         with h5py.File(path, "r") as f:
             return dxchange.light_mark(f)
-    except (OSError, ValueError) as e:
+    except dxchange.UNREADABLE as e:
         raise Refused(f"{path} is not a scan's h5 file ({e})") from e
 
 

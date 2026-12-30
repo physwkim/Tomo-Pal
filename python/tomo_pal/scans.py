@@ -27,7 +27,7 @@ def moved_from(path: Path) -> str | None:
     try:
         with h5py.File(path, "r") as f:
             return dxchange.moved_from(f)
-    except (OSError, ValueError) as e:
+    except dxchange.UNREADABLE as e:
         # h5py's own names no file.
         raise Refused(f"{path} is not a scan's h5 file ({e})") from e
 
@@ -62,7 +62,7 @@ def known_marks(project: Project, s: Scan) -> Marks | None:
             return marks_of(f, dxchange.moved_from(f))
     except FileNotFoundError:  # gone since
         return None
-    except (OSError, ValueError) as e:
+    except dxchange.UNREADABLE as e:
         raise Refused(f"{path} is not a scan's h5 file ({e})") from e
 
 

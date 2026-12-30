@@ -364,7 +364,7 @@ def _marks(path: str | os.PathLike[str]) -> Marks | None:
             except ValueError:  # a mark no scan wrote
                 moved = None
             return marks_of(f, moved)
-    except (OSError, KeyError):  # gone, written meanwhile, or no HDF5 file
+    except dxchange.UNREADABLE:
         return None
 
 
