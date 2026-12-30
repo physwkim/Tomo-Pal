@@ -286,7 +286,7 @@ def test_no_op_writes_over_a_scan_another_scan_was_moved_from(energies, run_job)
     run(p, "energy.optics", magnification=25.0, optical_axis_px=(70.5, 30.5))
     run(p, "energy.reference", ref_ev=6000.0)
     run_job(p, "energy.apply", {"tag": "hi", "new_tag": "hi_m"})
-    assert (p.reload().find_scan("hi_m").made_from, p.data.find_scan("hi").made_from) == (["hi"], [])
+    assert (p.reload().find_scan("hi_m").marks.made_from, p.data.find_scan("hi").marks.made_from) == (["hi"], [])
     frames = scans.find(p, "hi")[1].read_bytes()
     curve = _curve(p, "lo", 60.5, *[np.zeros(4)] * 2)
     (hi, path), other = scans.find(p, "hi"), p.work_dir / "other.h5"
@@ -337,13 +337,13 @@ def test_a_scan_a_project_file_of_an_earlier_version_records_is_told_by_its_file
     run_job(p, "energy.apply", {"tag": "hi", "new_tag": "hi_m"})
     data = tomllib.loads(p.path.read_text(encoding="utf-8"))
     for s in data["scan"]:
-        del s["made_from"]
+        del s["marks"]
     p.path.write_text(tomli_w.dumps(data), encoding="utf-8")
     curve = _curve(p, "lo", 60.5, *[np.zeros(4)] * 2)
     with pytest.raises(Refused, match="scan hi keeps the frames hi_m was made from: name another scan"):
         run_job(p, "align.curve_apply", {"tag": "lo", "curve": curve, "new_tag": "hi", "overwrite": True})
     run(p, "energy.reference", ref_ev=6000.0)
-    assert {s.tag: s.made_from for s in p.reload().scan} == {"lo": [], "hi": [], "hi_m": ["hi"]}
+    assert {s.tag: s.marks.made_from for s in p.reload().scan} == {"lo": [], "hi": [], "hi_m": ["hi"]}
 
 
 class _Remake(OutputParams):

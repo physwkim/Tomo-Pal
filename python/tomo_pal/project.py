@@ -144,6 +144,17 @@ class Group(_Model):
     decisions: list[Decision] = []
 
 
+class Marks(_Model):
+    """What a scan file's marks say (`marks_of`)."""
+
+    # The scans its frames were made from, moved (energy.apply, the curve
+    # ops) or less the added light (energy.light); none: its own frames.
+    made_from: list[Tag] = []
+    # The fraction and keep energy.light took off them; "unreadable": a
+    # mark no scan wrote; None: none.
+    light: tuple[float, float] | Literal["unreadable"] | None = None
+
+
 class Scan(_Model):
     tag: Tag
     kind: Literal["step", "fly"]
@@ -161,19 +172,17 @@ class Scan(_Model):
     # volume recon.run last made of `h5`, or the one recon.adopt named. A
     # scan whose file is written again is a new entry, without one.
     final: str | None = None
-    # The scans its frames were made from, moved (energy.apply, the curve
-    # ops) or less the added light (energy.light), as its file's marks say
-    # where a commit read them, none for frames of its own; None before, in
-    # a file of an earlier version.
-    made_from: list[Tag] | None = None
+    # What its file's marks say, where a commit read them; None before, in a
+    # file of an earlier version.
+    marks: Marks | None = None
 
     @model_validator(mode="before")
     @classmethod
-    def _moves_alone(cls, data: Any) -> Any:
-        """A file from when the record held moves alone (moved_from): read
-        again from the scan's file at the next commit."""
-        if isinstance(data, dict) and "moved_from" in data:
-            data = {k: v for k, v in data.items() if k != "moved_from"}
+    def _earlier_marks(cls, data: Any) -> Any:
+        """A file from when the record kept less of the marks (moved_from,
+        made_from): read again from the scan's file at the next commit."""
+        if isinstance(data, dict) and data.keys() & {"moved_from", "made_from"}:
+            data = {k: v for k, v in data.items() if k not in ("moved_from", "made_from")}
         return data
 
 
@@ -345,22 +354,30 @@ def _of_center(group: dict[str, Any]) -> list[Any]:
     return [d for d in group.get("decisions", []) if isinstance(d, dict) and d.get("field") == "center_px"]
 
 
-def _made_from(path: str | os.PathLike[str]) -> list[str] | None:
-    """The project's scans scan file `path`'s marks say its frames were made
-    from (`Scan.made_from`); None: no file read there now."""
+def _marks(path: str | os.PathLike[str]) -> Marks | None:
+    """What scan file `path`'s marks say (`marks_of`), a move mark no scan
+    wrote naming none of the project's scans; None: no file read there now."""
     try:
         with h5py.File(path, "r") as f:
-            said = [_said(read, f) for read in (dxchange.moved_from, dxchange.lit_from)]
+            try:
+                moved = dxchange.moved_from(f)
+            except ValueError:  # a mark no scan wrote
+                moved = None
+            return marks_of(f, moved)
     except (OSError, KeyError):  # gone, written meanwhile, or no HDF5 file
         return None
-    return [t for t in said if t is not None and _is_tag(t)]
 
 
-def _said(read: Callable[[h5py.File], str | None], f: h5py.File) -> str | None:
+def marks_of(f: h5py.File, moved: str | None) -> Marks:
+    """What scan file `f`'s marks say, its move mark naming scan `moved`."""
     try:
-        return read(f)
-    except ValueError:  # a mark no scan wrote
-        return None
+        m = dxchange.light_mark(f)
+    except ValueError:  # a mark no scan wrote: what was taken off, and off which scan's frames, unknown
+        m, light = None, "unreadable"
+    else:
+        light = None if m is None else (float(m["fraction"]), float(m["keep"]))
+    lit = None if m is None else m["source"]
+    return Marks(made_from=[t for t in (moved, lit) if t is not None and _is_tag(t)], light=light)
 
 
 def _is_tag(name: str) -> bool:
@@ -483,8 +500,8 @@ class Project:
         for s in cur.scan:
             at = os.path.abspath(self.work_dir / s.h5)
             # A file this commit puts is read again, whatever the entry kept.
-            if s.made_from is None or at in put_:
-                s.made_from = _made_from(put_.get(at, at))
+            if s.marks is None or at in put_:
+                s.marks = _marks(put_.get(at, at))
         cur.project.revision += 1
         new = ProjectFile.model_validate(cur.model_dump())
         _refuse_one_name(was, new)

@@ -15,7 +15,7 @@ import numpy as np
 
 from tomo_pal import Refused, _core, dxchange
 from tomo_pal.artifacts import in_place
-from tomo_pal.project import Group, Project, ProjectFile, Scan
+from tomo_pal.project import Group, Marks, Project, ProjectFile, Scan, marks_of
 
 
 MOVED = dxchange.MOVED
@@ -32,33 +32,31 @@ def moved_from(path: Path) -> str | None:
         raise Refused(f"{path} is not a scan's h5 file ({e})") from e
 
 
-def made_from(path: Path) -> list[str]:
-    """The scans whose frames scan file `path`'s were made from: moved from
-    (`moved_from`) or less the added light (energy.light); none: the
-    original frames."""
-    try:
-        with h5py.File(path, "r") as f:
-            return [t for t in (dxchange.moved_from(f), dxchange.lit_from(f)) if t is not None]
-    except (OSError, ValueError) as e:
-        raise Refused(f"{path} is not a scan's h5 file ({e})") from e
-
-
 def refuse_made_from(project: Project, tag: str, writes: Collection[str] = ()) -> None:
     """Refused while another scan's frames were made from scan `tag`'s
-    (`Scan.made_from`), but for one of `writes`, which the same call makes
+    (`marks`), but for one of `writes`, which the same call makes
     again: each reads them again by `tag` to be made again (energy.apply,
     the curve ops, energy.light), so no call puts other frames there."""
-    made = [s.tag for s in project.reload().scan if s.tag != tag and s.tag not in writes and tag in _sources(project, s)]
+    made = [s.tag for s in project.reload().scan if s.tag != tag and s.tag not in writes and tag in marks(project, s).made_from]
     if made:
         raise Refused(f"scan {tag} keeps the frames {', '.join(made)} {'was' if len(made) == 1 else 'were'} made from: name another scan")
 
 
-def _sources(project: Project, s: Scan) -> list[str]:
-    if s.made_from is not None:
-        return s.made_from
-    # Recorded before the project file kept it, and not read at a commit since: its file's marks.
+def marks(project: Project, s: Scan) -> Marks:
+    """What scan `s`'s file's marks say (`Scan.marks`), as a commit read them;
+    else as they say now, refused for a move mark no scan wrote; none for a
+    file not there."""
+    if s.marks is not None:
+        return s.marks
+    # Recorded before the project file kept them, and not read at a commit since: its file's marks.
     path = project.work_dir / s.h5
-    return made_from(path) if path.is_file() else []
+    if not path.is_file():
+        return Marks()
+    try:
+        with h5py.File(path, "r") as f:
+            return marks_of(f, dxchange.moved_from(f))
+    except (OSError, ValueError) as e:
+        raise Refused(f"{path} is not a scan's h5 file ({e})") from e
 
 
 def find(project: Project, tag: str) -> tuple[Scan, Path]:

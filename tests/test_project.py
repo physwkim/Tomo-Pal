@@ -12,7 +12,7 @@ import tomli_w
 
 from tomo_pal import Refused, _core, artifacts, locks, scans
 from tomo_pal import project as project_file
-from tomo_pal.project import RECIPE, Energy, Group, Project, Scan, ZBand
+from tomo_pal.project import RECIPE, Energy, Group, Marks, Project, Scan, ZBand
 
 
 def test_a_new_project_starts_from_the_recipe_and_tomoxide_reads_it_so(project):
@@ -624,11 +624,11 @@ def test_a_scan_file_whose_mark_no_scan_wrote_is_made_from_none_of_the_projects(
     with h5py.File(project.work_dir / "m.h5", "w") as f:
         f.create_group("tomo_pal").attrs["curve"] = mark
     project.commit(lambda f: f.scan.append(Scan(tag="m", kind="fly", h5="m.h5", bin=2)))
-    assert project.reload().find_scan("m").made_from == []
+    assert project.reload().find_scan("m").marks == Marks()
     scans.refuse_made_from(project, "other")
     # Not yet recorded, as an earlier version left it: refused as no scan's file, not a crash.
     data = tomllib.loads(project.path.read_text(encoding="utf-8"))
-    del data["scan"][0]["made_from"]
+    del data["scan"][0]["marks"]
     project.path.write_text(tomli_w.dumps(data), encoding="utf-8")
     if "source" not in mark:  # one that names a source no tag is, as none of the project's
         with pytest.raises(Refused, match=r"m\.h5 is not a scan's h5 file \(its mark curve=.* names no scan\)"):
@@ -644,34 +644,37 @@ def test_a_commit_that_puts_a_scans_file_reads_its_source_again(project):
 
     marked(project.work_dir / "m.h5", "a")
     project.commit(lambda f: f.scan.append(Scan(tag="m", kind="fly", h5="m.h5", bin=2)))
-    assert project.reload().find_scan("m").made_from == ["a"]
+    assert project.reload().find_scan("m").marks.made_from == ["a"]
     marked(part := project.work_dir / "m.part", "b")
     project.commit(lambda f: setattr(f.find_scan("m"), "bin", 4), {project.work_dir / "m.h5": part})
-    assert project.reload().find_scan("m").made_from == ["b"]
+    assert project.reload().find_scan("m").marks.made_from == ["b"]
 
 
-def test_a_project_file_that_kept_moves_alone_is_read_again_from_the_scans_files(project):
+@pytest.mark.parametrize("kept", [{"moved_from": "a"}, {"made_from": ["a"]}])
+def test_a_project_file_that_kept_less_of_the_marks_is_read_again_from_the_scans_files(project, kept):
     with h5py.File(project.work_dir / "m.h5", "w") as f:
-        f.create_group("tomo_pal").attrs["curve"] = json.dumps({"source": "a"})
+        g = f.create_group("tomo_pal")
+        g.attrs["curve"] = json.dumps({"source": "a"})
+        g.create_group("added_light").attrs["added_light"] = json.dumps({"source": "b", "moved_from": "a", "fraction": 0.002, "keep": 0.3})
     project.commit(lambda f: f.scan.append(Scan(tag="m", kind="fly", h5="m.h5", bin=2)))
     data = tomllib.loads(project.path.read_text(encoding="utf-8"))
-    del data["scan"][0]["made_from"]
-    data["scan"][0]["moved_from"] = "a"
+    del data["scan"][0]["marks"]
+    data["scan"][0].update(kept)
     project.path.write_text(tomli_w.dumps(data), encoding="utf-8")
-    assert project.reload().find_scan("m").made_from is None
+    assert project.reload().find_scan("m").marks is None
     project.commit(lambda f: None)
-    assert project.reload().find_scan("m").made_from == ["a"]
+    assert project.reload().find_scan("m").marks == Marks(made_from=["a", "b"], light=(0.002, 0.3))
 
 
 def test_a_journal_an_earlier_version_left_puts_its_scans_back(project):
     with h5py.File(project.work_dir / "t.h5", "w") as f:
         f.create_group("tomo_pal")
     project.commit(lambda f: f.scan.append(Scan(tag="t", kind="fly", h5="t.h5", bin=2)))
-    found = project.reload().find_scan("t").model_dump(mode="json", exclude={"made_from"})
+    found = project.reload().find_scan("t").model_dump(mode="json", exclude={"marks"})
     project.commit(lambda f: setattr(f.find_scan("t"), "bin", 4))
-    # Its whole step found t at bin 2 and wrote it at bin 4, and was killed: neither its notes nor its file have made_from.
+    # Its whole step found t at bin 2 and wrote it at bin 4, and was killed: neither its notes nor its file have marks.
     data = tomllib.loads(project.path.read_text(encoding="utf-8"))
-    del data["scan"][0]["made_from"]
+    del data["scan"][0]["marks"]
     project.path.write_text(tomli_w.dumps(data), encoding="utf-8")
     project._undo([{"scans": {"t": found}}, {"scans": {"t": dict(found, bin=4)}}])
     assert project.reload().find_scan("t").bin == 2

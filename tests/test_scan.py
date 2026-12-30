@@ -15,7 +15,7 @@ from tomo_pal import project as project_file
 from tomo_pal.dispatch import import_lock_path
 from tomo_pal.ops import REGISTRY
 from tomo_pal.ops import scan as scan_ops
-from tomo_pal.project import Energy, Project, Scan
+from tomo_pal.project import Energy, Marks, Project, Scan
 
 STEP = unicodedata.normalize("NFD", "360도 step")
 STEP_RAW = f"{STEP}/S_N4_proj"
@@ -78,7 +78,7 @@ def test_import_writes_the_h5_and_commits_the_scan(project, raw, run_job):
         assert f["tomo_pal"].attrs["source"] == STEP_RAW
         assert f["tomo_pal"].attrs["frames_per_angle"] == 1
     assert Project(project.path).data.scan == [
-        Scan(tag="s", kind="step", raw=STEP_RAW, h5="h5/s_bin2.h5", bin=2, made_from=[])
+        Scan(tag="s", kind="step", raw=STEP_RAW, h5="h5/s_bin2.h5", bin=2, marks=Marks())
     ]
 
 

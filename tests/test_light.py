@@ -2,6 +2,7 @@
 projections and the flats (BL7C 2026-12-19), on planted answers."""
 
 import json
+import re
 import tracemalloc
 
 import h5py
@@ -14,6 +15,7 @@ from tomo_pal.ops import curve
 from tomo_pal.ops import light as lt
 from tomo_pal.ops import shiftfit
 from tomo_pal.ops.registry import REGISTRY
+from tomo_pal.project import Marks
 
 SHAPE = (48, 64)
 DARK = 100.0
@@ -195,7 +197,7 @@ def test_no_op_writes_over_the_scan_the_light_was_taken_off(series, run_job):  #
     # e1l's record names e1's frames as those it was made from: written over with another scan's, it would name frames it was not.
     p = series
     run_job(p, "energy.light", {"tag": "e1", "new_tag": "e1l", "fraction": 0.002})
-    assert (p.reload().find_scan("e1l").made_from, p.data.find_scan("e1").made_from) == (["e1"], [])
+    assert (p.reload().find_scan("e1l").marks, p.data.find_scan("e1").marks) == (Marks(made_from=["e1"], light=(0.002, 0.3)), Marks())
     e1 = p.data.find_scan("e1")
     for overwrite in (False, True):
         with pytest.raises(Refused, match="scan e1 keeps the frames e1l was made from: name another scan"):
@@ -230,7 +232,7 @@ def test_a_series_lit_at_some_energies_alone_is_not_registered(series, run_job):
         json.dumps({"source": "e0", "fraction": 0.002, "keep": True}),
     ],
 )
-def test_a_light_mark_no_scan_wrote_is_refused_as_no_scans_file(series, mark):
+def test_a_light_mark_no_scan_wrote_is_refused_where_the_light_is_read(series, mark):
     p = series
     path = scans.find(p, "e1")[1]
     with h5py.File(path, "r+") as f:
@@ -238,7 +240,21 @@ def test_a_light_mark_no_scan_wrote_is_refused_as_no_scans_file(series, mark):
     told = rf"{path} is not a scan's h5 file \(its mark added_light=.* names no scan\)"
     with pytest.raises(Refused, match=told):
         dispatch.validate(REGISTRY["energy.light"], {"tag": "e1", "new_tag": "e1l", "fraction": 0.002}, p)
-    with pytest.raises(Refused, match=told):
+    # As a commit that puts the file reads it: what was taken off is unknown, and no scan is said to be its source.
+    p.commit(lambda f: setattr(f.find_scan("e1"), "marks", None))
+    e1 = p.reload().find_scan("e1")
+    assert e1.marks == Marks(light="unreadable")
+    scans.refuse_made_from(p, "e0")
+    said = f"scan e1's file {e1.h5} has a light mark no scan wrote: what was taken off its frames is unknown"
+    with pytest.raises(Refused, match=f"^{re.escape(said)}$"):
+        dispatch.validate(REGISTRY["energy.register"], {"series": "s"}, p)
+
+
+def test_a_series_whose_scan_files_are_gone_is_told_its_light_by_the_project_file(series):
+    p = series
+    for t in TAGS:
+        scans.find(p, t)[1].unlink()
+    with pytest.raises(Refused, match="the reference energy is undecided"):
         dispatch.validate(REGISTRY["energy.register"], {"series": "s"}, p)
 
 

@@ -20,7 +20,7 @@ from scipy import ndimage
 from tomo_pal import Exists, Refused, _core, dxchange, scans, units
 from tomo_pal.artifacts import load_h5, save_h5, staged, written
 from tomo_pal.dispatch import Context, refuse_record
-from tomo_pal.ops.curve import CORRECTED, _apply_out, _centered, _light_mark, _moved_from, _refuse_corrected, _refuse_rederived, _shifts, _write_moved
+from tomo_pal.ops.curve import CORRECTED, _apply_out, _centered, _moved_from, _refuse_corrected, _refuse_rederived, _shifts, _write_moved
 from tomo_pal.ops.registry import OptInPath, OptOutPath, OutputParams, Params, Result, op, series_file, series_meta
 from tomo_pal.ops.scan import _import_lock, _put, _relative
 from tomo_pal.ops.volume import provenance, tilt_of
@@ -763,18 +763,14 @@ class _Reference:
         )
 
 
-def _light(project: Project, scan: Scan) -> tuple[float, float] | None:
-    """The fraction and keep energy.light took off scan `scan`'s frames;
-    None: no light was taken off them."""
-    m = _light_mark(scans.find(project, scan.tag)[1])
-    return None if m is None else (float(m["fraction"]), float(m["keep"]))
-
-
 def _refuse_mixed_light(project: Project, series: str, members: list[Scan]) -> None:
     """Refused unless every scan of series `series` had the same light taken
     off (energy.light) or none did: a step on some energies alone moves their
     white lines against the others' by as much as it corrects."""
-    took = {s.tag: _light(project, s) for s in members}
+    took = {s.tag: scans.marks(project, s).light for s in members}
+    for s in members:
+        if took[s.tag] == "unreadable":
+            raise Refused(f"scan {s.tag}'s file {s.h5} has a light mark no scan wrote: what was taken off its frames is unknown")
     if len(set(took.values())) > 1:
         said = ", ".join(f"{t} ({'none' if v is None else f'fraction {v[0]:g}, keep {v[1]:g}'})" for t, v in took.items())
         raise Refused(f"series {series}'s scans differ in the light taken off them: {said}: take the same off every energy with energy.light")

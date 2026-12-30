@@ -423,6 +423,7 @@ def test_a_repeat_of_another_place_or_with_other_light_is_refused(stacked, run_j
         run_job(project, "chem.place", {**base, "repeat": "else"})
     with h5py.File(project.work_dir / "else2.h5", "a") as f:
         f.require_group(f"tomo_pal/{LIGHT}").attrs[LIGHT] = '{"source": "else2_measured", "fraction": 0.002, "keep": 0.0}'
+    project.commit(lambda f: setattr(f.find_scan("else2"), "marks", None))
     with pytest.raises(Refused, match="series s and its repeat else's scans differ in the light taken off them: .*else2 .fraction 0.002"):
         again()
 
