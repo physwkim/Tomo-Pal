@@ -585,6 +585,16 @@ class Project:
             for t, old in noted[0].items()
             if (cur := _scans(now, [t])[t]) != old and any(n[t] == cur for n in noted)
         }
+        # Left as another wrote it since: what the file put back at its h5 says
+        # (None: read again), not what one the step put there said.
+        theirs = {
+            t: want
+            for t, old in noted[0].items()
+            if t not in mine
+            and (cur := _scans(now, [t])[t]) not in (None, old)
+            and Scan.model_validate(cur).marks
+            != (want := Scan.model_validate(old).marks if old is not None and old["h5"] == cur["h5"] else None)
+        }
 
         def back(f: ProjectFile) -> None:
             for t, old in mine.items():
@@ -595,8 +605,10 @@ class Project:
                     f.scan.append(Scan.model_validate(old))
                 else:
                     f.scan[f.scan.index(cur)] = Scan.model_validate(old)
+            for t, marks in theirs.items():
+                f.find_scan(t).marks = marks
 
-        if mine:
+        if mine or theirs:
             self._commit(back, {})
 
     def _read(self) -> ProjectFile:
