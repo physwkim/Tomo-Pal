@@ -764,15 +764,23 @@ class Project:
             for t, old in noted[0].items()
             if (cur := _scans(now, [t])[t]) != old and any(n[t] == cur for n in noted)
         }
-        # Left as another wrote it since: what the file put back at its h5 says
-        # (None: read again), not what one the step put there said.
+        # Left as another wrote it since, its marks maybe read from a file the
+        # step put: read again from the file at its h5 now, put back or
+        # another's; with none there, what the step found at that h5 (the
+        # record of a file gone before it), unless stated since.
+        def want(old: dict[str, Any] | None, cur: Scan) -> Marks | None:
+            if (self.work_dir / cur.h5).is_file():
+                return None
+            if cur.marks is not None and cur.marks.stated:
+                return cur.marks
+            return Scan.model_validate(old).marks if old is not None and old["h5"] == cur.h5 else None
+
         theirs = {
-            t: want
+            t: w
             for t, old in noted[0].items()
             if t not in mine
             and (cur := _scans(now, [t])[t]) not in (None, old)
-            and Scan.model_validate(cur).marks
-            != (want := Scan.model_validate(old).marks if old is not None and old["h5"] == cur["h5"] else None)
+            and (w := want(old, Scan.model_validate(cur))) != Scan.model_validate(cur).marks
         }
 
         def back(f: ProjectFile) -> None:

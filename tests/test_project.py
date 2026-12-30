@@ -446,7 +446,22 @@ def test_a_step_that_does_not_end_leaves_the_scans_another_wrote_since(project):
     assert [(s.tag, s.bin) for s in project.reload().scan] == [("a", 8), ("b", 2), ("n", 8)]
 
 
-def test_a_step_that_does_not_end_leaves_a_scan_another_wrote_since_with_the_marks_of_its_file_put_back(project):
+# A process that puts x.h5, its mark naming scan u, with a new entry for it.
+_PUTS_X = """
+import json, sys
+import h5py
+from tomo_pal.project import Project, Scan
+
+project = Project(sys.argv[1])
+mine = project.work_dir / "x.mine"
+with h5py.File(mine, "w") as f:
+    f.create_group("tomo_pal").attrs["curve"] = json.dumps({"source": "u"})
+project.commit(lambda f: f.scan.__setitem__(0, Scan(tag="x", kind="fly", h5="x.h5", bin=8)), {project.work_dir / "x.h5": mine})
+"""
+
+
+@pytest.mark.parametrize("theirs", ["an entry", "a file"])
+def test_a_step_that_does_not_end_leaves_a_scan_another_wrote_since_with_the_marks_of_the_file_there(project, theirs):
     def marked(path, source):
         with h5py.File(path, "w") as f:
             f.create_group("tomo_pal").attrs["curve"] = json.dumps({"source": source})
@@ -459,10 +474,14 @@ def test_a_step_that_does_not_end_leaves_a_scan_another_wrote_since_with_the_mar
         marked(part, "t")
         project.commit(lambda f: f.scan.__setitem__(0, Scan(tag="x", kind="fly", h5="x.h5", bin=4)), {x: part})
         assert project.reload().find_scan("x").marks == Marks(made_from=["t"])
-        other.commit(lambda f: setattr(f.find_scan("x"), "bin", 8))
+        if theirs == "an entry":
+            other.commit(lambda f: setattr(f.find_scan("x"), "bin", 8))
+        else:
+            # Another process's: recover leaves it where it is.
+            subprocess.run([sys.executable, "-c", _PUTS_X, str(project.path)], check=True)
         raise KeyError
-    s = project.reload().find_scan("x")
-    assert (s.bin, s.marks, scans.moved_from(x)) == (8, Marks(made_from=["s"]), "s")
+    s, source = project.reload().find_scan("x"), "s" if theirs == "an entry" else "u"
+    assert (s.bin, s.marks, scans.moved_from(x)) == (8, Marks(made_from=[source]), source)
 
 
 def test_invalid_mutation_is_rejected(project):
