@@ -239,7 +239,7 @@ def test_a_light_mark_no_scan_wrote_is_refused_where_the_light_is_read(series, m
     path = scans.find(p, "e1")[1]
     with h5py.File(path, "r+") as f:
         dxchange.record(f, lt.LIGHT, write=True).attrs[lt.LIGHT] = mark
-    told = rf"{path} is not a scan's h5 file \(its mark added_light=.* names no scan\)"
+    told = rf"{re.escape(str(path))} is not a scan's h5 file \(its mark added_light=.* names no scan\)"
     with pytest.raises(Refused, match=told):
         dispatch.validate(REGISTRY["energy.light"], {"tag": "e1", "new_tag": "e1l", "fraction": 0.002}, p)
     # As a commit that puts the file reads it: what was taken off is unknown, and no scan is said to be its source.
