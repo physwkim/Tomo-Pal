@@ -1204,7 +1204,8 @@ def test_cli_runs_a_gpu_job_on_the_shells_gpu_else_the_picked_one(project):
     pool = sorted(shown[:2])
     project.commit(lambda f: setattr(f.gpu, "cards", pool))
     env = {k: v for k, v in os.environ.items() if k != "TOMOXIDE_CUDA_DEVICES"}
-    for shell, gpu in [({}, pool[0]), ({"TOMOXIDE_CUDA_DEVICES": "1"}, shown[1])]:
+    # The shell's names the pool's other card, whichever device CUDA makes it.
+    for shell, gpu in [({}, pool[0]), ({"TOMOXIDE_CUDA_DEVICES": str(shown.index(pool[1]))}, pool[1])]:
         p = subprocess.run([*cli(project), "test.gpu_steps", "-"], input='{"n": 1, "overwrite": true}',
                            env={**env, **shell}, capture_output=True, text=True)
         assert p.returncode == 0, p.stderr
