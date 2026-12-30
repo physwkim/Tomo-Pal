@@ -857,6 +857,17 @@ def test_marks_are_kept_by_the_file_the_reader_read_not_the_one_it_was_asked_by(
     assert project_file.read_marks([swap])[swap].marks == Marks(made_from=["old"])
 
 
+def test_a_scan_file_that_changes_each_time_it_is_read_is_left_unread(project, monkeypatch):
+    reads = project.work_dir / "reads"
+    monkeypatch.setattr(project_file, "READER", [*READER, str(reads)])
+    churn = project.work_dir / "churn.h5"
+    with h5py.File(churn, "w") as f:
+        f.create_group("tomo_pal").attrs["curve"] = json.dumps({"source": "s"})
+    for _ in range(2):
+        assert project_file.read_marks([churn])[churn] == project_file.Read(None, "it changed each time its marks were read")
+    assert reads.read_text(encoding="utf-8").splitlines() == ["start", str(churn)] * 2
+
+
 @pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="POSIX modes, as a user they bind")
 def test_a_scan_file_made_readable_is_read_again(project):
     path = project.work_dir / "m.h5"

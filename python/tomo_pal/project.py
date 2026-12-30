@@ -545,30 +545,30 @@ def _reader(paths: list[Path]) -> list[tuple[Read, Any]]:
 def _found(path: str) -> dict[str, Any]:
     """What reading scan file `path`'s marks finds (`Read`), as the reader
     process tells it, with the stat (`_key`) of the file it read; None where
-    none was there or it changed as it was read."""
+    none was there. One that changes as it is read is read again, once."""
     gone = {"marks": None, "why": None, "stat": None}
-    try:
-        st = os.stat(path)
-    except (FileNotFoundError, NotADirectoryError):  # gone since
-        return gone
-    except OSError as e:
-        return {**gone, "why": str(e)}
-    try:
-        with h5py.File(path, "r") as f:
-            try:
-                moved, why = dxchange.moved_from(f), None
-            except ValueError as e:  # a mark no scan wrote
-                moved, why = None, str(e)
-            got = {"marks": marks_of(f, moved).model_dump(mode="json"), "why": why}
-    except FileNotFoundError:  # gone since
-        return gone
-    except dxchange.UNREADABLE as e:
-        got = {"marks": None, "why": str(e)}
-    try:
-        same = _key(path, os.stat(path)) == _key(path, st)
-    except OSError:
-        same = False
-    return {**got, "stat": list(_key(path, st)[1:]) if same else None}
+    for _ in range(2):
+        try:
+            st = os.stat(path)
+        except (FileNotFoundError, NotADirectoryError):  # gone since
+            return gone
+        except OSError as e:
+            return {**gone, "why": str(e)}
+        try:
+            with h5py.File(path, "r") as f:
+                try:
+                    moved, why = dxchange.moved_from(f), None
+                except ValueError as e:  # a mark no scan wrote
+                    moved, why = None, str(e)
+                got = {"marks": marks_of(f, moved).model_dump(mode="json"), "why": why}
+        except FileNotFoundError:  # gone since
+            return gone
+        except dxchange.UNREADABLE as e:
+            got = {"marks": None, "why": str(e)}
+        with suppress(OSError):
+            if _key(path, os.stat(path)) == _key(path, st):
+                return {**got, "stat": list(_key(path, st)[1:])}
+    return {**gone, "why": "it changed each time its marks were read"}
 
 
 def _serve() -> None:
