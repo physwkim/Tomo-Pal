@@ -381,6 +381,20 @@ def test_a_placed_repeat_asks_for_no_registration_of_its_own(stacked, run_job): 
 
 
 @pytest.mark.slow
+def test_a_series_whose_scan_files_went_before_their_light_was_recorded_has_its_repeat_placed_naming_them(stacked, run_job):  # noqa: F811
+    # Placing reads the repeat's projections and the reference's (what every projection saw); the series' others were read as it was registered.
+    project, box = stacked
+    table, _ = _table(project, box)
+    _measured_again(project, "again", LAYER, BEAD)
+    own = [s.tag for s in sorted(project.reload().scan, key=lambda s: s.energy_ev) if s.series == "s" and s.energy_ev != 8350.0]
+    for t in own:
+        (project.work_dir / project.data.find_scan(t).h5).unlink()
+    project.commit(lambda f: [setattr(f.find_scan(t), "marks", None) for t in own])
+    r = run_job(project, "chem.place", {"series": "s", "table": table, "z_margin_um": 0.0, "repeat": "again"})
+    assert r.light_taken_as_none == own
+
+
+@pytest.mark.slow
 def test_three_measurements_agree_and_one_reconstructed_at_another_grey_does_not(stacked, run_job, monkeypatch):  # noqa: F811
     project, box = stacked
     table, lab = _table(project, box)

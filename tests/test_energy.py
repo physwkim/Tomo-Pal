@@ -462,6 +462,22 @@ def _decided(project):
 
 
 @pytest.mark.slow
+def test_a_series_whose_scan_files_went_before_their_light_was_recorded_registers_naming_them(energies, run_job):
+    p = energies
+    run(p, "energy.reference", ref_ev=6000.0)
+    _decided(p)
+    _final(p, "lo", _sample(seed=1))
+    _final(p, "hi", _sample((1.33, -2.71, 4.18), seed=2))
+    # As an earlier version left the project file, and the projections deleted after the reconstruction.
+    data = tomllib.loads(p.path.read_text(encoding="utf-8"))
+    for s in data["scan"]:
+        del s["marks"]
+        (p.work_dir / s["h5"]).unlink()
+    p.path.write_text(tomli_w.dumps(data), encoding="utf-8")
+    assert run_job(p, "energy.register", {"series": "s"}).light_taken_as_none == ["lo", "hi"]
+
+
+@pytest.mark.slow
 def test_each_energys_final_volume_registers_to_the_references_moved_turned_and_magnified(energies, run_job):
     p = energies
     run(p, "energy.reference", ref_ev=6000.0)

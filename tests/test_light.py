@@ -3,11 +3,13 @@ projections and the flats (BL7C 2026-12-19), on planted answers."""
 
 import json
 import re
+import tomllib
 import tracemalloc
 
 import h5py
 import numpy as np
 import pytest
+import tomli_w
 from pydantic import ValidationError
 
 from tomo_pal import Exists, Refused, dispatch, dxchange, scans
@@ -255,6 +257,26 @@ def test_a_series_whose_scan_files_are_gone_is_told_its_light_by_the_project_fil
     for t in TAGS:
         scans.find(p, t)[1].unlink()
     with pytest.raises(Refused, match="the reference energy is undecided"):
+        dispatch.validate(REGISTRY["energy.register"], {"series": "s"}, p)
+
+
+def _unrecorded(p):
+    """The project file as an earlier version left it: no scan's marks recorded."""
+    data = tomllib.loads(p.path.read_text(encoding="utf-8"))
+    for s in data["scan"]:
+        del s["marks"]
+    p.path.write_text(tomli_w.dumps(data), encoding="utf-8")
+
+
+def test_a_member_whose_light_no_commit_recorded_and_whose_file_is_gone_is_named_so(series, run_job):
+    p = series
+    run_job(p, "energy.light", {"tag": "e1", "new_tag": "e1l", "fraction": 0.002})
+    _unrecorded(p)
+    for t in ("e0", "e2", "e3"):
+        scans.find(p, t)[1].unlink()
+    gone = "not recorded, its file gone"
+    said = f"series s's scans differ in the light taken off them: e0 ({gone}), e1l (fraction 0.002, keep 0.3), e2 ({gone}), e3 ({gone}):"
+    with pytest.raises(Refused, match=f"^{re.escape(said)}"):
         dispatch.validate(REGISTRY["energy.register"], {"series": "s"}, p)
 
 

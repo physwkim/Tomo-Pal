@@ -441,6 +441,7 @@ class RegisterResult(Result):
     z: tuple[int, int]  # the slices registered, inclusive
     lattice: tuple[tuple[float, float], tuple[float, float], tuple[float, float]]  # (z, y, x) voxels its first and last points lie at
     scans: list[Registered]  # in energy order; dataset `field` holds each one's [3 (x, y, z), z, y, x] voxels
+    light_taken_as_none: list[str] = []  # scans whose light no commit recorded, their files gone (`scans.unrecorded`)
 
 
 def register_path(project: Project, series: str) -> Path:
@@ -772,7 +773,11 @@ def _refuse_mixed_light(project: Project, series: str, members: list[Scan]) -> N
         if took[s.tag] == "unreadable":
             raise Refused(f"scan {s.tag}'s file {s.h5} has a light mark no scan wrote: what was taken off its frames is unknown")
     if len(set(took.values())) > 1:
-        said = ", ".join(f"{t} ({'none' if v is None else f'fraction {v[0]:g}, keep {v[1]:g}'})" for t, v in took.items())
+        gone = {s.tag for s in members if scans.unrecorded(project, s)}
+        said = ", ".join(
+            f"{t} ({'not recorded, its file gone' if t in gone else 'none' if v is None else f'fraction {v[0]:g}, keep {v[1]:g}'})"
+            for t, v in took.items()
+        )
         raise Refused(f"series {series}'s scans differ in the light taken off them: {said}: take the same off every energy with energy.light")
 
 
@@ -896,6 +901,7 @@ def register(ctx: Context, p: RegisterParams) -> RegisterResult:
         z=z,
         lattice=reference.lattice,
         scans=[e for e, _ in out],
+        light_taken_as_none=[s.tag for s in members if scans.unrecorded(ctx.project, s)],
         artifacts=[str(register_path(ctx.project, p.series))],
     )
     save_h5(r.artifacts[0], r.model_dump(mode="json", exclude={"artifacts"}), field=np.stack([k for _, k in out]))

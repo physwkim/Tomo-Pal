@@ -84,6 +84,7 @@ class PlaceResult(CalResult):
     breaks_ev: list[float]  # the energies before which the whole layer jumped against the series: the lines break there
     sources: dict[str, int]  # shifts over the energies, by where they came from (repeats.SOURCES)
     covered: float  # share of the labelled voxels the repeat measured at every energy
+    light_taken_as_none: list[str] = []  # scans of either series whose light no commit recorded, their files gone (`scans.unrecorded`)
 
 
 def _recipe(path: Path) -> dict | None:
@@ -304,6 +305,7 @@ def place(ctx: Context, p: PlaceParams) -> PlaceResult:
                 breaks_ev=[float(s.E[i]) for i in at],
                 sources={name: int((src == k).sum()) for k, name in repeats.SOURCES.items()},
                 covered=float(covered[s.lab > 0].mean()),
+                light_taken_as_none=[t.tag for t in (*map(ctx.project.data.find_scan, (e.tag for e in r.scans)), *again) if scans.unrecorded(ctx.project, t)],
                 artifacts=[str(dest)],
             )
             write_record(
