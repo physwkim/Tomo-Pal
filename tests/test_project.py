@@ -6,6 +6,7 @@ import subprocess
 import sys
 import threading
 import tomllib
+from pathlib import Path
 
 import h5py
 import pytest
@@ -14,6 +15,8 @@ import tomli_w
 from tomo_pal import Refused, _core, artifacts, dxchange, launch, locks, scans
 from tomo_pal import project as project_file
 from tomo_pal.project import RECIPE, Energy, Group, Marks, Project, Scan, ZBand
+
+READER = [sys.executable, str(Path(__file__).with_name("marks_reader.py"))]
 
 
 def test_a_new_project_starts_from_the_recipe_and_tomoxide_reads_it_so(project):
@@ -744,6 +747,7 @@ def test_a_scan_file_whose_marks_do_not_read_is_refused_by_their_readers_and_lef
             raise RuntimeError("Error iterating over attributes (ran off end of input buffer while decoding)")
 
         monkeypatch.setattr(dxchange, "attrs", damaged)
+        monkeypatch.setattr(project_file, "READER", [*READER, str(project.work_dir / "reads"), "cut"])
         said = "Error iterating"
     else:
         with h5py.File(project.work_dir / "m.h5", "a") as f:
@@ -756,6 +760,51 @@ def test_a_scan_file_whose_marks_do_not_read_is_refused_by_their_readers_and_lef
     for read in (lambda: scans.marks(opened, opened.data.find_scan("m")), lambda: scans.moved_from(path), lambda: curve.lit_from(path)):
         with pytest.raises(Refused, match=f"^{re.escape(str(path))} is not a scan's h5 file .{said}"):
             read()
+
+
+def test_a_scan_file_that_kills_or_hangs_the_reader_of_marks_is_left_unread_and_told_to_be_moved(project, monkeypatch, capsys):
+    reads = project.work_dir / "reads"
+    monkeypatch.setattr(project_file, "READER", [*READER, str(reads)])
+    monkeypatch.setattr(project_file, "READ_S", 2.0)
+    tags = ["a", "crash", "b", "hang", "c"]
+    for t in tags:
+        with h5py.File(project.work_dir / f"{t}.h5", "w") as f:
+            f.create_group("tomo_pal").attrs["curve"] = json.dumps({"source": "s"})
+    project.commit(lambda f: f.scan.extend(Scan(tag=t, kind="fly", h5=f"{t}.h5", bin=2) for t in tags))
+    assert not reads.exists()
+    data = tomllib.loads(project.path.read_text(encoding="utf-8"))
+    for s in data["scan"]:
+        del s["marks"]
+    project.path.write_text(tomli_w.dumps(data), encoding="utf-8")
+    opened = launch.existing(project.path)
+    assert [opened.data.find_scan(t).marks for t in tags] == [Marks(made_from=["s"]), None, Marks(made_from=["s"]), None, Marks(made_from=["s"])]
+    err = capsys.readouterr().err
+    for t, how in (("crash", "was killed by signal 11" if os.name == "posix" else "ended with status 3"), ("hang", "gave no answer in 2 s")):
+        path = project.work_dir / f"{t}.h5"
+        assert f"{path}: the reader of its marks {how}" in err
+        with pytest.raises(Refused, match=rf"^{re.escape(str(path))} is not a scan's h5 file \(the reader of its marks {how}.*: move it away\)$"):
+            scans.marks(opened, opened.data.find_scan(t))
+    # Read once each by this process, the two that stopped it too.
+    opened.commit(lambda f: None)
+    assert reads.read_text(encoding="utf-8").splitlines() == [str(project.work_dir / f"{t}.h5") for t in tags]
+
+
+def test_a_reader_of_marks_that_does_not_start_leaves_them_unread(project, monkeypatch):
+    with h5py.File(project.work_dir / "m.h5", "w") as f:
+        f.create_group("tomo_pal").attrs["curve"] = json.dumps({"source": "s"})
+    project.commit(lambda f: f.scan.append(Scan(tag="m", kind="fly", h5="m.h5", bin=2)))
+    data = tomllib.loads(project.path.read_text(encoding="utf-8"))
+    del data["scan"][0]["marks"]
+    project.path.write_text(tomli_w.dumps(data), encoding="utf-8")
+    with monkeypatch.context() as m:
+        m.setattr(project_file, "READER", [str(project.work_dir / "none")])
+        opened = launch.existing(project.path)
+        assert opened.data.find_scan("m").marks is None
+        with pytest.raises(Refused, match=r"m\.h5 is not a scan's h5 file \(the reader of its marks did not start \("):
+            scans.marks(opened, opened.data.find_scan("m"))
+        opened.commit(lambda f: setattr(f.find_scan("m"), "bin", 4))
+    opened.commit(lambda f: None)
+    assert opened.reload().find_scan("m").marks == Marks(made_from=["s"])
 
 
 def test_a_journal_an_earlier_version_left_puts_its_scans_back(project):

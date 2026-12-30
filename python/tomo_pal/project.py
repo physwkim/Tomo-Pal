@@ -6,14 +6,20 @@ Every write goes through `Project.commit`.
 
 from __future__ import annotations
 
+import ctypes
 import glob
 import hashlib
+import json
 import os
+import queue
+import stat
+import subprocess
 import sys
+import threading
 import tomllib
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
-from typing import Annotated, Any, Callable, Iterable, Iterator, Literal, Mapping
+from typing import Annotated, Any, Callable, Iterable, Iterator, Literal, Mapping, NamedTuple
 
 import h5py
 import tomli_w
@@ -369,6 +375,131 @@ def _marks(path: str | os.PathLike[str]) -> Marks | None:
         return None
 
 
+class Read(NamedTuple):
+    """What reading a scan file's marks apart (`read_marks`) found."""
+
+    marks: Marks | None  # as `_marks` takes them; None: none read
+    # Why a reader that takes them as they are refuses them: a move mark no
+    # scan wrote, a file unreadable or one that stopped the reader; None: none.
+    why: str | None
+
+
+# How long the reader of marks may take over one scan file before it is taken for hung.
+READ_S = 30.0
+# The process `read_marks` reads in: `_serve`.
+READER = [sys.executable, "-m", "tomo_pal.project"]
+# Each file `read_marks` read in this process, by its path and stat, while it is unchanged.
+_READ: dict[tuple[str, int, int, int], Read] = {}
+
+
+def read_marks(paths: Iterable[Path]) -> dict[Path, Read]:
+    """What reading the marks of each of scan files `paths` finds, read in a
+    process of their own: h5py on a damaged file can kill or hang the one it
+    runs in. A file that does is told to be moved away, and is not read
+    again by this process until it changes."""
+    out: dict[Path, Read] = {}
+    todo: dict[Path, tuple[str, int, int, int]] = {}
+    for p in paths:
+        try:
+            st = os.stat(p)
+        except OSError:
+            st = None
+        if st is None or not stat.S_ISREG(st.st_mode):
+            out[p] = Read(None, None)
+        elif (key := (os.path.abspath(p), st.st_ino, st.st_size, st.st_mtime_ns)) in _READ:
+            out[p] = _READ[key]
+        else:
+            todo[p] = key
+    rest = list(todo)
+    while rest:
+        try:
+            got = _reader(rest)
+        except OSError as e:  # unread, and read again at the next ask
+            out.update((p, Read(None, f"the reader of its marks did not start ({e})")) for p in rest)
+            break
+        for p, r in zip(rest, got):
+            out[p] = _READ[todo[p]] = r
+        rest = rest[len(got) :]
+    return out
+
+
+def _reader(paths: list[Path]) -> list[Read]:
+    """What one reader process finds of `paths`, up to and with the one it
+    stopped on, if any."""
+    proc = subprocess.Popen(
+        READER,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+        encoding="utf-8",
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    lines: queue.Queue[str | None] = queue.Queue()
+
+    def feed() -> None:
+        with suppress(OSError):  # the reader stopped
+            for p in paths:
+                proc.stdin.write(json.dumps(str(p)) + "\n")
+            proc.stdin.close()
+
+    def drain() -> None:
+        for line in proc.stdout:
+            lines.put(line)
+        lines.put(None)
+
+    for f in (feed, drain):
+        threading.Thread(target=f, daemon=True).start()
+    got: list[Read] = []
+    try:
+        for p in paths:
+            try:
+                line = lines.get(timeout=READ_S)
+            except queue.Empty:
+                how = f"gave no answer in {READ_S:g} s"
+            else:
+                if line is not None:
+                    d = json.loads(line)
+                    got.append(Read(None if d["marks"] is None else Marks.model_validate(d["marks"]), d["why"]))
+                    continue
+                rc = proc.wait()
+                how = f"was killed by signal {-rc}" if rc < 0 else f"ended with status {rc}"
+            why = f"the reader of its marks {how}: move it away"
+            print(f"{p}: {why}", file=sys.stderr)
+            got.append(Read(None, why))
+            break
+    finally:
+        proc.kill()
+        proc.wait()
+    return got
+
+
+def _found(path: str) -> dict[str, Any]:
+    """What reading scan file `path`'s marks finds (`Read`), as the reader
+    process tells it."""
+    try:
+        with h5py.File(path, "r") as f:
+            try:
+                moved, why = dxchange.moved_from(f), None
+            except ValueError as e:  # a mark no scan wrote
+                moved, why = None, str(e)
+            return {"marks": marks_of(f, moved).model_dump(mode="json"), "why": why}
+    except FileNotFoundError:  # gone since
+        return {"marks": None, "why": None}
+    except dxchange.UNREADABLE as e:
+        return {"marks": None, "why": str(e)}
+
+
+def _serve() -> None:
+    """The reader process: for each path its stdin names, a line of what
+    reading its marks finds."""
+    if os.name == "nt":
+        # No fault dialog to hang on: the parent names the file that stopped it.
+        ctypes.windll.kernel32.SetErrorMode(0x0001 | 0x0002)  # SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX
+    for line in sys.stdin:
+        print(json.dumps(_found(json.loads(line))), flush=True)
+
+
 def marks_of(f: h5py.File, moved: str | None) -> Marks:
     """What scan file `f`'s marks say, its move mark naming scan `moved`."""
     try:
@@ -450,7 +581,8 @@ class Project:
         runs, which may be an earlier version's that refuses a file holding
         them. Jobs and checks construct `Project`."""
         project = cls(path)
-        if any(s.marks is None and _marks(project.work_dir / s.h5) is not None for s in project.data.scan) and not _job_runs(project):
+        found = read_marks(project.work_dir / s.h5 for s in project.data.scan if s.marks is None)
+        if any(r.marks is not None for r in found.values()) and not _job_runs(project):
             try:
                 project.commit(lambda f: None)
             except OSError as e:
@@ -514,11 +646,20 @@ class Project:
         was = cur.model_copy(deep=True)
         mutation(cur)
         put_ = {os.path.abspath(k): v for k, v in files.items()}
+        # Unread before it: read apart, as a file no op of this commit read may be damaged.
+        unread = {os.path.abspath(self.work_dir / s.h5) for s in was.scan if s.marks is None}
+        found = read_marks(
+            Path(at)
+            for s in cur.scan
+            if s.marks is None and (at := os.path.abspath(self.work_dir / s.h5)) in unread and at not in put_
+        )
         for s in cur.scan:
             at = os.path.abspath(self.work_dir / s.h5)
             # A file this commit puts is read again, whatever the entry kept.
-            if s.marks is None or at in put_:
-                s.marks = _marks(put_.get(at, at))
+            if at in put_:
+                s.marks = _marks(put_[at])
+            elif s.marks is None:
+                s.marks = found[Path(at)].marks if Path(at) in found else _marks(at)
         cur.project.revision += 1
         new = ProjectFile.model_validate(cur.model_dump())
         _refuse_one_name(was, new)
@@ -673,3 +814,7 @@ def _write(path: Path, data: ProjectFile) -> None:
         os.fsync(dfd)
     finally:
         os.close(dfd)
+
+
+if __name__ == "__main__":
+    _serve()
