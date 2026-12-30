@@ -693,12 +693,11 @@ class Project:
         was = cur.model_copy(deep=True)
         mutation(cur)
         put_ = {os.path.abspath(k): v for k, v in files.items()}
-        # Unread before it: read apart, as a file no op of this commit read may be damaged.
-        unread = {os.path.abspath(self.work_dir / s.h5) for s in was.scan if marks_unread(s, self.work_dir)}
+        # Read apart but what this commit puts, which this process wrote: any other may be damaged.
         found = read_marks(
             Path(at)
             for s in cur.scan
-            if marks_unread(s, self.work_dir) and (at := os.path.abspath(self.work_dir / s.h5)) in unread and at not in put_
+            if marks_unread(s, self.work_dir) and (at := os.path.abspath(self.work_dir / s.h5)) not in put_
         )
         for s in cur.scan:
             at = os.path.abspath(self.work_dir / s.h5)
@@ -706,7 +705,7 @@ class Project:
             if at in put_:
                 s.marks = _marks(put_[at])
             elif marks_unread(s, self.work_dir):
-                s.marks = found[Path(at)].marks if Path(at) in found else _marks(at)
+                s.marks = found[Path(at)].marks
         cur.project.revision += 1
         new = ProjectFile.model_validate(cur.model_dump())
         _refuse_one_name(was, new)

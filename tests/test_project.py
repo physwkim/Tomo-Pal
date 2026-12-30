@@ -19,6 +19,16 @@ from tomo_pal.project import RECIPE, Energy, Group, Marks, Project, Scan, ZBand
 READER = [sys.executable, str(Path(__file__).with_name("marks_reader.py"))]
 
 
+def _unread(project):
+    """The project file as an earlier version left it, no scan's marks
+    recorded, to a process that has read none of its scan files."""
+    data = tomllib.loads(project.path.read_text(encoding="utf-8"))
+    for s in data["scan"]:
+        s.pop("marks", None)
+    project.path.write_text(tomli_w.dumps(data), encoding="utf-8")
+    project_file._READ.clear()
+
+
 def test_a_new_project_starts_from_the_recipe_and_tomoxide_reads_it_so(project):
     assert project.data.recon == RECIPE
     c = json.loads(_core.recipe_config(json.dumps(project.data.recon)))
@@ -757,9 +767,7 @@ def test_a_scan_file_whose_marks_do_not_read_is_refused_by_their_readers_and_lef
     with h5py.File(project.work_dir / "m.h5", "w") as f:
         f.create_group("tomo_pal")
     project.commit(lambda f: f.scan.append(Scan(tag="m", kind="fly", h5="m.h5", bin=2)))
-    data = tomllib.loads(project.path.read_text(encoding="utf-8"))
-    del data["scan"][0]["marks"]
-    project.path.write_text(tomli_w.dumps(data), encoding="utf-8")
+    _unread(project)
     if damage == "cut short":
 
         def damaged(*_):  # h5py's, on a file whose attributes are cut short
@@ -782,19 +790,15 @@ def test_a_scan_file_whose_marks_do_not_read_is_refused_by_their_readers_and_lef
 
 
 def test_a_scan_file_that_kills_or_hangs_the_reader_of_marks_is_left_unread_and_told_to_be_moved(project, monkeypatch, capsys):
-    reads = project.work_dir / "reads"
-    monkeypatch.setattr(project_file, "READER", [*READER, str(reads)])
-    monkeypatch.setattr(project_file, "READ_S", 2.0)
     tags = ["a", "crash", "b", "hang", "c"]
     for t in tags:
         with h5py.File(project.work_dir / f"{t}.h5", "w") as f:
             f.create_group("tomo_pal").attrs["curve"] = json.dumps({"source": "s"})
     project.commit(lambda f: f.scan.extend(Scan(tag=t, kind="fly", h5=f"{t}.h5", bin=2) for t in tags))
-    assert not reads.exists()
-    data = tomllib.loads(project.path.read_text(encoding="utf-8"))
-    for s in data["scan"]:
-        del s["marks"]
-    project.path.write_text(tomli_w.dumps(data), encoding="utf-8")
+    _unread(project)
+    reads = project.work_dir / "reads"
+    monkeypatch.setattr(project_file, "READER", [*READER, str(reads)])
+    monkeypatch.setattr(project_file, "READ_S", 2.0)
     opened = launch.existing(project.path)
     assert [opened.data.find_scan(t).marks for t in tags] == [Marks(made_from=["s"]), None, Marks(made_from=["s"]), None, Marks(made_from=["s"])]
     err = capsys.readouterr().err
@@ -809,18 +813,35 @@ def test_a_scan_file_that_kills_or_hangs_the_reader_of_marks_is_left_unread_and_
     assert reads.read_text(encoding="utf-8").splitlines() == ["start", *at[:2], "start", *at[2:4], "start", at[4]]
 
 
-def test_the_marks_of_many_unread_scan_files_are_read_by_one_reader(project, monkeypatch):
+def test_a_commit_reads_apart_the_marks_of_a_scan_file_it_does_not_put(project, monkeypatch):
     reads = project.work_dir / "reads"
     monkeypatch.setattr(project_file, "READER", [*READER, str(reads)])
+    crash = project.work_dir / "crash.h5"
+    with h5py.File(crash, "w") as f:
+        f.create_group("tomo_pal")
+    project.commit(lambda f: f.scan.append(Scan(tag="x", kind="fly", h5="crash.h5", bin=2)))
+    assert project.reload().find_scan("x").marks is None
+    # Put back by a step that does not end, it is read apart again: no commit read what is there now.
+    with pytest.raises(KeyError), project.whole(["x"], [crash]):
+        with h5py.File(part := project.work_dir / "x.part", "w") as f:
+            f.create_group("tomo_pal").attrs["curve"] = json.dumps({"source": "s"})
+        project.commit(lambda f: f.scan.__setitem__(0, Scan(tag="x", kind="fly", h5="crash.h5", bin=4)), {crash: part})
+        assert project.reload().find_scan("x").marks == Marks(made_from=["s"])
+        project_file._READ.clear()
+        raise KeyError
+    assert project.reload().find_scan("x").marks is None
+    assert reads.read_text(encoding="utf-8").splitlines() == ["start", str(crash)] * 2
+
+
+def test_the_marks_of_many_unread_scan_files_are_read_by_one_reader(project, monkeypatch):
     tags = ["a", "b", "c"]
     for t in tags:
         with h5py.File(project.work_dir / f"{t}.h5", "w") as f:
             f.create_group("tomo_pal").attrs["curve"] = json.dumps({"source": "s"})
     project.commit(lambda f: f.scan.extend(Scan(tag=t, kind="fly", h5=f"{t}.h5", bin=2) for t in ["s", *tags]))
-    data = tomllib.loads(project.path.read_text(encoding="utf-8"))
-    for s in data["scan"]:
-        s.pop("marks", None)
-    project.path.write_text(tomli_w.dumps(data), encoding="utf-8")
+    _unread(project)
+    reads = project.work_dir / "reads"
+    monkeypatch.setattr(project_file, "READER", [*READER, str(reads)])
     # As a job's process or a check opens it.
     seen = Project(project.path)
     with pytest.raises(Refused, match="^scan s keeps the frames a, b, c were made from"):
@@ -835,9 +856,7 @@ def test_a_scan_file_whose_directory_cannot_be_searched_is_refused_not_taken_as_
     with h5py.File(locked / "m.h5", "w") as f:
         f.create_group("tomo_pal").attrs["curve"] = json.dumps({"source": "s"})
     project.commit(lambda f: f.scan.append(Scan(tag="m", kind="fly", h5="locked/m.h5", bin=2)))
-    data = tomllib.loads(project.path.read_text(encoding="utf-8"))
-    del data["scan"][0]["marks"]
-    project.path.write_text(tomli_w.dumps(data), encoding="utf-8")
+    _unread(project)
     locked.chmod(0)
     try:
         opened = launch.existing(project.path)
@@ -860,9 +879,7 @@ def test_a_reader_of_marks_that_fails_on_its_own_leaves_them_unread_and_blames_n
     with h5py.File(project.work_dir / "m.h5", "w") as f:
         f.create_group("tomo_pal").attrs["curve"] = json.dumps({"source": "s"})
     project.commit(lambda f: f.scan.append(Scan(tag="m", kind="fly", h5="m.h5", bin=2)))
-    data = tomllib.loads(project.path.read_text(encoding="utf-8"))
-    del data["scan"][0]["marks"]
-    project.path.write_text(tomli_w.dumps(data), encoding="utf-8")
+    _unread(project)
     with monkeypatch.context() as m:
         m.setattr(project_file, "READER", [str(project.work_dir / reader[0]) if reader == ["none"] else reader[0], *reader[1:]])
         opened = launch.existing(project.path)
