@@ -516,7 +516,9 @@ def _reader(paths: list[Path]) -> list[Read]:
             break
     finally:
         proc.kill()
-        proc.wait()
+        # One in a read no signal ends (a hung network mount) is left to end on its own.
+        with suppress(subprocess.TimeoutExpired):
+            proc.wait(timeout=5)
     return got
 
 
