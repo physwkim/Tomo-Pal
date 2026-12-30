@@ -809,7 +809,15 @@ def test_a_scan_file_whose_directory_cannot_be_searched_is_refused_not_taken_as_
         locked.chmod(0o755)
 
 
-def test_a_reader_of_marks_that_does_not_start_leaves_them_unread(project, monkeypatch):
+@pytest.mark.parametrize(
+    "reader, said",
+    [
+        (["none"], "it did not start: "),
+        ([sys.executable, "-c", "raise SystemExit(1)"], "it ended with status 1"),
+        ([sys.executable, "-c", "print('ready', flush=True); print('another version', flush=True); input()"], "its answer 'another version' is none"),
+    ],
+)
+def test_a_reader_of_marks_that_fails_on_its_own_leaves_them_unread_and_blames_no_file(project, monkeypatch, reader, said):
     with h5py.File(project.work_dir / "m.h5", "w") as f:
         f.create_group("tomo_pal").attrs["curve"] = json.dumps({"source": "s"})
     project.commit(lambda f: f.scan.append(Scan(tag="m", kind="fly", h5="m.h5", bin=2)))
@@ -817,12 +825,13 @@ def test_a_reader_of_marks_that_does_not_start_leaves_them_unread(project, monke
     del data["scan"][0]["marks"]
     project.path.write_text(tomli_w.dumps(data), encoding="utf-8")
     with monkeypatch.context() as m:
-        m.setattr(project_file, "READER", [str(project.work_dir / "none")])
+        m.setattr(project_file, "READER", [str(project.work_dir / reader[0]) if reader == ["none"] else reader[0], *reader[1:]])
         opened = launch.existing(project.path)
         assert opened.data.find_scan("m").marks is None
-        with pytest.raises(Refused, match=r"m\.h5 is not a scan's h5 file \(the reader of its marks did not start \("):
+        with pytest.raises(Refused, match=rf"m\.h5 is not a scan's h5 file \(the reader of its marks failed \({re.escape(said)}"):
             scans.marks(opened, opened.data.find_scan("m"))
         opened.commit(lambda f: setattr(f.find_scan("m"), "bin", 4))
+        assert opened.reload().find_scan("m").marks is None
     opened.commit(lambda f: None)
     assert opened.reload().find_scan("m").marks == Marks(made_from=["s"])
 

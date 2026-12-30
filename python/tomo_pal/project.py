@@ -386,7 +386,9 @@ class Read(NamedTuple):
     why: str | None
 
 
-# How long the reader of marks may take over one scan file before it is taken for hung.
+# How long the reader of marks may take to start, and over one scan file
+# before it is taken for hung on it.
+START_S = 60.0
 READ_S = 30.0
 # The process `read_marks` reads in: `_serve`.
 READER = [sys.executable, "-m", "tomo_pal.project"]
@@ -398,7 +400,8 @@ def read_marks(paths: Iterable[Path]) -> dict[Path, Read]:
     """What reading the marks of each of scan files `paths` finds, read in a
     process of their own: h5py on a damaged file can kill or hang the one it
     runs in. A file that does is told to be moved away, and is not read
-    again by this process until it changes."""
+    again by this process until it changes; one a reader that failed on its
+    own left unread is read again at the next ask."""
     out: dict[Path, Read] = {}
     todo: dict[Path, tuple[str, int, int, int]] = {}
     for p in paths:
@@ -420,8 +423,9 @@ def read_marks(paths: Iterable[Path]) -> dict[Path, Read]:
     while rest:
         try:
             got = _reader(rest)
-        except OSError as e:  # unread, and read again at the next ask
-            out.update((p, Read(None, f"the reader of its marks did not start ({e})")) for p in rest)
+        except _ReaderFailed as e:
+            print(f"the reader of marks failed ({e}): those of {len(rest)} scan files are left unread", file=sys.stderr)
+            out.update((p, Read(None, f"the reader of its marks failed ({e})")) for p in rest)
             break
         for p, r in zip(rest, got):
             out[p] = _READ[todo[p]] = r
@@ -429,18 +433,25 @@ def read_marks(paths: Iterable[Path]) -> dict[Path, Read]:
     return out
 
 
+class _ReaderFailed(Exception):
+    """The reader of marks failed on its own, on no file."""
+
+
 def _reader(paths: list[Path]) -> list[Read]:
     """What one reader process finds of `paths`, up to and with the one it
     stopped on, if any."""
-    proc = subprocess.Popen(
-        READER,
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        text=True,
-        encoding="utf-8",
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-    )
+    try:
+        proc = subprocess.Popen(
+            READER,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            encoding="utf-8",
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except OSError as e:
+        raise _ReaderFailed(f"it did not start: {e}") from e
     lines: queue.Queue[str | None] = queue.Queue()
 
     def feed() -> None:
@@ -454,10 +465,21 @@ def _reader(paths: list[Path]) -> list[Read]:
             lines.put(line)
         lines.put(None)
 
+    def ended() -> str:
+        rc = proc.wait()
+        return f"was killed by signal {-rc}" if rc < 0 else f"ended with status {rc}"
+
     for f in (feed, drain):
         threading.Thread(target=f, daemon=True).start()
     got: list[Read] = []
     try:
+        # Before a file: what stops it here is its own failure (another version's install, say).
+        try:
+            ready = lines.get(timeout=START_S)
+        except queue.Empty:
+            raise _ReaderFailed(f"it gave no sign in {START_S:g} s") from None
+        if ready != "ready\n":
+            raise _ReaderFailed(f"it {ended()}" if ready is None else f"it said {ready!r}")
         for p in paths:
             try:
                 line = lines.get(timeout=READ_S)
@@ -465,11 +487,13 @@ def _reader(paths: list[Path]) -> list[Read]:
                 how = f"gave no answer in {READ_S:g} s"
             else:
                 if line is not None:
-                    d = json.loads(line)
-                    got.append(Read(None if d["marks"] is None else Marks.model_validate(d["marks"]), d["why"]))
+                    try:
+                        d = json.loads(line)
+                        got.append(Read(None if d["marks"] is None else Marks.model_validate(d["marks"]), d["why"]))
+                    except (ValueError, TypeError, KeyError) as e:  # another version's answer
+                        raise _ReaderFailed(f"its answer {line.strip()!r} is none this version reads") from e
                     continue
-                rc = proc.wait()
-                how = f"was killed by signal {-rc}" if rc < 0 else f"ended with status {rc}"
+                how = ended()
             why = f"the reader of its marks {how}: move it away"
             print(f"{p}: {why}", file=sys.stderr)
             got.append(Read(None, why))
@@ -502,6 +526,7 @@ def _serve() -> None:
     if os.name == "nt":
         # No fault dialog to hang on: the parent names the file that stopped it.
         ctypes.windll.kernel32.SetErrorMode(0x0001 | 0x0002)  # SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX
+    print("ready", flush=True)
     for line in sys.stdin:
         print(json.dumps(_found(json.loads(line))), flush=True)
 
