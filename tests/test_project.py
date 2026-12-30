@@ -757,7 +757,7 @@ def test_a_scan_file_whose_marks_do_not_read_is_refused_by_their_readers_and_lef
     opened = launch.existing(project.path)
     assert opened.data.find_scan("m").marks is None and opened.revision == project.revision
     path = project.work_dir / "m.h5"
-    for read in (lambda: scans.marks(opened, opened.data.find_scan("m")), lambda: scans.moved_from(path), lambda: curve.lit_from(path)):
+    for read in (lambda: scans.marks(opened, [opened.data.find_scan("m")]), lambda: scans.moved_from(path), lambda: curve.lit_from(path)):
         with pytest.raises(Refused, match=f"^{re.escape(str(path))} is not a scan's h5 file .{said}"):
             read()
 
@@ -783,10 +783,30 @@ def test_a_scan_file_that_kills_or_hangs_the_reader_of_marks_is_left_unread_and_
         path = project.work_dir / f"{t}.h5"
         assert f"{path}: the reader of its marks {how}" in err
         with pytest.raises(Refused, match=rf"^{re.escape(str(path))} is not a scan's h5 file \(the reader of its marks {how}.*: move it away\)$"):
-            scans.marks(opened, opened.data.find_scan(t))
-    # Read once each by this process, the two that stopped it too.
+            scans.marks(opened, [opened.data.find_scan(t)])
+    # Read once each by this process, the two that stopped it too, a reader started again past each.
     opened.commit(lambda f: None)
-    assert reads.read_text(encoding="utf-8").splitlines() == [str(project.work_dir / f"{t}.h5") for t in tags]
+    at = [str(project.work_dir / f"{t}.h5") for t in tags]
+    assert reads.read_text(encoding="utf-8").splitlines() == ["start", *at[:2], "start", *at[2:4], "start", at[4]]
+
+
+def test_the_marks_of_many_unread_scan_files_are_read_by_one_reader(project, monkeypatch):
+    reads = project.work_dir / "reads"
+    monkeypatch.setattr(project_file, "READER", [*READER, str(reads)])
+    tags = ["a", "b", "c"]
+    for t in tags:
+        with h5py.File(project.work_dir / f"{t}.h5", "w") as f:
+            f.create_group("tomo_pal").attrs["curve"] = json.dumps({"source": "s"})
+    project.commit(lambda f: f.scan.extend(Scan(tag=t, kind="fly", h5=f"{t}.h5", bin=2) for t in ["s", *tags]))
+    data = tomllib.loads(project.path.read_text(encoding="utf-8"))
+    for s in data["scan"]:
+        s.pop("marks", None)
+    project.path.write_text(tomli_w.dumps(data), encoding="utf-8")
+    # As a job's process or a check opens it.
+    seen = Project(project.path)
+    with pytest.raises(Refused, match="^scan s keeps the frames a, b, c were made from"):
+        scans.refuse_made_from(seen, "s")
+    assert reads.read_text(encoding="utf-8").splitlines() == ["start", *(str(project.work_dir / f"{t}.h5") for t in tags)]
 
 
 @pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="POSIX modes, as a user they bind")
@@ -804,7 +824,7 @@ def test_a_scan_file_whose_directory_cannot_be_searched_is_refused_not_taken_as_
         opened = launch.existing(project.path)
         assert opened.data.find_scan("m").marks is None
         with pytest.raises(Refused, match=r"m\.h5 is not a scan's h5 file \(\[Errno 13\] Permission denied"):
-            scans.known_marks(opened, opened.data.find_scan("m"))
+            scans.known_marks(opened, [opened.data.find_scan("m")])
     finally:
         locked.chmod(0o755)
 
@@ -829,7 +849,7 @@ def test_a_reader_of_marks_that_fails_on_its_own_leaves_them_unread_and_blames_n
         opened = launch.existing(project.path)
         assert opened.data.find_scan("m").marks is None
         with pytest.raises(Refused, match=rf"m\.h5 is not a scan's h5 file \(the reader of its marks failed \({re.escape(said)}"):
-            scans.marks(opened, opened.data.find_scan("m"))
+            scans.marks(opened, [opened.data.find_scan("m")])
         opened.commit(lambda f: setattr(f.find_scan("m"), "bin", 4))
         assert opened.reload().find_scan("m").marks is None
     opened.commit(lambda f: None)

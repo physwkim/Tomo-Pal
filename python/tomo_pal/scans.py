@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 import threading
-from collections.abc import Collection, Iterator
+from collections.abc import Collection, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -44,28 +44,35 @@ def refuse_made_from(project: Project, tag: str, writes: Collection[str] = ()) -
     (`marks`), but for one of `writes`, which the same call makes
     again: each reads them again by `tag` to be made again (energy.apply,
     the curve ops, energy.light), so no call puts other frames there."""
-    made = [s.tag for s in project.reload().scan if s.tag != tag and s.tag not in writes and tag in marks(project, s).made_from]
+    others = [s for s in project.reload().scan if s.tag != tag and s.tag not in writes]
+    made = [t for t, m in marks(project, others).items() if tag in m.made_from]
     if made:
         raise Refused(f"scan {tag} keeps the frames {', '.join(made)} {'was' if len(made) == 1 else 'were'} made from: name another scan")
 
 
-def marks(project: Project, s: Scan) -> Marks:
+def marks(project: Project, of: Iterable[Scan]) -> dict[str, Marks]:
     """`known_marks`; none where those are unknown."""
-    return Marks() if (m := known_marks(project, s)) is None else m
+    return {t: Marks() if m is None else m for t, m in known_marks(project, of).items()}
 
 
-def known_marks(project: Project, s: Scan) -> Marks | None:
-    """What scan `s`'s file's marks say (`Scan.marks`), as a commit read them;
-    else as they say now, refused for a move mark no scan wrote; None where
-    no commit read them and the file is gone."""
-    if s.marks is not None:
-        return s.marks
-    # Recorded before the project file kept them, and not read at a commit since: its file's marks.
-    path = project.work_dir / s.h5
-    r = read_marks([path])[path]
-    if r.why is not None:
-        raise Refused(f"{path} is not a scan's h5 file ({r.why})")
-    return r.marks
+def known_marks(project: Project, of: Iterable[Scan]) -> dict[str, Marks | None]:
+    """What the file of each of scans `of` has its marks say (`Scan.marks`),
+    by tag: as a commit read them; else as they say now, all read at once
+    (`read_marks`), refused for a file that does not read or a move mark no
+    scan wrote; None where no commit read them and the file is gone."""
+    of = list(of)
+    # Not read at a commit: the file's marks.
+    unread = {s.tag: project.work_dir / s.h5 for s in of if s.marks is None}
+    found = read_marks(unread.values())
+    out: dict[str, Marks | None] = {}
+    for s in of:
+        if s.tag not in unread:
+            out[s.tag] = s.marks
+        elif (r := found[path := unread[s.tag]]).why is not None:
+            raise Refused(f"{path} is not a scan's h5 file ({r.why})")
+        else:
+            out[s.tag] = r.marks
+    return out
 
 
 def find(project: Project, tag: str) -> tuple[Scan, Path]:

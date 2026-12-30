@@ -768,7 +768,7 @@ def _refuse_mixed_light(project: Project, series: str, members: list[Scan]) -> l
     off (energy.light) or none did: a step on some energies alone moves their
     white lines against the others' by as much as it corrects. The scans it
     took as none had, their marks unknown (`scans.known_marks`)."""
-    known = {s.tag: scans.known_marks(project, s) for s in members}
+    known = scans.known_marks(project, members)
     took = {t: None if m is None else m.light for t, m in known.items()}
     gone = [t for t, m in known.items() if m is None]
     for s in members:

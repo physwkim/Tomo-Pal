@@ -31,6 +31,8 @@ def damaged(*_):
     raise RuntimeError("Error iterating over attributes (ran off end of input buffer while decoding)")
 
 
+with open(log, "a", encoding="utf-8") as f:
+    print("start", file=f)
 project._found = found
 if cut:
     dxchange.attrs = damaged
