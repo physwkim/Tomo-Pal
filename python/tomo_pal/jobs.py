@@ -222,7 +222,10 @@ def answering(project: Project, name: str, params: dict[str, Any]) -> JobState |
         return None
     if last.project_left is None or last.project_left != project.digest():
         return None
-    reads = set(dispatch.reads(op, p, project))
+    try:
+        reads = set(dispatch.reads(op, p, project))
+    except TomoPalError:
+        return None  # the submit refuses it, logged
     reads |= {str(project.work_dir / s.h5) for s in project.reload().scan}
     # File times lag the clock by up to a kernel tick: a write in the second
     # the job was submitted in counts as after it.
