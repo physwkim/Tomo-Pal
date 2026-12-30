@@ -71,7 +71,8 @@ def known_marks(project: Project, of: Iterable[Scan]) -> dict[str, Marks | None]
         elif (r := found[path := unread[s.tag]]).why is not None:
             raise Refused(f"{path} is not a scan's h5 file ({r.why})")
         else:
-            out[s.tag] = r.marks
+            # A read that finds none leaves a statement, as a commit does.
+            out[s.tag] = s.marks if r.marks is None else r.marks
     return out
 
 

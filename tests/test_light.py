@@ -349,6 +349,23 @@ def test_a_stated_scans_file_back_while_a_commit_reads_the_others_is_read_at_the
     assert p.reload().find_scan("e0").marks == Marks()
 
 
+def test_a_stated_scans_file_gone_again_as_it_is_read_leaves_the_statement(series, monkeypatch):
+    p = series
+    _unrecorded(p)
+    path = scans.find(p, "e0")[1]
+    path.rename(kept := p.work_dir / "e0.kept")
+    run(p, "energy.state_light", tag="e0", fraction=0.002)
+    kept.rename(path)
+    real = project_file.read_marks
+
+    def gone_again(paths):
+        path.unlink()
+        return real(paths)
+
+    monkeypatch.setattr(scans, "read_marks", gone_again)
+    assert scans.known_marks(p, [p.reload().find_scan("e0")]) == {"e0": Marks(light=(0.002, 0.3), stated=True)}
+
+
 def test_a_stated_scan_whose_file_is_back_but_does_not_read_keeps_its_statement(series):
     p = series
     _unrecorded(p)
