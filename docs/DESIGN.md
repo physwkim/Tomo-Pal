@@ -51,6 +51,7 @@ tomoxide `docs/LAMINOGRAPHY_ALIGNMENT.md`.
 | zone plate 배율, 광축 | `energy.optics` | instant | Python |
 | E별 frame을 기준 E 배율로 | `energy.apply` | job | tomoxide `warp_frames`, `move_frames` |
 | 광학계가 모든 픽셀에 더하는 빛(open beam의 `fraction`)을 투영과 flat에서 빼기(재구성 전; 두꺼운 시료의 어두운 광선에서 white line이 눌리는 것) | `energy.light` | job | Python |
+| 이전 버전에서 h5가 지워져 기록되지 않은 scan의 뺀 빛을 사용자가 말하기 | `energy.state_light` | instant | Python |
 | E별 최종 볼륨을 기준 E 볼륨에 3D 정합 | `energy.register` | job | sitk-rs (`register_volume`) |
 | 정합된 E별 볼륨 stack(`final_recon.py` 출력) | `energy.stack` | job | Python |
 | voxel별 edge jump, e50, white line, 농도(`xanes_fit.py`) | `chem.fit` | job | Python |

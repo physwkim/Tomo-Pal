@@ -160,6 +160,8 @@ class Marks(_Model):
     # The fraction and keep energy.light took off them; "unreadable": a
     # mark no scan wrote; None: none.
     light: tuple[float, float] | Literal["unreadable"] | None = None
+    # True: `light` is what energy.state_light was told, the file gone; None: what its marks say.
+    stated: Literal[True] | None = None
 
 
 class Scan(_Model):

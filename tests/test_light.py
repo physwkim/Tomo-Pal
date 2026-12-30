@@ -280,6 +280,35 @@ def test_a_member_whose_light_no_commit_recorded_and_whose_file_is_gone_is_named
         dispatch.validate(REGISTRY["energy.register"], {"series": "s"}, p)
 
 
+def test_the_light_of_a_scan_whose_file_went_before_it_was_recorded_is_stated(series, run_job):
+    p = series
+    run_job(p, "energy.light", {"tag": "e1", "new_tag": "e1l", "fraction": 0.002})
+    _unrecorded(p)
+    for t in ("e0", "e2", "e3"):
+        scans.find(p, t)[1].unlink()
+    gone = "not recorded, its file gone"
+    told = f"e0 ({gone}), e1l (fraction 0.002, keep 0.3), e2 ({gone}), e3 ({gone}): take the same off every energy"
+    said = "with energy.light, stating that of a scan whose file is gone with energy.state_light"
+    with pytest.raises(Refused, match=f"{re.escape(told)} {re.escape(said)}$"):
+        dispatch.validate(REGISTRY["energy.register"], {"series": "s"}, p)
+    with pytest.raises(Refused, match=r"^scan e1l's file .*e1l_bin2\.h5 is there: its marks are read from it$"):
+        run(p, "energy.state_light", tag="e1l", fraction=0.002)
+    for t in ("e0", "e2"):
+        assert run(p, "energy.state_light", tag=t, fraction=0.002).light == (0.002, 0.3)
+    assert run(p, "energy.state_light", tag="e3", fraction=None).light is None
+    told = "e0 (fraction 0.002, keep 0.3), e1l (fraction 0.002, keep 0.3), e2 (fraction 0.002, keep 0.3), e3 (none)"
+    with pytest.raises(Refused, match=f"{re.escape(told)}: take the same off every energy with energy.light$"):
+        dispatch.validate(REGISTRY["energy.register"], {"series": "s"}, p)
+    # Stated wrong, it is stated again; what a file said is not.
+    run(p, "energy.state_light", tag="e3", fraction=0.002)
+    with pytest.raises(Refused, match="the reference energy is undecided"):
+        dispatch.validate(REGISTRY["energy.register"], {"series": "s"}, p)
+    assert p.reload().find_scan("e3").marks == Marks(light=(0.002, 0.3), stated=True)
+    p.commit(lambda f: setattr(f.find_scan("e2"), "marks", Marks(light=(0.002, 0.3))))
+    with pytest.raises(Refused, match="^scan e2's marks are recorded from its file: what they say stands$"):
+        run(p, "energy.state_light", tag="e2", fraction=0.001)
+
+
 def test_a_center_decided_while_the_frames_are_written_goes_with_them(series, run_job, monkeypatch):  # noqa: F811
     p = series
     (p.work_dir / "e.png").write_bytes(b"")
