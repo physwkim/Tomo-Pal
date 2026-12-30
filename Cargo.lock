@@ -1164,9 +1164,9 @@ dependencies = [
 
 [[package]]
 name = "rust-hdf5"
-version = "0.8.5"
+version = "0.8.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ff274992b6904ce37ecaee6093937806fab8c6b686f833ff8a47953e5bb91595"
+checksum = "7e7e281f87752908f1a713be8aee0a577dd6fa6c592c55d3059bac44b2e37d63"
 dependencies = [
  "fearless_simd",
  "fearless_simd_macros",
@@ -1517,7 +1517,7 @@ dependencies = [
  "numpy",
  "pyo3",
  "rayon",
- "rust-hdf5 0.8.5",
+ "rust-hdf5 0.8.8",
  "serde",
  "serde_json",
  "sitk",
@@ -1540,7 +1540,7 @@ dependencies = [
  "num-complex",
  "num-traits",
  "rayon",
- "rust-hdf5 0.8.5",
+ "rust-hdf5 0.8.8",
  "rustfft",
  "savgol-rs",
  "serde",
