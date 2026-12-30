@@ -142,7 +142,7 @@ def test_light_writes_the_frames_less_the_light_and_takes_the_energys_place(seri
     f = p.reload()
     assert (f.find_scan("e1l").series, f.find_scan("e1l").energy_ev, f.find_scan("e1").series) == ("s", 8347.0, None)
     op = REGISTRY["energy.light"]
-    with pytest.raises(Refused, match="scan e1l is already less the added light: use the scan it was made from, e1"):
+    with pytest.raises(Refused, match="^scan e1l is already less the added light$"):
         dispatch.validate(op, {"tag": "e1l", "new_tag": "x", "fraction": 0.002}, p)
     with pytest.raises(Refused, match="new_tag: scan e0 keeps the measured frames"):
         dispatch.validate(op, {"tag": "e0", "new_tag": "e0", "overwrite": True, "fraction": 0.002}, p)
@@ -162,7 +162,7 @@ def test_the_frames_a_lit_moved_scan_was_moved_from_are_not_read_again(series, r
     with h5py.File(scans.find(p, "e1")[1], "r+") as f:
         dxchange.record(f, write=True).attrs[curve.CORRECTED] = json.dumps({"source": "e1raw"})
     run_job(p, "energy.light", {"tag": "e1", "new_tag": "e1l", "fraction": 0.002})
-    told = "scan e1l is e1's frames, moved from e1raw, less the added light: move e1raw again, then take the light off"
+    told = "scan e1l is e1's frames, moved from e1raw, less the added light: move e1raw again into a new scan, then take the light off that"
     with pytest.raises(Refused, match=told):
         dispatch.validate(REGISTRY["energy.apply"], {"tag": "e1l", "new_tag": "e1m"}, p)
     with pytest.raises(Refused, match=told):

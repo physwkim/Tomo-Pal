@@ -138,7 +138,7 @@ def _refuse_rederived(path: Path, tag: str) -> None:
     if source is not None and mark is not None and mark.get("moved_from", source) == source:
         raise Refused(
             f"scan {tag} is {mark['source']}'s frames, moved from {source}, less the added light: "
-            f"move {source} again, then take the light off with energy.light"
+            f"move {source} again into a new scan, then take the light off that with energy.light"
         )
 
 

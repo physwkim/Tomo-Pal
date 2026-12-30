@@ -100,9 +100,8 @@ class LightResult(Result):
 def _scan(project: Project, p: LightParams) -> tuple[Scan, Path]:
     project.reload()
     scan, path = scans.find(project, p.tag)
-    source = lit_from(path)
-    if source is not None:
-        raise Refused(f"scan {p.tag} is already less the added light: use the scan it was made from, {source}")
+    if lit_from(path) is not None:
+        raise Refused(f"scan {p.tag} is already less the added light")
     if scan.series is None:
         raise Refused(f"scan {p.tag} is in no energy series")
     if p.new_tag == p.tag:
