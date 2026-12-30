@@ -704,8 +704,9 @@ class Project:
             # A file this commit puts is read again, whatever the entry kept.
             if at in put_:
                 s.marks = _marks(put_[at])
-            elif marks_unread(s, self.work_dir):
-                s.marks = found[Path(at)].marks
+            elif marks_unread(s, self.work_dir) and (read := found[Path(at)].marks) is not None:
+                # A read that finds none leaves a statement: the file may go again.
+                s.marks = read
         cur.project.revision += 1
         new = ProjectFile.model_validate(cur.model_dump())
         _refuse_one_name(was, new)

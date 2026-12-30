@@ -321,6 +321,22 @@ def test_the_light_of_a_scan_whose_file_went_before_it_was_recorded_is_stated(se
     assert p.reload().find_scan("e0").marks == Marks()
 
 
+def test_a_stated_scan_whose_file_is_back_but_does_not_read_keeps_its_statement(series):
+    p = series
+    _unrecorded(p)
+    path = scans.find(p, "e0")[1]
+    path.unlink()
+    run(p, "energy.state_light", tag="e0", fraction=0.002)
+    path.write_bytes(b"not hdf5")
+    p.commit(lambda f: None)
+    assert p.reload().find_scan("e0").marks == Marks(light=(0.002, 0.3), stated=True)
+    with pytest.raises(Refused, match=r"e0\.h5 is not a scan's h5 file"):
+        scans.known_marks(p, [p.reload().find_scan("e0")])
+    # Moved away as told, the statement is what there is.
+    path.unlink()
+    assert scans.known_marks(p, [p.reload().find_scan("e0")]) == {"e0": Marks(light=(0.002, 0.3), stated=True)}
+
+
 @pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="POSIX modes, as a user they bind")
 def test_a_stated_scan_whose_files_directory_cannot_be_searched_keeps_its_statement(series):
     p = series
