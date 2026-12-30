@@ -13,12 +13,13 @@ os.environ.setdefault("TOMOXIDE_CUDA_DEVICES", "0")
 from contextlib import contextmanager
 from functools import cache
 from pathlib import Path
+from types import SimpleNamespace
 
 import h5py
 import numpy as np
 import pytest
 
-from tomo_pal import _core, dispatch, launch
+from tomo_pal import _core, dispatch, jobs, launch
 from tomo_pal.ops import load_all
 from tomo_pal.ops.registry import REGISTRY, Params, Result, build
 from tomo_pal.project import Project
@@ -145,8 +146,36 @@ def held(monkeypatch):
 @pytest.fixture(autouse=True)
 def no_exec(monkeypatch):
     """A test that reaches launch.replace or handover unpatched fails: on
-    POSIX they exec, which would start the test run over in its place."""
-    monkeypatch.setattr(launch.os, "execve", lambda *a: pytest.fail("a test replaced the test process"))
+    POSIX they exec, which would start the test run over in its place; on
+    Windows they start a process and end this one, which pytest's caller
+    takes for its end, as a pass. launch's os and subprocess are its own
+    here, so what a test sets on them, os.name too, is launch's alone."""
+    replaced = lambda *a: pytest.fail("a test replaced the test process")
+    ended = lambda *a: pytest.fail("a test ended the test process")
+    monkeypatch.setattr(launch, "os", SimpleNamespace(**{**vars(os), "execve": replaced, "_exit": ended}))
+    started = lambda *a, **kw: pytest.fail("a test started the process the test process ends for")
+    monkeypatch.setattr(launch, "subprocess", SimpleNamespace(Popen=started, call=started))
+
+
+@pytest.fixture(autouse=True)
+def jobs_threads(monkeypatch):
+    """Each thread jobs.py starts in a test ended with the test: a job's
+    reaper runs on past its submit, and one that ran into the next test
+    would call what that test patched."""
+    started = []
+
+    class Thread(threading.Thread):
+        def start(self):
+            super().start()
+            started.append(self)
+
+    monkeypatch.setattr(jobs, "threading", SimpleNamespace(**{**vars(threading), "Thread": Thread}))
+    yield
+    end = time.monotonic() + JOB_S
+    for t in started:
+        t.join(max(0.0, end - time.monotonic()))
+    alive = [t.name for t in started if t.is_alive()]
+    assert not alive, f"{', '.join(alive)} still run {JOB_S} s after the test"
 
 
 @pytest.fixture(autouse=True)

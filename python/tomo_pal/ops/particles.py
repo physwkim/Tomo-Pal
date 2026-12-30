@@ -464,7 +464,7 @@ class SegmentParams(OutputParams):
     pore_level: float = Field(0.6, gt=0)  # ... and darker than this fraction of the particle level
     pore_min_d_um: float = Field(6.0, ge=0)  # ... in particles this big (thin small ones read dark)
     by_otsu: bool | None = None  # read the particles' level from Otsu's mask, not from the brightest fifth; default: where that is mostly not particles
-    out: OptOutPath = None  # default artifacts/<volume stem>_particles.h5
+    out: OptOutPath = None  # default artifacts/<volume stem>_segmentation.h5
 
 
 class SegmentResult(Result):
@@ -477,7 +477,7 @@ class SegmentResult(Result):
 
 
 def _segment_out(p: SegmentParams, _: Project) -> dict[str, str]:
-    return {"out": f"artifacts/{Path(p.volume).stem}_particles.h5"}
+    return {"out": f"artifacts/{Path(p.volume).stem}_segmentation.h5"}
 
 
 def layer_rows(path: Path, margin: int) -> tuple[int, int]:
@@ -696,7 +696,7 @@ def _pair_out(p: PairParams, _: Project) -> dict[str, str]:
 
 def _table(path: Path) -> dict:
     """The meta of particles.table's file `path`; refused where it is another
-    op's (chem.particles' and particles.segment's end in _particles.h5 too)."""
+    op's (chem.particles' ends in _particles.h5 too, as particles.segment's did)."""
     with h5py.File(path, "r") as f:
         held = json.loads(f.attrs.get("meta", "{}"))
         if not {"series", "stack", "energies"} <= held.keys() or "ok" not in f:

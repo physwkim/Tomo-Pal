@@ -420,6 +420,15 @@ def test_a_tidy_that_fails_after_a_stopped_job_leaves_the_jobs_end_and_raises_no
     assert opened == [project.path] * 2
 
 
+def test_a_jobs_reaper_ends_with_the_test_that_started_it(tmp_path):
+    r = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", f"--basetemp={tmp_path / 'run'}",
+         str(Path(__file__).with_name("late_reaper.py"))],
+        capture_output=True, text=True, env={k: v for k, v in os.environ.items() if k != "PYTEST_ADDOPTS"},
+    )
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
 def test_cancel_refuses_a_pid_that_is_not_the_jobs(project, sleeper):
     st = jobs.submit(project, "test.steps", {"n": 1, "dt": 60}, "cli")
     until(lambda: jobs.get(project, st.id).status == "running")
@@ -996,6 +1005,7 @@ def test_a_process_is_replaced_by_its_argv_whole(monkeypatch, tmp_path):
     # Windows's own exec joins the arguments unquoted, splitting a path at a
     # space; the exec stood in for here is POSIX's.
     monkeypatch.setattr(launch.os, "execve", lambda exe, argv, env: sys.exit(subprocess.call(argv, env=env)))
+    monkeypatch.setattr(launch.subprocess, "call", subprocess.call)  # Windows's, which waits
     out = tmp_path / "a b" / "said.txt"
     out.parent.mkdir()
     write = "import sys; open(sys.argv[1], 'w', encoding='utf-8').write(sys.argv[2])"

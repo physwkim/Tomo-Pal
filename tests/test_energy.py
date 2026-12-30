@@ -1,5 +1,9 @@
 import json
 import os
+import re
+import shutil
+import subprocess
+import sys
 import time
 import tomllib
 import tracemalloc
@@ -17,7 +21,7 @@ from tomo_pal import Exists, Refused, _core, dispatch, jobs, scans
 from tomo_pal.artifacts import save_h5
 from tomo_pal.ops import energy as energy_ops
 from tomo_pal.ops.energy import off_reference, registration, scales, stack_keys
-from tomo_pal.ops.registry import REGISTRY
+from tomo_pal.ops.registry import REGISTRY, OutputParams, Result, build
 from tomo_pal.project import Project, Scan, ZBand
 
 
@@ -274,6 +278,81 @@ def test_an_energy_is_written_at_the_references_magnification_about_the_optical_
     with pytest.raises(Refused, match="scan hi_m is already moved: use the scan it was made from, hi"):
         curve = _curve(p, "hi_m", 60.5, *[np.zeros(4)] * 2)
         run_job(p, "align.curve_apply", {"tag": "hi_m", "curve": curve, "new_tag": "x"})
+
+
+def test_no_op_writes_over_a_scan_another_scan_was_moved_from(energies, run_job):
+    # hi_m reads hi's frames again to be moved again: written over with another scan's, overwrite or not, it would move those.
+    p = energies
+    run(p, "energy.optics", magnification=25.0, optical_axis_px=(70.5, 30.5))
+    run(p, "energy.reference", ref_ev=6000.0)
+    run_job(p, "energy.apply", {"tag": "hi", "new_tag": "hi_m"})
+    assert (p.reload().find_scan("hi_m").moved_from, p.data.find_scan("hi").moved_from) == ("hi", False)
+    frames = scans.find(p, "hi")[1].read_bytes()
+    curve = _curve(p, "lo", 60.5, *[np.zeros(4)] * 2)
+    (hi, path), other = scans.find(p, "hi"), p.work_dir / "other.h5"
+    for overwrite in (False, True):
+        with pytest.raises(Refused, match="scan hi keeps the frames hi_m was made from: name another scan"):
+            run_job(p, "align.curve_apply", {"tag": "lo", "curve": curve, "new_tag": "hi", "overwrite": overwrite})
+        # Its file where the call writes, as scan.import leaves it at h5/hi_bin<bin>.h5: no "exists" first.
+        with pytest.raises(Refused, match="scan hi keeps the frames hi_m was made from: name another scan"):
+            run_job(p, "align.curve_apply", {"tag": "lo", "curve": curve, "new_tag": "hi", "out": str(path), "overwrite": overwrite})
+    shutil.copy(scans.find(p, "lo")[1], other)
+    for overwrite in (False, True):
+        with pytest.raises(Refused, match="scan hi keeps the frames hi_m was made from: name another scan"):
+            run(p, "scan.adopt", tag="hi", h5=str(other), bin=hi.bin, kind=hi.kind, overwrite=overwrite)
+    assert scans.find(p, "hi")[1] == path
+    # Adopted again from its own file, hi keeps its frames.
+    run(p, "scan.adopt", tag="hi", h5=str(path), bin=hi.bin, kind=hi.kind, overwrite=True)
+    assert scans.find(p, "hi")[1].read_bytes() == frames
+    # Moving hi_m again from hi writes hi_m, which no scan was moved from.
+    assert run_job(p, "energy.apply", {"tag": "hi_m", "new_tag": "hi_m", "overwrite": True}).source == "hi"
+    # A call that makes hi_m again too, as align.curve_holdout makes each half and its moved scan, writes hi.
+    o = build("test.remake", cost="instant", params=_Remake, result=Result, fn=_remake, writes_scan="tag",
+              also_writes=lambda p, project: (["hi_m"], []))
+    dispatch.validate(o, {"tag": "hi", "overwrite": True}, p)
+
+
+def test_a_scan_another_process_writes_holds_up_no_other_scans_write(energies, run_job):
+    # Each write of a scan reads every scan's mark (refuse_made_from); lo's file open to be written in place is no answer.
+    p = energies
+    run(p, "energy.optics", magnification=25.0, optical_axis_px=(70.5, 30.5))
+    run(p, "energy.reference", ref_ev=6000.0)
+    run_job(p, "energy.apply", {"tag": "hi", "new_tag": "hi_m"})
+    hold = "import sys, h5py; f = h5py.File(sys.argv[1], 'r+'); print('open', flush=True); sys.stdin.read()"
+    writer = subprocess.Popen([sys.executable, "-c", hold, str(scans.find(p, "lo")[1])], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8")
+    try:
+        assert writer.stdout.readline() == "open\n"
+        assert run_job(p, "energy.apply", {"tag": "hi_m", "new_tag": "hi_m", "overwrite": True}).source == "hi"
+    finally:
+        writer.communicate("", timeout=JOB_S)
+    # Nor open in this process, as another thread reads it.
+    with h5py.File(scans.find(p, "lo")[1], "r"):
+        assert run_job(p, "energy.apply", {"tag": "hi_m", "new_tag": "hi_m", "overwrite": True}).source == "hi"
+
+
+def test_a_scan_a_project_file_of_an_earlier_version_records_is_told_by_its_file_until_a_commit_records_it(energies, run_job):
+    p = energies
+    run(p, "energy.optics", magnification=25.0, optical_axis_px=(70.5, 30.5))
+    run(p, "energy.reference", ref_ev=6000.0)
+    run_job(p, "energy.apply", {"tag": "hi", "new_tag": "hi_m"})
+    data = tomllib.loads(p.path.read_text(encoding="utf-8"))
+    for s in data["scan"]:
+        del s["moved_from"]
+    p.path.write_text(tomli_w.dumps(data), encoding="utf-8")
+    curve = _curve(p, "lo", 60.5, *[np.zeros(4)] * 2)
+    with pytest.raises(Refused, match="scan hi keeps the frames hi_m was made from: name another scan"):
+        run_job(p, "align.curve_apply", {"tag": "lo", "curve": curve, "new_tag": "hi", "overwrite": True})
+    run(p, "energy.reference", ref_ev=6000.0)
+    assert {s.tag: s.moved_from for s in p.reload().scan} == {"lo": False, "hi": False, "hi_m": "hi"}
+
+
+class _Remake(OutputParams):
+    tag: str
+
+
+def _remake(ctx, p: _Remake) -> Result:
+    """Write scan `tag` and hi_m."""
+    return Result()
 
 
 def test_a_curves_axis_is_the_new_scans_center_and_at_the_reference_it_is_curve_apply(energies, run_job):
@@ -596,6 +675,100 @@ def test_a_file_the_next_ops_read_by_its_series_has_one_place(energies, run_job)
     with pytest.raises(Exists):
         dispatch.validate(REGISTRY["energy.register"], {"series": "s"}, p)
     dispatch.validate(REGISTRY["energy.register"], {"series": "s", "overwrite": True}, p)
+
+
+def _foreign(path, mine, other, **arrays):
+    """At `path` in turn, each file that is not series s' `mine`: series t's
+    copied there, another op's `other`, both with `arrays`, an HDF5 file with
+    no meta and no HDF5 file."""
+    for meta in (mine.model_copy(update={"series": "t"}), other):
+        save_h5(path, meta.model_dump(mode="json", exclude={"artifacts"}), **arrays)
+        yield
+    with h5py.File(path, "w") as f:
+        f["data"] = np.zeros(3)
+    yield
+    path.write_bytes(b"not an HDF5 file")
+    yield
+
+
+def _refused(path, whose):
+    said = f"{path} is not {whose} file of series s: move it away, then make it again"
+    return pytest.raises(Refused, match=f"^{re.escape(said)}$")
+
+
+def test_a_file_at_a_series_name_is_read_as_its_registration_or_stack_only_when_it_is_one(energies, monkeypatch):
+    p = energies
+    reg, stack = energy_ops.register_path(p, "s"), energy_ops.stack_path(p, "s")
+    box = ((0, 9), (0, 9), (0, 9))
+    registered = energy_ops.RegisterResult(series="s", reference="lo", z=(0, 8), lattice=box, scans=[])
+    stack_r = energy_ops.StackResult(series="s", reference="lo", box=box, registration=(0, 0), scans=[])
+    for _ in _foreign(reg, registered, stack_r):
+        with _refused(reg, "energy.register's"):
+            registration(p, "s")
+        with _refused(reg, "energy.register's"):
+            energy_ops.registered_volumes(p, "s")
+    save_h5(reg, registered.model_dump(mode="json", exclude={"artifacts"}))
+    assert registration(p, "s") == (registered, set()) and energy_ops.registered_volumes(p, "s") == {}
+    with monkeypatch.context() as m:
+        m.setattr(energy_ops, "_held", lambda project, series: (registered, (0, 0)))  # a stack is read once it holds
+        for _ in _foreign(stack, stack_r, registered):
+            with _refused(stack, "energy.stack's"):
+                energy_ops.stacked(p, "s")
+
+    # One the OS does not let it open is not called another's.
+    def denied(path, mode):
+        raise PermissionError(13, "Permission denied", str(path))
+
+    monkeypatch.setattr(h5py, "File", denied)
+    with pytest.raises(PermissionError):
+        registration(p, "s")
+
+
+def test_a_stack_is_read_only_once_its_registration_holds(energies):
+    # The Chemistry tab says a refusal of stacked; an OSError of a stack it may not read left its slot.
+    p = energies
+    box = ((0, 9), (0, 9), (0, 9))
+    held = energy_ops.RegisterResult(series="s", reference="lo", z=(0, 8), lattice=box, scans=[])
+    save_h5(energy_ops.register_path(p, "s"), held.model_dump(mode="json", exclude={"artifacts"}))
+    stack = energy_ops.stack_path(p, "s")
+    stack.write_bytes(b"")
+    stack.chmod(0)
+    try:
+        if not os.access(stack, os.R_OK):  # a mode refuses no read as root
+            with pytest.raises(Refused, match=r"^series s's registration does not hold for "):
+                energy_ops.stacked(p, "s")
+    finally:
+        stack.chmod(0o644)
+
+
+def test_a_series_op_replaces_its_file_only_where_the_file_there_is_its_own(energies):
+    # The Chemistry tab asks energy.stack with overwrite whenever the stack is refused, and Replace? on Exists.
+    p = energies
+    run(p, "energy.reference", ref_ev=6000.0)
+    _decided(p)
+    for i, t in enumerate(("lo", "hi")):
+        _final(p, t, _sample((0.5 * i, 0.0, 0.0), seed=i + 1))
+    reg = energy_ops.register_path(p, "s")
+    box = ((0, 9), (0, 9), (0, 9))
+    registered = energy_ops.RegisterResult(series="s", reference="lo", z=(0, 8), lattice=box, scans=[])
+    stack_r = energy_ops.StackResult(series="s", reference="lo", box=box, registration=(0, 0), scans=[])
+    for _ in _foreign(reg, registered, stack_r):
+        for overwrite in (False, True):
+            with _refused(reg, "energy.register's"):
+                dispatch.validate(REGISTRY["energy.register"], {"series": "s", "overwrite": overwrite}, p)
+    save_h5(reg, registered.model_dump(mode="json", exclude={"artifacts"}))
+    with pytest.raises(Exists):
+        dispatch.validate(REGISTRY["energy.register"], {"series": "s"}, p)
+    dispatch.validate(REGISTRY["energy.register"], {"series": "s", "overwrite": True}, p)
+    reg.chmod(0)
+    try:
+        if not os.access(reg, os.R_OK):  # a mode refuses no read as root
+            said = f"{reg} cannot be told to be energy.register's file of series s: it could not be read (Permission denied): make it readable, or move it away"
+            for overwrite in (False, True):
+                with pytest.raises(Refused, match=f"^{re.escape(said)}$"):
+                    dispatch.validate(REGISTRY["energy.register"], {"series": "s", "overwrite": overwrite}, p)
+    finally:
+        reg.chmod(0o644)
 
 
 def _stack(path):
