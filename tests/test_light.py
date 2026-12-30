@@ -366,7 +366,7 @@ def test_a_stated_scan_whose_file_is_back_but_does_not_read_keeps_its_statement(
 
 
 @pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="POSIX modes, as a user they bind")
-def test_a_stated_scan_whose_files_directory_cannot_be_searched_keeps_its_statement(series):
+def test_a_stated_scan_whose_files_directory_cannot_be_searched_keeps_its_statement_but_is_refused(series):
     p = series
     _unrecorded(p)
     p.commit(lambda f: setattr(f.find_scan("e0"), "h5", "locked/e0.h5"))
@@ -377,8 +377,11 @@ def test_a_stated_scan_whose_files_directory_cannot_be_searched_keeps_its_statem
     try:
         p.commit(lambda f: None)
         assert launch.existing(p.path).data.find_scan("e0").marks == Marks(light=(0.002, 0.3), stated=True)
-        assert scans.known_marks(p, [p.reload().find_scan("e0")]) == {"e0": Marks(light=(0.002, 0.3), stated=True)}
-        assert run(p, "energy.state_light", tag="e0", fraction=None).light is None
+        # Its file may be there, saying another light.
+        with pytest.raises(Refused, match=r"e0\.h5 is not a scan's h5 file \(\[Errno 13\] Permission denied"):
+            scans.known_marks(p, [p.reload().find_scan("e0")])
+        with pytest.raises(Refused, match=r"^scan e0's file .*e0\.h5 may be there, which a stat of it cannot tell"):
+            run(p, "energy.state_light", tag="e0", fraction=None)
     finally:
         locked.chmod(0o755)
 

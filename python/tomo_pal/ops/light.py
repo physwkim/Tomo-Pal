@@ -271,7 +271,10 @@ def state_light(ctx: Context, p: StateLightParams) -> StateLightResult:
             raise Refused(f"no scan {p.tag}")
         if s.marks is not None and not s.marks.stated:
             raise Refused(f"scan {p.tag}'s marks are recorded from its file: what they say stands")
-        if holds_file(path := ctx.project.work_dir / s.h5):
+        there = holds_file(path := ctx.project.work_dir / s.h5)
+        if there is None:
+            raise Refused(f"scan {p.tag}'s file {path} may be there, which a stat of it cannot tell: make its directory readable")
+        if there:
             raise Refused(f"scan {p.tag}'s file {path} is there: its marks are read from it")
         s.marks = Marks(light=light, stated=True)
 

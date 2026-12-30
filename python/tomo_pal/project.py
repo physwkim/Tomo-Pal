@@ -402,20 +402,29 @@ def _key(path: str | os.PathLike[str], st: os.stat_result) -> tuple[str, int, in
     return (os.path.abspath(path), st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
 
 
-def holds_file(path: Path) -> bool:
-    """Whether a file is at `path` as a stat finds it: not where the stat
-    fails (a directory it may not search) or finds another kind."""
+def _stat(path: str | os.PathLike[str]) -> os.stat_result | None:
+    """`path`'s stat; None where nothing is there. OSError: a stat that
+    cannot tell (a directory it may not search)."""
     try:
-        return stat.S_ISREG(os.stat(path).st_mode)
+        return os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+
+
+def holds_file(path: Path) -> bool | None:
+    """Whether a file is at `path` (`_stat`); None where a stat cannot tell."""
+    try:
+        st = _stat(path)
     except OSError:
-        return False
+        return None
+    return st is not None and stat.S_ISREG(st.st_mode)
 
 
 def marks_unread(s: Scan, work_dir: Path) -> bool:
     """Whether scan `s`'s marks are read from its file: no commit recorded
     them, or they were stated while it was gone (energy.state_light) and it
-    is back."""
-    return s.marks is None or bool(s.marks.stated) and holds_file(work_dir / s.h5)
+    may be back."""
+    return s.marks is None or bool(s.marks.stated) and holds_file(work_dir / s.h5) is not False
 
 
 def read_marks(paths: Iterable[Path]) -> dict[Path, Read]:
@@ -428,14 +437,11 @@ def read_marks(paths: Iterable[Path]) -> dict[Path, Read]:
     todo: dict[Path, tuple[str, int, int, int, int]] = {}
     for p in paths:
         try:
-            st = os.stat(p)
-        except (FileNotFoundError, NotADirectoryError):
-            out[p] = Read(None, None)
-            continue
+            st = _stat(p)
         except OSError as e:
             out[p] = Read(None, str(e))
             continue
-        if not stat.S_ISREG(st.st_mode):
+        if st is None or not stat.S_ISREG(st.st_mode):
             out[p] = Read(None, None)
         elif (key := _key(p, st)) in _READ:
             out[p] = _READ[key]
@@ -805,7 +811,7 @@ class Project:
         # another's; with none there, what the step found at that h5 (the
         # record of a file gone before it), unless stated since.
         def want(old: dict[str, Any] | None, cur: Scan) -> Marks | None:
-            if holds_file(self.work_dir / cur.h5):
+            if holds_file(self.work_dir / cur.h5) is not False:
                 return None
             if cur.marks is not None and cur.marks.stated:
                 return cur.marks
