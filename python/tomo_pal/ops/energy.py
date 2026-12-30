@@ -775,12 +775,18 @@ def _refuse_mixed_light(project: Project, series: str, members: list[Scan]) -> l
         if took[s.tag] == "unreadable":
             raise Refused(f"scan {s.tag}'s file {s.h5} has a light mark no scan wrote: what was taken off its frames is unknown")
     if len(set(took.values())) > 1:
-        said = ", ".join(
-            f"{t} ({'not recorded, its file gone' if t in gone else 'none' if v is None else f'fraction {v[0]:g}, keep {v[1]:g}'})"
-            for t, v in took.items()
-        )
-        stated = ", stating that of a scan whose file is gone with energy.state_light" if gone else ""
-        raise Refused(f"series {series}'s scans differ in the light taken off them: {said}: take the same off every energy with energy.light{stated}")
+        stated = [t for t, m in known.items() if m is not None and m.stated]
+
+        def told(t: str, v: tuple[float, float] | None) -> str:
+            if t in gone:
+                return "not recorded, its file gone"
+            light = "none" if v is None else f"fraction {v[0]:g}, keep {v[1]:g}"
+            return f"stated: {light}" if t in stated else light
+
+        said = ", ".join(f"{t} ({told(t, v)})" for t, v in took.items())
+        # energy.light needs the file a scan unrecorded or stated has gone.
+        advice = ", stating that of a scan whose file is gone with energy.state_light" if gone or stated else ""
+        raise Refused(f"series {series}'s scans differ in the light taken off them: {said}: take the same off every energy with energy.light{advice}")
     return gone
 
 

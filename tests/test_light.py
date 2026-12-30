@@ -306,8 +306,8 @@ def test_the_light_of_a_scan_whose_file_went_before_it_was_recorded_is_stated(se
     for t in ("e0", "e2"):
         assert run(p, "energy.state_light", tag=t, fraction=0.002).light == (0.002, 0.3)
     assert run(p, "energy.state_light", tag="e3", fraction=None).light is None
-    told = "e0 (fraction 0.002, keep 0.3), e1l (fraction 0.002, keep 0.3), e2 (fraction 0.002, keep 0.3), e3 (none)"
-    with pytest.raises(Refused, match=f"{re.escape(told)}: take the same off every energy with energy.light$"):
+    told = "e0 (stated: fraction 0.002, keep 0.3), e1l (fraction 0.002, keep 0.3), e2 (stated: fraction 0.002, keep 0.3), e3 (stated: none)"
+    with pytest.raises(Refused, match=f"{re.escape(told)}: take the same off every energy {re.escape(said)}$"):
         dispatch.validate(REGISTRY["energy.register"], {"series": "s"}, p)
     # Stated wrong, it is stated again; what a file said is not.
     run(p, "energy.state_light", tag="e3", fraction=0.002)
