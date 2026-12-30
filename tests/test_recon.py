@@ -814,13 +814,13 @@ def test_a_split_reconstruction_runs_on_two_gpus_and_makes_the_volume_one_does(p
     run(project, "scan.adopt", tag="w", h5=str(path), bin=1, kind="step")
     params = {"tag": "w", "center_px": n / 2, "tilt_deg": 20.0, "recipe": {"algorithm": "fbp"}}
     ended = []
-    a, b = sorted(shown_cards()[:2])
+    cards = sorted(shown_cards()[:2])
     # Named: this process's own CUDA runs on one GPU alone, which narrows a job's pool to it.
-    for out, asked in (("one.h5", [b]), ("two.h5", [a, b])):
+    for out, asked in (("one.h5", cards[1:]), ("two.h5", cards)):
         st = jobs.submit(project, "recon.run", {**params, "out": out}, "cli", gpus=asked)
         ended.append(jobs.wait(project, st.id, JOB_S))
     one, two = ended
-    assert [(st.status, st.gpus) for st in ended] == [("done", [b]), ("done", [a, b])], [st.error for st in ended]
+    assert [(st.status, st.gpus) for st in ended] == [("done", cards[1:]), ("done", cards)], [st.error for st in ended]
     try:
         with h5py.File(one.result["artifacts"][0]) as a, h5py.File(two.result["artifacts"][0]) as b:
             va, vb = a["exchange/data"], b["exchange/data"]
