@@ -789,6 +789,26 @@ def test_a_scan_file_that_kills_or_hangs_the_reader_of_marks_is_left_unread_and_
     assert reads.read_text(encoding="utf-8").splitlines() == [str(project.work_dir / f"{t}.h5") for t in tags]
 
 
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="POSIX modes, as a user they bind")
+def test_a_scan_file_whose_directory_cannot_be_searched_is_refused_not_taken_as_gone(project):
+    locked = project.work_dir / "locked"
+    locked.mkdir()
+    with h5py.File(locked / "m.h5", "w") as f:
+        f.create_group("tomo_pal").attrs["curve"] = json.dumps({"source": "s"})
+    project.commit(lambda f: f.scan.append(Scan(tag="m", kind="fly", h5="locked/m.h5", bin=2)))
+    data = tomllib.loads(project.path.read_text(encoding="utf-8"))
+    del data["scan"][0]["marks"]
+    project.path.write_text(tomli_w.dumps(data), encoding="utf-8")
+    locked.chmod(0)
+    try:
+        opened = launch.existing(project.path)
+        assert opened.data.find_scan("m").marks is None
+        with pytest.raises(Refused, match=r"m\.h5 is not a scan's h5 file \(\[Errno 13\] Permission denied"):
+            scans.known_marks(opened, opened.data.find_scan("m"))
+    finally:
+        locked.chmod(0o755)
+
+
 def test_a_reader_of_marks_that_does_not_start_leaves_them_unread(project, monkeypatch):
     with h5py.File(project.work_dir / "m.h5", "w") as f:
         f.create_group("tomo_pal").attrs["curve"] = json.dumps({"source": "s"})

@@ -404,9 +404,13 @@ def read_marks(paths: Iterable[Path]) -> dict[Path, Read]:
     for p in paths:
         try:
             st = os.stat(p)
-        except OSError:
-            st = None
-        if st is None or not stat.S_ISREG(st.st_mode):
+        except (FileNotFoundError, NotADirectoryError):
+            out[p] = Read(None, None)
+            continue
+        except OSError as e:
+            out[p] = Read(None, str(e))
+            continue
+        if not stat.S_ISREG(st.st_mode):
             out[p] = Read(None, None)
         elif (key := (os.path.abspath(p), st.st_ino, st.st_size, st.st_mtime_ns)) in _READ:
             out[p] = _READ[key]
