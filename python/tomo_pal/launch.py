@@ -24,7 +24,7 @@ def existing(path: str | os.PathLike[str] | None) -> Project | None:
     an existing project raises."""
     if path is None or not Path(path).exists():
         return None
-    return Project(path)
+    return Project.open(path)
 
 
 def replace(argv: list[str], env: dict[str, str]) -> NoReturn:

@@ -1,6 +1,7 @@
 import json
 import multiprocessing as mp
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -10,9 +11,9 @@ import h5py
 import pytest
 import tomli_w
 
-from tomo_pal import Refused, _core, artifacts, locks, scans
+from tomo_pal import Refused, _core, artifacts, dxchange, launch, locks, scans
 from tomo_pal import project as project_file
-from tomo_pal.project import RECIPE, Energy, Group, Project, Scan, ZBand
+from tomo_pal.project import RECIPE, Energy, Group, Marks, Project, Scan, ZBand
 
 
 def test_a_new_project_starts_from_the_recipe_and_tomoxide_reads_it_so(project):
@@ -620,15 +621,15 @@ def test_two_series_may_share_an_energy(project):
 
 
 @pytest.mark.parametrize("mark", [json.dumps("x"), json.dumps(None), json.dumps({"a": 1}), "{", json.dumps({"source": "a b"})])
-def test_a_scan_file_whose_mark_no_scan_wrote_is_moved_from_none_of_the_projects(project, mark):
+def test_a_scan_file_whose_mark_no_scan_wrote_is_made_from_none_of_the_projects(project, mark):
     with h5py.File(project.work_dir / "m.h5", "w") as f:
         f.create_group("tomo_pal").attrs["curve"] = mark
     project.commit(lambda f: f.scan.append(Scan(tag="m", kind="fly", h5="m.h5", bin=2)))
-    assert project.reload().find_scan("m").moved_from is False
+    assert project.reload().find_scan("m").marks == Marks()
     scans.refuse_made_from(project, "other")
     # Not yet recorded, as an earlier version left it: refused as no scan's file, not a crash.
     data = tomllib.loads(project.path.read_text(encoding="utf-8"))
-    del data["scan"][0]["moved_from"]
+    del data["scan"][0]["marks"]
     project.path.write_text(tomli_w.dumps(data), encoding="utf-8")
     if "source" not in mark:  # one that names a source no tag is, as none of the project's
         with pytest.raises(Refused, match=r"m\.h5 is not a scan's h5 file \(its mark curve=.* names no scan\)"):
@@ -644,21 +645,80 @@ def test_a_commit_that_puts_a_scans_file_reads_its_source_again(project):
 
     marked(project.work_dir / "m.h5", "a")
     project.commit(lambda f: f.scan.append(Scan(tag="m", kind="fly", h5="m.h5", bin=2)))
-    assert project.reload().find_scan("m").moved_from == "a"
+    assert project.reload().find_scan("m").marks.made_from == ["a"]
     marked(part := project.work_dir / "m.part", "b")
     project.commit(lambda f: setattr(f.find_scan("m"), "bin", 4), {project.work_dir / "m.h5": part})
-    assert project.reload().find_scan("m").moved_from == "b"
+    assert project.reload().find_scan("m").marks.made_from == ["b"]
+
+
+@pytest.mark.parametrize("kept", [{"moved_from": "a"}, {"made_from": ["a"]}])
+def test_a_project_file_that_kept_less_of_the_marks_is_read_again_from_the_scans_files(project, kept):
+    with h5py.File(project.work_dir / "m.h5", "w") as f:
+        g = f.create_group("tomo_pal")
+        g.attrs["curve"] = json.dumps({"source": "a"})
+        g.create_group("added_light").attrs["added_light"] = json.dumps({"source": "b", "moved_from": "a", "fraction": 0.002, "keep": 0.3})
+    project.commit(lambda f: f.scan.append(Scan(tag="m", kind="fly", h5="m.h5", bin=2)))
+    data = tomllib.loads(project.path.read_text(encoding="utf-8"))
+    del data["scan"][0]["marks"]
+    data["scan"][0].update(kept)
+    project.path.write_text(tomli_w.dumps(data), encoding="utf-8")
+    assert project.reload().find_scan("m").marks is None
+    project.commit(lambda f: None)
+    assert project.reload().find_scan("m").marks == Marks(made_from=["a", "b"], light=(0.002, 0.3))
+
+
+def test_a_project_an_earlier_version_kept_records_its_scans_marks_as_a_user_opens_it(project):
+    with h5py.File(project.work_dir / "m.h5", "w") as f:
+        light = {"source": "b", "moved_from": None, "fraction": 0.002, "keep": 0.3}
+        f.create_group("tomo_pal").create_group("added_light").attrs["added_light"] = json.dumps(light)
+    project.commit(lambda f: f.scan.extend(Scan(tag=t, kind="fly", h5=f"{t}.h5", bin=2) for t in "mg"))
+    data = tomllib.loads(project.path.read_text(encoding="utf-8"))
+    for s in data["scan"]:
+        s.pop("marks", None)
+    project.path.write_text(tomli_w.dumps(data), encoding="utf-8")
+    # As a job's process or a check opens it: nothing written.
+    before = Project(project.path)
+    assert before.reload().find_scan("m").marks is None
+    opened = launch.existing(project.path)
+    assert opened.revision == before.revision + 1
+    (project.work_dir / "m.h5").unlink()
+    assert opened.reload().find_scan("m").marks == Marks(made_from=["b"], light=(0.002, 0.3))
+    assert opened.data.find_scan("g").marks is None
+    # Nothing left to read: opened again, it is not written.
+    assert launch.existing(project.path).revision == opened.revision
+
+
+def test_a_scan_file_whose_marks_do_not_read_is_refused_by_their_readers_and_left_unread_by_an_open(project, monkeypatch):
+    from tomo_pal.ops import curve
+
+    with h5py.File(project.work_dir / "m.h5", "w") as f:
+        f.create_group("tomo_pal")
+    project.commit(lambda f: f.scan.append(Scan(tag="m", kind="fly", h5="m.h5", bin=2)))
+    data = tomllib.loads(project.path.read_text(encoding="utf-8"))
+    del data["scan"][0]["marks"]
+    project.path.write_text(tomli_w.dumps(data), encoding="utf-8")
+
+    def damaged(*_):  # h5py's, on a file whose attributes are cut short
+        raise RuntimeError("Error iterating over attributes (ran off end of input buffer while decoding)")
+
+    monkeypatch.setattr(dxchange, "attrs", damaged)
+    opened = launch.existing(project.path)
+    assert opened.data.find_scan("m").marks is None and opened.revision == project.revision
+    path = project.work_dir / "m.h5"
+    for read in (lambda: scans.marks(opened, opened.data.find_scan("m")), lambda: scans.moved_from(path), lambda: curve.lit_from(path)):
+        with pytest.raises(Refused, match=f"^{re.escape(str(path))} is not a scan's h5 file .Error iterating"):
+            read()
 
 
 def test_a_journal_an_earlier_version_left_puts_its_scans_back(project):
     with h5py.File(project.work_dir / "t.h5", "w") as f:
         f.create_group("tomo_pal")
     project.commit(lambda f: f.scan.append(Scan(tag="t", kind="fly", h5="t.h5", bin=2)))
-    found = project.reload().find_scan("t").model_dump(mode="json", exclude={"moved_from"})
+    found = project.reload().find_scan("t").model_dump(mode="json", exclude={"marks"})
     project.commit(lambda f: setattr(f.find_scan("t"), "bin", 4))
-    # Its whole step found t at bin 2 and wrote it at bin 4, and was killed: neither its notes nor its file have moved_from.
+    # Its whole step found t at bin 2 and wrote it at bin 4, and was killed: neither its notes nor its file have marks.
     data = tomllib.loads(project.path.read_text(encoding="utf-8"))
-    del data["scan"][0]["moved_from"]
+    del data["scan"][0]["marks"]
     project.path.write_text(tomli_w.dumps(data), encoding="utf-8")
     project._undo([{"scans": {"t": found}}, {"scans": {"t": dict(found, bin=4)}}])
     assert project.reload().find_scan("t").bin == 2

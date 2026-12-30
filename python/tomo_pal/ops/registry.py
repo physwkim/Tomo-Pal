@@ -7,6 +7,7 @@ through `tomo_pal.dispatch`.
 from __future__ import annotations
 
 import importlib
+import json
 import os
 import pkgutil
 import re
@@ -68,6 +69,12 @@ SERIES_FILES = {
     "particles": "chem.particles",
     "texture_spectrum": "chem.texture_spectrum",
     "chem_fit_wl_*": "chem.fit",
+    "stack_corrected": "chem.correct",
+    "stack_repeats": "chem.repeats",  # source.step_path's of each step but energy.stack's and chem.place's, which keeps its own folder
+    "chem_shift": "chem.shift",
+    "chem_shift_raw": "chem.shift",
+    "chem_shift_views": "chem.shift",
+    "chem_shift_raw_views": "chem.shift",
 }
 # What a name of theirs, casefolded, ends in or holds (`_series_like`): most names fail it before the patterns.
 _SERIES_ENDS = tuple(f"_{k}.h5" for k in SERIES_FILES if not re.search(r"[*?[]", k))
@@ -81,6 +88,19 @@ def series_file(project: Project, series: str, name: str) -> Path:
     if not any(fnmatchcase(name, k) for k in SERIES_FILES):
         raise ValueError(f"{name} is no name of SERIES_FILES")
     return project.work_dir / f"artifacts/{series}_{name}.h5"
+
+
+def series_name(project: Project, series: str, path: Path) -> tuple[str, str] | None:
+    """The name of `SERIES_FILES` whose file of series `series` `path` is
+    (`series_file`), and the op that writes it; None: it is none of them."""
+    n = path.name
+    if not (n.startswith(f"{series}_") and n.endswith(".h5")):
+        return None
+    name = n[len(series) + 1 : -3]
+    by = next((by for k, by in SERIES_FILES.items() if fnmatchcase(name, k)), None)
+    if by is None or os.path.abspath(path) != os.path.abspath(series_file(project, series, name)):
+        return None
+    return name, by
 
 
 R = TypeVar("R", bound="Result")
@@ -109,6 +129,28 @@ def series_meta(project: Project, series: str, name: str, model: type[R]) -> tup
         by = next(by for k, by in SERIES_FILES.items() if fnmatchcase(name, k))
         raise Refused(f"{path} is not {_whose(by)} file of series {series}: move it away, then make it again")
     return meta, path
+
+
+# Of the files of `SERIES_FILES`, the layouts an earlier build left one in,
+# which its op writes over as its own: the keys of its meta and its datasets.
+EARLIER = {
+    name: ({"series", "corrected", "views_at"}, ("slice", "slice_contact", "xz", "xz_contact", "above"))
+    for name in ("chem_shift_views", "chem_shift_raw_views")
+}
+
+
+def earlier(project: Project, series: str, name: str) -> bool:
+    """Whether series `series`' file `name` is in a layout an earlier build
+    of its op left it in (`EARLIER`)."""
+    if name not in EARLIER:
+        return False
+    keys, holds = EARLIER[name]
+    try:
+        with h5py.File(series_file(project, series, name), "r") as f:
+            meta = json.loads(f.attrs["meta"])
+            return isinstance(meta, dict) and meta.keys() == keys and meta["series"] == series and all(k in f for k in holds)
+    except (OSError, KeyError, ValueError, TypeError, RuntimeError):
+        return False
 
 
 def series_file_why(project: Project, path: Path, then: str | None = None) -> str | None:

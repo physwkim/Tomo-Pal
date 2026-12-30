@@ -296,7 +296,10 @@ def test_no_out_is_named_as_a_series_file(project, run_job):
     assert T._parts(project, "s").meta.model_dump(exclude={"artifacts"}) == found.model_dump(exclude={"artifacts"})
     mip = {"volume": "s.h5", "z": (0, 4)}
     # Of a series to come too, t: it reads its files by these names.
-    for name in ("s_register", "s_stack", "s_particles", "s_texture_spectrum", "s_chem_fit_wl_kernel", "t_stack"):
+    for name in (
+        "s_register", "s_stack", "s_particles", "s_texture_spectrum", "s_chem_fit_wl_kernel", "t_stack",
+        "s_stack_corrected", "s_stack_repeats", "s_chem_shift", "s_chem_shift_raw", "s_chem_shift_views", "s_chem_shift_raw_views",
+    ):  # fmt: skip
         for op, params in (("particles.segment", seg), ("export.mip", mip)):
             with pytest.raises(Refused, match=rf"out: .*[\\/]artifacts[\\/]{name}\.h5 is named, case aside, as .*'s? file of a series"):
                 dispatch.validate(REGISTRY[op], {**params, "out": f"artifacts/{name}.h5"}, project)
@@ -412,6 +415,17 @@ def test_a_texture_job_holds_every_file_its_parts_read_and_write(fitted, run_job
     assert e3 in dispatch.reads(REGISTRY["chem.texture_spectrum"], spectrum, p)
     with pytest.raises(Refused, match="^series s holds e0, e1, e2, e4, .* now, not the scans submitted: submit it again$"):
         dispatch.validate(REGISTRY["chem.texture_spectrum"], spectrum.model_dump(mode="json"), p)
+
+
+@pytest.mark.slow
+def test_the_texture_fits_the_stack_its_base_is_of_whatever_fit_it_is_asked(fitted):
+    # Its before is the base's, a fit of energy.stack's stack: an after of chem.correct's would add the correction to it.
+    p = fitted
+    fit = {k: list(v) if isinstance(v, tuple) else v for k, v in FIT.items() if k != "series"}
+    params = dispatch.validate(REGISTRY["chem.texture"], {"series": "s", "fit": {**fit, "corrected": True}}, p)
+    outs = {Path(q).name for q in dispatch.outputs(REGISTRY["chem.texture"], params, p)}
+    assert "s_chem_fit_wl_quad5_tex.h5" in outs and not any("_cor" in q for q in outs)
+    assert not any("corrected" in q for q in dispatch.reads(REGISTRY["chem.texture"], params, p))
 
 
 @pytest.mark.slow

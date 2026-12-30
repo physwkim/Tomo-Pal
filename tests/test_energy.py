@@ -52,9 +52,14 @@ def test_the_energy_ops_are_refused_in_a_project_without_energy_series(project):
         "energy.reference",
         "energy.optics",
         "energy.apply",
+        "energy.light",
         "energy.register",
         "energy.stack",
         "chem.fit",
+        "chem.place",
+        "chem.repeats",
+        "chem.correct",
+        "chem.shift",
         "chem.particles",
         "chem.texture_spectrum",
         "chem.texture",
@@ -95,6 +100,12 @@ def test_the_reference_is_an_energy_a_series_holds(xanes):
     with pytest.raises(ValidationError, match="ref_ev 8350.05 eV: no series holds it"):
         run(xanes, "energy.series", tags=["b"], series=None)
     assert xanes.reload().energy.ref_ev == 8350.05
+    # Swapped in one step, it stays held: c takes b's place, the reference's.
+    with pytest.raises(ValidationError, match="series s holds 8350.05 eV twice"):
+        run(xanes, "energy.series", tags=["c"], series="s", energies_ev=[8350.05])
+    assert run(xanes, "energy.series", tags=["c"], series="s", energies_ev=[8350.05], replace=True).replaced == ["b"]
+    assert [(s.tag, s.series, s.energy_ev) for s in xanes.reload().scan] == [("a", "s", 8333.0), ("b", None, None), ("c", "s", 8350.05)]
+    assert run(xanes, "energy.series", tags=["b"], series="s", energies_ev=[8350.05], replace=True).replaced == ["c"]
     assert run(xanes, "energy.reference", ref_ev=None).previous_ev == 8350.05
     run(xanes, "energy.series", tags=["b"], series=None)
 
@@ -180,6 +191,25 @@ def energies(project):
     return project
 
 
+def test_a_center_decided_while_an_energy_is_moved_goes_with_its_frames(energies, run_job, monkeypatch):
+    p = energies
+    run(p, "energy.optics", magnification=25.0, optical_axis_px=(70.5, 30.5))
+    run(p, "energy.reference", ref_ev=6000.0)
+    s = scales(p.reload(), "s")["hi"]
+    (p.work_dir / "e.png").write_bytes(b"")
+    real = energy_ops._write_moved
+
+    def deciding(*a, **k):
+        run(p, "scan.decide", tag="hi", field="center_px", value=60.5, evidence=["e.png"], method="halves")
+        return real(*a, **k)
+
+    monkeypatch.setattr(energy_ops, "_write_moved", deciding)
+    r = run_job(p, "energy.apply", {"tag": "hi", "new_tag": "hi_m"})
+    hi_m = p.reload().find_scan("hi_m")
+    assert r.center_px == hi_m.center_px == pytest.approx(2 * (35 + (30 - 35) / s) + 0.5, rel=1e-12)
+    assert [d.method for d in hi_m.decisions] == ["halves"]
+
+
 def test_an_energy_is_written_at_the_references_magnification_about_the_optical_axis(energies, run_job):
     p = energies
     with pytest.raises(Refused, match="magnification is unstated: state it with energy.optics"):
@@ -256,7 +286,7 @@ def test_no_op_writes_over_a_scan_another_scan_was_moved_from(energies, run_job)
     run(p, "energy.optics", magnification=25.0, optical_axis_px=(70.5, 30.5))
     run(p, "energy.reference", ref_ev=6000.0)
     run_job(p, "energy.apply", {"tag": "hi", "new_tag": "hi_m"})
-    assert (p.reload().find_scan("hi_m").moved_from, p.data.find_scan("hi").moved_from) == ("hi", False)
+    assert (p.reload().find_scan("hi_m").marks.made_from, p.data.find_scan("hi").marks.made_from) == (["hi"], [])
     frames = scans.find(p, "hi")[1].read_bytes()
     curve = _curve(p, "lo", 60.5, *[np.zeros(4)] * 2)
     (hi, path), other = scans.find(p, "hi"), p.work_dir / "other.h5"
@@ -307,13 +337,13 @@ def test_a_scan_a_project_file_of_an_earlier_version_records_is_told_by_its_file
     run_job(p, "energy.apply", {"tag": "hi", "new_tag": "hi_m"})
     data = tomllib.loads(p.path.read_text(encoding="utf-8"))
     for s in data["scan"]:
-        del s["moved_from"]
+        del s["marks"]
     p.path.write_text(tomli_w.dumps(data), encoding="utf-8")
     curve = _curve(p, "lo", 60.5, *[np.zeros(4)] * 2)
     with pytest.raises(Refused, match="scan hi keeps the frames hi_m was made from: name another scan"):
         run_job(p, "align.curve_apply", {"tag": "lo", "curve": curve, "new_tag": "hi", "overwrite": True})
     run(p, "energy.reference", ref_ev=6000.0)
-    assert {s.tag: s.moved_from for s in p.reload().scan} == {"lo": False, "hi": False, "hi_m": "hi"}
+    assert {s.tag: s.marks.made_from for s in p.reload().scan} == {"lo": [], "hi": [], "hi_m": ["hi"]}
 
 
 class _Remake(OutputParams):
@@ -429,6 +459,39 @@ def _decided(project):
             s.center_px = 54.5
 
     project.commit(set_)
+
+
+@pytest.mark.slow
+def test_a_series_whose_scan_files_went_before_their_light_was_recorded_registers_naming_them(energies, run_job):
+    p = energies
+    run(p, "energy.reference", ref_ev=6000.0)
+    _decided(p)
+    _final(p, "lo", _sample(seed=1))
+    _final(p, "hi", _sample((1.33, -2.71, 4.18), seed=2))
+    # As an earlier version left the project file, and the projections deleted after the reconstruction.
+    data = tomllib.loads(p.path.read_text(encoding="utf-8"))
+    for s in data["scan"]:
+        del s["marks"]
+        (p.work_dir / s["h5"]).unlink()
+    p.path.write_text(tomli_w.dumps(data), encoding="utf-8")
+    assert run_job(p, "energy.register", {"series": "s"}).light_taken_as_none == ["lo", "hi"]
+
+
+@pytest.mark.slow
+def test_a_scan_file_deleted_while_its_series_registers_is_named_by_what_was_read_of_it(energies, run_job):
+    p = energies
+    run(p, "energy.reference", ref_ev=6000.0)
+    _decided(p)
+    _final(p, "lo", _sample(seed=1))
+    _final(p, "hi", _sample((1.33, -2.71, 4.18), seed=2))
+    data = tomllib.loads(p.path.read_text(encoding="utf-8"))
+    for s in data["scan"]:
+        del s["marks"]
+    p.path.write_text(tomli_w.dumps(data), encoding="utf-8")
+    # Their light read from their files as the run starts, the files deleted as it registers.
+    files = [p.work_dir / s["h5"] for s in data["scan"]]
+    gone = lambda *_: [f.unlink(missing_ok=True) for f in files]  # noqa: E731
+    assert run_job(p, "energy.register", {"series": "s"}, progress=gone).light_taken_as_none == []
 
 
 @pytest.mark.slow
@@ -638,7 +701,7 @@ def test_a_file_the_next_ops_read_by_its_series_has_one_place(energies, run_job)
         _final(p, t, _sample((0.5 * i, 0.0, 0.0), seed=i + 1))
     r = run_job(p, "energy.register", {"series": "s"})
     assert Path(r.artifacts[0]) == energy_ops.register_path(p, "s")
-    for name in ("energy.register", "energy.stack", "chem.particles", "chem.texture_spectrum", "chem.fit"):
+    for name in ("energy.register", "energy.stack", "chem.particles", "chem.texture_spectrum", "chem.fit", "chem.correct", "chem.shift"):
         with pytest.raises(ValidationError) as e:
             REGISTRY[name].params.model_validate({"series": "s", "out": "artifacts/elsewhere.h5"})
         assert {"loc": ("out",), "type": "extra_forbidden"} in [{k: x[k] for k in ("loc", "type")} for x in e.value.errors()], name

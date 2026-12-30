@@ -1,10 +1,13 @@
+import dataclasses
 import json
+import os
+import time
 
 import h5py
 import numpy as np
 import pytest
 import tifffile
-from conftest import band_at
+from conftest import JOB_S, band_at
 from test_align import _group
 from test_recon import _scan, run
 
@@ -93,6 +96,21 @@ def test_a_missing_volume_is_refused_before_its_output_is_named(project, run_job
     with pytest.raises(Refused, match="volume: .*nope.h5 does not exist"):
         run_job(project, name, {"volume": "nope.h5"})
     assert jobs.answering(project, name, {"volume": "nope.h5"}) is None
+
+
+def test_a_redo_whose_reads_are_refused_is_left_to_the_submit(project, monkeypatch):
+    bare, _ = _volume(project, name="b.h5")
+    old = time.time() - 60
+    os.utime(bare, (old, old))
+    params = {"volume": bare, "z": (0, 4)}
+    done = jobs.wait(project, jobs.submit(project, "export.mip", params, "cli").id, JOB_S)
+    assert jobs.answering(project, "export.mip", params).id == done.id
+
+    def refused(p, project):
+        raise Refused("what it reads is no step's")
+
+    monkeypatch.setitem(REGISTRY, "export.mip", dataclasses.replace(REGISTRY["export.mip"], reads=refused))
+    assert jobs.answering(project, "export.mip", params) is None
 
 
 def test_bin_means_each_2x2x2_cube_and_drops_an_odd_edge(project, run_job, small_bands):

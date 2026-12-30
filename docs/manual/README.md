@@ -44,7 +44,8 @@ agent가 `project_open`으로 같은 `project.toml`을 만들면 창이 닫히�
   `finals n/m`은 group의 scan 중 최종 volume이 있는 수이고, **Next: …** 버튼은
   다음에 할 탭으로 이동한다(center·tilt 미정이면 Align, 최종 volume이 없으면
   Batch, z band 미정이면 Volume, XANES에서 정합이 없으면 Energy, 피팅이 없으면
-  Chemistry, 다 되면 Export). 버튼 글자에는 그 탭에서 할
+  Chemistry, 다 되면 Export). 같은 자리를 다시 잰 series는 `chem.place`로 첫 측정에
+  올리고 나면 정합도 피팅도 묻지 않는다. 버튼 글자에는 그 탭에서 할
   일이 붙는다(`Next: Align — decide center and tilt`).
 - **탭**: Data → Raw → Align → Energy → Preview → Batch → Volume → Chemistry →
   Export 순서로 진행한다. Energy와 Chemistry는 XANES 프로젝트에만 보인다.
@@ -568,14 +569,16 @@ stack or registration: Run fit again`(주황)이면 다시 돌려야 한다. 파
 concentration, e50, edge_jump, mask, energies, histogram).
 
 **3D view**는 보이는 fit의 box를 따로 뜨는 창에 3D로 그린다. voxel마다 white
-line(또는 **map**에서 e50)의 색이고 mask 밖은 투명하다. 색 범위는 histogram의
-start와 stop을 따른다. **opacity**를 낮추면 속이 비쳐 보이고, **cut away**로
+line(또는 **map**에서 e50)의 색이고 mask 밖은 투명하다. 색 범위, colormap,
+gamma는 그 map의 layer를 따른다: 범위는 white line이 histogram의 start와 stop,
+e50이 e50 layer의 **range**이고, colormap과 gamma는 각 layer controls에서 고른
+것이다. 창을 연 채로 바꿔도 바로 따라간다. **opacity**를 낮추면 속이 비쳐 보이고, **cut away**로
 z, y, x 한 slice의 한쪽을 덜어내 단면을 본다. 끌면 돌고 휠로 확대한다.
 
 ### 8.4 Chemistry: 방향성(texture) 보정
 
-결정이 입자 반경을 따라 정렬된 입자는, 조성이 고르더라도 white-line map에
-붉은 테두리(가짜 쉘)가 보인다. 빔이 수평 편광이라 결정 방향에 따라 흡수가
+결정이 입자 반경을 따라 정렬된 입자는, 조성이 고르더라도 white-line map에서
+테두리의 white line이 높게 읽힌다(가짜 쉘; 기본 색 hsv_r2g에서는 초록 쪽 테두리). 빔이 수평 편광이라 결정 방향에 따라 흡수가
 달라지기 때문이다(선형 이색성). **Texture** 칸이 이를 voxel마다의
 스펙트럼에서 뺀다.
 CT(tomo) 프로젝트와 laminography 프로젝트에서 똑같이 쓴다.

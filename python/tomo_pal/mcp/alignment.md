@@ -400,6 +400,78 @@ Another scan's curve does not transfer: Quartz's took Tape -11% at Tape's
 first center and +0.05% at its loop's, where Tape's own curve gave +284%,
 though the two correlate 0.93 in dy and 0.84 in dx.
 
+### Laminography 3D-XANES: the light, and the map after the stack
+
+A thick sample's darkest rays carry light that skipped the sample, which
+squashes the white line there. `energy_light(tag, new_tag, fraction)` takes
+`fraction` x the mean dark-subtracted flat off every projection and flat
+frame of an energy's final scan; `new_tag` takes its place in the series.
+State `fraction` for the setup (BL7C's 0.002 at 2 mm is a bound from its
+darkest pixels) and take the same off every energy (energy_register refuses
+a series lit at some alone), reconstruct with the same center and recipe,
+then register and stack. `energy_series(tags: [tag], series, energies_ev:
+[E], replace: true)` puts the scan the light was taken off back. The fit's template must come from the corrected data, as
+`chem_shift`'s own does. For a map's finals, `align_loop_report(volumes,
+gate: true, strict: true)` counts a loop only when both updates are under
+the limit.
+
+Segment before any step that takes `table`: a table made again asks for
+every step after it. The maps hold the particles that lie whole in the disc
+`particles_segment` looked in, `field_frac` of the half width (default 0.84):
+where `volume_valid_fov`'s `r_lateral` is wider, segment with `field_frac` =
+`r_lateral` over the half width (0.95 on BL7C's 2 mm scans: 644 whole
+particles for 493). Look at its labels over the volume: where faint smear is
+labelled too, as a sparse powder's can be, segment with `by_otsu: true`; where
+only grains brighter than the particles are, with `false`.
+
+A place measured more than once without taking the sample off is averaged
+voxel by voxel. Tag each run as its own series (the same energies to 0.1 eV,
+the same light taken off, reconstructed by the same recipe from as many
+angles); register, stack and table only the first, then for every other run
+`chem_place(series, table, repeat)`, and once `chem_repeats(series, table,
+repeats: [...])`; `chem_correct(..., source: "repeats")` goes on from the
+average. Read
+`residual_vox` and `left_rms_vox` of chem_place (under about 0.4 voxel on
+BL7C's thick sample) and its `grey` (within a few per cent of 1: else the
+runs were not measured or reconstructed alike), `sharp` and `agrees` of chem_repeats: not
+`sharp`, the runs are not on one grid; not `agrees`, one stands out: look at
+which (`held_out`) and at its `grey`. Measure the energies of a repeat in another order
+than the first run's, so that what drifts in time does not follow the energy
+in both; then give chem_place `line: false`.
+
+The missing cone takes the mean of the layer's planes (the air reads minus
+their mean spectrum, low-density voxels read reduced), and particles move between
+the energies of one run (bottom and top surfaces read opposite edge
+shifts). After `particles_table` of the stack, and the steps above:
+1. `chem_correct(series, table, source)`: the air at 0 per energy and height
+   along the layer (`layer_slope`: the plane through the particles, where it
+   brings the air closer to 0 than a level per slice does; 0, 0: per slice,
+   or with `plane_air: false` on energy_stack's stack not asked, and
+   chem_shift then asks the air itself; with `source: "repeats"` it is the
+   average's; `layer_air` has that plane and what either leaves of the air),
+   every particle moved back onto the reference energy. `source` names the
+   stack corrected: `"stack"` (energy_stack's, the default) or `"repeats"`
+   (chem_repeats' average); a step made again asks for those after it.
+   `thin_air_slices` should
+   be 0 and `layer_held` true: false, stack a thicker z range (with
+   `layer_margin_slices` None, the stack has no slice in the full disk:
+   stack a z range inside it, where the volume has one); None, a shift went
+   unmeasured (`shift_median_vox` None at an energy, or `align` "none") and
+   only the room it needs would tell. The default
+   `align` "per_energy" keeps only about half of a real top/bottom
+   gradient: give top/bottom differences as lower bounds.
+2. `chem_shift(series, table)`: dE per voxel by one template moved along
+   energy, on the particles whole in the valid region (`dropped_particles`
+   were cut, `empty` labels have nothing under them). Read
+   `bottom_minus_top_ev` first (about 0 before any rim, core or cap is
+   read), then `cap_depth` (S, A),
+   `motion_pattern` and `density_slope_ev`; `v1_checks` is BL7C's pass/fail,
+   None where a slope is within its noise of 0 but not under its bound (or
+   A_slope has no plain-stack slope: run `chem_shift(..., corrected=False)`
+   first, on the same table, `z_margin_um` and `full_disk`).
+   Quote surface numbers from `surface_ev["free"]`.
+3. `chem_fit(..., corrected=True)` fits the same corrected stack.
+
 ## 7. Methods that failed validation: do not retry
 
 Each was tried on a scan with a known center (396) and did not reproduce it.

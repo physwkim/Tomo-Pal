@@ -63,12 +63,13 @@ class ProjectTree(qt.QObject):
             o = self._item(self.tree, "Other volumes", None)
             for v in other:
                 self._item(o, v, ("volume", v))
-        arts = sorted((self.project.work_dir / "artifacts").glob("*.h5"))
+        root = self.project.work_dir / "artifacts"
+        arts = sorted(root.rglob("*.h5"))  # a series' repeats lie in a folder of its own (source.repeat_path)
         if arts:
             a = self._item(self.tree, "Artifacts", None)
             for path in arts:
                 rel = path.relative_to(self.project.work_dir).as_posix()
-                self._item(a, path.name, ("artifact", rel))
+                self._item(a, path.relative_to(root).as_posix(), ("artifact", rel))
         self.tree.expandToDepth(1)
         if keep is not None:
             self._select(keep)
