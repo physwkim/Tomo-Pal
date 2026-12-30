@@ -12,6 +12,7 @@ import h5py
 import jobops
 import numpy as np
 import pytest
+from conftest import shown_cards
 from mcp import Client, StdioServerParameters
 from PIL import Image
 from pydantic import Field
@@ -532,15 +533,16 @@ async def test_the_stdio_server_answers_on_its_project(project):
 @pytest.mark.gpu
 @pytest.mark.gpus(2)
 async def test_the_stdio_server_takes_the_gpus_the_project_names(project):
-    project.commit(lambda f: setattr(f.gpu, "cards", [1]))
+    card = shown_cards()[1]
+    project.commit(lambda f: setattr(f.gpu, "cards", [card]))
     server = StdioServerParameters(
         command=sys.executable, args=["-m", "tomo_pal.mcp", "--project", str(project.path)], env=_env()
     )
     async with Client(server) as c:
         r = await c.call_tool("project_info", {})
-        assert (r.structured_content["path"], r.structured_content["gpus"]) == (str(project.path), [1])
+        assert (r.structured_content["path"], r.structured_content["gpus"]) == (str(project.path), [card])
         r = await c.call_tool("project_gpus", {"cards": None})
-        assert not r.is_error and r.structured_content["previous"] == [1]
+        assert not r.is_error and r.structured_content["previous"] == [card]
         r = await c.call_tool("project_info", {})
     # Every one CUDA shows it.
     assert r.structured_content["gpus"] == [n for n in range(len(gpus.cards())) if gpus.shown(n)]
