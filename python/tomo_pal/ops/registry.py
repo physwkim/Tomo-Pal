@@ -149,7 +149,7 @@ def earlier(project: Project, series: str, name: str) -> bool:
         with h5py.File(series_file(project, series, name), "r") as f:
             meta = json.loads(f.attrs["meta"])
             return isinstance(meta, dict) and meta.keys() == keys and meta["series"] == series and all(k in f for k in holds)
-    except (OSError, KeyError, ValueError, RuntimeError):
+    except (OSError, KeyError, ValueError, TypeError, RuntimeError):
         return False
 
 

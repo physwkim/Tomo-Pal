@@ -11,6 +11,7 @@ from contextlib import ExitStack
 from pathlib import Path
 from types import SimpleNamespace
 
+import h5py
 import numpy as np
 import pytest
 from conftest import GPU
@@ -219,6 +220,12 @@ def test_a_chem_shift_views_file_an_earlier_build_left_is_written_over_as_chem_s
         artifacts.save_h5(views, meta, **held)
         with pytest.raises(Refused, match=f"^{re.escape(str(views))} is not chem.shift's file of series a"):
             dispatch.validate(o, {"series": "a", "out": "o.h5", "overwrite": True}, project)
+    # A meta that is no text, as another program's file may hold.
+    artifacts.save_h5(views, {}, **planes)
+    with h5py.File(views, "r+") as f:
+        f.attrs["meta"] = 3
+    with pytest.raises(Refused, match=f"^{re.escape(str(views))} is not chem.shift's file of series a"):
+        dispatch.validate(o, {"series": "a", "out": "o.h5", "overwrite": True}, project)
 
 
 def test_omitted_output_path_takes_the_default_name(project, monkeypatch):
