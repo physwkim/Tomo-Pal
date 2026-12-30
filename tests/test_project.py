@@ -833,6 +833,17 @@ def test_a_commit_reads_apart_the_marks_of_a_scan_file_it_does_not_put(project, 
     assert reads.read_text(encoding="utf-8").splitlines() == ["start", str(crash)] * 2
 
 
+def test_a_scan_file_gone_as_the_reader_opened_it_is_read_again_at_the_next_ask(project, monkeypatch):
+    reads = project.work_dir / "reads"
+    monkeypatch.setattr(project_file, "READER", [*READER, str(reads)])
+    ghost = project.work_dir / "ghost.h5"
+    with h5py.File(ghost, "w") as f:
+        f.create_group("tomo_pal")
+    for _ in range(2):
+        assert project_file.read_marks([ghost]) == {ghost: project_file.Read(None, None)}
+    assert reads.read_text(encoding="utf-8").splitlines() == ["start", str(ghost)] * 2
+
+
 def test_the_marks_of_many_unread_scan_files_are_read_by_one_reader(project, monkeypatch):
     tags = ["a", "b", "c"]
     for t in tags:

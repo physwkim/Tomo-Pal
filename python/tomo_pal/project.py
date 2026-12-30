@@ -444,7 +444,10 @@ def read_marks(paths: Iterable[Path]) -> dict[Path, Read]:
             out.update((p, Read(None, f"the reader of its marks failed ({e})")) for p in rest)
             break
         for p, r in zip(rest, got):
-            out[p] = _READ[todo[p]] = r
+            out[p] = r
+            # Gone since the stat: whatever comes back there is read.
+            if r != Read(None, None):
+                _READ[todo[p]] = r
         rest = rest[len(got) :]
     return out
 
