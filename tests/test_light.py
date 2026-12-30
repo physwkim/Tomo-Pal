@@ -284,7 +284,9 @@ def test_the_light_of_a_scan_whose_file_went_before_it_was_recorded_is_stated(se
     p = series
     run_job(p, "energy.light", {"tag": "e1", "new_tag": "e1l", "fraction": 0.002})
     _unrecorded(p)
-    for t in ("e0", "e2", "e3"):
+    kept = p.work_dir / "e0.kept"
+    scans.find(p, "e0")[1].rename(kept)
+    for t in ("e2", "e3"):
         scans.find(p, t)[1].unlink()
     gone = "not recorded, its file gone"
     told = f"e0 ({gone}), e1l (fraction 0.002, keep 0.3), e2 ({gone}), e3 ({gone}): take the same off every energy"
@@ -307,6 +309,15 @@ def test_the_light_of_a_scan_whose_file_went_before_it_was_recorded_is_stated(se
     p.commit(lambda f: setattr(f.find_scan("e2"), "marks", Marks(light=(0.002, 0.3))))
     with pytest.raises(Refused, match="^scan e2's marks are recorded from its file: what they say stands$"):
         run(p, "energy.state_light", tag="e2", fraction=0.001)
+    # Its file back, what that says stands over what was stated: none taken off e0's frames.
+    kept.rename(p.work_dir / p.reload().find_scan("e0").h5)
+    assert scans.known_marks(p, [p.reload().find_scan("e0")]) == {"e0": Marks()}
+    with pytest.raises(Refused, match="^series s's scans differ in the light taken off them: e0 \\(none\\), "):
+        dispatch.validate(REGISTRY["energy.register"], {"series": "s"}, p)
+    with pytest.raises(Refused, match="^scan e0's file .* is there: its marks are read from it$"):
+        run(p, "energy.state_light", tag="e0", fraction=0.002)
+    p.commit(lambda f: None)
+    assert p.reload().find_scan("e0").marks == Marks()
 
 
 def test_a_center_decided_while_the_frames_are_written_goes_with_them(series, run_job, monkeypatch):  # noqa: F811

@@ -15,7 +15,7 @@ import numpy as np
 
 from tomo_pal import Refused, _core, dxchange
 from tomo_pal.artifacts import in_place
-from tomo_pal.project import Group, Marks, Project, ProjectFile, Scan, read_marks
+from tomo_pal.project import Group, Marks, Project, ProjectFile, Scan, marks_unread, read_marks
 
 
 MOVED = dxchange.MOVED
@@ -61,8 +61,8 @@ def known_marks(project: Project, of: Iterable[Scan]) -> dict[str, Marks | None]
     (`read_marks`), refused for a file that does not read or a move mark no
     scan wrote; None where no commit read them and the file is gone."""
     of = list(of)
-    # Not read at a commit: the file's marks.
-    unread = {s.tag: project.work_dir / s.h5 for s in of if s.marks is None}
+    # Not read at a commit, or stated while the file was gone: the file's marks.
+    unread = {s.tag: project.work_dir / s.h5 for s in of if marks_unread(s, project.work_dir)}
     found = read_marks(unread.values())
     out: dict[str, Marks | None] = {}
     for s in of:

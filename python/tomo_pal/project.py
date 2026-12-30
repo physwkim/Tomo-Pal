@@ -396,6 +396,13 @@ READER = [sys.executable, "-m", "tomo_pal.project"]
 _READ: dict[tuple[str, int, int, int], Read] = {}
 
 
+def marks_unread(s: Scan, work_dir: Path) -> bool:
+    """Whether scan `s`'s marks are read from its file: no commit recorded
+    them, or they were stated while it was gone (energy.state_light) and it
+    is back."""
+    return s.marks is None or bool(s.marks.stated) and (work_dir / s.h5).is_file()
+
+
 def read_marks(paths: Iterable[Path]) -> dict[Path, Read]:
     """What reading the marks of each of scan files `paths` finds, read in a
     process of their own: h5py on a damaged file can kill or hang the one it
@@ -612,7 +619,7 @@ class Project:
         runs, which may be an earlier version's that refuses a file holding
         them. Jobs and checks construct `Project`."""
         project = cls(path)
-        found = read_marks(project.work_dir / s.h5 for s in project.data.scan if s.marks is None)
+        found = read_marks(project.work_dir / s.h5 for s in project.data.scan if marks_unread(s, project.work_dir))
         if any(r.marks is not None for r in found.values()) and not _job_runs(project):
             try:
                 project.commit(lambda f: None)
@@ -678,18 +685,18 @@ class Project:
         mutation(cur)
         put_ = {os.path.abspath(k): v for k, v in files.items()}
         # Unread before it: read apart, as a file no op of this commit read may be damaged.
-        unread = {os.path.abspath(self.work_dir / s.h5) for s in was.scan if s.marks is None}
+        unread = {os.path.abspath(self.work_dir / s.h5) for s in was.scan if marks_unread(s, self.work_dir)}
         found = read_marks(
             Path(at)
             for s in cur.scan
-            if s.marks is None and (at := os.path.abspath(self.work_dir / s.h5)) in unread and at not in put_
+            if marks_unread(s, self.work_dir) and (at := os.path.abspath(self.work_dir / s.h5)) in unread and at not in put_
         )
         for s in cur.scan:
             at = os.path.abspath(self.work_dir / s.h5)
             # A file this commit puts is read again, whatever the entry kept.
             if at in put_:
                 s.marks = _marks(put_[at])
-            elif s.marks is None:
+            elif marks_unread(s, self.work_dir):
                 s.marks = found[Path(at)].marks if Path(at) in found else _marks(at)
         cur.project.revision += 1
         new = ProjectFile.model_validate(cur.model_dump())
