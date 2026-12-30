@@ -19,7 +19,7 @@ from typing import IO, Any, Callable, Iterator, Literal
 from pydantic import BaseModel, ValidationError
 
 from tomo_pal import Exists, Refused, TomoPalError, _core, calls, gpus, locks, remote, scans
-from tomo_pal.ops.registry import REGISTRY, Op, Params, Result, _In, _Out, _whose, series_file_why, series_meta, series_name
+from tomo_pal.ops.registry import REGISTRY, Op, Params, Result, _In, _Out, _whose, earlier, series_file_why, series_meta, series_name
 from tomo_pal.project import Project, ProjectFile, is_under
 
 # "agent": an agent's press in the GUI, which the GUI runs and shows as its
@@ -366,8 +366,9 @@ def validate(op: Op, params: dict[str, Any] | Params, project: Project) -> Param
     The scan `op` writes, and what its `also_writes` names, is refused
     without overwrite too, wherever its file is, and with it while another
     scan's frames were made from it (`scans.refuse_made_from`); a series'
-    file there that is not its op's (`series_meta`), even with it, and any
-    other that lands on a series' file (`series_file_why`)."""
+    file there that is not its op's (`series_meta`) nor one an earlier build
+    of it left (`earlier`), even with it, and any other that lands on a
+    series' file (`series_file_why`)."""
     p = resolve(op, params, project)
     overwrite = getattr(p, "overwrite", False)
     mine = getattr(p, op.writes_scan) if op.writes_scan else None
@@ -397,6 +398,9 @@ def validate(op: Op, params: dict[str, Any] | Params, project: Project) -> Param
             except OSError as e:
                 why = f"it could not be read ({os.strerror(e.errno)}): make it readable, or move it away"
                 raise Refused(f"{path} cannot be told to be {_whose(by)} file of series {series}: {why}") from e
+            except Refused:
+                if not earlier(project, series, name):
+                    raise
         # The curve ops hand these resolved, so the advice is for a link and a name alike.
         elif (why := series_file_why(project, path, f"move away any link to it, or give {op.name} other names")) is not None:
             raise Refused(why)

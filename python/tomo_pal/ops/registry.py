@@ -7,6 +7,7 @@ through `tomo_pal.dispatch`.
 from __future__ import annotations
 
 import importlib
+import json
 import os
 import pkgutil
 import re
@@ -128,6 +129,28 @@ def series_meta(project: Project, series: str, name: str, model: type[R]) -> tup
         by = next(by for k, by in SERIES_FILES.items() if fnmatchcase(name, k))
         raise Refused(f"{path} is not {_whose(by)} file of series {series}: move it away, then make it again")
     return meta, path
+
+
+# Of the files of `SERIES_FILES`, the layouts an earlier build left one in,
+# which its op writes over as its own: the keys of its meta and its datasets.
+EARLIER = {
+    name: ({"series", "corrected", "views_at"}, ("slice", "slice_contact", "xz", "xz_contact", "above"))
+    for name in ("chem_shift_views", "chem_shift_raw_views")
+}
+
+
+def earlier(project: Project, series: str, name: str) -> bool:
+    """Whether series `series`' file `name` is in a layout an earlier build
+    of its op left it in (`EARLIER`)."""
+    if name not in EARLIER:
+        return False
+    keys, holds = EARLIER[name]
+    try:
+        with h5py.File(series_file(project, series, name), "r") as f:
+            meta = json.loads(f.attrs["meta"])
+            return isinstance(meta, dict) and meta.keys() == keys and meta["series"] == series and all(k in f for k in holds)
+    except (OSError, KeyError, ValueError, RuntimeError):
+        return False
 
 
 def series_file_why(project: Project, path: Path, then: str | None = None) -> str | None:

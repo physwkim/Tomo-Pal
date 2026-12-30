@@ -204,6 +204,23 @@ def test_a_file_in_a_series_folder_is_no_series_file_by_its_name(project, monkey
     dispatch.validate(o, {"series": "a", "out": "o.h5"}, project)
 
 
+@pytest.mark.parametrize("raw", ["", "_raw"])
+def test_a_chem_shift_views_file_an_earlier_build_left_is_written_over_as_chem_shifts(project, monkeypatch, raw):
+    views = registry.series_file(project, "a", f"chem_shift{raw}_views")
+    o = build("test.views", cost="instant", params=_SeriesWriteParams, result=WriteResult, fn=_write,
+              also_writes=lambda p, project: ([], [views]))
+    monkeypatch.setitem(REGISTRY, o.name, o)
+    views.parent.mkdir()
+    planes = {k: np.zeros((2, 2)) for k in ("slice", "slice_contact", "xz", "xz_contact", "above")}
+    artifacts.save_h5(views, {"series": "a", "corrected": not raw, "views_at": [0, 0]}, **planes)
+    dispatch.validate(o, {"series": "a", "out": "o.h5", "overwrite": True}, project)
+    # Of another series, or short of a plane, it is none of series a's.
+    for meta, held in (({"series": "b", "corrected": not raw, "views_at": [0, 0]}, planes), ({"series": "a", "corrected": not raw, "views_at": [0, 0]}, {"slice": planes["slice"]})):
+        artifacts.save_h5(views, meta, **held)
+        with pytest.raises(Refused, match=f"^{re.escape(str(views))} is not chem.shift's file of series a"):
+            dispatch.validate(o, {"series": "a", "out": "o.h5", "overwrite": True}, project)
+
+
 def test_omitted_output_path_takes_the_default_name(project, monkeypatch):
     o = build(
         "test.named",
