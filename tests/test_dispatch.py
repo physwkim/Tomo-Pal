@@ -191,6 +191,19 @@ def test_no_file_an_op_writes_beside_its_outs_lands_on_a_series_file(project, mo
     assert str((art / "g_rounds.h5").resolve()) in dispatch.writes(o, p, project)
 
 
+class _SeriesWriteParams(WriteParams):
+    series: str
+
+
+def test_a_file_in_a_series_folder_is_no_series_file_by_its_name(project, monkeypatch):
+    # chem.place's artifacts/<series>_repeats/<series>_repeat_<repeat>.h5: series a's repeat b_stack, named as a stack.
+    beside = project.work_dir / "artifacts/a_repeats/a_repeat_b_stack.h5"
+    o = build("test.beside", cost="instant", params=_SeriesWriteParams, result=WriteResult, fn=_write,
+              also_writes=lambda p, project: ([], [beside]))
+    monkeypatch.setitem(REGISTRY, o.name, o)
+    dispatch.validate(o, {"series": "a", "out": "o.h5"}, project)
+
+
 def test_omitted_output_path_takes_the_default_name(project, monkeypatch):
     o = build(
         "test.named",

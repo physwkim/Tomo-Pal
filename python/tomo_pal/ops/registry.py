@@ -89,6 +89,19 @@ def series_file(project: Project, series: str, name: str) -> Path:
     return project.work_dir / f"artifacts/{series}_{name}.h5"
 
 
+def series_name(project: Project, series: str, path: Path) -> tuple[str, str] | None:
+    """The name of `SERIES_FILES` whose file of series `series` `path` is
+    (`series_file`), and the op that writes it; None: it is none of them."""
+    n = path.name
+    if not (n.startswith(f"{series}_") and n.endswith(".h5")):
+        return None
+    name = n[len(series) + 1 : -3]
+    by = next((by for k, by in SERIES_FILES.items() if fnmatchcase(name, k)), None)
+    if by is None or os.path.abspath(path) != os.path.abspath(series_file(project, series, name)):
+        return None
+    return name, by
+
+
 R = TypeVar("R", bound="Result")
 
 
