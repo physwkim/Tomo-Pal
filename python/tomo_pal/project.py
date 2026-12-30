@@ -808,13 +808,15 @@ class Project:
         }
         # Left as another wrote it since, its marks maybe read from a file the
         # step put: read again from the file at its h5 now, put back or
-        # another's; with none there, what the step found at that h5 (the
-        # record of a file gone before it), unless stated since.
+        # another's, or one a stat cannot tell; with none there, what the step
+        # found at that h5 (the record of a file gone before it). A stated
+        # value stays: the commit reads its file where it may be back, and
+        # keeps it where that finds none.
         def want(old: dict[str, Any] | None, cur: Scan) -> Marks | None:
-            if holds_file(self.work_dir / cur.h5) is not False:
-                return None
             if cur.marks is not None and cur.marks.stated:
                 return cur.marks
+            if holds_file(self.work_dir / cur.h5) is not False:
+                return None
             return Scan.model_validate(old).marks if old is not None and old["h5"] == cur.h5 else None
 
         theirs = {
