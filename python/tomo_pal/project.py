@@ -392,8 +392,14 @@ START_S = 60.0
 READ_S = 30.0
 # The process `read_marks` reads in: `_serve`.
 READER = [sys.executable, "-m", "tomo_pal.project"]
-# Each file `read_marks` read in this process, by its path and stat, while it is unchanged.
-_READ: dict[tuple[str, int, int, int], Read] = {}
+# Each file `read_marks` read in this process, by its path and stat (`_key`), while it is unchanged.
+_READ: dict[tuple[str, int, int, int, int], Read] = {}
+
+
+def _key(path: str | os.PathLike[str], st: os.stat_result) -> tuple[str, int, int, int, int]:
+    """File `path` as `_READ` keeps it: a change of its content, its name's
+    file or its mode (ctime) is another key."""
+    return (os.path.abspath(path), st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
 
 
 def holds_file(path: Path) -> bool:
@@ -419,7 +425,7 @@ def read_marks(paths: Iterable[Path]) -> dict[Path, Read]:
     again by this process until it changes; one a reader that failed on its
     own left unread is read again at the next ask."""
     out: dict[Path, Read] = {}
-    todo: dict[Path, tuple[str, int, int, int]] = {}
+    todo: dict[Path, tuple[str, int, int, int, int]] = {}
     for p in paths:
         try:
             st = os.stat(p)
@@ -431,7 +437,7 @@ def read_marks(paths: Iterable[Path]) -> dict[Path, Read]:
             continue
         if not stat.S_ISREG(st.st_mode):
             out[p] = Read(None, None)
-        elif (key := (os.path.abspath(p), st.st_ino, st.st_size, st.st_mtime_ns)) in _READ:
+        elif (key := _key(p, st)) in _READ:
             out[p] = _READ[key]
         else:
             todo[p] = key
@@ -443,11 +449,11 @@ def read_marks(paths: Iterable[Path]) -> dict[Path, Read]:
             print(f"the reader of marks failed ({e}): those of {len(rest)} scan files are left unread", file=sys.stderr)
             out.update((p, Read(None, f"the reader of its marks failed ({e})")) for p in rest)
             break
-        for p, r in zip(rest, got):
+        for p, (r, read) in zip(rest, got):
             out[p] = r
-            # Gone since the stat: whatever comes back there is read.
-            if r != Read(None, None):
-                _READ[todo[p]] = r
+            # Kept by the file the reader read; one that stopped it, by the stat it was asked by.
+            if (at := todo[p] if read == "stopped" else read) is not None:
+                _READ[at] = r
         rest = rest[len(got) :]
     return out
 
@@ -456,9 +462,10 @@ class _ReaderFailed(Exception):
     """The reader of marks failed on its own, on no file."""
 
 
-def _reader(paths: list[Path]) -> list[Read]:
+def _reader(paths: list[Path]) -> list[tuple[Read, Any]]:
     """What one reader process finds of `paths`, up to and with the one it
-    stopped on, if any."""
+    stopped on, if any; each with the `_key` of the file it read, None where
+    it read none or one that changed as it read, "stopped" for that one."""
     try:
         proc = subprocess.Popen(
             READER,
@@ -490,7 +497,7 @@ def _reader(paths: list[Path]) -> list[Read]:
 
     for f in (feed, drain):
         threading.Thread(target=f, daemon=True).start()
-    got: list[Read] = []
+    got: list[tuple[Read, Any]] = []
     try:
         # Before a file: what stops it here is its own failure (another version's install, say).
         try:
@@ -508,14 +515,15 @@ def _reader(paths: list[Path]) -> list[Read]:
                 if line is not None:
                     try:
                         d = json.loads(line)
-                        got.append(Read(None if d["marks"] is None else Marks.model_validate(d["marks"]), d["why"]))
+                        r = Read(None if d["marks"] is None else Marks.model_validate(d["marks"]), d["why"])
+                        got.append((r, None if d["stat"] is None else (os.path.abspath(p), *map(int, d["stat"]))))
                     except (ValueError, TypeError, KeyError) as e:  # another version's answer
                         raise _ReaderFailed(f"its answer {line.strip()!r} is none this version reads") from e
                     continue
                 how = ended()
             why = f"the reader of its marks {how}: move it away"
             print(f"{p}: {why}", file=sys.stderr)
-            got.append(Read(None, why))
+            got.append((Read(None, why), "stopped"))
             break
     finally:
         proc.kill()
@@ -527,18 +535,31 @@ def _reader(paths: list[Path]) -> list[Read]:
 
 def _found(path: str) -> dict[str, Any]:
     """What reading scan file `path`'s marks finds (`Read`), as the reader
-    process tells it."""
+    process tells it, with the stat (`_key`) of the file it read; None where
+    none was there or it changed as it was read."""
+    gone = {"marks": None, "why": None, "stat": None}
+    try:
+        st = os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):  # gone since
+        return gone
+    except OSError as e:
+        return {**gone, "why": str(e)}
     try:
         with h5py.File(path, "r") as f:
             try:
                 moved, why = dxchange.moved_from(f), None
             except ValueError as e:  # a mark no scan wrote
                 moved, why = None, str(e)
-            return {"marks": marks_of(f, moved).model_dump(mode="json"), "why": why}
+            got = {"marks": marks_of(f, moved).model_dump(mode="json"), "why": why}
     except FileNotFoundError:  # gone since
-        return {"marks": None, "why": None}
+        return gone
     except dxchange.UNREADABLE as e:
-        return {"marks": None, "why": str(e)}
+        got = {"marks": None, "why": str(e)}
+    try:
+        same = _key(path, os.stat(path)) == _key(path, st)
+    except OSError:
+        same = False
+    return {**got, "stat": list(_key(path, st)[1:]) if same else None}
 
 
 def _serve() -> None:

@@ -844,6 +844,32 @@ def test_a_scan_file_gone_as_the_reader_opened_it_is_read_again_at_the_next_ask(
     assert reads.read_text(encoding="utf-8").splitlines() == ["start", str(ghost)] * 2
 
 
+def test_marks_are_kept_by_the_file_the_reader_read_not_the_one_it_was_asked_by(project, monkeypatch):
+    reads = project.work_dir / "reads"
+    monkeypatch.setattr(project_file, "READER", [*READER, str(reads)])
+    swap = project.work_dir / "swap.h5"
+    with h5py.File(swap, "w") as f:
+        f.create_group("tomo_pal").attrs["curve"] = json.dumps({"source": "old"})
+    assert project_file.read_marks([swap])[swap].marks == Marks(made_from=["new"])
+    # The old one back, as a recovery puts it back, it is read for itself.
+    os.replace(project.work_dir / "swap.h5.was", swap)
+    monkeypatch.setattr(project_file, "READER", [*READER[:1], "-m", "tomo_pal.project"])
+    assert project_file.read_marks([swap])[swap].marks == Marks(made_from=["old"])
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="POSIX modes, as a user they bind")
+def test_a_scan_file_made_readable_is_read_again(project):
+    path = project.work_dir / "m.h5"
+    with h5py.File(path, "w") as f:
+        f.create_group("tomo_pal").attrs["curve"] = json.dumps({"source": "s"})
+    path.chmod(0)
+    try:
+        assert "Permission denied" in project_file.read_marks([path])[path].why
+    finally:
+        path.chmod(0o644)
+    assert project_file.read_marks([path])[path] == project_file.Read(Marks(made_from=["s"]), None)
+
+
 def test_the_marks_of_many_unread_scan_files_are_read_by_one_reader(project, monkeypatch):
     tags = ["a", "b", "c"]
     for t in tags:

@@ -1,13 +1,17 @@
 """`project.READER` for the tests: each path it reads appended to the file
 its first argument names; a file named crash.h5 kills it (a segfault on
 POSIX; status 3 on Windows, whose fault dialog would hang it), hang.h5 hangs
-it, ghost.h5 is told gone, and with a second argument "cut" every file's
+it, ghost.h5 is told gone, swap.h5 is replaced as it is read (the old file
+kept as swap.h5.was), and with a second argument "cut" every file's
 attributes fail as h5py's do on ones cut short."""
 
 import ctypes
+import json
 import os
 import sys
 import time
+
+import h5py
 
 from tomo_pal import dxchange, project
 
@@ -25,7 +29,12 @@ def found(path):
     if path.endswith("hang.h5"):
         time.sleep(600)
     if path.endswith("ghost.h5"):
-        return {"marks": None, "why": None}
+        return {"marks": None, "why": None, "stat": None}
+    if path.endswith("swap.h5"):
+        # Another file put there as it is read.
+        os.replace(path, path + ".was")
+        with h5py.File(path, "w") as f:
+            f.create_group("tomo_pal").attrs["curve"] = json.dumps({"source": "new"})
     return real(path)
 
 
