@@ -28,7 +28,7 @@ from tomo_pal.dispatch import Context
 from tomo_pal.ops import drift, planeair, shiftfit, source
 from tomo_pal.ops.energy import StackResult, _stamp, registered_volumes, stack_keys, stacked
 from tomo_pal.ops.particles import _table
-from tomo_pal.ops.registry import LAMINO, InPath, OutputParams, Result, op
+from tomo_pal.ops.registry import LAMINO, InPath, OutputParams, Result, op, series_file, series_meta
 from tomo_pal.ops.source import Step
 from tomo_pal.ops.volume import _seen
 from tomo_pal.project import Project, Tag
@@ -98,7 +98,7 @@ class CorrectResult(Result):
 
 def corrected_path(project: Project, series: str) -> Path:
     """Where chem.correct leaves series `series`' corrected stack."""
-    return project.work_dir / f"artifacts/{series}_stack_corrected.h5"
+    return series_file(project, series, "stack_corrected")
 
 
 def corrected(project: Project, series: str) -> tuple[CorrectResult, Path]:
@@ -107,11 +107,11 @@ def corrected(project: Project, series: str) -> tuple[CorrectResult, Path]:
     its particle table as that was before it was made again, or from a
     step's stack (`source`) that was made again or no longer holds."""
     _, stack = stacked(project, series)
-    path = corrected_path(project, series)
-    if not path.is_file():
+    got = series_meta(project, series, "stack_corrected", CorrectResult)
+    if got is None:
         raise Refused(f"series {series} has no corrected stack: correct it with chem.correct")
+    r, path = got
     with h5py.File(path, "r") as h:
-        r = CorrectResult.model_validate_json(h.attrs["meta"])
         table = Path(json.loads(h.attrs["params"])["table"])
     if r.stack != _stamp(stack):
         raise Refused(f"series {series}'s corrected stack is of an earlier stack: correct it again with chem.correct")
@@ -227,13 +227,12 @@ def _shift_reads(p: ShiftParams, project: Project) -> list[str]:
 def shift_path(project: Project, series: str, corrected: bool) -> Path:
     """Where chem.shift leaves series `series`' map of the corrected stack, or
     of the plain one."""
-    return project.work_dir / f"artifacts/{series}_chem_shift{'' if corrected else '_raw'}.h5"
+    return series_file(project, series, f"chem_shift{'' if corrected else '_raw'}")
 
 
 def views_path(project: Project, series: str, corrected: bool) -> Path:
     """Where chem.shift leaves the planes its map is judged by (`views`)."""
-    p = shift_path(project, series, corrected)
-    return p.with_name(f"{p.stem}_views.h5")
+    return series_file(project, series, f"chem_shift{'' if corrected else '_raw'}_views")
 
 
 def views(dE: np.ndarray, contact: np.ndarray) -> tuple[dict[str, np.ndarray], tuple[int, int]]:
@@ -594,12 +593,12 @@ def _raw_slope(project: Project, series: str, table: str, valid: np.ndarray, mas
     if pattern is None:
         return None
     _, stack = stacked(project, series)
-    path = shift_path(project, series, False)
-    if not path.is_file():
+    got = series_meta(project, series, "chem_shift_raw", ShiftResult)
+    if got is None:
         return None
+    meta, path = got
     with h5py.File(path, "r") as h:
-        meta = json.loads(h.attrs["meta"])
-        held = tuple(meta.get("source") or ()) == _stamp(stack) and tuple(meta.get("table") or ()) == _stamp(Path(table))
+        held = tuple(meta.source) == _stamp(stack) and tuple(meta.table or ()) == _stamp(Path(table))
         if not held or "valid" not in h or h["dE"].shape != mask.shape or not np.array_equal(h["valid"][()].astype(bool), valid):
             return None
         raw = h["dE"][()][mask].astype(np.float64)
@@ -609,6 +608,8 @@ def _raw_slope(project: Project, series: str, table: str, valid: np.ndarray, mas
 
 def _bind_shift(p: ShiftParams, project: Project) -> ShiftParams:
     _to_shift(project, p)
+    if p.corrected:
+        series_meta(project, p.series, "chem_shift_raw", ShiftResult)  # _raw_slope's, refused now rather than after the fit
     return p
 
 
@@ -860,5 +861,5 @@ def shift(ctx: Context, p: ShiftParams) -> ShiftResult:
         out["dipole_profile"] = np.array(dip["profile_mean"])
         out.attrs["meta"] = json.dumps(res.model_dump(mode="json", exclude={"artifacts"}) | {"surface_dipole": dip})
         out.attrs["params"] = p.model_dump_json(exclude={"overwrite"})
-    save_h5(seen, {"series": p.series, "corrected": p.corrected, "views_at": views_at}, **planes)
+    save_h5(seen, res.model_dump(mode="json", exclude={"artifacts"}), **planes)
     return res

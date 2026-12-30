@@ -68,6 +68,12 @@ SERIES_FILES = {
     "particles": "chem.particles",
     "texture_spectrum": "chem.texture_spectrum",
     "chem_fit_wl_*": "chem.fit",
+    "stack_corrected": "chem.correct",
+    "stack_repeats": "chem.repeats",  # source.step_path's of each step but energy.stack's and chem.place's, which keeps its own folder
+    "chem_shift": "chem.shift",
+    "chem_shift_raw": "chem.shift",
+    "chem_shift_views": "chem.shift",
+    "chem_shift_raw_views": "chem.shift",
 }
 # What a name of theirs, casefolded, ends in or holds (`_series_like`): most names fail it before the patterns.
 _SERIES_ENDS = tuple(f"_{k}.h5" for k in SERIES_FILES if not re.search(r"[*?[]", k))

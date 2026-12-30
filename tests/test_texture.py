@@ -296,7 +296,10 @@ def test_no_out_is_named_as_a_series_file(project, run_job):
     assert T._parts(project, "s").meta.model_dump(exclude={"artifacts"}) == found.model_dump(exclude={"artifacts"})
     mip = {"volume": "s.h5", "z": (0, 4)}
     # Of a series to come too, t: it reads its files by these names.
-    for name in ("s_register", "s_stack", "s_particles", "s_texture_spectrum", "s_chem_fit_wl_kernel", "t_stack"):
+    for name in (
+        "s_register", "s_stack", "s_particles", "s_texture_spectrum", "s_chem_fit_wl_kernel", "t_stack",
+        "s_stack_corrected", "s_stack_repeats", "s_chem_shift", "s_chem_shift_raw", "s_chem_shift_views", "s_chem_shift_raw_views",
+    ):  # fmt: skip
         for op, params in (("particles.segment", seg), ("export.mip", mip)):
             with pytest.raises(Refused, match=rf"out: .*[\\/]artifacts[\\/]{name}\.h5 is named, case aside, as .*'s? file of a series"):
                 dispatch.validate(REGISTRY[op], {**params, "out": f"artifacts/{name}.h5"}, project)

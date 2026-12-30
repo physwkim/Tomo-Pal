@@ -4,6 +4,7 @@ laminography phantom (its missing cone of 20 degrees and each slice's mean
 removed, as tomoxide's reconstruction loses them)."""
 
 import json
+import re
 import shutil
 import tracemalloc
 from pathlib import Path
@@ -20,7 +21,7 @@ from tomo_pal.artifacts import load_h5, save_h5
 from tomo_pal.ops import correct, drift, planeair, shiftfit, texture
 from tomo_pal.ops.chem import fit_holds
 from tomo_pal.ops.registry import REGISTRY
-from tomo_pal.ops.correct import CorrectParams, ShiftParams, _raw_slope, corrected_path, valid_region
+from tomo_pal.ops.correct import CorrectParams, ShiftParams, _raw_slope, corrected, corrected_path, valid_region
 from tomo_pal.ops.energy import _stamp
 from tomo_pal.ops.energy import stacked as stacked_of
 
@@ -1282,6 +1283,31 @@ def test_step_0_reads_no_label_with_nothing_under_it(stacked, run_job, monkeypat
     # Along the slope chem.shift lays the air on: the one taken where the air was zeroed; where it was left, what the air takes itself.
     run_job(project, "chem.correct", {"series": "s", "table": table, "z_margin_um": 0.0, "plane_air": False, "overwrite": True})
     assert leans == [planeair.FLAT, None]
+
+
+@pytest.mark.slow
+def test_a_corrected_stack_of_another_series_is_not_read_as_this_ones(stacked, run_job):  # noqa: F811
+    project, box = stacked
+    table, _ = _table(project, box)
+    run_job(project, "chem.correct", {"series": "s", "table": table, "z_margin_um": 0.0})
+    path = corrected_path(project, "s")
+    with h5py.File(path, "r+") as f:
+        f.attrs["meta"] = json.dumps(json.loads(f.attrs["meta"]) | {"series": "t"})
+    said = f"{path} is not chem.correct's file of series s: move it away, then make it again"
+    with pytest.raises(Refused, match=f"^{re.escape(said)}$"):
+        corrected(project, "s")
+
+
+@pytest.mark.slow
+def test_a_plain_map_that_is_not_chem_shifts_is_refused_at_submit(stacked, run_job):  # noqa: F811
+    project, box = stacked
+    table, _ = _table(project, box)
+    run_job(project, "chem.correct", {"series": "s", "table": table, "z_margin_um": 0.0})
+    raw = correct.shift_path(project, "s", False)
+    save_h5(raw, {"series": "t"}, dE=np.zeros(1))
+    said = f"{raw} is not chem.shift's file of series s: move it away, then make it again"
+    with pytest.raises(Refused, match=f"^{re.escape(said)}$"):
+        dispatch.validate(REGISTRY["chem.shift"], {"series": "s", "table": table, "corrected": True, "z_margin_um": 0.0}, project)
 
 
 @pytest.mark.slow

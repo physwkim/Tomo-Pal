@@ -23,15 +23,17 @@ import h5py
 from tomo_pal import Refused, scans
 from tomo_pal.ops import planeair
 from tomo_pal.ops.energy import StackParams, _stack_reads, _stamp, stack_path, stacked
+from tomo_pal.ops.registry import REGISTRY, series_file, series_meta
 from tomo_pal.project import Project
 
 Step = Literal["stack", "repeats"]
-OP = {"stack": "energy.stack", "placed": "chem.place", "repeats": "chem.repeats"}
+OP = {"stack": "energy.stack", "repeats": "chem.repeats"}
+PLACE = "chem.place"
 
 
 def step_path(project: Project, series: str, step: str) -> Path:
     """Where step `step` leaves series `series`' stack."""
-    return stack_path(project, series) if step == "stack" else project.work_dir / f"artifacts/{series}_stack_{step}.h5"
+    return stack_path(project, series) if step == "stack" else series_file(project, series, f"stack_{step}")
 
 
 def repeat_path(project: Project, series: str, repeat: str) -> Path:
@@ -77,9 +79,9 @@ def source(project: Project, series: str, step: str, table: tuple[int, int]) -> 
     _, grid = stacked(project, series)
     if step == "stack":
         return grid, ("stack",)
-    path = step_path(project, series, step)
-    if not path.is_file():
+    if series_meta(project, series, f"stack_{step}", REGISTRY[OP[step]].result) is None:
         raise Refused(f"series {series} has no stack of {OP[step]}: run it first")
+    path = step_path(project, series, step)
     m = meta_of(path)
     _of_these(path, m, OP[step], series, grid, table)
     before, chain = source(project, series, m["source"], table)
@@ -97,7 +99,7 @@ def repeat(project: Project, series: str, tag: str, table: tuple[int, int]) -> t
     and its record; refused as `source` is, and while a scan of the repeat
     has another energy or final volume than the one it was made of."""
     _, grid = stacked(project, series)
-    op = OP["placed"]
+    op = PLACE
     path = repeat_path(project, series, tag)
     if not path.is_file():
         raise Refused(f"series {series} has no repeat {tag} on its grid: make it with {op}")
@@ -117,6 +119,8 @@ def reads(project: Project, series: str, step: str = "stack") -> list[str]:
     or holds the record against."""
     out = [*_stack_reads(StackParams(series=series), project), str(stack_path(project, series))]
     while step != "stack":
+        if step not in OP:
+            break  # a step of another build: its submit is refused (`source`)
         path = step_path(project, series, step)
         out.append(str(path))
         if not path.is_file():

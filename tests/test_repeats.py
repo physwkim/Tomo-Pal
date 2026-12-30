@@ -464,6 +464,9 @@ def test_a_label_with_nothing_under_it_is_no_part_of_the_depth_below_the_particl
     assert smear.filled[1:4].all() and not smear.filled[4]
 
 
-def test_a_record_of_a_step_this_build_lacks_is_refused(project):
-    with pytest.raises(Refused, match="^series s has no step face in this build: make again what was made from its stack$"):
-        source.source(project, "s", "face", (0, 0))
+@pytest.mark.parametrize("step", ["face", "placed"])
+def test_a_record_of_a_step_this_build_lacks_is_refused(project, step):
+    with pytest.raises(Refused, match=f"^series s has no step {step} in this build: make again what was made from its stack$"):
+        source.source(project, "s", step, (0, 0))
+    # What a submit reads to be refused so: the stack's files alone.
+    assert source.reads(project, "s", step) == source.reads(project, "s")
