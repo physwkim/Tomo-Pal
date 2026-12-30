@@ -21,15 +21,22 @@ from tomo_pal.project import Group, Marks, Project, ProjectFile, Scan, marks_of
 MOVED = dxchange.MOVED
 
 
-def moved_from(path: Path) -> str | None:
-    """The scan whose frames scan file `path`'s were moved from, by a curve or
-    to the reference magnification; None: they are the original frames."""
+def moved_mark(path: Path) -> dict | None:
+    """Scan file `path`'s move mark (`dxchange.moved_mark`); None: its frames
+    are the original ones."""
     try:
         with h5py.File(path, "r") as f:
-            return dxchange.moved_from(f)
+            return dxchange.moved_mark(f)
     except dxchange.UNREADABLE as e:
         # h5py's own names no file.
         raise Refused(f"{path} is not a scan's h5 file ({e})") from e
+
+
+def moved_from(path: Path) -> str | None:
+    """The scan whose frames scan file `path`'s were moved from, by a curve or
+    to the reference magnification; None: they are the original frames."""
+    m = moved_mark(path)
+    return None if m is None else m["source"]
 
 
 def refuse_made_from(project: Project, tag: str, writes: Collection[str] = ()) -> None:

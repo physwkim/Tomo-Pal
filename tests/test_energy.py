@@ -210,6 +210,20 @@ def test_a_center_decided_while_an_energy_is_moved_goes_with_its_frames(energies
     assert [d.method for d in hi_m.decisions] == ["halves"]
 
 
+@pytest.mark.parametrize("mark", ['{"source": "hi", "scale": "big"}', "{"])
+def test_a_move_mark_no_scan_wrote_is_refused_by_the_magnification_check(energies, run_job, mark):
+    p = energies
+    run(p, "energy.optics", magnification=25.0, optical_axis_px=(70.5, 30.5))
+    run(p, "energy.reference", ref_ev=6000.0)
+    run_job(p, "energy.apply", {"tag": "hi", "new_tag": "hi_m"})
+    path = scans.find(p, "hi_m")[1]
+    with h5py.File(path, "a") as h:
+        h["tomo_pal"].attrs["curve"] = mark
+    said = "names no scale" if "source" in mark else "names no scan"
+    with pytest.raises(Refused, match=rf"^{re.escape(str(path))} is not a scan's h5 file \(its mark curve=.* {said}\)$"):
+        off_reference(p, "s")
+
+
 def test_an_energy_is_written_at_the_references_magnification_about_the_optical_axis(energies, run_job):
     p = energies
     with pytest.raises(Refused, match="magnification is unstated: state it with energy.optics"):

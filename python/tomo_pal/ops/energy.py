@@ -20,7 +20,7 @@ from scipy import ndimage
 from tomo_pal import Exists, Refused, _core, dxchange, scans, units
 from tomo_pal.artifacts import load_h5, save_h5, staged, written
 from tomo_pal.dispatch import Context, refuse_record
-from tomo_pal.ops.curve import CORRECTED, _apply_out, _centered, _moved_from, _refuse_corrected, _refuse_rederived, _shifts, _write_moved
+from tomo_pal.ops.curve import _apply_out, _centered, _moved_from, _refuse_corrected, _refuse_rederived, _shifts, _write_moved
 from tomo_pal.ops.registry import OptInPath, OptOutPath, OutputParams, Params, Result, op, series_file, series_meta
 from tomo_pal.ops.scan import _import_lock, _put, _relative
 from tomo_pal.ops.volume import provenance, tilt_of
@@ -155,8 +155,7 @@ def off_reference(project: Project, series: str) -> list[str]:
     empty: nothing says what they should be at."""
     out = []
     for tag, s in scales(project.data, series).items():
-        with h5py.File(scans.find(project, tag)[1], "r") as h:
-            mark = json.loads(dxchange.attrs(h).get(CORRECTED) or "{}")
+        mark = scans.moved_mark(scans.find(project, tag)[1]) or {}
         if not math.isclose(mark.get("scale", 1.0), s, rel_tol=1e-9):
             out.append(tag)
     return sorted(out)

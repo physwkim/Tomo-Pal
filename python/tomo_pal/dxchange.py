@@ -51,20 +51,30 @@ def attrs(f: h5py.File, sub: str = "") -> dict[str, Any]:
     return {} if g is None else dict(g.attrs)
 
 
-def moved_from(f: h5py.File) -> str | None:
-    """The scan whose frames scan file `f`'s were moved from, by a curve or to
-    the reference magnification; None: they are the original frames.
-    ValueError: a mark no scan wrote."""
+def moved_mark(f: h5py.File) -> dict[str, Any] | None:
+    """The mark of scan file `f`'s frames moved by a curve or to the reference
+    magnification: the scan they were moved from ("source") and the scale
+    they were written at ("scale"; none: 1); None: they are the original
+    frames. ValueError: a mark no scan wrote."""
     mark = attrs(f).get(MOVED)
     if mark is None:
         return None
     try:
-        source = json.loads(mark)["source"]
-    except (ValueError, TypeError, KeyError):
-        source = None
-    if not isinstance(source, str):
+        m = json.loads(mark)
+    except (ValueError, TypeError):
+        m = None
+    if not (isinstance(m, dict) and isinstance(m.get("source"), str)):
         raise ValueError(f"its mark {MOVED}={mark!r} names no scan")
-    return source
+    if not _finite(m.get("scale", 1.0)):
+        raise ValueError(f"its mark {MOVED}={mark!r} names no scale")
+    return m
+
+
+def moved_from(f: h5py.File) -> str | None:
+    """The scan whose frames scan file `f`'s were moved from (`moved_mark`);
+    None: they are the original frames. ValueError: a mark no scan wrote."""
+    m = moved_mark(f)
+    return None if m is None else m["source"]
 
 
 def light_mark(f: h5py.File) -> dict[str, Any] | None:
