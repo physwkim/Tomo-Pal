@@ -441,7 +441,7 @@ class RegisterResult(Result):
     z: tuple[int, int]  # the slices registered, inclusive
     lattice: tuple[tuple[float, float], tuple[float, float], tuple[float, float]]  # (z, y, x) voxels its first and last points lie at
     scans: list[Registered]  # in energy order; dataset `field` holds each one's [3 (x, y, z), z, y, x] voxels
-    light_taken_as_none: list[str] = []  # scans whose light no commit recorded, their files gone (`scans.unrecorded`)
+    light_taken_as_none: list[str] = []  # scans whose light no commit recorded, their files gone (`scans.known_marks`)
 
 
 def register_path(project: Project, series: str) -> Path:
@@ -764,35 +764,39 @@ class _Reference:
         )
 
 
-def _refuse_mixed_light(project: Project, series: str, members: list[Scan]) -> None:
+def _refuse_mixed_light(project: Project, series: str, members: list[Scan]) -> list[str]:
     """Refused unless every scan of series `series` had the same light taken
     off (energy.light) or none did: a step on some energies alone moves their
-    white lines against the others' by as much as it corrects."""
-    took = {s.tag: scans.marks(project, s).light for s in members}
+    white lines against the others' by as much as it corrects. The scans it
+    took as none had, their marks unknown (`scans.known_marks`)."""
+    known = {s.tag: scans.known_marks(project, s) for s in members}
+    took = {t: None if m is None else m.light for t, m in known.items()}
+    gone = [t for t, m in known.items() if m is None]
     for s in members:
         if took[s.tag] == "unreadable":
             raise Refused(f"scan {s.tag}'s file {s.h5} has a light mark no scan wrote: what was taken off its frames is unknown")
     if len(set(took.values())) > 1:
-        gone = {s.tag for s in members if scans.unrecorded(project, s)}
         said = ", ".join(
             f"{t} ({'not recorded, its file gone' if t in gone else 'none' if v is None else f'fraction {v[0]:g}, keep {v[1]:g}'})"
             for t, v in took.items()
         )
         raise Refused(f"series {series}'s scans differ in the light taken off them: {said}: take the same off every energy with energy.light")
+    return gone
 
 
 def _to_register(
     project: Project, series: str, finals: dict[str, str] | None
-) -> tuple[list[Scan], Scan, dict[str, Path], tuple[int, int]]:
+) -> tuple[list[Scan], Scan, dict[str, Path], tuple[int, int], list[str]]:
     """Series `series`' scans in energy order, the reference energy's one,
-    their final volumes, `finals` (`scans.submitted_final`), and the slices
-    registered; refused while one is missing or the volumes' shapes differ:
-    at energy.register's submit and again at its run."""
+    their final volumes, `finals` (`scans.submitted_final`), the slices
+    registered and the scans taken as having had no light taken off
+    (`_refuse_mixed_light`); refused while one is missing or the volumes'
+    shapes differ: at energy.register's submit and again at its run."""
     f = project.reload()
     members = sorted((s for s in f.scan if s.series == series), key=lambda s: s.energy_ev)
     if not members:
         raise Refused(f"no series {series}")
-    _refuse_mixed_light(project, series, members)
+    gone = _refuse_mixed_light(project, series, members)
     if f.energy is None or f.energy.ref_ev is None:
         raise Refused("the reference energy is undecided: decide it with energy.reference")
     ref = next((s for s in members if s.energy_ev == f.energy.ref_ev), None)
@@ -809,7 +813,7 @@ def _to_register(
     for s in members:
         if shapes[s.tag] != shape:
             raise Refused(f"scan {s.tag}'s final volume is {shapes[s.tag]}; the reference's is {shape}")
-    return members, ref, vols, _band(project, ref, vols[ref.tag], shape[0])
+    return members, ref, vols, _band(project, ref, vols[ref.tag], shape[0]), gone
 
 
 def _bind_register(p: RegisterParams, project: Project) -> RegisterParams:
@@ -854,7 +858,7 @@ def register(ctx: Context, p: RegisterParams) -> RegisterResult:
     reference's object, `residual_by` outline: at most `residual_limit_vox` reads
     "registered", more "check"; with under four quarters as well the
     residual is unmeasured, and reads "unmeasured"."""
-    members, ref, vols, z = _to_register(ctx.project, p.series, p.finals)
+    members, ref, vols, z, gone = _to_register(ctx.project, p.series, p.finals)
     stamps = {t: _stamp(v) for t, v in vols.items()}
     with h5py.File(vols[ref.tag], "r") as h:
         reference = _Reference(h["exchange/data"], z)
@@ -901,7 +905,7 @@ def register(ctx: Context, p: RegisterParams) -> RegisterResult:
         z=z,
         lattice=reference.lattice,
         scans=[e for e, _ in out],
-        light_taken_as_none=[s.tag for s in members if scans.unrecorded(ctx.project, s)],
+        light_taken_as_none=gone,
         artifacts=[str(register_path(ctx.project, p.series))],
     )
     save_h5(r.artifacts[0], r.model_dump(mode="json", exclude={"artifacts"}), field=np.stack([k for _, k in out]))

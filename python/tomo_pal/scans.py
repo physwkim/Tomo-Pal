@@ -43,26 +43,27 @@ def refuse_made_from(project: Project, tag: str, writes: Collection[str] = ()) -
 
 
 def marks(project: Project, s: Scan) -> Marks:
+    """`known_marks`; none where those are unknown."""
+    return Marks() if (m := known_marks(project, s)) is None else m
+
+
+def known_marks(project: Project, s: Scan) -> Marks | None:
     """What scan `s`'s file's marks say (`Scan.marks`), as a commit read them;
-    else as they say now, refused for a move mark no scan wrote; none for a
-    file not there."""
+    else as they say now, refused for a move mark no scan wrote; None where
+    no commit read them and the file is gone."""
     if s.marks is not None:
         return s.marks
-    if unrecorded(project, s):
-        return Marks()
     # Recorded before the project file kept them, and not read at a commit since: its file's marks.
     path = project.work_dir / s.h5
+    if not path.is_file():
+        return None
     try:
         with h5py.File(path, "r") as f:
             return marks_of(f, dxchange.moved_from(f))
+    except FileNotFoundError:  # gone since
+        return None
     except (OSError, ValueError) as e:
         raise Refused(f"{path} is not a scan's h5 file ({e})") from e
-
-
-def unrecorded(project: Project, s: Scan) -> bool:
-    """Whether no commit recorded scan `s`'s marks and its file is gone:
-    `marks` takes them as none, the light too."""
-    return s.marks is None and not (project.work_dir / s.h5).is_file()
 
 
 def find(project: Project, tag: str) -> tuple[Scan, Path]:

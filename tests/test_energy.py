@@ -478,6 +478,23 @@ def test_a_series_whose_scan_files_went_before_their_light_was_recorded_register
 
 
 @pytest.mark.slow
+def test_a_scan_file_deleted_while_its_series_registers_is_named_by_what_was_read_of_it(energies, run_job):
+    p = energies
+    run(p, "energy.reference", ref_ev=6000.0)
+    _decided(p)
+    _final(p, "lo", _sample(seed=1))
+    _final(p, "hi", _sample((1.33, -2.71, 4.18), seed=2))
+    data = tomllib.loads(p.path.read_text(encoding="utf-8"))
+    for s in data["scan"]:
+        del s["marks"]
+    p.path.write_text(tomli_w.dumps(data), encoding="utf-8")
+    # Their light read from their files as the run starts, the files deleted as it registers.
+    files = [p.work_dir / s["h5"] for s in data["scan"]]
+    gone = lambda *_: [f.unlink(missing_ok=True) for f in files]  # noqa: E731
+    assert run_job(p, "energy.register", {"series": "s"}, progress=gone).light_taken_as_none == []
+
+
+@pytest.mark.slow
 def test_each_energys_final_volume_registers_to_the_references_moved_turned_and_magnified(energies, run_job):
     p = energies
     run(p, "energy.reference", ref_ev=6000.0)

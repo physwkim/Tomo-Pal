@@ -84,7 +84,7 @@ class PlaceResult(CalResult):
     breaks_ev: list[float]  # the energies before which the whole layer jumped against the series: the lines break there
     sources: dict[str, int]  # shifts over the energies, by where they came from (repeats.SOURCES)
     covered: float  # share of the labelled voxels the repeat measured at every energy
-    light_taken_as_none: list[str] = []  # scans of either series whose light no commit recorded, their files gone (`scans.unrecorded`)
+    light_taken_as_none: list[str] = []  # scans of either series whose light no commit recorded, their files gone (`scans.known_marks`)
 
 
 def _recipe(path: Path) -> dict | None:
@@ -96,9 +96,10 @@ def _recipe(path: Path) -> dict | None:
     return {k: v for k, v in json.loads(_core.recipe_config(prov["recipe"])).items() if k not in HOW_ONLY}
 
 
-def _again(project: Project, p: PlaceParams, energies_ev: list[float], tags: list[str]) -> tuple[list[Scan], list[Path]]:
+def _again(project: Project, p: PlaceParams, energies_ev: list[float], tags: list[str]) -> tuple[list[Scan], list[Path], list[str]]:
     """Per energy of the series, scan and final volume of the repeat's
-    measurement of it; refused while one is missing, is another shape or bin
+    measurement of it, and the scans of either series taken as having had no
+    light taken off (`_refuse_mixed_light`); refused while one is missing, is another shape or bin
     than the series' or made by another recipe, or the two series' frames were
     not corrected alike."""
     if p.repeat == p.series:
@@ -118,7 +119,7 @@ def _again(project: Project, p: PlaceParams, energies_ev: list[float], tags: lis
         raise Refused(f"series {p.repeat} measured {', '.join(s.tag for s in out)} again, not the scans submitted: submit it again")
     vols = [scans.submitted_final(project, s, None if p.finals is None else p.finals[s.tag]) for s in out]
     own = [next(s for s in project.data.scan if s.tag == t) for t in tags]
-    _refuse_mixed_light(project, f"{p.series} and its repeat {p.repeat}", [*own, *out])
+    gone = _refuse_mixed_light(project, f"{p.series} and its repeat {p.repeat}", [*own, *out])
     for s, t, v in zip(own, out, vols):
         a, b = scans.final_of(project, s), v
         with h5py.File(a, "r") as h, h5py.File(b, "r") as g:
@@ -129,10 +130,10 @@ def _again(project: Project, p: PlaceParams, energies_ev: list[float], tags: lis
         if x is not None and y is not None and x != y:
             off = ", ".join(f"{k} {y.get(k)} against {x.get(k)}" for k in sorted(x.keys() | y.keys()) if x.get(k) != y.get(k))
             raise Refused(f"scan {t.tag}'s final volume was reconstructed by another recipe than scan {s.tag}'s: {off}")
-    return out, vols
+    return out, vols, gone
 
 
-def _to_place(project: Project, p: PlaceParams) -> tuple[RegisterResult, list[Scan], list[Path]]:
+def _to_place(project: Project, p: PlaceParams) -> tuple[RegisterResult, list[Scan], list[Path], list[str]]:
     project.reload()
     to_calibrate(project, p)
     r, _ = _held(project, p.series)
@@ -140,7 +141,7 @@ def _to_place(project: Project, p: PlaceParams) -> tuple[RegisterResult, list[Sc
 
 
 def _bind_place(p: PlaceParams, project: Project) -> PlaceParams:
-    _, again, vols = _to_place(project, p)
+    _, again, vols, _ = _to_place(project, p)
     return p.model_copy(update={"finals": {s.tag: str(v) for s, v in zip(again, vols)}})
 
 
@@ -223,7 +224,7 @@ def place(ctx: Context, p: PlaceParams) -> PlaceResult:
     of the repeat saw, under half find themselves in it: it is not of the same
     place. Written in energy.stack's layout under the series' energies, with
     `covered` (the voxels every projection of the repeat saw, at every energy)."""
-    r, again, vols = _to_place(ctx.project, p)
+    r, again, vols, gone = _to_place(ctx.project, p)
     s = Setup(ctx.project, p)
     fields = load_h5(register_path(ctx.project, p.series))[1]["field"]
     nE, n = len(s.E), len(s.inside)
@@ -305,7 +306,7 @@ def place(ctx: Context, p: PlaceParams) -> PlaceResult:
                 breaks_ev=[float(s.E[i]) for i in at],
                 sources={name: int((src == k).sum()) for k, name in repeats.SOURCES.items()},
                 covered=float(covered[s.lab > 0].mean()),
-                light_taken_as_none=[t.tag for t in (*map(ctx.project.data.find_scan, (e.tag for e in r.scans)), *again) if scans.unrecorded(ctx.project, t)],
+                light_taken_as_none=gone,
                 artifacts=[str(dest)],
             )
             write_record(

@@ -5,10 +5,12 @@ on its grid particle by particle (chem.place) and averaged voxel by voxel
 import json
 import os
 import re
+import tomllib
 
 import h5py
 import numpy as np
 import pytest
+import tomli_w
 from pydantic import ValidationError
 from scipy import ndimage
 from test_chem import EV, SHAPE, _mu, stacked  # noqa: F401  (stacked: the fixture)
@@ -387,11 +389,17 @@ def test_a_series_whose_scan_files_went_before_their_light_was_recorded_has_its_
     table, _ = _table(project, box)
     _measured_again(project, "again", LAYER, BEAD)
     own = [s.tag for s in sorted(project.reload().scan, key=lambda s: s.energy_ev) if s.series == "s" and s.energy_ev != 8350.0]
-    for t in own:
-        (project.work_dir / project.data.find_scan(t).h5).unlink()
-    project.commit(lambda f: [setattr(f.find_scan(t), "marks", None) for t in own])
-    r = run_job(project, "chem.place", {"series": "s", "table": table, "z_margin_um": 0.0, "repeat": "again"})
-    assert r.light_taken_as_none == own
+    data = tomllib.loads(project.path.read_text(encoding="utf-8"))
+    for s in data["scan"]:
+        if s["tag"] in own:
+            del s["marks"]
+    project.path.write_text(tomli_w.dumps(data), encoding="utf-8")
+    params = {"series": "s", "table": table, "z_margin_um": 0.0, "repeat": "again"}
+    # Their light read from their files as the run starts, the files deleted as it places.
+    files = [project.work_dir / project.reload().find_scan(t).h5 for t in own]
+    gone = lambda *_: [f.unlink(missing_ok=True) for f in files]  # noqa: E731
+    assert run_job(project, "chem.place", params, progress=gone).light_taken_as_none == []
+    assert run_job(project, "chem.place", {**params, "overwrite": True}).light_taken_as_none == own
 
 
 @pytest.mark.slow
