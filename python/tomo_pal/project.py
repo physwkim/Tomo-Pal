@@ -498,7 +498,10 @@ def _reader(paths: list[Path]) -> list[tuple[Read, Any]]:
         lines.put(None)
 
     def ended() -> str:
-        rc = proc.wait()
+        try:
+            rc = proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            return "closed its output without ending"
         return f"was killed by signal {-rc}" if rc < 0 else f"ended with status {rc}"
 
     for f in (feed, drain):
