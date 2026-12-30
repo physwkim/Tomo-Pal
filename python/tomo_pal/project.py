@@ -396,11 +396,20 @@ READER = [sys.executable, "-m", "tomo_pal.project"]
 _READ: dict[tuple[str, int, int, int], Read] = {}
 
 
+def holds_file(path: Path) -> bool:
+    """Whether a file is at `path` as a stat finds it: not where the stat
+    fails (a directory it may not search) or finds another kind."""
+    try:
+        return stat.S_ISREG(os.stat(path).st_mode)
+    except OSError:
+        return False
+
+
 def marks_unread(s: Scan, work_dir: Path) -> bool:
     """Whether scan `s`'s marks are read from its file: no commit recorded
     them, or they were stated while it was gone (energy.state_light) and it
     is back."""
-    return s.marks is None or bool(s.marks.stated) and (work_dir / s.h5).is_file()
+    return s.marks is None or bool(s.marks.stated) and holds_file(work_dir / s.h5)
 
 
 def read_marks(paths: Iterable[Path]) -> dict[Path, Read]:
@@ -769,7 +778,7 @@ class Project:
         # another's; with none there, what the step found at that h5 (the
         # record of a file gone before it), unless stated since.
         def want(old: dict[str, Any] | None, cur: Scan) -> Marks | None:
-            if (self.work_dir / cur.h5).is_file():
+            if holds_file(self.work_dir / cur.h5):
                 return None
             if cur.marks is not None and cur.marks.stated:
                 return cur.marks

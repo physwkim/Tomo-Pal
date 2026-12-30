@@ -2,6 +2,7 @@
 projections and the flats (BL7C 2026-12-19), on planted answers."""
 
 import json
+import os
 import re
 import tomllib
 import tracemalloc
@@ -12,7 +13,7 @@ import pytest
 import tomli_w
 from pydantic import ValidationError
 
-from tomo_pal import Exists, Refused, dispatch, dxchange, scans
+from tomo_pal import Exists, Refused, dispatch, dxchange, launch, scans
 from tomo_pal.ops import curve
 from tomo_pal.ops import light as lt
 from tomo_pal.ops import shiftfit
@@ -318,6 +319,24 @@ def test_the_light_of_a_scan_whose_file_went_before_it_was_recorded_is_stated(se
         run(p, "energy.state_light", tag="e0", fraction=0.002)
     p.commit(lambda f: None)
     assert p.reload().find_scan("e0").marks == Marks()
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="POSIX modes, as a user they bind")
+def test_a_stated_scan_whose_files_directory_cannot_be_searched_keeps_its_statement(series):
+    p = series
+    _unrecorded(p)
+    p.commit(lambda f: setattr(f.find_scan("e0"), "h5", "locked/e0.h5"))
+    run(p, "energy.state_light", tag="e0", fraction=0.002)
+    (locked := p.work_dir / "locked").mkdir()
+    (p.work_dir / "e0.h5").rename(locked / "e0.h5")
+    locked.chmod(0)
+    try:
+        p.commit(lambda f: None)
+        assert launch.existing(p.path).data.find_scan("e0").marks == Marks(light=(0.002, 0.3), stated=True)
+        assert scans.known_marks(p, [p.reload().find_scan("e0")]) == {"e0": Marks(light=(0.002, 0.3), stated=True)}
+        assert run(p, "energy.state_light", tag="e0", fraction=None).light is None
+    finally:
+        locked.chmod(0o755)
 
 
 def test_a_center_decided_while_the_frames_are_written_goes_with_them(series, run_job, monkeypatch):  # noqa: F811

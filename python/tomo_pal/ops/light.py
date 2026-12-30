@@ -39,7 +39,7 @@ from tomo_pal.dispatch import Context, refuse_record
 from tomo_pal.ops.curve import LIGHT, _apply_out, _copied, _moved_from, lit_from
 from tomo_pal.ops.registry import OptOutPath, OutputParams, Params, Result, op
 from tomo_pal.ops.scan import _import_lock, _put, _relative
-from tomo_pal.project import Marks, Project, ProjectFile, Scan, Tag
+from tomo_pal.project import Marks, Project, ProjectFile, Scan, Tag, holds_file
 
 KEEP = 0.3  # a pixel keeps this share of its signal over the dark at least
 CHUNK = 16  # frames read at once: about 0.7 GB of work at 2048 x 2048
@@ -271,7 +271,7 @@ def state_light(ctx: Context, p: StateLightParams) -> StateLightResult:
             raise Refused(f"no scan {p.tag}")
         if s.marks is not None and not s.marks.stated:
             raise Refused(f"scan {p.tag}'s marks are recorded from its file: what they say stands")
-        if (path := ctx.project.work_dir / s.h5).exists():
+        if holds_file(path := ctx.project.work_dir / s.h5):
             raise Refused(f"scan {p.tag}'s file {path} is there: its marks are read from it")
         s.marks = Marks(light=light, stated=True)
 
