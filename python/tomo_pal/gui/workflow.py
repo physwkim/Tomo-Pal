@@ -224,7 +224,7 @@ class NewProjectDialog(qt.QDialog):
         if not os.path.exists(self.path):
             return
         try:
-            self.project = Project(self.path)
+            self.project = Project.open(self.path)
         except (TomoPalError, OSError, ValueError) as e:
             self.error.setText(f"{self.path}: {message(e)}")
             return

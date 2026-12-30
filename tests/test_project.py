@@ -10,7 +10,7 @@ import h5py
 import pytest
 import tomli_w
 
-from tomo_pal import Refused, _core, artifacts, locks, scans
+from tomo_pal import Refused, _core, artifacts, launch, locks, scans
 from tomo_pal import project as project_file
 from tomo_pal.project import RECIPE, Energy, Group, Marks, Project, Scan, ZBand
 
@@ -664,6 +664,27 @@ def test_a_project_file_that_kept_less_of_the_marks_is_read_again_from_the_scans
     assert project.reload().find_scan("m").marks is None
     project.commit(lambda f: None)
     assert project.reload().find_scan("m").marks == Marks(made_from=["a", "b"], light=(0.002, 0.3))
+
+
+def test_a_project_an_earlier_version_kept_records_its_scans_marks_as_a_user_opens_it(project):
+    with h5py.File(project.work_dir / "m.h5", "w") as f:
+        light = {"source": "b", "moved_from": None, "fraction": 0.002, "keep": 0.3}
+        f.create_group("tomo_pal").create_group("added_light").attrs["added_light"] = json.dumps(light)
+    project.commit(lambda f: f.scan.extend(Scan(tag=t, kind="fly", h5=f"{t}.h5", bin=2) for t in "mg"))
+    data = tomllib.loads(project.path.read_text(encoding="utf-8"))
+    for s in data["scan"]:
+        s.pop("marks", None)
+    project.path.write_text(tomli_w.dumps(data), encoding="utf-8")
+    # As a job's process or a check opens it: nothing written.
+    before = Project(project.path)
+    assert before.reload().find_scan("m").marks is None
+    opened = launch.existing(project.path)
+    assert opened.revision == before.revision + 1
+    (project.work_dir / "m.h5").unlink()
+    assert opened.reload().find_scan("m").marks == Marks(made_from=["b"], light=(0.002, 0.3))
+    assert opened.data.find_scan("g").marks is None
+    # Nothing left to read: opened again, it is not written.
+    assert launch.existing(project.path).revision == opened.revision
 
 
 def test_a_journal_an_earlier_version_left_puts_its_scans_back(project):

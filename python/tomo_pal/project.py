@@ -441,6 +441,16 @@ class Project:
         )
         return cls(path)
 
+    @classmethod
+    def open(cls, path: str | os.PathLike[str]) -> Project:
+        """Project `path` as a user opens it: the marks no commit has read of
+        its scans whose files read now recorded (`Scan.marks`), so deleting
+        those files later loses none. Jobs and checks construct `Project`."""
+        project = cls(path)
+        if any(s.marks is None and _marks(project.work_dir / s.h5) is not None for s in project.data.scan):
+            project.commit(lambda f: None)
+        return project
+
     def as_read(self) -> Project:
         """This project as one read of its file finds it, for one that asks
         many things of one state of the file: its `reload` reads nothing

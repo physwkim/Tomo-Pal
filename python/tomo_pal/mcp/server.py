@@ -224,7 +224,7 @@ def build(project: Project | None) -> MCPServer:
         with _errors():
             p = Path(path)
             if p.exists():
-                opened = Project(p)
+                opened = Project.open(p)
                 if raw_root is not None and Path(raw_root).resolve() != opened.raw_root.resolve():
                     raise ToolError(f"{opened.path} exists with raw root {opened.raw_root}, not {raw_root}")
                 for name, given, own in (

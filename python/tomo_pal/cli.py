@@ -55,7 +55,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{frac:6.1%} {msg}", file=sys.stderr)
 
     try:
-        project = Project(a.project)
+        project = Project.open(a.project)
         op = REGISTRY.get(a.op)
         job = op is not None and op.cost == "job"
         if a.params is None:
