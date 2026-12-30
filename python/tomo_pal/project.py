@@ -9,6 +9,7 @@ from __future__ import annotations
 import glob
 import hashlib
 import os
+import sys
 import tomllib
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
@@ -448,7 +449,11 @@ class Project:
         those files later loses none. Jobs and checks construct `Project`."""
         project = cls(path)
         if any(s.marks is None and _marks(project.work_dir / s.h5) is not None for s in project.data.scan):
-            project.commit(lambda f: None)
+            try:
+                project.commit(lambda f: None)
+            except OSError as e:
+                # Every reader takes marks no commit read: the next commit records them.
+                print(f"{project.path}: its scans' marks are not recorded ({e.strerror or e}): its next commit records them", file=sys.stderr)
         return project
 
     def as_read(self) -> Project:

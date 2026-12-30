@@ -688,6 +688,27 @@ def test_a_project_an_earlier_version_kept_records_its_scans_marks_as_a_user_ope
     assert launch.existing(project.path).revision == opened.revision
 
 
+def test_a_project_whose_marks_record_cannot_be_written_opens_and_its_next_commit_records_them(project, monkeypatch, capsys):
+    with h5py.File(project.work_dir / "m.h5", "w") as f:
+        f.create_group("tomo_pal").attrs["curve"] = json.dumps({"source": "a"})
+    project.commit(lambda f: f.scan.append(Scan(tag="m", kind="fly", h5="m.h5", bin=2)))
+    data = tomllib.loads(project.path.read_text(encoding="utf-8"))
+    del data["scan"][0]["marks"]
+    project.path.write_text(tomli_w.dumps(data), encoding="utf-8")
+    written = project.path.read_bytes()
+
+    def full(path, data):
+        raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as m:
+        m.setattr(project_file, "_write", full)
+        opened = launch.existing(project.path)
+    assert opened.data.find_scan("m").marks is None and project.path.read_bytes() == written
+    assert f"{project.path}: its scans' marks are not recorded (No space left on device)" in capsys.readouterr().err
+    opened.commit(lambda f: None)
+    assert opened.reload().find_scan("m").marks == Marks(made_from=["a"])
+
+
 def test_a_scan_file_whose_marks_do_not_read_is_refused_by_their_readers_and_left_unread_by_an_open(project, monkeypatch):
     from tomo_pal.ops import curve
 
