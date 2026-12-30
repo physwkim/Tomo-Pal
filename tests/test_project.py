@@ -620,15 +620,15 @@ def test_two_series_may_share_an_energy(project):
 
 
 @pytest.mark.parametrize("mark", [json.dumps("x"), json.dumps(None), json.dumps({"a": 1}), "{", json.dumps({"source": "a b"})])
-def test_a_scan_file_whose_mark_no_scan_wrote_is_moved_from_none_of_the_projects(project, mark):
+def test_a_scan_file_whose_mark_no_scan_wrote_is_made_from_none_of_the_projects(project, mark):
     with h5py.File(project.work_dir / "m.h5", "w") as f:
         f.create_group("tomo_pal").attrs["curve"] = mark
     project.commit(lambda f: f.scan.append(Scan(tag="m", kind="fly", h5="m.h5", bin=2)))
-    assert project.reload().find_scan("m").moved_from is False
+    assert project.reload().find_scan("m").made_from == []
     scans.refuse_made_from(project, "other")
     # Not yet recorded, as an earlier version left it: refused as no scan's file, not a crash.
     data = tomllib.loads(project.path.read_text(encoding="utf-8"))
-    del data["scan"][0]["moved_from"]
+    del data["scan"][0]["made_from"]
     project.path.write_text(tomli_w.dumps(data), encoding="utf-8")
     if "source" not in mark:  # one that names a source no tag is, as none of the project's
         with pytest.raises(Refused, match=r"m\.h5 is not a scan's h5 file \(its mark curve=.* names no scan\)"):
@@ -644,21 +644,34 @@ def test_a_commit_that_puts_a_scans_file_reads_its_source_again(project):
 
     marked(project.work_dir / "m.h5", "a")
     project.commit(lambda f: f.scan.append(Scan(tag="m", kind="fly", h5="m.h5", bin=2)))
-    assert project.reload().find_scan("m").moved_from == "a"
+    assert project.reload().find_scan("m").made_from == ["a"]
     marked(part := project.work_dir / "m.part", "b")
     project.commit(lambda f: setattr(f.find_scan("m"), "bin", 4), {project.work_dir / "m.h5": part})
-    assert project.reload().find_scan("m").moved_from == "b"
+    assert project.reload().find_scan("m").made_from == ["b"]
+
+
+def test_a_project_file_that_kept_moves_alone_is_read_again_from_the_scans_files(project):
+    with h5py.File(project.work_dir / "m.h5", "w") as f:
+        f.create_group("tomo_pal").attrs["curve"] = json.dumps({"source": "a"})
+    project.commit(lambda f: f.scan.append(Scan(tag="m", kind="fly", h5="m.h5", bin=2)))
+    data = tomllib.loads(project.path.read_text(encoding="utf-8"))
+    del data["scan"][0]["made_from"]
+    data["scan"][0]["moved_from"] = "a"
+    project.path.write_text(tomli_w.dumps(data), encoding="utf-8")
+    assert project.reload().find_scan("m").made_from is None
+    project.commit(lambda f: None)
+    assert project.reload().find_scan("m").made_from == ["a"]
 
 
 def test_a_journal_an_earlier_version_left_puts_its_scans_back(project):
     with h5py.File(project.work_dir / "t.h5", "w") as f:
         f.create_group("tomo_pal")
     project.commit(lambda f: f.scan.append(Scan(tag="t", kind="fly", h5="t.h5", bin=2)))
-    found = project.reload().find_scan("t").model_dump(mode="json", exclude={"moved_from"})
+    found = project.reload().find_scan("t").model_dump(mode="json", exclude={"made_from"})
     project.commit(lambda f: setattr(f.find_scan("t"), "bin", 4))
-    # Its whole step found t at bin 2 and wrote it at bin 4, and was killed: neither its notes nor its file have moved_from.
+    # Its whole step found t at bin 2 and wrote it at bin 4, and was killed: neither its notes nor its file have made_from.
     data = tomllib.loads(project.path.read_text(encoding="utf-8"))
-    del data["scan"][0]["moved_from"]
+    del data["scan"][0]["made_from"]
     project.path.write_text(tomli_w.dumps(data), encoding="utf-8")
     project._undo([{"scans": {"t": found}}, {"scans": {"t": dict(found, bin=4)}}])
     assert project.reload().find_scan("t").bin == 2

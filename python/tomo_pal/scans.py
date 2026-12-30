@@ -32,22 +32,33 @@ def moved_from(path: Path) -> str | None:
         raise Refused(f"{path} is not a scan's h5 file ({e})") from e
 
 
+def made_from(path: Path) -> list[str]:
+    """The scans whose frames scan file `path`'s were made from: moved from
+    (`moved_from`) or less the added light (energy.light); none: the
+    original frames."""
+    try:
+        with h5py.File(path, "r") as f:
+            return [t for t in (dxchange.moved_from(f), dxchange.lit_from(f)) if t is not None]
+    except (OSError, ValueError) as e:
+        raise Refused(f"{path} is not a scan's h5 file ({e})") from e
+
+
 def refuse_made_from(project: Project, tag: str, writes: Collection[str] = ()) -> None:
-    """Refused while another scan's frames were made from scan `tag`'s (moved
-    from them, `Scan.moved_from`), but for one of `writes`, which the same
-    call makes again: each reads them again by `tag` to be made again
-    (energy.apply, the curve ops), so no call puts other frames there."""
-    made = [s.tag for s in project.reload().scan if s.tag != tag and s.tag not in writes and _source(project, s) == tag]
+    """Refused while another scan's frames were made from scan `tag`'s
+    (`Scan.made_from`), but for one of `writes`, which the same call makes
+    again: each reads them again by `tag` to be made again (energy.apply,
+    the curve ops, energy.light), so no call puts other frames there."""
+    made = [s.tag for s in project.reload().scan if s.tag != tag and s.tag not in writes and tag in _sources(project, s)]
     if made:
         raise Refused(f"scan {tag} keeps the frames {', '.join(made)} {'was' if len(made) == 1 else 'were'} made from: name another scan")
 
 
-def _source(project: Project, s: Scan) -> str | None:
-    if s.moved_from is not None:
-        return s.moved_from or None
-    # Recorded before the project file kept it, and not read at a commit since: its file's mark.
+def _sources(project: Project, s: Scan) -> list[str]:
+    if s.made_from is not None:
+        return s.made_from
+    # Recorded before the project file kept it, and not read at a commit since: its file's marks.
     path = project.work_dir / s.h5
-    return moved_from(path) if path.is_file() else None
+    return made_from(path) if path.is_file() else []
 
 
 def find(project: Project, tag: str) -> tuple[Scan, Path]:

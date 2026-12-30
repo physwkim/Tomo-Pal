@@ -92,6 +92,13 @@ def _finite(v: Any) -> bool:
         return False
 
 
+def lit_from(f: h5py.File) -> str | None:
+    """The scan whose frames scan file `f`'s are, less the added light
+    (`light_mark`); None: no light was taken off them."""
+    m = light_mark(f)
+    return None if m is None else m["source"]
+
+
 def _put(f: h5py.File, name: str, value, units: str | None = None) -> None:
     if name in f:
         del f[name]

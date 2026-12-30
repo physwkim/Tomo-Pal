@@ -191,6 +191,17 @@ def test_frames_moved_after_the_light_are_moved_again_with_it(series, run_job): 
     assert again.source == "e2l" and curve.lit_from(scans.find(p, "e2m")[1]) == "e2"
 
 
+def test_no_op_writes_over_the_scan_the_light_was_taken_off(series, run_job):  # noqa: F811
+    # e1l's record names e1's frames as those it was made from: written over with another scan's, it would name frames it was not.
+    p = series
+    run_job(p, "energy.light", {"tag": "e1", "new_tag": "e1l", "fraction": 0.002})
+    assert (p.reload().find_scan("e1l").made_from, p.data.find_scan("e1").made_from) == (["e1"], [])
+    e1 = p.data.find_scan("e1")
+    for overwrite in (False, True):
+        with pytest.raises(Refused, match="scan e1 keeps the frames e1l was made from: name another scan"):
+            run(p, "scan.adopt", tag="e1", h5=str(scans.find(p, "e0")[1]), bin=e1.bin, kind=e1.kind, overwrite=overwrite)
+
+
 def test_a_series_lit_at_some_energies_alone_is_not_registered(series, run_job):  # noqa: F811
     p = series
     reg = REGISTRY["energy.register"]

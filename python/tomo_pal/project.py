@@ -16,7 +16,7 @@ from typing import Annotated, Any, Callable, Iterable, Iterator, Literal, Mappin
 
 import h5py
 import tomli_w
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, TypeAdapter, model_validator
 
 from tomo_pal import Refused, dxchange, locks
 from tomo_pal.artifacts import put, record, recover, restored
@@ -28,6 +28,7 @@ class _Model(BaseModel):
 
 # A scan tag or group name: it becomes part of file names.
 Tag = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")]
+_TAG = TypeAdapter(Tag)
 
 # A project's geometry: tomo's axis is perpendicular to the beam (parallel
 # beam), lamino's tilted toward it.
@@ -160,10 +161,20 @@ class Scan(_Model):
     # volume recon.run last made of `h5`, or the one recon.adopt named. A
     # scan whose file is written again is a new entry, without one.
     final: str | None = None
-    # The scan its frames were moved from (energy.apply, the curve ops), or
-    # false for frames of its own, as its file's mark says (`dxchange.MOVED`)
-    # where a commit read it; none before, in a file of an earlier version.
-    moved_from: Tag | Literal[False] | None = None
+    # The scans its frames were made from, moved (energy.apply, the curve
+    # ops) or less the added light (energy.light), as its file's marks say
+    # where a commit read them, none for frames of its own; None before, in
+    # a file of an earlier version.
+    made_from: list[Tag] | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _moves_alone(cls, data: Any) -> Any:
+        """A file from when the record held moves alone (moved_from): read
+        again from the scan's file at the next commit."""
+        if isinstance(data, dict) and "moved_from" in data:
+            data = {k: v for k, v in data.items() if k != "moved_from"}
+        return data
 
 
 # A new project's [recon]: the recipe the 261003 test settled on. tomoxide's
@@ -334,17 +345,30 @@ def _of_center(group: dict[str, Any]) -> list[Any]:
     return [d for d in group.get("decisions", []) if isinstance(d, dict) and d.get("field") == "center_px"]
 
 
-def _moved_from(path: str | os.PathLike[str]) -> str | Literal[False] | None:
-    """What scan file `path`'s mark says its frames were moved from, False
-    for its own or none of the project's scans; None: no file read there now."""
+def _made_from(path: str | os.PathLike[str]) -> list[str] | None:
+    """The project's scans scan file `path`'s marks say its frames were made
+    from (`Scan.made_from`); None: no file read there now."""
     try:
         with h5py.File(path, "r") as f:
-            try:
-                return dxchange.moved_from(f) or False
-            except ValueError:  # a mark no scan wrote
-                return False
+            said = [_said(read, f) for read in (dxchange.moved_from, dxchange.lit_from)]
     except (OSError, KeyError):  # gone, written meanwhile, or no HDF5 file
         return None
+    return [t for t in said if t is not None and _is_tag(t)]
+
+
+def _said(read: Callable[[h5py.File], str | None], f: h5py.File) -> str | None:
+    try:
+        return read(f)
+    except ValueError:  # a mark no scan wrote
+        return None
+
+
+def _is_tag(name: str) -> bool:
+    try:
+        _TAG.validate_python(name)
+    except ValueError:  # a source no tag is: none of the project's scans
+        return False
+    return True
 
 
 def is_under(path: Path, root: Path) -> bool:
@@ -459,11 +483,8 @@ class Project:
         for s in cur.scan:
             at = os.path.abspath(self.work_dir / s.h5)
             # A file this commit puts is read again, whatever the entry kept.
-            if s.moved_from is None or at in put_:
-                try:
-                    s.moved_from = _moved_from(put_.get(at, at))
-                except ValueError:  # a source no tag is: none of the project's scans
-                    s.moved_from = False
+            if s.made_from is None or at in put_:
+                s.made_from = _made_from(put_.get(at, at))
         cur.project.revision += 1
         new = ProjectFile.model_validate(cur.model_dump())
         _refuse_one_name(was, new)

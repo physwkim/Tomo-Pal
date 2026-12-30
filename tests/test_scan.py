@@ -78,7 +78,7 @@ def test_import_writes_the_h5_and_commits_the_scan(project, raw, run_job):
         assert f["tomo_pal"].attrs["source"] == STEP_RAW
         assert f["tomo_pal"].attrs["frames_per_angle"] == 1
     assert Project(project.path).data.scan == [
-        Scan(tag="s", kind="step", raw=STEP_RAW, h5="h5/s_bin2.h5", bin=2, moved_from=False)
+        Scan(tag="s", kind="step", raw=STEP_RAW, h5="h5/s_bin2.h5", bin=2, made_from=[])
     ]
 
 
