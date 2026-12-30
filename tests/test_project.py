@@ -709,7 +709,8 @@ def test_a_project_whose_marks_record_cannot_be_written_opens_and_its_next_commi
     assert opened.reload().find_scan("m").marks == Marks(made_from=["a"])
 
 
-def test_a_scan_file_whose_marks_do_not_read_is_refused_by_their_readers_and_left_unread_by_an_open(project, monkeypatch):
+@pytest.mark.parametrize("damage", ["cut short", "a time"])
+def test_a_scan_file_whose_marks_do_not_read_is_refused_by_their_readers_and_left_unread_by_an_open(project, monkeypatch, damage):
     from tomo_pal.ops import curve
 
     with h5py.File(project.work_dir / "m.h5", "w") as f:
@@ -718,16 +719,23 @@ def test_a_scan_file_whose_marks_do_not_read_is_refused_by_their_readers_and_lef
     data = tomllib.loads(project.path.read_text(encoding="utf-8"))
     del data["scan"][0]["marks"]
     project.path.write_text(tomli_w.dumps(data), encoding="utf-8")
+    if damage == "cut short":
 
-    def damaged(*_):  # h5py's, on a file whose attributes are cut short
-        raise RuntimeError("Error iterating over attributes (ran off end of input buffer while decoding)")
+        def damaged(*_):  # h5py's, on a file whose attributes are cut short
+            raise RuntimeError("Error iterating over attributes (ran off end of input buffer while decoding)")
 
-    monkeypatch.setattr(dxchange, "attrs", damaged)
+        monkeypatch.setattr(dxchange, "attrs", damaged)
+        said = "Error iterating"
+    else:
+        with h5py.File(project.work_dir / "m.h5", "a") as f:
+            for g in (f["tomo_pal"], f["tomo_pal"].create_group("added_light")):
+                h5py.h5a.create(g.id, b"at", h5py.h5t.UNIX_D32LE, h5py.h5s.create(h5py.h5s.SCALAR))
+        said = "No NumPy equivalent for TypeTimeID"
     opened = launch.existing(project.path)
     assert opened.data.find_scan("m").marks is None and opened.revision == project.revision
     path = project.work_dir / "m.h5"
     for read in (lambda: scans.marks(opened, opened.data.find_scan("m")), lambda: scans.moved_from(path), lambda: curve.lit_from(path)):
-        with pytest.raises(Refused, match=f"^{re.escape(str(path))} is not a scan's h5 file .Error iterating"):
+        with pytest.raises(Refused, match=f"^{re.escape(str(path))} is not a scan's h5 file .{said}"):
             read()
 
 

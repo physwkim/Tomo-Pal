@@ -25,9 +25,10 @@ MOVED = "curve"
 # energy.light's group of the record, its mark the attribute of the same name.
 LIGHT = "added_light"
 # What reading a scan file's marks raises where they cannot be read: h5py's
-# for a file gone, written meanwhile, damaged or not HDF5, and a mark no
-# scan wrote (ValueError).
-UNREADABLE = (OSError, KeyError, ValueError, RuntimeError)
+# for a file gone, written meanwhile, damaged or not HDF5, or an attribute
+# of a type NumPy has none of (TypeError), and a mark no scan wrote
+# (ValueError).
+UNREADABLE = (OSError, KeyError, ValueError, RuntimeError, TypeError)
 
 
 def record(f: h5py.File, sub: str = "", *, write: bool = False) -> h5py.Group | None:
