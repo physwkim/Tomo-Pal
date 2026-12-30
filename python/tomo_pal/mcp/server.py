@@ -224,16 +224,18 @@ def build(project: Project | None) -> MCPServer:
         with _errors():
             p = Path(path)
             if p.exists():
-                opened = Project.open(p)
-                if raw_root is not None and Path(raw_root).resolve() != opened.raw_root.resolve():
-                    raise ToolError(f"{opened.path} exists with raw root {opened.raw_root}, not {raw_root}")
+                # Before the open writes it: a call refused leaves the file as it was.
+                seen = Project(p)
+                if raw_root is not None and Path(raw_root).resolve() != seen.raw_root.resolve():
+                    raise ToolError(f"{seen.path} exists with raw root {seen.raw_root}, not {raw_root}")
                 for name, given, own in (
-                    ("kind", kind, opened.data.geometry.kind),
-                    ("xanes", xanes, opened.data.energy is not None),
+                    ("kind", kind, seen.data.geometry.kind),
+                    ("xanes", xanes, seen.data.energy is not None),
                 ):
                     if given is not None and given != own:
                         said = f"{name} {str(own).lower()}, not {str(given).lower()}"
-                        raise ToolError(f"{opened.path} exists with {said}: project_workflow changes it")
+                        raise ToolError(f"{seen.path} exists with {said}: project_workflow changes it")
+                opened = Project.open(p)
             elif raw_root is None or kind is None or xanes is None:
                 raise ToolError(f"{p} does not exist: pass raw_root, kind and xanes to create it")
             else:
