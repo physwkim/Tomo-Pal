@@ -446,9 +446,11 @@ class Project:
     def open(cls, path: str | os.PathLike[str]) -> Project:
         """Project `path` as a user opens it: the marks no commit has read of
         its scans whose files read now recorded (`Scan.marks`), so deleting
-        those files later loses none. Jobs and checks construct `Project`."""
+        those files later loses none; left to a later open while a job of it
+        runs, which may be an earlier version's that refuses a file holding
+        them. Jobs and checks construct `Project`."""
         project = cls(path)
-        if any(s.marks is None and _marks(project.work_dir / s.h5) is not None for s in project.data.scan):
+        if any(s.marks is None and _marks(project.work_dir / s.h5) is not None for s in project.data.scan) and not _job_runs(project):
             try:
                 project.commit(lambda f: None)
             except OSError as e:
@@ -619,6 +621,16 @@ class _AsRead(Project):
 
     def commit(self, mutation: Callable[[ProjectFile], None], files: Mapping[Path, Path] | None = None) -> ProjectFile:
         raise TypeError("a project as read commits nothing")
+
+
+def _job_runs(project: Project) -> bool:
+    """Whether a job of `project` is queued or running, as far as can be told."""
+    from tomo_pal import jobs  # which reads project files through this module
+
+    try:
+        return any(st.active for st in jobs.list_(project))
+    except OSError:  # a job's state unread: it may run
+        return True
 
 
 def _scans(f: ProjectFile, tags: Iterable[str]) -> dict[str, dict[str, Any] | None]:

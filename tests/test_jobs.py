@@ -6,6 +6,7 @@ import subprocess
 import sys
 import threading
 import time
+import tomllib
 from contextlib import suppress
 from datetime import datetime
 from pathlib import Path
@@ -16,11 +17,13 @@ import numpy as np
 from conftest import GPU, JOB_S, shown_cards
 import psutil
 import pytest
+import tomli_w
 
 from tomo_pal import Refused, TomoPalError, artifacts, calls, dispatch, gpus, jobs, launch, scans
 from tomo_pal.cli import main as cli_main
 from tomo_pal.ops import REGISTRY
 from tomo_pal.ops.registry import OutPath, OutputParams, Result, build
+from tomo_pal.project import Marks, Scan
 
 
 @pytest.fixture(autouse=True)
@@ -72,6 +75,29 @@ def test_a_job_runs_detached_and_records_its_result(project):
     queued, ran = [json.loads(x) for x in dispatch.log_path(project).read_text().splitlines()]
     assert (queued["op"], queued["caller"], queued["status"], queued["job"]) == ("test.steps", "mcp", "queued", st.id)
     assert (ran["op"], ran["caller"], ran["status"]) == ("test.steps", "mcp", "ok")
+
+
+def test_an_open_while_a_job_runs_leaves_the_marks_to_an_open_after_it(project, monkeypatch):
+    with h5py.File(project.work_dir / "m.h5", "w") as f:
+        f.create_group("tomo_pal").attrs["curve"] = json.dumps({"source": "a"})
+    project.commit(lambda f: f.scan.append(Scan(tag="m", kind="fly", h5="m.h5", bin=2)))
+    data = tomllib.loads(project.path.read_text(encoding="utf-8"))
+    del data["scan"][0]["marks"]
+    project.path.write_text(tomli_w.dumps(data), encoding="utf-8")
+    written = project.path.read_bytes()
+
+    def unread(project):
+        raise PermissionError(13, "Permission denied")
+
+    with monkeypatch.context() as m:
+        m.setattr(jobs, "list_", unread)
+        assert launch.existing(project.path).data.find_scan("m").marks is None and project.path.read_bytes() == written
+    st = jobs.submit(project, "test.steps", {"n": 400, "dt": 0.05}, "cli")
+    # An earlier version's job would refuse the file at its commit, were the marks in it.
+    assert launch.existing(project.path).data.find_scan("m").marks is None and project.path.read_bytes() == written
+    jobs.cancel(project, st.id)
+    assert jobs.wait(project, st.id, JOB_S).status == "cancelled"
+    assert launch.existing(project.path).data.find_scan("m").marks == Marks(made_from=["a"])
 
 
 def test_a_failing_op_fails_its_job(project):
