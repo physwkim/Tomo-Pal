@@ -205,6 +205,32 @@ def test_a_series_lit_at_some_energies_alone_is_not_registered(series, run_job):
         dispatch.validate(reg, {"series": "s"}, p)
 
 
+@pytest.mark.parametrize(
+    "mark",
+    [
+        json.dumps("x"),
+        "{",
+        json.dumps({"fraction": 0.002, "keep": 0.3}),
+        json.dumps({"source": "e0", "keep": 0.3}),
+        json.dumps({"source": "e0", "fraction": "0.002", "keep": 0.3}),
+        json.dumps({"source": "e0", "moved_from": 1, "fraction": 0.002, "keep": 0.3}),
+        json.dumps({"source": "e0", "fraction": 10**400, "keep": 0.3}),
+        json.dumps({"source": "e0", "fraction": float("nan"), "keep": 0.3}),
+        json.dumps({"source": "e0", "fraction": 0.002, "keep": True}),
+    ],
+)
+def test_a_light_mark_no_scan_wrote_is_refused_as_no_scans_file(series, mark):
+    p = series
+    path = scans.find(p, "e1")[1]
+    with h5py.File(path, "r+") as f:
+        dxchange.record(f, lt.LIGHT, write=True).attrs[lt.LIGHT] = mark
+    told = rf"{path} is not a scan's h5 file \(its mark added_light=.* names no scan\)"
+    with pytest.raises(Refused, match=told):
+        dispatch.validate(REGISTRY["energy.light"], {"tag": "e1", "new_tag": "e1l", "fraction": 0.002}, p)
+    with pytest.raises(Refused, match=told):
+        dispatch.validate(REGISTRY["energy.register"], {"series": "s"}, p)
+
+
 def test_a_center_decided_while_the_frames_are_written_goes_with_them(series, run_job, monkeypatch):  # noqa: F811
     p = series
     (p.work_dir / "e.png").write_bytes(b"")

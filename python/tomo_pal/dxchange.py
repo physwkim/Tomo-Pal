@@ -8,6 +8,7 @@ those two, so a file says the same thing in both.
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +22,8 @@ RECORD = "tomo_pal"
 _WAS = "lamino_pal"  # the record's name in files written under the program's first name
 # The attribute of the record that says a scan's frames were moved from another scan's.
 MOVED = "curve"
+# energy.light's group of the record, its mark the attribute of the same name.
+LIGHT = "added_light"
 
 
 def record(f: h5py.File, sub: str = "", *, write: bool = False) -> h5py.Group | None:
@@ -57,6 +60,36 @@ def moved_from(f: h5py.File) -> str | None:
     if not isinstance(source, str):
         raise ValueError(f"its mark {MOVED}={mark!r} names no scan")
     return source
+
+
+def light_mark(f: h5py.File) -> dict[str, Any] | None:
+    """energy.light's mark on scan file `f`: the scan whose frames its are
+    less the added light ("source"), the scan those were moved from
+    ("moved_from"; none in a mark of before it was kept), and the "fraction"
+    and "keep" taken off; None: no light was taken off. ValueError: a mark
+    no scan wrote."""
+    mark = attrs(f, LIGHT).get(LIGHT)
+    if mark is None:
+        return None
+    try:
+        m = json.loads(mark)
+    except (ValueError, TypeError):
+        m = None
+    if not (
+        isinstance(m, dict)
+        and isinstance(m.get("source"), str)
+        and isinstance(m.get("moved_from"), (str, type(None)))
+        and all(_finite(m.get(k)) for k in ("fraction", "keep"))
+    ):
+        raise ValueError(f"its mark {LIGHT}={mark!r} names no scan")
+    return m
+
+
+def _finite(v: Any) -> bool:
+    try:
+        return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+    except OverflowError:  # an integer past a float's range
+        return False
 
 
 def _put(f: h5py.File, name: str, value, units: str | None = None) -> None:

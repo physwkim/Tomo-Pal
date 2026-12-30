@@ -41,7 +41,7 @@ from tomo_pal.ops.volume import provenance, tilt_of
 from tomo_pal.project import CenterDecision, Project, Scan, Tag
 
 CORRECTED = scans.MOVED
-LIGHT = "added_light"  # energy.light's /tomo_pal group, its mark the attribute of the same name
+LIGHT = dxchange.LIGHT
 # The bands curve_measure tries when none is given: BAND slices every BAND // 2,
 # each scored on SCORED frames.
 BAND = 200
@@ -113,13 +113,13 @@ _moved_from = scans.moved_from
 
 
 def _light_mark(path: Path) -> dict[str, Any] | None:
-    """energy.light's mark on scan file `path`; None: no light was taken off."""
+    """energy.light's mark on scan file `path` (`dxchange.light_mark`); None:
+    no light was taken off."""
     try:
         with h5py.File(path, "r") as f:
-            mark = dxchange.attrs(f, LIGHT).get(LIGHT)
-    except OSError as e:
+            return dxchange.light_mark(f)
+    except (OSError, ValueError) as e:
         raise Refused(f"{path} is not a scan's h5 file ({e})") from e
-    return None if mark is None else json.loads(mark)
 
 
 def lit_from(path: Path) -> str | None:
