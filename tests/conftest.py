@@ -19,7 +19,7 @@ import h5py
 import numpy as np
 import pytest
 
-from tomo_pal import _core, dispatch, jobs, launch
+from tomo_pal import _core, dispatch, gpus, jobs, launch
 from tomo_pal.ops import load_all
 from tomo_pal.ops.registry import REGISTRY, Params, Result, build
 from tomo_pal.project import Project
@@ -41,6 +41,12 @@ def visible_gpus() -> int:
     env = {k: v for k, v in os.environ.items() if k != "TOMOXIDE_CUDA_DEVICES"}
     code = "from tomo_pal import _core; print(len(_core.cuda_devices()))"
     return int(subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, check=True).stdout)
+
+
+def shown_cards() -> list[int]:
+    """The cards CUDA shows a job process, as `gpus` numbers them, in its
+    device order: a mask can hide any of the machine's."""
+    return [gpus.card(d) for d in range(len(gpus.devices()))]
 
 
 def pytest_runtest_setup(item):

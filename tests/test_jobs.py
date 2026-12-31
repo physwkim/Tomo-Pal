@@ -13,7 +13,7 @@ from pathlib import Path
 import h5py
 import jobops
 import numpy as np
-from conftest import GPU, JOB_S
+from conftest import GPU, JOB_S, shown_cards
 import psutil
 import pytest
 
@@ -809,12 +809,13 @@ def test_a_running_job_renews_its_sign_of_life(project, monkeypatch):
 @pytest.mark.gpu
 @pytest.mark.gpus(2)
 def test_a_gpu_job_takes_a_free_gpu_of_its_pool(project):
-    project.commit(lambda f: setattr(f.gpu, "cards", [0, 1]))
-    with dispatch.gpu_lock([0], 0):
-        st = jobs.submit(project, "test.gpu_steps", {"n": 1}, "cli", gpus=[0, 1])
-        assert (st.pool, st.gpus) == ([0, 1], [])
+    a, b = sorted(shown_cards()[:2])
+    project.commit(lambda f: setattr(f.gpu, "cards", [a, b]))
+    with dispatch.gpu_lock([a], 0):
+        st = jobs.submit(project, "test.gpu_steps", {"n": 1}, "cli", gpus=[a, b])
+        assert (st.pool, st.gpus) == ([a, b], [])
         st = jobs.wait(project, st.id, JOB_S)
-        assert (st.gpus, st.result["gpus"]) == ([1], [1])
+        assert (st.gpus, st.result["gpus"]) == ([b], [b])
 
 
 def test_a_gpu_jobs_pool_is_the_projects_gpus_this_process_may_take(project, masked, monkeypatch):
@@ -1199,9 +1200,12 @@ def test_ctrl_c_stops_a_call_of_the_cli_that_is_inside_native_code(project):
 @pytest.mark.gpu
 @pytest.mark.gpus(2)
 def test_cli_runs_a_gpu_job_on_the_shells_gpu_else_the_picked_one(project):
-    project.commit(lambda f: setattr(f.gpu, "cards", [0, 1]))
+    shown = shown_cards()
+    pool = sorted(shown[:2])
+    project.commit(lambda f: setattr(f.gpu, "cards", pool))
     env = {k: v for k, v in os.environ.items() if k != "TOMOXIDE_CUDA_DEVICES"}
-    for shell, gpu in [({}, 0), ({"TOMOXIDE_CUDA_DEVICES": "1"}, 1)]:
+    # The shell's names the pool's other card, whichever device CUDA makes it.
+    for shell, gpu in [({}, pool[0]), ({"TOMOXIDE_CUDA_DEVICES": str(shown.index(pool[1]))}, pool[1])]:
         p = subprocess.run([*cli(project), "test.gpu_steps", "-"], input='{"n": 1, "overwrite": true}',
                            env={**env, **shell}, capture_output=True, text=True)
         assert p.returncode == 0, p.stderr
@@ -1210,4 +1214,5 @@ def test_cli_runs_a_gpu_job_on_the_shells_gpu_else_the_picked_one(project):
                        env={**env, "TOMOXIDE_CUDA_DEVICES": "2"}, capture_output=True, text=True)
     # tomoxide would run a device there is none of on device 0.
     none = "TOMOXIDE_CUDA_DEVICES=2: CUDA shows this process no device 2"
-    assert p.returncode == 2 and ("runs on the project's GPUs [0, 1]; GPU 2 is not one" if len(gpus.cards()) > 2 else none) in p.stderr
+    other = f"runs on the project's GPUs {pool}; GPU {shown[2]} is not one" if len(shown) > 2 else none
+    assert p.returncode == 2 and other in p.stderr
