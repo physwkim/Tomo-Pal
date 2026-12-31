@@ -565,9 +565,14 @@ def _found(path: str) -> dict[str, Any]:
             return gone
         except dxchange.UNREADABLE as e:
             got = {"marks": None, "why": str(e)}
-        with suppress(OSError):
-            if _key(path, os.stat(path)) == _key(path, st):
-                return {**got, "stat": list(_key(path, st)[1:])}
+        try:
+            after = os.stat(path)
+        except (FileNotFoundError, NotADirectoryError):  # gone since
+            return gone
+        except OSError as e:
+            return {**gone, "why": str(e)}
+        if _key(path, after) == _key(path, st):
+            return {**got, "stat": list(_key(path, st)[1:])}
     return {**gone, "why": "it changed each time its marks were read"}
 
 
