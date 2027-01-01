@@ -963,7 +963,7 @@ def test_the_method_v1_takes_out_a_planted_motion_and_leaves_the_others_alone(ph
 
 def test_the_params_are_checked():
     c = CorrectParams(series="s", table="t.h5")
-    assert c.align == "per_energy"  # BL7C's method v1
+    assert c.align == "none"  # no particle moved unless asked: every mode takes out part of a real difference
     assert (c.air_gap_vox, c.air_min_vox, c.max_shift_vox) == (None, None, None)  # v1's um at the stack's voxel
     with pytest.raises(ValidationError, match="median_px is odd"):
         CorrectParams(series="s", table="t.h5", median_px=4)
@@ -1056,7 +1056,7 @@ def test_the_stack_is_corrected_and_mapped_in_the_valid_region_alone(stacked, ru
         run_job(project, "chem.shift", {"series": "s", "table": table})
     with pytest.raises(Refused, match="no corrected stack"):
         run_job(project, "chem.fit", {**FIT, "corrected": True})
-    r = run_job(project, "chem.correct", {"series": "s", "table": table, "z_margin_um": 0.0})
+    r = run_job(project, "chem.correct", {"series": "s", "table": table, "z_margin_um": 0.0, "align": "per_energy"})
     # The ball and the speck reach the caps, where the slices' disks are narrower than the widest: cut. The bead is whole.
     assert (r.particles, r.inside, r.cut) == (3, 1, 2)
     assert r.ref_ev == 8350.0 and len(r.shift_rms_vox) == len(EV) and r.plane_air and r.air_step is not None
@@ -1091,7 +1091,9 @@ def test_the_stack_is_corrected_and_mapped_in_the_valid_region_alone(stacked, ru
     assert set(s.cap_depth) == {"0-0.4", "0.4-0.8", "0.8-1.2", "1.2-1.8", "1.8-2.6"} and s.edge_ev
     assert s.motion_pattern is not None and s.motion_pattern["A_vs_edge_shift"]["n"] <= 1  # chem.correct's shifts; one big particle
     assert s.pore_fraction is not None and 0 <= s.pore_fraction < 0.05
-    assert set(s.v1_checks) == {"A_max", "A_slope", "density"} and s.raw_A_slope is None  # no plain-stack map yet
+    assert s.v1_checks is None and s.raw_A_slope is None  # one beamline's pass rule, unasked; no plain-stack map yet
+    judged = run_job(project, "chem.shift", {**shift, "bl7c_v1": True, "overwrite": True})
+    assert set(judged.v1_checks) == {"A_max", "A_slope", "density"}
     # BL7C v2: the surface by what it faces. Three particles apart: whatever of the bead's surface is near another is its contact.
     other, own = shiftfit.contact(lab, 0.54)
     assert set(s.surface_ev) == {"all", "free", "contact"} and len(s.contact) == 36
@@ -1222,14 +1224,14 @@ def test_the_layer_is_held_with_3_slices_to_spare_in_the_full_disk_whatever_the_
     save_h5(table, {"series": "s", "stack": [st.st_mtime_ns, st.st_size], "energies": EV, "voxel_um": 0.54},
             labels=lab, ok=np.ones(1, bool), field=np.ones(lab.shape, np.uint8))
     for zm in (0.0, 1.62):
-        r = run_job(project, "chem.correct", {"series": "s", "table": str(table), "z_margin_um": zm, "overwrite": True})
+        r = run_job(project, "chem.correct", {"series": "s", "table": str(table), "z_margin_um": zm, "align": "per_energy", "overwrite": True})
         assert r.inside == 1 and r.layer_margin_slices[0] == 3 and r.layer_shift_slices <= 1, zm
         assert r.layer_held is False, zm
     # The first energy's match failing for every particle leaves the room unknown, but no less than the others' (1):
     # the 3 slices still fall short.
     good, calls = drift.good, []
     monkeypatch.setattr(drift, "good", lambda m, fit_min=drift.FIT_MIN: good(m, fit_min) & (calls.append(1) or len(calls) > 1))
-    r = run_job(project, "chem.correct", {"series": "s", "table": str(table), "overwrite": True})
+    r = run_job(project, "chem.correct", {"series": "s", "table": str(table), "align": "per_energy", "overwrite": True})
     assert r.shift_median_vox[0] is None and max(abs(m[0]) for m in r.shift_median_vox if m) > 0
     assert (r.layer_margin_slices[0], r.layer_shift_slices, r.layer_held) == (3, None, False)
 
@@ -1241,7 +1243,7 @@ def test_a_stack_with_no_slice_in_the_full_disk_does_not_hold_the_layer(stacked,
     table, _ = _table(project, box)
     seen = correct._seen
     monkeypatch.setattr(correct, "_seen", lambda *a: (*seen(*a)[:-1], np.minimum(seen(*a)[-1], seen(*a)[-2] - 1)))
-    r = run_job(project, "chem.correct", {"series": "s", "table": table, "z_margin_um": 0.0, "full_disk": False})
+    r = run_job(project, "chem.correct", {"series": "s", "table": table, "z_margin_um": 0.0, "full_disk": False, "align": "per_energy"})
     assert (r.layer_margin_slices, r.layer_held) == (None, False) and r.layer_shift_slices is not None
 
 
@@ -1316,7 +1318,7 @@ def test_a_planted_shift_of_one_energy_is_moved_back(stacked, run_job):  # noqa:
     # and writes that energy as it writes the unshifted stack's.
     project, box = stacked
     table, lab = _table(project, box)
-    params = {"series": "s", "table": table, "z_margin_um": 0.0}
+    params = {"series": "s", "table": table, "z_margin_um": 0.0, "align": "per_energy"}
     run_job(project, "chem.correct", params)
     path = corrected_path(project, "s")
     k = f"{EV[-1]:.2f}"
@@ -1338,6 +1340,12 @@ def test_a_planted_shift_of_one_energy_is_moved_back(stacked, run_job):  # noqa:
     off, back = np.sqrt(((moved - want)[near] ** 2).mean()), np.sqrt(((got - want)[near] ** 2).mean())
     assert back < 0.2 * off
     assert r.inside == 1
+    # Unless asked, no particle moves: the energy stays where it was planted.
+    del params["align"]
+    r = run_job(project, "chem.correct", {**params, "table": table, "overwrite": True})
+    with h5py.File(path, "r") as f:
+        kept = f[f"reconstructions/{k}"][()]
+    assert r.ref_ev is None and np.sqrt(((kept - moved)[near] ** 2).mean()) < 0.2 * off
 
 
 @pytest.mark.slow

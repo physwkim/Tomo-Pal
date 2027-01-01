@@ -449,7 +449,8 @@ shifts). After `particles_table` of the stack, and the steps above:
    or with `plane_air: false` on energy_stack's stack not asked, and
    chem_shift then asks the air itself; with `source: "repeats"` it is the
    average's; `layer_air` has that plane and what either leaves of the air),
-   every particle moved back onto the reference energy. `source` names the
+   and, with `align`, every particle moved back onto the reference energy
+   (default "none": none moved). `source` names the
    stack corrected: `"stack"` (energy_stack's, the default) or `"repeats"`
    (chem_repeats' average); a step made again asks for those after it.
    `thin_air_slices` should
@@ -457,15 +458,16 @@ shifts). After `particles_table` of the stack, and the steps above:
    `layer_margin_slices` None, the stack has no slice in the full disk:
    stack a z range inside it, where the volume has one); None, a shift went
    unmeasured (`shift_median_vox` None at an energy, or `align` "none") and
-   only the room it needs would tell. The default
-   `align` "per_energy" keeps only about half of a real top/bottom
-   gradient: give top/bottom differences as lower bounds.
+   only the room it needs would tell. `align` "per_energy" (BL7C's method
+   v1) keeps only about half of a real top/bottom gradient: with it, give
+   top/bottom differences as lower bounds.
 2. `chem_shift(series, table)`: dE per voxel by one template moved along
    energy, on the particles whole in the valid region (`dropped_particles`
    were cut, `empty` labels have nothing under them). Read
    `bottom_minus_top_ev` first (about 0 before any rim, core or cap is
    read), then `cap_depth` (S, A),
-   `motion_pattern` and `density_slope_ev`; `v1_checks` is BL7C's pass/fail,
+   `motion_pattern` and `density_slope_ev`; `v1_checks`, with
+   `bl7c_v1: true`, is BL7C's pass/fail,
    None where a slope is within its noise of 0 but not under its bound (or
    A_slope has no plain-stack slope: run `chem_shift(..., corrected=False)`
    first, on the same table, `z_margin_um` and `full_disk`).
