@@ -1091,7 +1091,9 @@ def test_the_stack_is_corrected_and_mapped_in_the_valid_region_alone(stacked, ru
     assert set(s.cap_depth) == {"0-0.4", "0.4-0.8", "0.8-1.2", "1.2-1.8", "1.8-2.6"} and s.edge_ev
     assert s.motion_pattern is not None and s.motion_pattern["A_vs_edge_shift"]["n"] <= 1  # chem.correct's shifts; one big particle
     assert s.pore_fraction is not None and 0 <= s.pore_fraction < 0.05
-    assert set(s.v1_checks) == {"A_max", "A_slope", "density"} and s.raw_A_slope is None  # no plain-stack map yet
+    assert s.v1_checks is None and s.raw_A_slope is None  # one beamline's pass rule, unasked; no plain-stack map yet
+    judged = run_job(project, "chem.shift", {**shift, "bl7c_v1": True, "overwrite": True})
+    assert set(judged.v1_checks) == {"A_max", "A_slope", "density"}
     # BL7C v2: the surface by what it faces. Three particles apart: whatever of the bead's surface is near another is its contact.
     other, own = shiftfit.contact(lab, 0.54)
     assert set(s.surface_ev) == {"all", "free", "contact"} and len(s.contact) == 36

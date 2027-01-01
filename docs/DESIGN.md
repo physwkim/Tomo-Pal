@@ -699,7 +699,7 @@ Chemistry의 피팅이 온다.
      거절된다. `chem.shift`는 voxel마다 μ(E) = a T(E − dE) + b를 맞춘다(T는 주어진
      것이거나 run 자신의 큰 입자 깊은 voxel 중앙 스펙트럼). 유효 영역 안의 온전한
      입자만 지도와 수에 쓰고, bottom − top, 겉 깊이별 대칭 S·반대칭 A, 무늬 vs 입자
-     이동, 같은 깊이 밀도 기울기와 BL7C 방법 v1의 판정(`v1_checks`)을 낸다.
+     이동, 같은 깊이 밀도 기울기를 내고, `bl7c_v1`을 주면 BL7C 방법 v1의 판정(`v1_checks`)도 낸다.
      `particles.segment`가 입자를 찾은 원판이 자른 label은 온전한 입자로 세지 않고,
      그 원판 밖은 공기로 읽지 않는다(표의 `field`): 밖에는 label 없는 입자가 있다.
      지도에 드는 것은 그 원판 안의 온전한 입자이므로, `volume.valid_fov`의 `r_lateral`이

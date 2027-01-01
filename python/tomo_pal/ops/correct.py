@@ -490,6 +490,7 @@ class ShiftParams(ValidParams):
     template_um: float = Field(6.0, gt=0)  # ... and make the run's own template
     deep_um: float = Field(1.75, gt=0)  # deep: at least this far below the surface
     edge_ev: tuple[float, float] | None = None  # the edge energies of the motion check, from-to; None: the template's rising edge
+    bl7c_v1: bool = False  # also judge the map by BL7C's method v1 (v1_checks): one beamline's acceptance rule
 
     @model_validator(mode="after")
     def _template(self) -> ShiftParams:
@@ -535,7 +536,7 @@ class ShiftResult(Result):
     cap_depth: dict[str, dict]  # per surface-depth bin (um): top - equator, bottom - equator, S, A (shiftfit.cap_depth)
     edge_ev: list[float]  # the energies motion_pattern took as the edge's
     motion_pattern: dict | None  # A against each particle's edge z shift, S against its jitter; None: no chem.correct shifts
-    v1_checks: dict[str, bool | None]  # BL7C method v1's pass/fail of the map: A_max, A_slope, density (shiftfit.v1_checks)
+    v1_checks: dict[str, bool | None] | None = None  # with bl7c_v1, BL7C method v1's pass/fail of the map: A_max, A_slope, density (shiftfit.v1_checks)
     raw_A_slope: float | None  # the plain stack's A slope (an earlier chem.shift corrected=False of this stack and table, on this map's particles), v1's 5 % rule
     # what the contact mask hides (shiftfit.contact_share): shares of the mapped voxels, their outer 0.54 um, their surface; particles touching
     contact_share: dict | None = None
@@ -675,11 +676,12 @@ def shift(ctx: Context, p: ShiftParams) -> ShiftResult:
     its own z shift at the edge energies (`edge_ev`; chem.correct's measured
     shifts, also for the plain stack); the slope of dE on the particle's own
     density at the same depth (the plane-mean loss makes it) with the pore
-    walls in and out, and the walls less their particle's body; `v1_checks`
-    is BL7C method v1's pass/fail of them (|A| <= 0.05 eV at every depth, the
-    A slope under 5 % of an earlier plain-stack run's, the density slope
-    under 0.02 eV per +10 %; a slope over its bound fails past 3 SE and is
-    None within it, as is an A slope with no plain-stack run). From method
+    walls in and out, and the walls less their particle's body; `v1_checks`,
+    asked by `bl7c_v1`, is BL7C method v1's pass/fail of them (|A| <= 0.05
+    eV at every depth, the A slope under 5 % of an earlier plain-stack run's,
+    the density slope under 0.02 eV per +10 %; a slope over its bound fails
+    past 3 SE and is None within it, as is an A slope with no plain-stack
+    run). From method
     v2 on the density slope is taken within one exact depth value of one particle
     (shiftfit.density_slope_exact; the depth bins' slope stays as
     `density_slope_bins_ev`), and the surface is read apart by what it
@@ -831,7 +833,7 @@ def shift(ctx: Context, p: ShiftParams) -> ShiftResult:
         cap_depth=capd,
         edge_ev=E[edge].tolist(),
         motion_pattern=pattern,
-        v1_checks=shiftfit.v1_checks(capd, pattern, (slope["per10"], slope["se"], slope["particles"]) if slope else None, raw_slope),
+        v1_checks=shiftfit.v1_checks(capd, pattern, (slope["per10"], slope["se"], slope["particles"]) if slope else None, raw_slope) if p.bl7c_v1 else None,
         raw_A_slope=raw_slope,
         contact_share=shiftfit.contact_share(g, mapped, big, om, wm) if mapped.any() else None,
         surface_ev=shiftfit.surface_split(df, g, big, om, wm, voxel_um),
