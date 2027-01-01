@@ -6,12 +6,14 @@ import re
 import subprocess
 import sys
 import time
+import tomllib
 from pathlib import Path
 
 import h5py
 import jobops
 import numpy as np
 import pytest
+import tomli_w
 from conftest import shown_cards
 from mcp import Client, StdioServerParameters
 from PIL import Image
@@ -28,7 +30,7 @@ from tomo_pal.mcp.server import build
 from tomo_pal.ops import REGISTRY
 from tomo_pal.ops.registry import Params, Result
 from tomo_pal.ops.registry import build as build_op
-from tomo_pal.project import Project
+from tomo_pal.project import Marks, Project, Scan
 
 pytestmark = pytest.mark.anyio
 
@@ -515,6 +517,22 @@ async def test_project_open_creates_a_project_in_the_workflow_asked_and_opens_on
             assert r.is_error and f"exists with {said}: project_workflow changes it" in r.content[0].text
         r = await c.call_tool("project_open", {"path": str(path), "kind": "tomo", "xanes": True})
         assert not r.is_error and r.structured_content["path"] == str(path)
+
+
+async def test_a_project_open_refused_for_another_workflow_leaves_the_project_file_unwritten(project):
+    with h5py.File(project.work_dir / "m.h5", "w") as f:
+        f.create_group("tomo_pal").attrs["curve"] = json.dumps({"source": "a"})
+    project.commit(lambda f: f.scan.append(Scan(tag="m", kind="fly", h5="m.h5", bin=2)))
+    data = tomllib.loads(project.path.read_text(encoding="utf-8"))
+    del data["scan"][0]["marks"]
+    project.path.write_text(tomli_w.dumps(data), encoding="utf-8")
+    written = project.path.read_bytes()
+    async with Client(build(None)) as c:
+        for given in ({"raw_root": str(project.work_dir)}, {"kind": "tomo"}, {"xanes": True}):
+            r = await c.call_tool("project_open", {"path": str(project.path), **given})
+            assert r.is_error and project.path.read_bytes() == written, given
+        r = await c.call_tool("project_open", {"path": str(project.path)})
+    assert not r.is_error and Project(project.path).data.find_scan("m").marks == Marks(made_from=["a"])
 
 
 def _env():

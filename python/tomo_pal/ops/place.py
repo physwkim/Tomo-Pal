@@ -84,7 +84,7 @@ class PlaceResult(CalResult):
     breaks_ev: list[float]  # the energies before which the whole layer jumped against the series: the lines break there
     sources: dict[str, int]  # shifts over the energies, by where they came from (repeats.SOURCES)
     covered: float  # share of the labelled voxels the repeat measured at every energy
-    light_taken_as_none: list[str] = []  # scans of either series whose light no commit recorded, their files gone (`scans.known_marks`)
+    light_taken_as_none: list[str] = []  # scans of either series whose light no commit recorded, their files gone (`scans.known_marks`): energy.state_light states it
 
 
 def _recipe(path: Path) -> dict | None:

@@ -2,6 +2,7 @@
 projections and the flats (BL7C 2026-12-19), on planted answers."""
 
 import json
+import os
 import re
 import tomllib
 import tracemalloc
@@ -12,7 +13,8 @@ import pytest
 import tomli_w
 from pydantic import ValidationError
 
-from tomo_pal import Exists, Refused, dispatch, dxchange, scans
+from tomo_pal import Exists, Refused, dispatch, dxchange, launch, scans
+from tomo_pal import project as project_file
 from tomo_pal.ops import curve
 from tomo_pal.ops import light as lt
 from tomo_pal.ops import shiftfit
@@ -262,9 +264,15 @@ def test_a_series_whose_scan_files_are_gone_is_told_its_light_by_the_project_fil
 
 def _unrecorded(p):
     """The project file as an earlier version left it: no scan's marks recorded."""
+    _unrecorded_but(p)
+
+
+def _unrecorded_but(p, *kept):
+    """`_unrecorded`, but for scans `kept`."""
     data = tomllib.loads(p.path.read_text(encoding="utf-8"))
     for s in data["scan"]:
-        del s["marks"]
+        if s["tag"] not in kept:
+            s.pop("marks", None)
     p.path.write_text(tomli_w.dumps(data), encoding="utf-8")
 
 
@@ -278,6 +286,121 @@ def test_a_member_whose_light_no_commit_recorded_and_whose_file_is_gone_is_named
     said = f"series s's scans differ in the light taken off them: e0 ({gone}), e1l (fraction 0.002, keep 0.3), e2 ({gone}), e3 ({gone}):"
     with pytest.raises(Refused, match=f"^{re.escape(said)}"):
         dispatch.validate(REGISTRY["energy.register"], {"series": "s"}, p)
+
+
+def test_the_light_of_a_scan_whose_file_went_before_it_was_recorded_is_stated(series, run_job):
+    p = series
+    run_job(p, "energy.light", {"tag": "e1", "new_tag": "e1l", "fraction": 0.002})
+    _unrecorded(p)
+    kept = p.work_dir / "e0.kept"
+    scans.find(p, "e0")[1].rename(kept)
+    for t in ("e2", "e3"):
+        scans.find(p, t)[1].unlink()
+    gone = "not recorded, its file gone"
+    told = f"e0 ({gone}), e1l (fraction 0.002, keep 0.3), e2 ({gone}), e3 ({gone}): take the same off every energy"
+    said = "with energy.light, stating that of a scan whose file is gone with energy.state_light"
+    with pytest.raises(Refused, match=f"{re.escape(told)} {re.escape(said)}$"):
+        dispatch.validate(REGISTRY["energy.register"], {"series": "s"}, p)
+    with pytest.raises(Refused, match=r"^scan e1l's file .*e1l_bin2\.h5 is there: its marks are read from it$"):
+        run(p, "energy.state_light", tag="e1l", fraction=0.002)
+    for t in ("e0", "e2"):
+        assert run(p, "energy.state_light", tag=t, fraction=0.002).light == (0.002, 0.3)
+    assert run(p, "energy.state_light", tag="e3", fraction=None).light is None
+    told = "e0 (stated: fraction 0.002, keep 0.3), e1l (fraction 0.002, keep 0.3), e2 (stated: fraction 0.002, keep 0.3), e3 (stated: none)"
+    with pytest.raises(Refused, match=f"{re.escape(told)}: take the same off every energy {re.escape(said)}$"):
+        dispatch.validate(REGISTRY["energy.register"], {"series": "s"}, p)
+    # Stated wrong, it is stated again; what a file said is not.
+    run(p, "energy.state_light", tag="e3", fraction=0.002)
+    with pytest.raises(Refused, match="the reference energy is undecided"):
+        dispatch.validate(REGISTRY["energy.register"], {"series": "s"}, p)
+    assert p.reload().find_scan("e3").marks == Marks(light=(0.002, 0.3), stated=True)
+    p.commit(lambda f: setattr(f.find_scan("e2"), "marks", Marks(light=(0.002, 0.3))))
+    with pytest.raises(Refused, match="^scan e2's marks are recorded from its file: what they say stands$"):
+        run(p, "energy.state_light", tag="e2", fraction=0.001)
+    # Its file back, what that says stands over what was stated: none taken off e0's frames.
+    kept.rename(p.work_dir / p.reload().find_scan("e0").h5)
+    assert scans.known_marks(p, [p.reload().find_scan("e0")]) == {"e0": Marks()}
+    with pytest.raises(Refused, match="^series s's scans differ in the light taken off them: e0 \\(none\\), "):
+        dispatch.validate(REGISTRY["energy.register"], {"series": "s"}, p)
+    with pytest.raises(Refused, match="^scan e0's file .* is there: its marks are read from it$"):
+        run(p, "energy.state_light", tag="e0", fraction=0.002)
+    p.commit(lambda f: None)
+    assert p.reload().find_scan("e0").marks == Marks()
+
+
+def test_a_stated_scans_file_back_while_a_commit_reads_the_others_is_read_at_the_next(series, monkeypatch):
+    p = series
+    _unrecorded(p)
+    path = scans.find(p, "e0")[1]
+    path.rename(kept := p.work_dir / "e0.kept")
+    run(p, "energy.state_light", tag="e0", fraction=0.002)
+    _unrecorded_but(p, "e0")
+    real = project_file.read_marks
+
+    def copied_back(paths):
+        kept.rename(path)
+        return real(paths)
+
+    monkeypatch.setattr(project_file, "read_marks", copied_back)
+    p.commit(lambda f: None)
+    monkeypatch.undo()
+    assert p.reload().find_scan("e0").marks == Marks(light=(0.002, 0.3), stated=True)
+    p.commit(lambda f: None)
+    assert p.reload().find_scan("e0").marks == Marks()
+
+
+def test_a_stated_scans_file_gone_again_as_it_is_read_leaves_the_statement(series, monkeypatch):
+    p = series
+    _unrecorded(p)
+    path = scans.find(p, "e0")[1]
+    path.rename(kept := p.work_dir / "e0.kept")
+    run(p, "energy.state_light", tag="e0", fraction=0.002)
+    kept.rename(path)
+    real = project_file.read_marks
+
+    def gone_again(paths):
+        path.unlink()
+        return real(paths)
+
+    monkeypatch.setattr(scans, "read_marks", gone_again)
+    assert scans.known_marks(p, [p.reload().find_scan("e0")]) == {"e0": Marks(light=(0.002, 0.3), stated=True)}
+
+
+def test_a_stated_scan_whose_file_is_back_but_does_not_read_keeps_its_statement(series):
+    p = series
+    _unrecorded(p)
+    path = scans.find(p, "e0")[1]
+    path.unlink()
+    run(p, "energy.state_light", tag="e0", fraction=0.002)
+    path.write_bytes(b"not hdf5")
+    p.commit(lambda f: None)
+    assert p.reload().find_scan("e0").marks == Marks(light=(0.002, 0.3), stated=True)
+    with pytest.raises(Refused, match=r"e0\.h5 is not a scan's h5 file"):
+        scans.known_marks(p, [p.reload().find_scan("e0")])
+    # Moved away as told, the statement is what there is.
+    path.unlink()
+    assert scans.known_marks(p, [p.reload().find_scan("e0")]) == {"e0": Marks(light=(0.002, 0.3), stated=True)}
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="POSIX modes, as a user they bind")
+def test_a_stated_scan_whose_files_directory_cannot_be_searched_keeps_its_statement_but_is_refused(series):
+    p = series
+    _unrecorded(p)
+    p.commit(lambda f: setattr(f.find_scan("e0"), "h5", "locked/e0.h5"))
+    run(p, "energy.state_light", tag="e0", fraction=0.002)
+    (locked := p.work_dir / "locked").mkdir()
+    (p.work_dir / "e0.h5").rename(locked / "e0.h5")
+    locked.chmod(0)
+    try:
+        p.commit(lambda f: None)
+        assert launch.existing(p.path).data.find_scan("e0").marks == Marks(light=(0.002, 0.3), stated=True)
+        # Its file may be there, saying another light.
+        with pytest.raises(Refused, match=r"e0\.h5 is not a scan's h5 file \(\[Errno 13\] Permission denied"):
+            scans.known_marks(p, [p.reload().find_scan("e0")])
+        with pytest.raises(Refused, match=r"^scan e0's file .*e0\.h5 may be there, which a stat of it cannot tell"):
+            run(p, "energy.state_light", tag="e0", fraction=None)
+    finally:
+        locked.chmod(0o755)
 
 
 def test_a_center_decided_while_the_frames_are_written_goes_with_them(series, run_job, monkeypatch):  # noqa: F811

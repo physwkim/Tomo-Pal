@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 import threading
-from collections.abc import Collection, Iterator
+from collections.abc import Collection, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -15,21 +15,28 @@ import numpy as np
 
 from tomo_pal import Refused, _core, dxchange
 from tomo_pal.artifacts import in_place
-from tomo_pal.project import Group, Marks, Project, ProjectFile, Scan, marks_of
+from tomo_pal.project import Group, Marks, Project, ProjectFile, Scan, marks_unread, read_marks
 
 
 MOVED = dxchange.MOVED
 
 
-def moved_from(path: Path) -> str | None:
-    """The scan whose frames scan file `path`'s were moved from, by a curve or
-    to the reference magnification; None: they are the original frames."""
+def moved_mark(path: Path) -> dict | None:
+    """Scan file `path`'s move mark (`dxchange.moved_mark`); None: its frames
+    are the original ones."""
     try:
         with h5py.File(path, "r") as f:
-            return dxchange.moved_from(f)
+            return dxchange.moved_mark(f)
     except dxchange.UNREADABLE as e:
         # h5py's own names no file.
         raise Refused(f"{path} is not a scan's h5 file ({e})") from e
+
+
+def moved_from(path: Path) -> str | None:
+    """The scan whose frames scan file `path`'s were moved from, by a curve or
+    to the reference magnification; None: they are the original frames."""
+    m = moved_mark(path)
+    return None if m is None else m["source"]
 
 
 def refuse_made_from(project: Project, tag: str, writes: Collection[str] = ()) -> None:
@@ -37,33 +44,36 @@ def refuse_made_from(project: Project, tag: str, writes: Collection[str] = ()) -
     (`marks`), but for one of `writes`, which the same call makes
     again: each reads them again by `tag` to be made again (energy.apply,
     the curve ops, energy.light), so no call puts other frames there."""
-    made = [s.tag for s in project.reload().scan if s.tag != tag and s.tag not in writes and tag in marks(project, s).made_from]
+    others = [s for s in project.reload().scan if s.tag != tag and s.tag not in writes]
+    made = [t for t, m in marks(project, others).items() if tag in m.made_from]
     if made:
         raise Refused(f"scan {tag} keeps the frames {', '.join(made)} {'was' if len(made) == 1 else 'were'} made from: name another scan")
 
 
-def marks(project: Project, s: Scan) -> Marks:
+def marks(project: Project, of: Iterable[Scan]) -> dict[str, Marks]:
     """`known_marks`; none where those are unknown."""
-    return Marks() if (m := known_marks(project, s)) is None else m
+    return {t: Marks() if m is None else m for t, m in known_marks(project, of).items()}
 
 
-def known_marks(project: Project, s: Scan) -> Marks | None:
-    """What scan `s`'s file's marks say (`Scan.marks`), as a commit read them;
-    else as they say now, refused for a move mark no scan wrote; None where
-    no commit read them and the file is gone."""
-    if s.marks is not None:
-        return s.marks
-    # Recorded before the project file kept them, and not read at a commit since: its file's marks.
-    path = project.work_dir / s.h5
-    if not path.is_file():
-        return None
-    try:
-        with h5py.File(path, "r") as f:
-            return marks_of(f, dxchange.moved_from(f))
-    except FileNotFoundError:  # gone since
-        return None
-    except dxchange.UNREADABLE as e:
-        raise Refused(f"{path} is not a scan's h5 file ({e})") from e
+def known_marks(project: Project, of: Iterable[Scan]) -> dict[str, Marks | None]:
+    """What the file of each of scans `of` has its marks say (`Scan.marks`),
+    by tag: as a commit read them; else as they say now, all read at once
+    (`read_marks`), refused for a file that does not read or a move mark no
+    scan wrote; None where no commit read them and the file is gone."""
+    of = list(of)
+    # Not read at a commit, or stated while the file was gone: the file's marks.
+    unread = {s.tag: project.work_dir / s.h5 for s in of if marks_unread(s, project.work_dir)}
+    found = read_marks(unread.values())
+    out: dict[str, Marks | None] = {}
+    for s in of:
+        if s.tag not in unread:
+            out[s.tag] = s.marks
+        elif (r := found[path := unread[s.tag]]).why is not None:
+            raise Refused(f"{path} is not a scan's h5 file ({r.why})")
+        else:
+            # A read that finds none leaves a statement, as a commit does.
+            out[s.tag] = s.marks if r.marks is None else r.marks
+    return out
 
 
 def find(project: Project, tag: str) -> tuple[Scan, Path]:

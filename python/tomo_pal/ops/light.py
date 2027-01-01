@@ -37,9 +37,9 @@ from tomo_pal import Exists, Refused, dxchange, scans
 from tomo_pal.artifacts import staged
 from tomo_pal.dispatch import Context, refuse_record
 from tomo_pal.ops.curve import LIGHT, _apply_out, _copied, _moved_from, lit_from
-from tomo_pal.ops.registry import OptOutPath, OutputParams, Result, op
+from tomo_pal.ops.registry import OptOutPath, OutputParams, Params, Result, op
 from tomo_pal.ops.scan import _import_lock, _put, _relative
-from tomo_pal.project import Project, ProjectFile, Scan, Tag
+from tomo_pal.project import Marks, Project, ProjectFile, Scan, Tag, holds_file
 
 KEEP = 0.3  # a pixel keeps this share of its signal over the dark at least
 CHUNK = 16  # frames read at once: about 0.7 GB of work at 2048 x 2048
@@ -240,3 +240,43 @@ def light(ctx: Context, p: LightParams) -> LightResult:
         center_px=put[-1].center_px,
         artifacts=[p.out],
     )
+
+
+class StateLightParams(Params):
+    tag: str  # a scan whose file is gone, its marks recorded by no commit
+    fraction: float | None = Field(gt=0, lt=0.2)  # what energy.light took off its frames; None: none
+    keep: float = Field(KEEP, gt=0, le=1)  # the keep it took it off with
+
+
+class StateLightResult(Result):
+    tag: str
+    light: tuple[float, float] | None  # (fraction, keep); None: none taken off
+
+
+@op("energy.state_light", cost="instant", params=StateLightParams, result=StateLightResult, xanes=True)
+def state_light(ctx: Context, p: StateLightParams) -> StateLightResult:
+    """State the light energy.light took off scan `tag`'s frames, `fraction`
+    and `keep`, or none (fraction None), where its file is gone before any
+    commit recorded its marks: a project an earlier version kept, whose
+    files were deleted before this version opened it. energy.register and
+    chem.place take such a scan as having had none taken off and name it
+    (light_taken_as_none) until it is stated; stated, it may be stated
+    again. Refused where a commit recorded what its file's marks say or its
+    file is there: they are read from that."""
+    light = None if p.fraction is None else (p.fraction, p.keep)
+
+    def mutate(f: ProjectFile) -> None:
+        s = f.find_scan(p.tag)
+        if s is None:
+            raise Refused(f"no scan {p.tag}")
+        if s.marks is not None and not s.marks.stated:
+            raise Refused(f"scan {p.tag}'s marks are recorded from its file: what they say stands")
+        there = holds_file(path := ctx.project.work_dir / s.h5)
+        if there is None:
+            raise Refused(f"scan {p.tag}'s file {path} may be there, which a stat of it cannot tell: make its directories searchable")
+        if there:
+            raise Refused(f"scan {p.tag}'s file {path} is there: its marks are read from it")
+        s.marks = Marks(light=light, stated=True)
+
+    ctx.project.commit(mutate)
+    return StateLightResult(tag=p.tag, light=light)

@@ -31,6 +31,7 @@ ACTIONS = {
     "energy.optics": "Energy",
     "energy.apply": "Energy",
     "energy.light": "Energy",
+    "energy.state_light": "Energy",
     "energy.register": "Energy",
     "energy.stack": "Chemistry",
     "chem.fit": "Chemistry",

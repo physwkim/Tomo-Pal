@@ -20,7 +20,7 @@ from scipy import ndimage
 from tomo_pal import Exists, Refused, _core, dxchange, scans, units
 from tomo_pal.artifacts import load_h5, save_h5, staged, written
 from tomo_pal.dispatch import Context, refuse_record
-from tomo_pal.ops.curve import CORRECTED, _apply_out, _centered, _moved_from, _refuse_corrected, _refuse_rederived, _shifts, _write_moved
+from tomo_pal.ops.curve import _apply_out, _centered, _moved_from, _refuse_corrected, _refuse_rederived, _shifts, _write_moved
 from tomo_pal.ops.registry import OptInPath, OptOutPath, OutputParams, Params, Result, op, series_file, series_meta
 from tomo_pal.ops.scan import _import_lock, _put, _relative
 from tomo_pal.ops.volume import provenance, tilt_of
@@ -155,8 +155,7 @@ def off_reference(project: Project, series: str) -> list[str]:
     empty: nothing says what they should be at."""
     out = []
     for tag, s in scales(project.data, series).items():
-        with h5py.File(scans.find(project, tag)[1], "r") as h:
-            mark = json.loads(dxchange.attrs(h).get(CORRECTED) or "{}")
+        mark = scans.moved_mark(scans.find(project, tag)[1]) or {}
         if not math.isclose(mark.get("scale", 1.0), s, rel_tol=1e-9):
             out.append(tag)
     return sorted(out)
@@ -441,7 +440,7 @@ class RegisterResult(Result):
     z: tuple[int, int]  # the slices registered, inclusive
     lattice: tuple[tuple[float, float], tuple[float, float], tuple[float, float]]  # (z, y, x) voxels its first and last points lie at
     scans: list[Registered]  # in energy order; dataset `field` holds each one's [3 (x, y, z), z, y, x] voxels
-    light_taken_as_none: list[str] = []  # scans whose light no commit recorded, their files gone (`scans.known_marks`)
+    light_taken_as_none: list[str] = []  # scans whose light no commit recorded, their files gone (`scans.known_marks`): energy.state_light states it
 
 
 def register_path(project: Project, series: str) -> Path:
@@ -769,18 +768,25 @@ def _refuse_mixed_light(project: Project, series: str, members: list[Scan]) -> l
     off (energy.light) or none did: a step on some energies alone moves their
     white lines against the others' by as much as it corrects. The scans it
     took as none had, their marks unknown (`scans.known_marks`)."""
-    known = {s.tag: scans.known_marks(project, s) for s in members}
+    known = scans.known_marks(project, members)
     took = {t: None if m is None else m.light for t, m in known.items()}
     gone = [t for t, m in known.items() if m is None]
     for s in members:
         if took[s.tag] == "unreadable":
             raise Refused(f"scan {s.tag}'s file {s.h5} has a light mark no scan wrote: what was taken off its frames is unknown")
     if len(set(took.values())) > 1:
-        said = ", ".join(
-            f"{t} ({'not recorded, its file gone' if t in gone else 'none' if v is None else f'fraction {v[0]:g}, keep {v[1]:g}'})"
-            for t, v in took.items()
-        )
-        raise Refused(f"series {series}'s scans differ in the light taken off them: {said}: take the same off every energy with energy.light")
+        stated = [t for t, m in known.items() if m is not None and m.stated]
+
+        def told(t: str, v: tuple[float, float] | None) -> str:
+            if t in gone:
+                return "not recorded, its file gone"
+            light = "none" if v is None else f"fraction {v[0]:g}, keep {v[1]:g}"
+            return f"stated: {light}" if t in stated else light
+
+        said = ", ".join(f"{t} ({told(t, v)})" for t, v in took.items())
+        # energy.light needs the file a scan unrecorded or stated has gone.
+        advice = ", stating that of a scan whose file is gone with energy.state_light" if gone or stated else ""
+        raise Refused(f"series {series}'s scans differ in the light taken off them: {said}: take the same off every energy with energy.light{advice}")
     return gone
 
 
