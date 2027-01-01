@@ -51,7 +51,7 @@ class CorrectParams(ValidParams):
     plane_air: bool = True  # the air's median to 0, per energy and height along the particle layer (per slice, where it lies along them)
     air_gap_vox: int | None = Field(None, ge=1)  # air: this far from every particle; default 2.16 um (4 voxels of 0.54 um)
     air_min_vox: int | None = Field(None, ge=1)  # a height with no more air takes its neighbours' level; default 500 voxels of 0.54 um, the same area
-    align: Literal["none", "line", "per_energy"] = "per_energy"  # BL7C method v1 (2026-12-17)
+    align: Literal["none", "line", "per_energy"] = "none"  # particles moved back between energies: each takes part of a real top/bottom difference
     ref_ev: float | None = None  # the energy the particles are moved onto; default: the series' reference
     reach_um: float = Field(drift.REACH_UM, gt=0)  # neighbours a particle takes the median of
     max_shift_vox: float | None = Field(None, gt=0)  # a particle's match gives up past this; default 2.16 um (4 voxels of 0.54 um)
@@ -324,7 +324,8 @@ def correct(ctx: Context, p: CorrectParams) -> CorrectResult:
     particle's rigid shift
     against energy `ref_ev`, measured in this run (Gauss-Newton, gain and
     offset nuisance) on its cell (inside particles) or its own voxels (cut
-    ones); `per_energy` (the default, BL7C's method v1) moves each by its own
+    ones), none by default: each mode takes out part of a real difference.
+    `per_energy` (BL7C's method v1) moves each by its own
     shift at each energy (the robust affine fit of the others' where its own
     failed): it takes out 99 % of a planted motion and leaves untouched
     particles alone, but also part of a real top/bottom chemistry difference,

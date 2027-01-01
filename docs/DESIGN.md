@@ -691,10 +691,10 @@ Chemistry의 피팅이 온다.
      `layer_air`에 있다. `chem.place`는 맞출 때, `chem.repeats`는 쓰는 평균에도 같은
      규칙으로 공기를 0에 놓으며(`chem.place`가 쓰는 파일은 재구성된 그대로다), 기울기는 energy.stack의 stack을 읽는 단계가 정하고 그 결과를 읽는 단계는
      그것을 따른다(energy.stack의 stack을 `plane_air`를 끄고 고친 chem.correct는
-     정하지 않으므로, 그 stack의 chem.shift는 공기에 직접 묻는다). 그리고 입자마다 기준 E
-     대비 강체 이동을 그 run에서 재서 모든 입자를 되돌린다. 기본 `per_energy`는
-     심은 움직임을 99 % 지우지만 진짜 위아래 화학 차이도 절반쯤 지우므로 위아래
-     차이는 하한값이다. 출력은 energy.stack 배치라
+     정하지 않으므로, 그 stack의 chem.shift는 공기에 직접 묻는다). `align`을 주면 입자마다 기준 E
+     대비 강체 이동을 그 run에서 재서 모든 입자를 되돌린다. 기본은 `none`이다: BL7C 방법 v1의
+     `per_energy`는 심은 움직임을 99 % 지우지만 진짜 위아래 화학 차이도 절반쯤 지우므로, 그것을
+     준 run의 위아래 차이는 하한값이다. 출력은 energy.stack 배치라
      `chem.fit`(`corrected`)과 `chem.shift`가 읽고, stack이나 입자 표가 바뀌면
      거절된다. `chem.shift`는 voxel마다 μ(E) = a T(E − dE) + b를 맞춘다(T는 주어진
      것이거나 run 자신의 큰 입자 깊은 voxel 중앙 스펙트럼). 유효 영역 안의 온전한
